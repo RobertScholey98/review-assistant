@@ -42,7 +42,7 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
   const close = () => { setActive(undefined); search(""); dismiss?.(); };
   const dialog = tools && active && (
     <Dialog open onOpenChange={(next) => { if (!next) close(); }}>
-      <DialogContent size="page" className="max-h-full min-h-thumb w-sheet min-w-popover-sm max-w-full resize"
+      <DialogContent size="page" className="max-h-full min-h-thumb w-sheet min-w-popover-sm max-w-full resize has-data-learn-intro:h-auto has-data-learn-intro:min-h-0 has-data-learn-intro:w-dialog"
         initialFocus={() => document.querySelector<HTMLElement>("[data-learn-dialog] [data-learn-words], [data-learn-dialog] [data-learn-search]") ?? true}
         data-learn-dialog data-no-dive>
         <DialogHeader heading={active.target === "library" ? "Learning library" : "Learn"}>

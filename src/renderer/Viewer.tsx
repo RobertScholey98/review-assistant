@@ -16,6 +16,7 @@ import { FullFile } from "./FullFile";
 import { HistoryDialog } from "./history/History";
 import { ImpactButton } from "./history/Impacts";
 import type { ItemActions } from "./inspection/Block";
+import { CommitDetails } from "./inspection/CommitDetails";
 import { FileName } from "./inspection/FileName";
 import { fileCategory, modifier, tabPath } from "./inspection/identity";
 import { importShortcut } from "./navigation/keys";
@@ -457,32 +458,33 @@ export function Viewer({
     eyebrow = (
       <span className="flex min-w-0 flex-wrap items-center gap-x-2">
         {state.thread !== null && <span>Thread {state.thread}</span>}
-        {plain ? <span>{diff?.plain ? "Shared · read only" : "Plain source"}</span>
-          : change && <span data-file-category>{fileCategory(change)}</span>}
-        {plain && state.thread === null && review.git.kind === "ok" && (
-          <span className="font-mono">{(diff?.plain?.revision ?? review.git.tipSha).slice(0, 8)}</span>
-        )}
-        {!plain && change && (change.binary || change.added + change.removed > 0) && <Lines change={change} />}
-        {full && !plain && !editing && diff?.text && <span data-inline-context>Inline changes</span>}
+        {editing ? <span>Local edit</span> : plain ? (
+          <CommitDetails label={diff?.plain ? "Shared · read only" : "Plain source"} entries={[["Source", actual]]} />
+        ) : change && <span data-file-category>{fileCategory(change)}</span>}
+        {!editing && !plain && change && (change.binary || change.added + change.removed > 0) && <Lines change={change} />}
       </span>
     );
     heading = <FileName path={shownPath} />;
     const local = !editing && !draft && committed?.path === state.path && state.thread === null &&
       review.git.kind === "ok" && review.git.tipSha === committed.sha ? committed.sha : undefined;
     const impacts = state.thread === null && !plain && !editing ? review.impacts?.filter(i => i.path === state.path) : undefined;
+    const currentCode = review.git.kind === "ok" && actual === review.git.tipSha;
     notices = (
       <>
-        {(citationMoved || local || !!impacts?.length) && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-muted px-3 py-1 text-xs">
+        {!editing && (citationMoved || local || !!impacts?.length) && (
+          <div className="flex flex-wrap items-center gap-x-1 gap-y-1 bg-muted px-2 py-1 text-xs">
             {citationMoved && (
               <span role="status" data-citation-moved>
-                Cited at <span className="font-mono">{cited.slice(0, 8)}</span>
-                {actual ? <> · Showing <span className="font-mono">{actual.slice(0, 8)}</span> without jumping to the old line.</>
-                  : " · The current file’s revision could not be verified."}
+                <CommitDetails
+                  label={currentCode ? "Citation from earlier code" : actual ? "Citation may be out of date" : "Unverified revision"}
+                  entries={[["Cited commit", cited], [currentCode ? "Current code" : "Displayed code", actual]]}
+                />
+                {!actual && " The current file’s revision could not be verified."}
               </span>
             )}
-            {local && <span role="status" className="text-success">Committed locally{(!citationMoved || actual !== local) &&
-              <> · <span className="font-mono">{local.slice(0, 8)}</span></>}</span>}
+            {local && <span role="status" className="text-success">
+              {citationMoved && actual === local ? "Committed locally" : <CommitDetails label="Committed locally" entries={[["Local commit", local]]} />}
+            </span>}
             {!!impacts?.length && <div className="ml-auto flex flex-wrap items-center gap-1">
               {impacts.map(impact => <ImpactButton key={impact.token} api={api} review={id} impact={impact} onItem={onItem} onSaved={() => onSaved?.()} />)}
             </div>}
@@ -543,7 +545,7 @@ export function Viewer({
             onDiffPrefs({ ...prefs, layout: next });
           }}
           options={[
-            { value: "file", label: <><span>Full file</span><span aria-hidden data-inline-label> · inline changes</span></>, hint: "Full file with additions and deletions in place" },
+            { value: "file", label: <><span>Full file</span><span aria-hidden data-inline-label><span data-inline-context> · inline changes</span></span></>, hint: "Full file with inline changes, including deleted lines" },
             { value: "unified", label: "Diff", hint: "Show only changes and nearby lines" },
             { value: "split", label: <><span data-wide-layout>Side by side</span><span data-short-layout>Split</span></>, hint: "Compare before and after with wrapped lines" },
           ]}

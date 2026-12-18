@@ -1499,8 +1499,12 @@ export class Reviews {
     }
     const token = check.ready ? digest([id, live.git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
       view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
-    const record = this.#store.local<{ at: string; token: string }>(id, "settings", "completed");
+    const record = this.#store.local<{ at: string; token: string; head?: string; ownership?: Completion["ownership"] }>(id, "settings", "completed");
     const completedAt = record?.token === token ? record.at : null;
+    // Older receipts only identify the decision by token. Don't guess their
+    // owner or revision when the current checks no longer match.
+    const history = !token && record?.head && record.ownership === ownership
+      ? { earlierDecision: { at: record.at, head: record.head } } : {};
     const writtenFor = this.#store.local<string>(id, "settings", "prComparison");
     const current = writtenFor === digest(view.git) && view.items.every(i => i.freshness === "current");
     const tested = verification?.tests.filter(t => t.required).map(t => t.plan) ?? [];
@@ -1514,7 +1518,7 @@ export class Reviews {
     // It doesn't invalidate this review's own publication counter.
     if (token && verification?.checkout.kind === "ok" && this.#store.coordination.lease(verification.checkout.revision.folder))
       return fail("invalid_action", "The checkout became busy. Refresh checks to see the current work.");
-    return ok({ readiness: check, verification, testHold, head, ownership, token, completedAt, draft, ...extras });
+    return ok({ readiness: check, verification, testHold, head, ownership, token, completedAt, draft, ...history, ...extras });
   }
 
   async #suggestion(id: ReviewId, token: string, owner: Completion["ownership"]): Promise<DraftSuggestion | undefined> {
@@ -1584,7 +1588,7 @@ export class Reviews {
       if (!state.readiness.ready || !state.token || state.token !== token)
         return fail("invalid_action", state.readiness.blockers[0]?.message ?? "The review changed. Check the latest results before finishing.");
       const completedAt = state.completedAt ?? this.#at();
-      this.#store.setLocal(id, "settings", "completed", { token, at: completedAt });
+      this.#store.setLocal(id, "settings", "completed", { token, at: completedAt, head: state.head, ownership: state.ownership });
       // Finishing records a new decision, even when the reviewer gets here
       // before the last approval's shortcut has disappeared in another window.
       this.#recentApprovals.delete(id);

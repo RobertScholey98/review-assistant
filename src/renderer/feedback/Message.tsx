@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
+import { localTimestamp } from "../time";
+import { commentLabel } from "../progress/work";
 import { Prose } from "../page";
 import { AnswerMarkdown } from "./AnswerReferences";
 import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./EvidenceLabel";
@@ -42,6 +44,7 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
     <div className="grid min-w-0 gap-2 text-sm">
       <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
         <span className={pending ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{outcome(details ?? chain)}</span>
+        {!expanded && latest?.kind === "request" && <span>{commentLabel({ chain: n, seq: latest.seq })}</span>}
         <OriginLabel origin={origin} />
         {summary?.session && <ReplySession session={summary.session} />}
         {peer && latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={latest.text} />}
@@ -50,7 +53,7 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
       {!expanded && latest && <p className="line-clamp-3 wrap-anywhere" data-comment-first><Prose text={latest.text} /></p>}
       {summary && last?.kind === "reply" && <div className="grid min-w-0 gap-1">
         {summary.targets.filter(q => q.seq !== latest?.seq).map(q =>
-          <span key={q.seq} className="line-clamp-2 text-xs text-fg-muted wrap-anywhere">In reply to “<Prose text={q.text} />”</span>)}
+          <span key={q.seq} className="line-clamp-2 text-xs text-fg-muted wrap-anywhere">In reply to {"chain" in q && commentLabel(q) + " · "}“<Prose text={q.text} />”</span>)}
         <p className="line-clamp-3 text-fg-muted wrap-anywhere" data-comment-reply>
           <span className="font-medium text-fg">{summary.label} · </span><Prose text={summary.text} />
         </p>
@@ -66,14 +69,16 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
             const info = entryDetails(review, details ?? chain, entry);
             return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 max-w-full justify-self-start justify-items-start gap-1 rounded-md focus:ring-2 focus:ring-ring">
               <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs font-medium text-fg-muted">
-                {info.label}
+                <span className="text-fg">{info.label}</span>
+                {info.requestLabel && <span>{info.requestLabel}</span>}
+                <time dateTime={entry.at} className="font-normal tabular-nums">{localTimestamp(entry.at, "second")}</time>
                 {info.session && <ReplySession session={info.session} />}
                 {info.direct && <DirectQuestion question={info.direct} />}
               </div>
               {!info.direct && info.targets.map((q) => (
                 <Button key={q.seq} size="choice" variant="ghost" data-answer-to={q.seq} onClick={(e) => {
                   e.currentTarget.closest("ol")?.querySelector<HTMLElement>(`[data-message-entry="${q.seq}"]`)?.focus();
-                }}><span className="line-clamp-2 wrap-anywhere">↳ <Prose text={q.text} />{"basis" in q && q.basis && " · " + q.basis.head.slice(0, 8)}</span></Button>
+                }}><span className="line-clamp-2 wrap-anywhere">↳ {info.targets.length > 1 && "chain" in q && commentLabel(q) + " · "}<Prose text={q.text} /></span></Button>
               ))}
               {entry.kind === "reply" ? <AnswerMarkdown source={info.text} git={review.git}
                 read={entry.by.kind === "ask" ? (details ?? chain).ask?.sources?.[entry.seq] : undefined} /> : <p className="whitespace-pre-wrap wrap-anywhere"><Prose text={entry.text} /></p>}

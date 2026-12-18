@@ -195,6 +195,12 @@ export function FullFile({
               {onCompare && <Button size="xs" variant="outline" onClick={onCompare} data-changes-since>Changes since approval</Button>}
             </div>
           )}
+          {metadata.length > 0 && fingerprint && !marks.all && (
+            <p data-metadata-pending className="px-1 text-fg-muted">
+              {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}
+              <span className="text-warning">Metadata pending</span>{!blocks.length && " · Approve file to include it"}
+            </p>
+          )}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             {fingerprint && !marks.all && !metadata.length && !stale && marks.approved > 0 && (
               <span className="mr-1 flex items-center gap-1 text-fg-muted tabular-nums" data-block-count
@@ -209,6 +215,7 @@ export function FullFile({
                 metadata.length ? "Approve all changes, including file metadata" : "Approve all changes in this file"}>
                 <Button
                   size="xs" variant="outline" disabled={busy || (!complete && !marks.all)} aria-pressed={marks.all}
+                  aria-description={metadata.length ? "Covers text and file metadata" : undefined}
                   aria-label={marks.all ? "Undo file approval" : "Approve file"} onClick={() => toggle()} data-approve-file
                 >
                   <Check aria-hidden />{marks.all ? "File approved" : "Approve file"}
@@ -217,12 +224,6 @@ export function FullFile({
             )}
           </div>
         </div>}
-        {metadata.length > 0 && fingerprint && !marks.all && (
-          <p data-metadata-pending className="px-3 pb-1.5 text-fg-muted">
-            {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}
-            <span className="text-warning">Metadata pending</span> · Approve file to include it
-          </p>
-        )}
         {error && <p className="px-3 pb-2 text-danger" role="alert">{error}</p>}
         {!complete && (
           <div className="flex flex-wrap items-center gap-1 px-3 pb-1.5 text-fg-muted">
@@ -234,7 +235,7 @@ export function FullFile({
       <FileDetails path={path} change={change} objects={objects} metadata={metadata} />
       {note && <details className="sticky left-0 border-b border-border px-3 py-2 text-sm" data-no-dive><summary className="cursor-pointer font-medium text-accent">Why this file changed</summary><Prose text={note} /></details>}
       {text === null || rows.length === 0 ? <NoText change={change} /> : (
-        <div className="tab-2 min-w-full bg-card font-mono text-xs/relaxed">
+        <div className="tab-2 min-w-full bg-card font-mono text-sm/relaxed">
           {layout === "split"
             ? <Split path={path} rows={shown} from={from} to={to} marker={marker} />
             : <Unified path={path} rows={shown} wrap={wrap} full={layout === "file"} marker={(i) => marker(shown[i]!)} />}

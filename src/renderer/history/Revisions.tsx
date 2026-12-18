@@ -1,3 +1,4 @@
+import { CommitDetails } from "../inspection/CommitDetails";
 import { localTimestamp } from "../time";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,7 @@ export function RevisitFiles({ scope, path, disabled, original, onChange, onRevi
         <SelectContent>{choices.map(c => <SelectItem key={c.value} value={c.value}>
           <bdi className="font-mono whitespace-normal wrap-anywhere">{c.label}</bdi>
         </SelectItem>)}</SelectContent>
-      </Select> : <span className="text-fg-muted">Item approved at <span className="font-mono">{short(scope.since)}</span></span>}
+      </Select> : <CommitDetails label="Item approval" entries={[["Item approval", scope.since]]} />}
     </div>
     {previous && <Hint label={previous.label} side="top"><Button variant="ghost" disabled={disabled} onClick={() => onChange(previous.value)} data-history-previous>
       <ArrowLeft aria-hidden />Previous file
@@ -74,7 +75,7 @@ export function CompareFrom({ history, onChange }: { history: ChangeHistory; onC
     label: [approval(point), point.item, short(point.sha), date(point), point.sha === history.base && "Comparison base"]
       .filter(Boolean).join(" · "),
   }));
-  if (!choices.some(c => c.value === history.base)) choices.push({ value: history.base, label: "Comparison base · " + short(history.base) });
+  if (!choices.some(c => c.value === history.base)) choices.push({ value: history.base, label: "Comparison base" });
   // The revision row below always names the exact two commits.
   const current = history.points.find(point => point.sha === history.from);
   return <Select value={history.from} items={choices} onValueChange={v => { if (v) onChange(v); }}>
@@ -92,18 +93,24 @@ export function Revisions({ history, onCompare, disabled }: {
 }) {
   const { from, to, head, selected } = history;
   const labels = revisions(history);
-  const sides = [[labels.from, from], [labels.to, to], ...(selected ? [["Current", head]] : [])];
+  const sides = [{ label: labels.from, sha: from }, { label: labels.to, sha: to }];
+  if (selected && head !== from && head !== to) sides.push({ label: "Current", sha: head });
   return <details className="min-w-0 text-xs wrap-anywhere" data-history-revisions>
     <summary className={summary}>
-      <span data-history-from={from}>{labels.from} <bdi className="font-mono">{short(from)}</bdi></span>
+      <span data-history-from={from} data-history-head={selected && from === head ? head : undefined}>{labels.from}{selected && from === head && " (current)"}</span>
       <ArrowRight className="mx-1 inline size-3" aria-label="compared to" />
-      <span data-history-to={to} data-history-head={selected ? undefined : head}>{labels.to} <bdi className="font-mono">{short(to)}</bdi></span>
-      {selected && <span data-history-head={head} className="text-fg-muted"> · Current <bdi className="font-mono">{short(head)}</bdi></span>}
+      <span data-history-to={to} data-history-head={!selected || to === head ? head : undefined}>{labels.to}{selected && to === head && " (current)"}</span>
+      {selected && head !== from && head !== to && <span data-history-head={head} className="text-fg-muted"> · Excludes current commit</span>}
       {selected && labels.points.length > 0 && <span className="text-fg-muted"> · {labels.points.length} {labels.points.length === 1 ? "approval" : "approvals"}</span>}
       <span className="sr-only"> · Show full revisions and approvals</span>
     </summary>
     <div className="grid gap-1 py-2 pl-3">
-      {sides.map(([label, sha]) => <p key={label}>{label} <bdi className="font-mono">{sha}</bdi></p>)}
+      {sides.map(({ label, sha }) => {
+        const subject = history.commits.find(c => c.sha === sha)?.subject;
+        return <p key={label}><span className="font-medium">{label}</span>{subject && <> · <bdi>{subject}</bdi></>}
+          <bdi className="block font-mono text-fg-muted select-all">{sha}</bdi>
+        </p>;
+      })}
       {labels.points.length > 0 && history.diff?.path && history.diff.path !== history.path &&
         <p>Approvals for <bdi className="font-mono">{history.path}</bdi></p>}
       {labels.points.map(p => <p key={p.sha} className="text-fg-muted">

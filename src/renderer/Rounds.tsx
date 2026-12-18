@@ -1,6 +1,6 @@
 import { Prose } from "./page";
 import { BatchPlan } from "./document/BatchPlan";
-import { CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
+import { ChevronDown, CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
 import { useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
@@ -16,7 +16,7 @@ import type { Api } from "./api";
 import { needsInput, pendingEntries, writeBlocked, type Target } from "./progress/model";
 import { progressLabel } from "./progress/labels";
 import { pendingNow } from "./progress/session";
-import { requestOutcome, workTitle } from "./progress/work";
+import { commentLabel, requestOutcome, workTitle } from "./progress/work";
 import { checkBatch, useBatch } from "./progress/useBatch";
 import type { Act } from "./Threads";
 
@@ -49,11 +49,13 @@ export function RetryButton({ name, blocked = null, retry, ...props }: { name: s
 }
 
 /** One chain of a round: the start of the request, which opens the chain on its item, and for the open round, Take out. */
-function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1 }: { row: RoundChain; outcome?: string; requests?: number; onOpen: (() => void) | null; onTakeOut?: () => Promise<unknown> }) {
+function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1 }: { row: RoundChain & { seq?: number | null }; outcome?: string; requests?: number; onOpen: (() => void) | null; onTakeOut?: () => Promise<unknown> }) {
   const [busy, run] = useBusy();
   const excerpt = <span className="line-clamp-2 min-w-0 wrap-anywhere" data-round-words><Prose text={row.words} /></span>;
-  const words = outcome ? <span className="grid min-w-0 gap-0.5">
-    {excerpt}<span className="text-xs font-normal text-fg-muted">{outcome}</span>
+  const identity = row.seq != null ? commentLabel({ chain: row.chain, seq: row.seq }) : undefined;
+  const words = identity || outcome ? <span className="grid min-w-0 gap-0.5">
+    <span className="text-xs font-normal text-fg-muted">{[identity, outcome].filter(Boolean).join(" · ")}</span>
+    {excerpt}
   </span> : excerpt;
   const withdraw = requests > 1 ? "Take all " + requests + " pending requests in this conversation out of the round" : undefined;
   return (
@@ -132,59 +134,66 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
       if (accepted) say(review.privateRuntime ? "Requests submitted. Follow the work in Activity." : "Your requests were sent to the author.");
       return accepted;
     });
+  const planToken = review.privateRuntime && api?.advice && requests > 0 && !blocked && review.batchToken;
   const label = (
     <>
       <Send aria-hidden />
-      Send changes
+      <span>Send<span data-send-detail> changes</span></span>
       <Count className="text-accent-fg" data-send-count>
         {requests}
       </Count>
     </>
   );
   const sendButton = blocked === null ? (
-    <Button variant="accent" disabled={sending} onClick={() => {
-      // A private batch loses its Send button once accepted.
-      setOpen(false);
-      menu.current?.focus({ preventScroll: true });
-      void send();
-    }} data-send-changes>
-      {label}
-    </Button>
+    <Hint side="left" label={activity
+      ? "Send all pending requests to writers for local changes"
+      : "Send this round to the review’s author"}>
+      <Button variant="accent" aria-label={`Send changes ${requests}`} disabled={sending} onClick={() => {
+        // A private batch loses its Send button once accepted.
+        setOpen(false);
+        menu.current?.focus({ preventScroll: true });
+        void send();
+      }} data-send-changes>
+        {label}
+      </Button>
+    </Hint>
   ) : (
     <BlockedHint label={blocked} side="left" data-send-blocked>
-      <Button variant="accent" disabled data-send-changes>
+      <Button variant="accent" aria-label={`Send changes ${requests}`} disabled data-send-changes>
         {label}
       </Button>
     </BlockedHint>
   );
   return (
     <div className="flex shrink-0 items-center gap-1" data-rounds>
-      {activity && requests > 0 && sendButton}
       {api && planning && <BatchPlan api={api} review={review} batch={planning} returnTo={menu} close={()=>plan(undefined)} busy={sending}
         send={async words => {plan(undefined); await send(words);}} />}
       <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(""); }}>
-        <Hint label={activity ? "Review requests and plan changes" : "Requested changes, and the rounds underway"} side="left">
-          <PopoverTrigger
-            render={
-              <Button ref={menu} variant={activity ? "ghost" : "outline"} size={activity ? "default" : "icon"}
-                aria-label={`${menuName}, ${needsReview ? "work needs your attention in Status" : look.name}`} data-rounds-menu={glyph.tone ?? "none"}>
-                <glyph.icon aria-hidden className={glyph.tone === null ? undefined : TONE_TEXT[glyph.tone]} />
-                {activity && <span>Requests</span>}
-              </Button>
-            }
-          />
-        </Hint>
+        <div role="group" aria-label={menuName} data-request-controls
+          className={activity && !requests ? "flex items-center" : "flex items-center rounded-md bg-card ring-1 ring-border-strong"}>
+          {activity && requests > 0 && sendButton}
+          <Hint label={activity ? planToken ? "Review requests or plan first" : "Review requests and work underway" : "Requested changes, and the rounds underway"} side="left">
+            <PopoverTrigger
+              render={
+                <Button ref={menu} variant={activity ? "ghost" : "outline"} size={activity ? "default" : "icon"}
+                  aria-label={`${menuName}, ${needsReview ? "work needs your attention in Status" : look.name}`} data-rounds-menu={glyph.tone ?? "none"}>
+                  {activity && <span>Requests</span>}
+                  {activity && requests > 0 && glyph.tone === null ? <ChevronDown aria-hidden /> :
+                    <glyph.icon aria-hidden className={glyph.tone === null ? undefined : TONE_TEXT[glyph.tone]} />}
+                </Button>
+              }
+            />
+          </Hint>
+          {!activity && sendButton}
+        </div>
         <PopoverContent size="md" align="end" data-rounds-popup>
           <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={review.privateRuntime
             ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
               : requests ? "Send changes starts work on all pending requests. Writers can read their conversations and commit fixes locally."
                 : "Writers can commit fixes locally. Open Activity to follow their work."
             : "Send changes sends these to the review's author as one round."} />
-          {review.privateRuntime && api?.advice && requests > 0 && !blocked && review.batchToken && <Button variant="ghost" size="choice" data-plan-first onClick={() => {setOpen(false);plan(review.batchToken);}}>
+          {planToken && <Button size="choice" data-plan-first disabled={sending} onClick={() => {setOpen(false);plan(planToken);}}>
             <ListChecks aria-hidden />Plan first<span className="ml-auto text-xs text-fg-muted">Read-only</span>
-          </Button>}
-          {activity && <Button variant="ghost" size="choice" onClick={() => activity()} data-rounds-activity>
-            <History aria-hidden />Open Activity
           </Button>}
           {problem && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(review, problem)}</p>}
           {review.privateRuntime && !!requests && blocked && <p className="text-warning wrap-anywhere">{blocked}</p>}
@@ -258,7 +267,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                       <ul className="grid min-w-0 gap-0.5">
                         {round.chains.map((row) => {
                           const entries = groups.flatMap(a => a.requests.filter(r => r.review === review.review.id && r.chain === row.chain));
-                          return entries.length ? entries.map(r => <RoundRow key={r.chain + "/" + r.seq} row={{ ...row, words: r.text }}
+                          return entries.length ? entries.map(r => <RoundRow key={r.chain + "/" + r.seq} row={{ ...row, seq: r.seq, words: r.text }}
                             outcome={r.outcome ? requestOutcome(r) : undefined} onOpen={opener(row)} />) : <RoundRow key={row.chain} row={labelRow(row)} onOpen={opener(row)} />;
                         })}
                       </ul>
@@ -268,6 +277,9 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
               })}
             </section>
           )}
+          {activity && <Button variant="ghost" size="choice" onClick={() => activity()} data-rounds-activity>
+            <History aria-hidden />Open Activity
+          </Button>}
         </PopoverContent>
       </Popover>
       {activity ? (
@@ -277,7 +289,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
             <span>Activity</span>
           </Button>
         </Hint>
-      ) : sendButton}
+      ) : null}
       {live}
     </div>
   );

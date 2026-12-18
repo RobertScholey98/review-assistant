@@ -7,6 +7,7 @@ import type { ReviewId } from "../../core/types";
 import { DIFF_CAP } from "../diff";
 import { Unified } from "../DiffView";
 import { SourceTokens } from "../SourceTokens";
+import { CommitDetails } from "./CommitDetails";
 import { CodeInput, largeInput } from "./CodeInput";
 import { SUBJECT_LIMIT, cleanSubject, defaultSubject, draftsOf, readSource, sameBase, type SourceApi, type SourceDraft } from "./draft";
 import { RecoverDraft } from "./RecoverDraft";
@@ -19,7 +20,6 @@ export { draftsOf };
 const Preview = memo(Unified);
 
 type Mode = "edit" | "preview" | "compare" | "committed" | "recover";
-const version = (tip?: string) => tip ? " · " + tip.slice(0, 8) : "";
 
 export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapControl, onClose, onSaved, onConflict }: {
   id: ReviewId;
@@ -134,14 +134,14 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
     <div
       ref={root} data-working-copy data-no-dive className="flex h-full min-w-0 flex-col bg-card"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && !root.current?.querySelector("[aria-expanded=true]")) {
           event.stopPropagation();
           event.preventDefault();
           if (!busy) back();
         }
       }}
     >
-      <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border px-2 py-1.5" data-edit-actions>
         <Button size="xs" variant="ghost" disabled={busy} onClick={back}>
           <ArrowLeft aria-hidden />{confirmDiscard ? "Keep draft" : mode === "edit" ? <span>Back<span data-back-label> to review</span></span> : mode === "recover" ? "Back to comparison" : "Back to edit"}
         </Button>
@@ -164,23 +164,25 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
           )}
         </div>
       </div>
-      <div className="grid gap-1 border-b border-border bg-muted px-3 py-2 text-xs text-fg-muted">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-canvas px-2 py-1 text-xs text-fg-muted">
         {confirmDiscard ? <p>Discard all unsaved edits to this file?</p> : buffer && (
-          <p role="status">
-            {mode === "recover" ? <>Resolve edits against {latest?.tip?.slice(0, 8) ?? "the current commit"}</>
-              : mode === "compare" ? <>Latest commit{version(latest?.tip)} → Your draft</>
-              : mode === "committed" ? <>Committed source{version(latest?.tip)} · Read only</>
-              : mode === "preview" ? <>Original commit{version(buffer.tip)} → Your draft</>
-              : changed ? <>Unsaved draft · Based on {buffer.tip?.slice(0, 8) ?? "committed source"}</>
-              : <>Editing committed source{version(buffer.tip)}</>}
+          <div className="flex flex-wrap items-center gap-1" role="status">
+            <CommitDetails
+              label={mode === "recover" ? "Resolve edits against latest commit"
+                : mode === "compare" ? "Latest commit → Your draft"
+                : mode === "committed" ? "Committed source · Read only"
+                : mode === "preview" ? "Draft base → Your draft"
+                : changed ? "Unsaved draft" : "Editing committed source"}
+              entries={[["Draft base", buffer.tip], ["Latest commit", latest?.tip !== buffer.tip ? latest?.tip : undefined]]}
+            />
             {large && mode === "edit" && <> · Large file, unwrapped plain text</>}
             {copyStatus && <> · {copyStatus}</>}
-          </p>
+          </div>
         )}
         {loading ? <p role="status">Checking the working copy…</p> : error ? (
-          <p role="alert" className="wrap-anywhere text-danger">{error}{changed && " Your draft is still here."}</p>
+          <p role="alert" className="basis-full px-1 wrap-anywhere text-danger">{error}{changed && " Your draft is still here."}</p>
         ) : buffer && !current && mode !== "recover" && (
-          <p role="alert" className="text-warning">The checkout changed. Your draft is safe. {mode === "compare" ? "Resolve the edits to prepare a new draft." : "Compare the two versions before saving."}</p>
+          <p role="alert" className="px-1 text-warning">The checkout changed. {mode === "compare" ? "Resolve edits to prepare a new draft." : "Compare before saving."}</p>
         )}
         {!buffer && error && <Button className="justify-self-start" size="xs" onClick={() => setRequest({ compare: false })}>Try again</Button>}
         {changed && !confirmDiscard && mode !== "compare" && mode !== "recover" && (blocked || mode === "committed") && (
@@ -201,7 +203,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
       )}
       {preview && (
         <div key={mode} data-source-preview data-source-comparison={mode === "compare" ? "" : undefined}
-          className="tab-2 min-h-shot flex-1 overflow-auto font-mono text-xs/relaxed outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
+          className="tab-2 min-h-shot flex-1 overflow-auto font-mono text-sm/relaxed outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-ring"
           tabIndex={0} aria-label={mode === "compare" ? "Latest commit compared with draft" : "Local commit preview"}>
           {rows.length ? <Preview path={path} rows={shown} wrap />
             : latest && !loading && <p className="p-3 font-sans text-fg-muted">The draft matches the committed text.</p>}

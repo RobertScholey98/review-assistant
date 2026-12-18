@@ -15,6 +15,22 @@ function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {
 
 const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg" } as const
 
+/** Only mounted while open. Keep a long workspace menu above the decision
+ * bar, including when a reminder adds a row. A dialog has its own workspace. */
+function MenuPositioner(props: PopoverPrimitive.Positioner.Props) {
+  const [bottom, setBottom] = React.useState(8)
+  React.useLayoutEffect(() => {
+    const bar = document.querySelector("[data-verdict-bar]")
+    if (!bar || document.querySelector('[data-slot="dialog-content"][data-open]')) return
+    const measure = () => setBottom(Math.max(8, window.innerHeight - bar.getBoundingClientRect().top + 8))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(bar)
+    return () => observer.disconnect()
+  }, [])
+  return <PopoverPrimitive.Positioner collisionPadding={{ top: 8, right: 8, bottom, left: 8 }} {...props} />
+}
+
 /** Every popover is one of three widths, with 12 px padding and a 12 px gap between its parts. */
 function PopoverContent({
   size = "sm",
@@ -32,20 +48,19 @@ function PopoverContent({
     <PopoverPrimitive.Portal>
       {/* A hint inside a popover opens off its own control, even when the popover's trigger sits in a hint row. */}
       <HintAnchor.Provider value={null}>
-        <PopoverPrimitive.Positioner
+        <MenuPositioner
           align={align}
           alignOffset={alignOffset}
           side={side}
           sideOffset={sideOffset}
-          collisionPadding={8}
           className="isolate z-popover"
         >
           <PopoverPrimitive.Popup
             data-slot="popover-content"
-            className={cn(overlaySurface(), "flex max-h-(--available-height) max-w-(--available-width) flex-col gap-3 overflow-y-auto overscroll-contain scroll-py-1 p-3 text-sm", WIDTH[size])}
+            className={cn(overlaySurface(), "flex max-h-(--available-height) max-w-(--available-width) flex-col gap-3 overflow-y-auto overscroll-contain scroll-py-2 p-3 text-sm", WIDTH[size])}
             {...props}
           />
-        </PopoverPrimitive.Positioner>
+        </MenuPositioner>
       </HintAnchor.Provider>
     </PopoverPrimitive.Portal>
   )

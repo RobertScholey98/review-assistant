@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "
 import type { ItemId } from "../../core/types";
 import { activeArticle, useFlowPosition } from "../chapter/useChapter";
 import type { Page } from "../ReviewWorkspace";
+import type { ViewerState } from "../Viewer";
 import { TrackedMap } from "./TrackedMap";
 import { offset, record, type Route } from "./state";
 import type { ReviewMemory } from "./storage";
@@ -53,6 +54,59 @@ export function alignCitation(pane: HTMLElement, button: HTMLElement, y: number)
   if (!box.height || !pane.contains(button)) return;
   const target = Math.max(frame.top, Math.min(y, frame.bottom - box.height));
   pane.scrollTop += box.top - target;
+}
+
+type Bounds = Pick<DOMRect, "top" | "bottom">;
+
+/** Centre the addressed exchange, including intervening messages. A reply
+ * too tall to fit starts at its heading, with the link back in view. */
+export function conversationOffset(frame: Bounds, reply: Bounds, originals: Bounds[], heading?: Bounds, remaining = Infinity) {
+  const height = frame.bottom - frame.top;
+  const first = Math.min(reply.top, ...originals.filter(box => reply.bottom - box.top <= height).map(box => box.top));
+  const spare = height - (reply.bottom - first);
+  const centre = Math.min(remaining, first - frame.top - (spare < 0 ? 12 : spare / 2));
+  if (!heading || heading.bottom <= frame.top + centre || heading.top >= frame.top + centre) return centre;
+  // Don't leave a sliver of the Comments heading. Include it when possible,
+  // otherwise use the space between the heading and the first message.
+  if (reply.bottom - heading.top <= height) return Math.max(reply.bottom - frame.bottom, heading.top - frame.top - 12);
+  return Math.min(first, heading.bottom + 8) - frame.top;
+}
+
+export function revealEntry(pane: HTMLElement, entry: HTMLElement) {
+  entry.focus({ preventScroll: true });
+  const comments = entry.closest("[data-comments]");
+  const chain = entry.dataset.chainSeq?.split("-")[0];
+  const log = entry.closest("[role=log]");
+  const originals = [...entry.querySelectorAll<HTMLElement>("[data-answer-to]")].flatMap(link => {
+    const original = log?.querySelector<HTMLElement>(`[data-chain-seq="${chain}-${link.dataset.answerTo}"]`);
+    return original?.offsetHeight ? [original.getBoundingClientRect()] : [];
+  });
+  const heading = comments?.querySelector("[data-section-title], h2")?.getBoundingClientRect();
+  const remaining = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+  pane.scrollTop += conversationOffset(pane.getBoundingClientRect(), entry.getBoundingClientRect(), originals, heading, remaining);
+}
+
+/** Neighbours can wrap to very different heights in the temporary column.
+ * Keep the block being read in sight, falling back to the current article. */
+function readingAnchor(pane: HTMLElement | null) {
+  if (!pane?.clientHeight || !pane.scrollTop) return;
+  const frame = pane.getBoundingClientRect();
+  const middle = frame.top + frame.height / 2;
+  const article = activeArticle(pane);
+  const blocks = (article ?? pane).querySelectorAll<HTMLElement>("[data-section], [data-comment-row], [data-chain-seq], figure");
+  const target = [...blocks].findLast(el => {
+    const box = el.getBoundingClientRect();
+    return box.top <= middle && middle <= box.bottom;
+  }) ?? article;
+  if (!target) return;
+  const offset = target.getBoundingClientRect().top - frame.top;
+  return () => {
+    if (!pane.contains(target) || !target.offsetHeight) return;
+    const box = target.getBoundingClientRect();
+    const space = pane.clientHeight - box.height;
+    const top = space < 0 ? offset : Math.max(0, Math.min(offset, space));
+    pane.scrollTop += box.top - pane.getBoundingClientRect().top - top;
+  };
 }
 
 function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | null>, page: Page, revision: number, inspecting: boolean, ready: boolean, restored: Route["restored"]) {
@@ -127,27 +181,60 @@ function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | 
  * chapters follow an article instead. Snapshot either before navigation,
  * while the current content and its final scroll offset are still available. */
 export function useReadingPosition({
-  memory, scroller, page, revision, inspecting, ready, restored, flowId, followArticle, row, room,
+  memory, scroller, page, revision, viewer, ready, restored, flowId, followArticle, row, room, sheet,
 }: {
   memory: ReviewMemory;
   scroller: RefObject<HTMLDivElement | null>;
   page: Page;
   revision: number;
-  inspecting: boolean;
+  viewer: ViewerState | null;
   ready: boolean;
   restored: Route["restored"];
   flowId: ItemId | null;
   followArticle: (item: ItemId) => void;
   row: RefObject<HTMLDivElement | null>;
   room: number;
+  sheet: boolean;
 }) {
-  const { remember, citation } = usePassages(memory, scroller, page, revision, inspecting, ready, restored);
-  const selectArticle = useFlowPosition(memory, scroller, flowId, followArticle, inspecting);
+  // Snapshot the original layout before lending space to a modal. The
+  // temporary column must never persist a scroll or select another article.
+  const [held, hold] = useState<{
+    page: Page; viewer: ViewerState | null; top?: number; align?: () => void;
+    file?: { pane: HTMLElement; top: number; left: number };
+  }>();
+  const inspecting = viewer !== null;
+  const suspended = sheet && !!held;
+  const { remember, citation } = usePassages(memory, scroller, page, revision, inspecting, ready && !suspended, restored);
+  const selectArticle = useFlowPosition(memory, scroller, suspended ? null : flowId, followArticle, inspecting);
   const rememberPassage = useCallback(() => {
     const article = activeArticle(scroller.current);
     if (article && flowId) selectArticle(article, flowId);
     else remember();
   }, [remember, flowId, selectArticle, scroller]);
+  useLayoutEffect(() => {
+    if (sheet && !held) {
+      rememberPassage();
+      const pane = row.current?.querySelector<HTMLElement>("[data-viewer-body]");
+      hold({ page, viewer, top: scroller.current?.scrollTop, align: readingAnchor(scroller.current),
+        file: pane ? { pane, top: pane.scrollTop, left: pane.scrollLeft } : undefined });
+    } else if (!sheet && held) {
+      hold(undefined);
+      if (page !== held.page || viewer !== held.viewer) return;
+      if (scroller.current && held.top !== undefined) scroller.current.scrollTop = held.top;
+      const file = held.file;
+      if (file?.pane.isConnected) {
+        file.pane.scrollTop = file.top;
+        file.pane.scrollLeft = file.left;
+      }
+    }
+  }, [sheet, held, rememberPassage, scroller, row, page, viewer]);
+  useLayoutEffect(() => {
+    const pane = scroller.current;
+    if (!suspended || !pane || !held.align || page !== held.page) return;
+    const resize = new ResizeObserver(held.align);
+    resize.observe(pane);
+    return () => resize.disconnect();
+  }, [suspended, held, scroller, page]);
   const viewerOrigin = useRef<HTMLElement | null>(null);
   const flowReturn = useRef<{ button: HTMLElement; y: number; top: number } | null>(null);
   const rememberOrigin = useCallback((from?: HTMLElement) => {
@@ -181,9 +268,9 @@ export function useReadingPosition({
     }
   }, [inspecting, room, row, scroller, citation, flowId, selectArticle]);
   const onScroll = () => {
-    if (flowReturn.current && flowReturn.current.top !== scroller.current?.scrollTop) flowReturn.current = null;
+    if (!suspended && flowReturn.current && flowReturn.current.top !== scroller.current?.scrollTop) flowReturn.current = null;
   };
-  return { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll };
+  return { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll, suspended, heldTop: held?.top };
 }
 
 /** Opening the source pane can replace a margin conversation with a compact card.

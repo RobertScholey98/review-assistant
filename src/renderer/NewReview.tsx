@@ -1,4 +1,4 @@
-import { FolderGit2, FolderOpen, GitBranch, GitPullRequest } from "lucide-react";
+import { ArrowLeft, FolderGit2, FolderOpen, GitBranch, GitPullRequest } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -17,7 +17,7 @@ import type { Api } from "./api";
 import { comparison, launch, proposal, type Draft } from "./planning/choices";
 import { WriterFields } from "./planning/WriterFields";
 import { Comparison, PlanIdentity } from "./planning/Comparison";
-import { PlanEditor } from "./planning/PlanEditor";
+import { PlanEditor, Questions } from "./planning/PlanEditor";
 import { useInspection, useWriter } from "./planning/useInspection";
 
 /** How long the folder box rests before the folder is read, so each keystroke of a typed path isn't a git call. */
@@ -161,8 +161,8 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     <Dialog open={open} onOpenChange={(next) => { if (!next && !starting) close(); }}>
       <DialogContent
         finalFocus={finalFocus}
-        className={outlineOnly ? "w-sheet max-w-full" : privateRuntime && info && !revising ? "in-data-[text-size=standard]:max-h-dialog" : undefined}
-        aria-describedby={undefined} size={privateRuntime && info && !outlineOnly ? "page" : "form"} data-new-review-dialog
+        className={privateRuntime ? "in-data-[text-size=standard]:max-h-dialog" : undefined}
+        aria-describedby={undefined} size={privateRuntime ? "page" : "form"} data-new-review-dialog
         onKeyDown={(e) => {
           if (!e.currentTarget.contains(e.target as Node)) return;
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && !e.defaultPrevented) {
@@ -172,7 +172,10 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
         }}
       >
         <DialogHeader heading={revising ? "Plan with me" : "New review"}>
-          {revising && <PlanIdentity plan={plan} />}
+          {revising && <>
+            <PlanIdentity plan={plan} />
+            <Button variant="ghost" disabled={starting} onClick={() => setEditing(false)}><ArrowLeft aria-hidden />Back to setup</Button>
+          </>}
           {privateRuntime && !revising && (
             <Segmented aria-label="Comparison source" itemData="plan-source" fit="content" value={source}
               onValueChange={value => { if (starting) return; setSource(value); setOwnership(value === "local" ? "mine" : "peer"); setError(null); }}
@@ -183,36 +186,30 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
           )}
         </DialogHeader>
         <div className="flex min-h-0 flex-1 divide-x divide-border" inert={starting}>
-          {revising ? <PlanEditor plan={plan} draft={draft} change={setDraft} /> : (
-            <>
-              <div className="min-w-0 flex-1 overflow-y-auto">
-                <div className="grid min-w-0 gap-3 p-5">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {revising ? (
+              outlineOnly
+                ? <PlanEditor plan={plan} draft={draft} change={setDraft} />
+                : <Questions plan={plan} draft={draft} change={setDraft} />
+            ) : (
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+                <div className={privateRuntime ? "grid min-w-0 gap-3 px-5 pt-5 pb-1" : "grid min-w-0 gap-3 p-5"}>
                   <div className="grid min-w-0 gap-1.5">
-                    <FieldLabel>Repository</FieldLabel>
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2">
+                      <FieldLabel>Repository</FieldLabel>
+                      <span className="flex min-h-4 items-center gap-1.5 text-xs text-fg-muted wrap-anywhere" aria-live="polite" data-repo-state={repo.kind}>
+                        {repo.kind === "reading" ? <><Spinner className="size-3" aria-hidden /> Reading the repository</>
+                          : repo.kind === "failed" ? <span className="text-danger">{repo.message}</span>
+                          : info ? `${info.name} · ${info.branches.length} local branch${info.branches.length === 1 ? "" : "es"}${info.current === null ? " · detached HEAD" : ""}`
+                          : privateRuntime ? (pr ? "Choose a local checkout of the pull request’s repository." : "Local repository or worktree") : "Choose a Git repository registered as a project in T3 Code."}
+                      </span>
+                    </div>
                     <span className="flex gap-2">
-                      <Input ref={pathInput} aria-label="Repository" value={path} onChange={(e) => changePath(e.target.value)} placeholder="Repository or linked worktree" spellCheck={false} className="font-mono" autoFocus={!planned} data-repo-path />
+                      <Input ref={pathInput} aria-label="Repository" value={path} onChange={(e) => changePath(e.target.value)} placeholder={privateRuntime ? "Choose a folder or paste its path" : "Repository or linked worktree"} spellCheck={false} className="font-mono" autoFocus={!planned} data-repo-path />
                       <Button onClick={() => void browse()} data-repo-browse><FolderOpen data-icon="inline-start" aria-hidden /> Browse</Button>
                     </span>
-                    <span className="flex min-h-4 items-center gap-1.5 text-xs text-fg-muted wrap-anywhere" aria-live="polite" data-repo-state={repo.kind}>
-                      {repo.kind === "reading" ? <><Spinner className="size-3" aria-hidden /> Reading the repository</>
-                        : repo.kind === "failed" ? <span className="text-danger">{repo.message}</span>
-                        : info ? `${info.name} · ${info.branches.length} local branch${info.branches.length === 1 ? "" : "es"}${info.current === null ? " · detached HEAD" : ""}`
-                        : privateRuntime ? (pr ? "Choose a local checkout of the pull request’s repository." : "Select a local repository or worktree.") : "Choose a Git repository registered as a project in T3 Code."}
-                    </span>
                   </div>
-                  {privateRuntime && !folder && recent.length > 0 && (
-                    <div className="grid min-w-0 gap-1">
-                      <FieldLabel>Recent checkouts</FieldLabel>
-                      {recent.map(repoPath => (
-                        <Button key={repoPath} variant="ghost" size="choice" className="min-w-0" data-recent-checkout onClick={() => changePath(repoPath, true)}>
-                          <FolderGit2 aria-hidden className="text-fg-muted" />
-                          <Truncate className="max-w-path">{repoPath.split(/[\\/]/).pop() || repoPath}</Truncate>
-                          <span dir="rtl" className="min-w-0 flex-1 truncate text-left text-xs text-fg-muted"><bdi dir="ltr">{repoPath}</bdi></span>
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                  {(!privateRuntime || pr || info) && <div className="grid min-w-0 gap-2">
+                  <div className="grid min-w-0 gap-2">
                     {pr ? (
                       <label className="grid gap-1.5">
                         <FieldLabel>GitHub or Azure DevOps URL</FieldLabel>
@@ -240,41 +237,57 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                     )}
                     {!pr && same && <p role="alert" className="text-xs text-danger">Choose two different revisions.</p>}
                     {!privateRuntime && info && info.branches.length < 2 && <p className="text-xs text-warning">A local comparison needs two branches.</p>}
-                  </div>}
-                  {privateRuntime && info && (
+                  </div>
+                  <label className="grid gap-1.5">
+                    <FieldLabel aside="optional">Title</FieldLabel>
+                    <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={fallbackTitle || "Named after the comparison"} data-review-title-field />
+                  </label>
+                  {privateRuntime && (
                     <div className="grid min-w-0 gap-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         <FieldLabel>Whose changes?</FieldLabel>
                         <Segmented aria-label="Whose changes?" fit="content" value={ownership} onValueChange={setOwnership} itemData="plan-ownership" options={[{ value: "mine", label: "Mine" }, { value: "peer", label: "A colleague’s" }]} />
                       </div>
-                      <p className="text-xs text-fg-muted">{ownership === "peer" ? "Discussion stays private. Nothing is posted to the PR." : "You can request local fixes. Nothing is pushed."}</p>
+                      <p className="text-xs text-fg-muted">{ownership === "peer" ? "Private feedback only. No fix requests or PR posts." : "You can request local fixes. Nothing is pushed."}</p>
                     </div>
                   )}
-                  {(!privateRuntime || info) && <label className="grid gap-1.5">
-                    <FieldLabel aside="optional">Title</FieldLabel>
-                    <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={fallbackTitle || "Named after the comparison"} data-review-title-field />
-                  </label>}
-                  {privateRuntime ? (
-                    <div className="grid min-w-0 gap-1.5">
-                      <FieldLabel>Review writer</FieldLabel>
-                      <div className="grid min-w-0 gap-1 rounded-lg border border-border-strong bg-card p-1.5 focus-within:border-ring">
-                        <textarea aria-label="Review instructions" rows={2} value={instructions}
-                          onChange={event => setInstructions(event.target.value)} data-review-instructions
-                          className="max-h-picker min-h-12 w-full resize-y bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
-                          placeholder="What should the reviewer focus on? (optional)" />
-                        <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading} ownership={ownership} />
-                      </div>
-                    </div>
-                  ) : <label className="grid gap-1.5">
+                  {!privateRuntime && <label className="grid gap-1.5">
                     <FieldLabel aside="optional">What to attend to</FieldLabel>
                     <Textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="Requirements, decisions or behaviour to check" className="max-h-thumb overflow-y-auto" data-review-instructions />
                   </label>}
                 </div>
               </div>
-              {privateRuntime && info && (
-                <div className="flex min-w-0 flex-1 flex-col bg-canvas">
-                  <Comparison inspection={inspection} refresh={recheck} />
-                  {plan && (
+            )}
+            {privateRuntime && (
+              <div className="grid min-w-0 shrink-0 gap-1.5 px-5 pt-2 pb-4">
+                <FieldLabel>Review writer</FieldLabel>
+                <div className="grid min-w-0 gap-1 rounded-lg border border-border-strong bg-card p-1.5 focus-within:border-ring">
+                  {!revising && <textarea aria-label="Review instructions" rows={2} value={instructions}
+                    onChange={event => setInstructions(event.target.value)} data-review-instructions
+                    className="max-h-meter min-h-12 w-full resize-y bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
+                    placeholder="What should the reviewer focus on? (optional)" />}
+                  <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
+                </div>
+              </div>
+            )}
+          </div>
+          {privateRuntime && (
+            <div className="flex min-w-0 flex-1 flex-col bg-canvas">
+              {revising && !outlineOnly ? <PlanEditor plan={plan} draft={draft} change={setDraft} /> : (
+                <>
+                  {!folder && recent.length > 0 ? (
+                    <div className="grid min-w-0 gap-1 overflow-y-auto p-5">
+                      <FieldLabel>Recent checkouts</FieldLabel>
+                      {recent.map(repoPath => (
+                        <Button key={repoPath} variant="ghost" size="choice" className="min-w-0" data-recent-checkout onClick={() => changePath(repoPath, true)}>
+                          <FolderGit2 aria-hidden className="text-fg-muted" />
+                          <Truncate className="max-w-path">{repoPath.split(/[\\/]/).pop() || repoPath}</Truncate>
+                          <span dir="rtl" className="min-w-0 flex-1 truncate text-left text-xs text-fg-muted"><bdi dir="ltr">{repoPath}</bdi></span>
+                        </Button>
+                      ))}
+                    </div>
+                  ) : <Comparison inspection={inspection} refresh={recheck} />}
+                  {!revising && plan && (
                     <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-5 py-3">
                       <div className="grid min-w-0 gap-0.5">
                         <h3 className="text-sm font-medium">{planned ? "Your reading plan" : "Proposed reading plan"}</h3>
@@ -289,9 +302,9 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                       }} data-plan-edit>{planned ? "Edit plan" : "Plan with me"}</Button>
                     </div>
                   )}
-                </div>
+                </>
               )}
-            </>
+            </div>
           )}
         </div>
         {error && (
@@ -299,20 +312,17 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
             <p className="max-h-shot overflow-y-auto wrap-anywhere">{error}</p>
           </Callout>
         )}
-        {revising && <div className="shrink-0 border-t border-border px-4 py-2">
-          <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
-        </div>}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-fg/10 px-4 py-3">
-          {revising ? <Button variant="ghost" disabled={starting} onClick={() => setEditing(false)}>Back to setup</Button>
-            : <Button variant="ghost" disabled={starting} onClick={close}>Cancel</Button>}
+          {revising ? (
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
+              <span className="border-l border-border-strong pl-3 text-xs text-fg-muted" id="skip-plan-hint">Discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
+            </div>
+          ) : <Button variant="ghost" disabled={starting} onClick={close}>Cancel</Button>}
           <span className="ml-auto flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-            {revising && <>
-              <span className="min-w-0 flex-1 text-right text-xs text-fg-muted" id="skip-plan-hint">Skipping discards {outlineOnly ? "chapter edits" : "answers and chapter edits"}.</span>
-              <Button aria-describedby="skip-plan-hint" disabled={!ready} onClick={() => void start(true)} data-plan-skip>Skip plan and start</Button>
-            </>}
             {!valid && <span role="alert" className="text-xs text-danger">Name each chapter</span>}
             <SubmitKey shortcut={privateRuntime ? confirmShortcut : undefined} disabled={!ready || !valid}>
-              <Button variant="accent" disabled={!ready || !valid} onClick={() => void start()} data-new-review-start>
+              <Button variant="accent" disabled={!ready || !valid} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={() => void start()} data-new-review-start>
                 {starting && <Spinner data-icon="inline-start" aria-hidden />}
                 {planned ? "Start with this plan" : "Start the review"}
               </Button>

@@ -3,12 +3,14 @@ import { ArrowUpRight, Reply } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { AnswerReferences } from "./AnswerReferences";
+import type { CoordinatedRequest } from "../../core/coordination/types";
 import type { Delivered, Origin } from "../../core/learning/types";
 import type { ChainEntry, ChainView, ListedChain, ReviewSession, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
 import { LearnIntegration } from "../learning/integration";
 import { agentLabel, providerName } from "../progress/labels";
+import { commentLabel } from "../progress/work";
 import { comparisonLabel, replyImpact, replyPatches, replyRequests } from "./evidence";
 
 export function ReplySession({ session }: { session: ReviewSession }) {
@@ -44,24 +46,31 @@ export function DirectQuestion({ question, chain }: { question: ChainEntry; chai
 
 export function OriginLabel({ origin }: { origin?: Origin }) {
   if (!origin?.tip) return null;
-  const label = (origin.exact ? "Started on " : "Recorded on ") + origin.tip.slice(0, 8);
-  return <details data-origin={origin.tip}>
+  const label = origin.exact ? "Started on " : "Recorded on ";
+  return <details className="min-w-0 wrap-anywhere" data-origin={origin.tip}>
     <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">Origin</summary>
-    {label}
+    {label}<span className="font-mono">{origin.tip}</span>
   </details>;
 }
 
 export function AnswerSource({ source, git }: { source: Delivered; git: ReviewView["git"] }) {
   const comparison = comparisonLabel(source, git);
   return <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-fg-muted wrap-anywhere" data-answer-on={source.tip}>
-    <details data-answer-revision>
+    <details className="min-w-0" data-answer-revision>
       <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
         {comparison.split(" · ")[0]}
       </summary>
-      <span>Answered on <span className="font-mono text-fg">{source.tip.slice(0, 8)}</span> · Base <span className="font-mono">{source.base.slice(0, 8)}</span></span>
+      <span>Answered on <span className="font-mono text-fg">{source.tip}</span> · Base <span className="font-mono">{source.base}</span></span>
       {comparison.includes(" · ") && <span className="block">{comparison}</span>}
     </details>
     {source.partial && <span className="text-warning" data-answer-partial>Partial context · Some code was unavailable</span>}
+  </div>;
+}
+
+function RequestRevision({ request }: { request: CoordinatedRequest }) {
+  const { basis } = request;
+  return <div>
+    {commentLabel(request)}{basis && <> · {basis.exact ? "Requested on" : "Estimated revision"} <span className="font-mono">{basis.head}</span></>}
   </div>;
 }
 
@@ -79,14 +88,25 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
     </div>;
   }
   const requests = replyRequests(review, chain.n, entry);
+  const withoutPatch = requests.filter(r => r.basis && !r.commits.length);
   return <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
     <span data-reply-impact>{replyImpact(requests)}</span>
+    {withoutPatch.length > 0 && <details className="min-w-0 wrap-anywhere">
+      <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">Request revision</summary>
+      {withoutPatch.map(r => <RequestRevision key={r.seq} request={r} />)}
+    </details>}
     {[...replyPatches(review, chain.n, entry)].map(([sha, paths]) => {
       // History opens on a path in the comparison and offers every file of this commit.
       const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
       return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-        {requests.some(r => r.recovered && r.commits.includes(sha)) && <span className="font-mono">{sha.slice(0, 8)}</span>}
-        {path && <span className="min-w-0 font-mono wrap-anywhere">{path}{paths.size > 1 && " +" + (paths.size - 1)}</span>}
+        <details className="min-w-0 wrap-anywhere">
+          <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+            {path ?? "Commit"}{paths.size > 1 && " +" + (paths.size - 1)}
+          </summary>
+          {requests.filter(r => r.commits.includes(sha)).map(r => <RequestRevision key={r.seq} request={r} />)}
+          <div>Commit <span className="font-mono">{sha}</span></div>
+          {[...paths].filter(file => file !== path).map(file => <div key={file} className="font-mono">{file}</div>)}
+        </details>
         {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
           path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}
       </div>;

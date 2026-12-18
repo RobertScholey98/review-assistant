@@ -46,7 +46,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const scopeId = useId();
-  const { label, changes, files } = approvalLabel(review, item);
+  const { changes, files } = approvalLabel(review, item);
   const approved = item.approval.state === "approved";
   const revisit = review.privateRuntime && item.approval.state === "stale";
   const approveLabel = revisit ? "Approve again" : "Approve item";
@@ -87,12 +87,6 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
               <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
             </>}
           </div>
-          <div id={scopeId} className="ml-auto min-w-0 text-right text-xs leading-snug tabular-nums" data-approval-scope>
-            {position !== undefined && <span className="block text-fg-muted" data-verdict-item={item.id}>
-              Item {position + 1}{files && " · " + files}<span className="sr-only"> · {plainLabel(item.content.title)}. </span>
-            </span>}
-            <span className="font-medium">{position !== undefined ? changes : label}</span>
-          </div>
           <div className="flex min-w-0 items-center gap-2" data-verdict-decisions>
             <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Reopen this item and keep the code decisions" : revisit ? "Review the current revision before approving" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
               <Button variant="outline" aria-describedby={scopeId} aria-label={approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
@@ -102,8 +96,17 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
                   void decide(() => act({ kind: approved ? "unapprove" : "approve", item: item.id, expected: item.decisionToken }));
                 }}
                 {...(approved ? { "data-approved": "" } : { "data-approve": "" })}>
-                <Check aria-hidden />
-                {approved ? "Approved" : approveLabel}
+                <span className="flex items-center gap-1">
+                  <Check aria-hidden />
+                  {approved ? "Approved" : approveLabel}
+                  {position !== undefined && <span className="tabular-nums" data-verdict-item={item.id}>
+                    {approved || revisit ? "· Item " : ""}{position + 1}
+                  </span>}
+                </span>
+                <span id={scopeId} className="text-xs font-normal whitespace-normal tabular-nums" data-approval-scope>
+                  {position !== undefined && <span className="sr-only">Item {position + 1} · {plainLabel(item.content.title)}. </span>}
+                  {changes}{files && <span className="whitespace-nowrap"> · {files}</span>}
+                </span>
               </Button>
             </ApprovalHint>
             <Hint label={nextHint} side="top" shortcut="J">

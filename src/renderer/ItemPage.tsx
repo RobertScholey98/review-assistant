@@ -49,11 +49,11 @@ function editorBlock(review: ReviewView, item: ItemView): string | null {
 }
 
 /** The item's files in VS Code, and its diffs in the panel, a tab each. */
-function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; review: ReviewView; item: ItemView; showNotice: (notice: Notice) => void; onAllDiffs: (from: HTMLElement) => void }) {
+function EditorTool({ api, review, item, showNotice }: {
+  api: Api; review: ReviewView; item: ItemView; showNotice: (notice: Notice) => void;
+}) {
   const [opening, setOpening] = useState(false);
-  const diffs = item.files.filter((f) => f.change !== null).length;
   const editorOff = editorBlock(review, item);
-  const diffsOff = review.review.settledAt !== null ? "Restore this review to compare files." : diffs === 0 ? "No file changes are available for this item." : null;
   const openEditor = async () => {
     setOpening(true);
     const r = await api.openEditor(review.review.id, item.id);
@@ -61,36 +61,31 @@ function ItemTools({ api, review, item, showNotice, onAllDiffs }: { api: Api; re
     if (!r.ok) showNotice({ title: "Couldn't open VS Code", detail: r.error.message });
   };
   const editor = (
-    <Button variant="ghost" size="icon" aria-label="Open the item's files in VS Code" disabled={editorOff !== null || opening} onClick={() => void openEditor()} data-open-editor>
-      <VsCodeIcon aria-hidden />
+    <Button variant="ghost" size={review.privateRuntime ? "xs" : "icon"} aria-label="Open the item's files in VS Code" disabled={editorOff !== null || opening} onClick={() => void openEditor()} data-open-editor>
+      <VsCodeIcon aria-hidden />{review.privateRuntime && "Open in VS Code"}
     </Button>
   );
+  return editorOff !== null ? (
+    <BlockedHint name="Open in VS Code" label={editorOff} side="bottom">{editor}</BlockedHint>
+  ) : (
+    <Hint label={`Open the item's ${item.files.length === 1 ? "file" : `${item.files.length} files`} in VS Code`} side="bottom">{editor}</Hint>
+  );
+}
+
+function DiffTool({ review, item, onAllDiffs }: {
+  review: ReviewView; item: ItemView; onAllDiffs: (from: HTMLElement) => void;
+}) {
+  const diffs = item.files.filter((f) => f.change !== null).length;
+  const diffsOff = review.review.settledAt !== null ? "Restore this review to compare files." : diffs === 0 ? "No file changes are available for this item." : null;
   const all = (
     <Button variant="ghost" size="icon" aria-label="Open the item's diffs in the panel" disabled={diffsOff !== null} onClick={event => onAllDiffs(event.currentTarget)} data-open-diffs>
       <FileDiff aria-hidden />
     </Button>
   );
-  return (
-    <span className="flex shrink-0 items-center gap-1" data-item-tools>
-      {editorOff !== null ? (
-        <BlockedHint name="Open in VS Code" label={editorOff} side="bottom">
-          {editor}
-        </BlockedHint>
-      ) : (
-        <Hint label={`Open the item's ${item.files.length === 1 ? "file" : `${item.files.length} files`} in VS Code`} side="bottom">
-          {editor}
-        </Hint>
-      )}
-      {diffsOff !== null ? (
-        <BlockedHint name="Open the diffs" label={diffsOff} side="bottom">
-          {all}
-        </BlockedHint>
-      ) : (
-        <Hint label={`Open the item's ${diffs === 1 ? "diff" : `${diffs} diffs`} in the panel, a tab each`} side="bottom">
-          {all}
-        </Hint>
-      )}
-    </span>
+  return diffsOff !== null ? (
+    <BlockedHint name="Open the diffs" label={diffsOff} side="bottom">{all}</BlockedHint>
+  ) : (
+    <Hint label={`Open the item's ${diffs === 1 ? "diff" : `${diffs} diffs`} in the panel, a tab each`} side="bottom">{all}</Hint>
   );
 }
 
@@ -98,9 +93,10 @@ function CommitReason({ item }: { item: ItemView }) {
   const sha = item.content.whyCommit;
   if (!sha) return null;
   const source = item.reasonSource;
-  if (source?.sha !== sha) return <p className="mt-1 text-sm text-fg-muted" data-no-dive data-reason-unavailable>
-    Commit <bdi className="font-mono">{sha.slice(0, 12)}</bdi> couldn’t be verified in the current comparison.
-  </p>;
+  if (source?.sha !== sha) return <details className="mt-1 text-sm text-fg-muted" data-no-dive data-reason-unavailable>
+    <summary className="cursor-pointer">This commit couldn’t be verified in the current comparison.</summary>
+    <bdi className="font-mono text-xs wrap-anywhere">{sha}</bdi>
+  </details>;
   return <details className="mt-1 max-w-measure text-sm text-fg-muted" data-no-dive data-reason-commit={sha}>
     <summary className="w-fit cursor-pointer rounded-sm py-1 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
       Commit message
@@ -167,7 +163,7 @@ const OUTLINE_LINE = 16;
  * The outline: the page's blocks by name, sticky beside them, with the one in view marked. A press scrolls to a block and
  * gives its heading the focus. It shows only while the page's column is wide enough to keep it beside the blocks.
  */
-function Outline({ entries, children }: { entries: readonly OutlineEntry[]; children?: ReactNode }) {
+function Outline({ entries, children, continuous }: { entries: readonly OutlineEntry[]; children?: ReactNode; continuous: boolean }) {
   const nav = useRef<HTMLElement>(null);
   const [here, setHere] = useState(0);
   const targets = entries.map((entry) => entry.target).join(",");
@@ -207,13 +203,13 @@ function Outline({ entries, children }: { entries: readonly OutlineEntry[]; chil
     block.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
   };
   const id = useId();
-  const label = children ? "Item details and sections" : "Jump to a section";
+  const label = continuous ? "Item details and sections" : "Jump to a section";
   return (
     <>
-    <Hint label={label} side="bottom">
+    <Hint label={children ? "Item details and sections" : label} side="bottom">
       <Button size="icon" variant="ghost" aria-label={label} popoverTarget={id} data-item-outline><List aria-hidden /></Button>
     </Hint>
-    <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-w-sm rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline
+    <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-h-thumb max-w-sm overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline
       onClick={event => {
         if (event.target instanceof Element && event.target.closest("[data-open-diffs], [data-learn-library]")) event.currentTarget.hidePopover();
       }}>
@@ -400,6 +396,8 @@ export function ItemPage({
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
   const behind = item.freshness === "behind";
   const stale = item.approval.state === "stale";
+  const linked = behind ? review.files.filter(f => f.items.includes(item.id)) : [];
+  const codeApproved = review.git.kind === "ok" && linked.length > 0 && linked.every(f => f.coverage?.approved);
   const scope = stale ? item.sinceApproval : undefined;
   const affected = scope?.files[0];
   const check = stale ? review.items.find(i => i.id === item.id)?.reviewCheck : undefined;
@@ -444,15 +442,20 @@ export function ItemPage({
     : `Rewritten by thread ${item.revision.thread}, ${ago(item.revision.at, now)}`;
   const earlier = item.history.length === 0 ? null : `${item.history.length} earlier version${item.history.length === 1 ? "" : "s"}`;
   const chains = useRef<ChainHandle>(null);
-  const provenance = (<p className="text-xs text-fg-muted" data-item-written>
+  const provenance = (<p className="text-xs text-fg-muted wrap-anywhere" data-item-written>
     {written}
     {item.revision.note !== null && item.revision.thread !== null ? ` · ${plainProse(item.revision.note)}` : ""}
     {earlier === null ? "" : ` · ${earlier}`}
   </p>);
-  const tools = <ItemTools api={api} review={review} item={item} showNotice={showNotice}
-    onAllDiffs={from => onAllDiffs(continuous ? from.closest("[data-item-head]")?.querySelector<HTMLElement>("[data-item-outline]") ?? from : from)} />;
+  const editor = <EditorTool api={api} review={review} item={item} showNotice={showNotice} />;
+  const tools = <span className="flex shrink-0 items-center gap-1" data-item-tools>
+    {(continuous || !review.privateRuntime) && editor}
+    <DiffTool review={review} item={item} onAllDiffs={from => onAllDiffs(continuous
+      ? from.closest("[data-item-head]")?.querySelector<HTMLElement>("[data-item-outline]") ?? from : from)} />
+  </span>;
   const flagged = review.guide?.attentionItems?.includes(item.id);
   const concern = c.story?.blocks?.some(b => b.kind === "concern");
+  const sharedWarning = (review.guide?.attentionItems?.length ?? 0) > 1;
 
   const foldBody = (id: FoldId): ReactNode => {
     switch (id) {
@@ -504,14 +507,12 @@ export function ItemPage({
                 <div className="min-w-0 flex-1">
                   <PageHeader heading={<Prose text={c.title} />} />
                 </div>
-                <div className="flex shrink-0 items-center" data-no-dive>
-                  <Outline entries={outline}>
-                    {continuous && <div className="mb-2 grid gap-2 border-b border-border pb-2">
+                <div className="flex shrink-0 items-center text-fg-muted" data-no-dive>
+                  <Outline entries={outline} continuous={continuous}>
+                    {(continuous || review.privateRuntime) && <div className="mb-2 grid gap-2 border-b border-border pb-2">
                       {provenance}
                       <div className="flex flex-wrap items-center gap-2">
-                        {tools}
-                        <LibraryButton />
-                        <Revision review={review} />
+                        {continuous ? <>{tools}<LibraryButton /><Revision review={review} /></> : editor}
                       </div>
                     </div>}
                   </Outline>
@@ -533,15 +534,20 @@ export function ItemPage({
                   if (result?.ok) { showWording(null); refresh(); }
                 }}>Dismiss</Button>
               </div>}
-              <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
+              <p className="text-what wrap-anywhere" data-item-summary>
                 <Passage text={wording.summary} story={c.story} />
               </p>
               {summarySource === "commit" && <CommitReason item={item} />}
 
-              {flagged && !concern && review.guide?.attention && <p className="mt-2 border-l-2 border-warning pl-3 text-base wrap-anywhere" data-no-dive>
-                <span className="font-medium text-warning">Worth checking · </span>
-                <Prose text={review.guide.attention} />
-              </p>}
+              {flagged && !concern && review.guide?.attention && (
+                sharedWarning ? <details className="mt-2 text-base wrap-anywhere" data-no-dive>
+                  <summary className="w-fit cursor-pointer rounded-sm py-1 text-sm font-medium text-warning hover:underline">Worth checking across this review</summary>
+                  <p className="border-l-2 border-warning pl-3"><Prose text={review.guide.attention} /></p>
+                </details> : <p className="mt-2 border-l-2 border-warning pl-3 text-base wrap-anywhere" data-no-dive>
+                  <span className="font-medium text-warning">Worth checking · </span>
+                  <Prose text={review.guide.attention} />
+                </p>
+              )}
               <SectionDives section="summary" />
               <SourceLinks />
             </section>
@@ -551,7 +557,7 @@ export function ItemPage({
                 tone="warning"
                 heading={scope && affected ? <span data-since-approval={scope.since}>
                   {scope.files.length === 1 ? "1 file changed" : scope.files.length + " files changed"} since your approval
-                </span> : stale ? "Changed since your approval" : "The code has changed"}
+                </span> : stale ? "Changed since your approval" : review.privateRuntime ? "Summary out of date" : "The code has changed"}
                 data-banner={stale ? "stale" : "behind"}
                 actions={
                   <>
@@ -575,7 +581,10 @@ export function ItemPage({
                 {scope && (!affected || scope.baseChanged || scope.introduced.length > 0 || scope.excluded.length > 0) &&
                 <div className="grid gap-1 wrap-anywhere">
                   {scope.unavailable ? <p>Git couldn’t read the revision you approved. Check the current files before deciding.</p>
-                    : !affected && <p>No code changes in the original files since <span className="font-mono">{scope.since.slice(0, 9)}</span>.</p>}
+                    : !affected && <details>
+                      <summary className="cursor-pointer">The original files haven’t changed since approval.</summary>
+                      <bdi className="font-mono text-xs">{scope.since}</bdi>
+                    </details>}
                   {scope.baseChanged && <p>The comparison base also changed. Check the current comparison before deciding.</p>}
                   {!!(scope.introduced.length || scope.excluded.length) && <details>
                     <summary className="cursor-pointer">This item now covers different files</summary>
@@ -584,7 +593,9 @@ export function ItemPage({
                   </details>}
                 </div>}
                 <p className="wrap-anywhere" data-banner={stale && behind ? "behind" : undefined}>
-                  {behind ? "This summary and its examples describe an earlier revision." : "Check the current evidence before approving again."}
+                  {behind && codeApproved ? "The current files are approved. This explanation describes the code before it changed."
+                    : behind ? "The code changed after this explanation was written. Check the current files against it."
+                    : "Check the current evidence before approving again."}
                 </p>
               </Callout>
             )}
@@ -619,7 +630,7 @@ export function ItemPage({
                   {why.label}
 
                 </h2>
-                {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Passage text={page.why} story={c.story} /></p>}
+                {page.why && <p className="text-lg/relaxed wrap-anywhere" data-item-why><Passage text={page.why} story={c.story} /></p>}
                 {why.source === "commit" && <CommitReason item={item} />}
                 {!page.why && <p data-no-dive data-no-why className="text-sm text-fg-muted">No rationale in this version.</p>}
                 <SectionDives section="why" />
@@ -648,7 +659,7 @@ export function ItemPage({
                   earlier={behind}
                   revision={<>
                     {review.privateRuntime && item.freshness === "unknown" && <span>Item revision unknown</span>}
-                    {!continuous && <Revision review={review} />}
+                    {!continuous && !review.privateRuntime && <Revision review={review} />}
                   </>}
                   links={links}
                   evidence={evidence}
@@ -691,7 +702,7 @@ export function ItemPage({
                   ))}
                 </div>}
                 {!continuous && <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  {provenance}
+                  {review.privateRuntime ? <Revision review={review} /> : provenance}
                   <LibraryButton />
                 </div>}
               </div>}

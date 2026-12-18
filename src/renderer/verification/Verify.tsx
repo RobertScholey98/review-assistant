@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, ListChecks, LockKeyhole, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
@@ -15,7 +15,7 @@ import { Finish } from "./Finish";
 import { ReadingContext } from "../readingState";
 import { WindowControls } from "../navigation/Controls";
 import { plainLabel } from "../navigation/copy";
-import { selectedTest, verifySummary } from "./status";
+import { selectedTest, verificationInputs, verifySummary } from "./status";
 
 export type RunTab = "application" | "tests" | "finish";
 
@@ -46,6 +46,7 @@ type Action = VerificationAction | { kind: "finish"; token: string } | { kind: "
 type VerifyProps = {
   review: ReviewView; api: Api; initial: RunTab; route?: string; onClose: () => void;
   onVisit: (blocker: Blocker, returnToTests?: boolean) => void; onRefresh: () => void;
+  checkoutCheck?: number;
   onFinished?: (id: ReviewView["review"]["id"]) => void;
 };
 
@@ -54,7 +55,7 @@ export function Verify(props: VerifyProps) {
 }
 
 /** A passive refresh cannot mask a command result. Multiple updates only queue one fresh read. */
-function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh, onFinished }: VerifyProps) {
+function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onVisit, onRefresh, onFinished }: VerifyProps) {
   const id = review.review.id;
   const controls = useContext(WindowControls);
   const dialog = useRef<HTMLDivElement>(null);
@@ -68,34 +69,59 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
   const [state, setState] = useState<Completion>();
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ message: string; action: boolean }>();
+  const focused = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (tab !== "finish" || !focused.current || focused.current.isConnected || document.activeElement !== document.body) return;
+    // A successful retry, or changed evidence, can remove a recovery or
+    // suggestion button. Never override a deliberate move to another control.
+    dialog.current?.querySelector<HTMLElement>("[data-pr-body], [data-finish-home]")?.focus();
+    if (document.activeElement === document.body) dialog.current?.querySelector<HTMLElement>("[data-refresh-checks]")?.focus();
+  }, [state, tab]);
   const serial = useRef(0);
   const request = useRef<"read" | "action" | null>(null);
   const updated = useRef(false);
-  const load = useCallback(async (action?: Action) => {
-    if (request.current === "action" || (!action && request.current)) { updated.current = true; return; }
+  // Keep the identity of an open draft through a failed read. Drop all commands,
+  // suggestions and authority to finish until verification succeeds again.
+  const invalidate = () => setState(previous => previous && ({
+    head: previous.head, ownership: previous.ownership, verification: null,
+    readiness: { ready: false, blockers: [] }, draft: null, completedAt: null, token: null,
+  }));
+  const load = useCallback(async (intent?: Action | "refresh" | "copy"): Promise<Completion | undefined> => {
+    const action = typeof intent === "string" ? undefined : intent;
+    if (request.current === "action" || (!intent && request.current)) { updated.current = true; return; }
     const turn = ++serial.current;
-    request.current = action ? "action" : "read";
+    request.current = action || intent === "copy" ? "action" : "read";
+    updated.current = false;
     setBusy(!!action);
-    setChecking(true);
+    setChecking(!!intent);
     try {
       const r = action?.kind === "finish" ? await api.finish(id, action.token)
         : action?.kind === "suggest" ? await api.suggestDraft(id, action.token)
         : await api.verify(id, action);
       if (serial.current !== turn) return;
       if (!r.ok) {
-        setError(r.error.message);
-        setState(undefined);
+        setError({ message: r.error.message, action: !!action });
+        invalidate();
         if (action) updated.current = true;
+        return;
+      }
+      if (updated.current && intent === "copy") {
+        // An intervening change requires another check. Do not apply a late
+        // success or transfer the user's clipboard request to the queued read.
+        invalidate();
         return;
       }
       setState(r.data);
       if (r.data.completedAt) onFinished?.(id);
-      if (action) { setError(""); onRefresh(); }
+      setError(previous => !intent && previous?.action ? previous : undefined);
+      if (action) onRefresh();
+      return r.data;
     } catch {
       if (serial.current !== turn) return;
-      setState(undefined);
-      setError(action?.kind === "suggest" ? "Couldn’t confirm the request. Check Activity before trying again." : "Couldn’t verify this revision. Refresh checks to try again.");
+      invalidate();
+      setError({ action: !!action, message: action?.kind === "suggest" ? "Couldn’t confirm the request. Check Activity before trying again."
+        : "Couldn’t verify this revision. Refresh checks to try again." });
     } finally {
       if (serial.current === turn) {
         request.current = null;
@@ -113,9 +139,12 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
   // before this review's files change. Recheck the actual checkout on the server.
   const otherWriters = controls?.reviews?.filter(r => r.id !== id && r.projectId === review.review.projectId && r.activity?.active)
     .map(r => r.id + "/" + r.activity?.active).sort().join(",");
+  const parked = JSON.stringify(Array.from(useContext(ReadingContext)?.parked ?? []));
+  const inputs = useMemo(() => verificationInputs(review), [review]);
+  const periodic = checkoutCheck ?? review;
   useEffect(() => {
     void load();
-  }, [load, review, otherWriters]);
+  }, [load, inputs, parked, periodic, otherWriters]);
   useEffect(() => {
     const refresh = () => void load();
     window.addEventListener("focus", refresh);
@@ -135,7 +164,8 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
   const data = state?.verification;
   const issue = data?.checkout.reason;
   const changed = !!state?.head && (review.git.kind !== "ok" || review.git.tipSha !== state.head ||
-    (data && data.target.head !== state.head));
+    (review.ownership ?? "mine") !== state.ownership ||
+    (data && (data.target.id !== id || data.target.head !== state.head)));
   useEffect(() => {
     if (changed) onRefresh();
   }, [changed, onRefresh]);
@@ -165,10 +195,10 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
     else onVisit(b);
   };
   const hasCommands = data && (tab === "tests" ? data.tests.length > 0 : data.service || data.plans.some(p => p.purpose === "service"));
-  const refresh = () => { setError(""); if (changed) onRefresh(); void load(); };
+  const refresh = () => { setError(undefined); if (changed) onRefresh(); void load("refresh"); };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent ref={dialog} initialFocus={activeTab} size="page" className="max-w-sheet" data-verify data-no-dive>
+      <DialogContent ref={dialog} onFocusCapture={e => { focused.current = e.target; }} initialFocus={activeTab} size="page" className="max-w-sheet" data-verify data-no-dive>
         <DialogHeader heading="Run and verify">
           <Hint side="left" label="Check the latest revision">
             <Button aria-label="Refresh checks" size="icon" variant="ghost" disabled={busy} data-refresh-checks
@@ -180,7 +210,7 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
             <Tabs<RunTab> value={tab} onValueChange={(next) => {
               setFromBlocker(false);
               setTab(next);
-              void load();
+              void load("refresh");
             }} itemData="verify-tab" aria-label="Run and verify"
               tabs={[{ value: "application", label: "Application" }, { value: "tests", label: "Tests" }, { value: "finish", label: "Finish" }]} />
           </div>
@@ -194,13 +224,13 @@ function ReviewChecks({ review, api, initial, route, onClose, onVisit, onRefresh
           </div>
         </div>
         <DialogBody key={tab} data-verify-page={tab} className="min-w-0 content-start gap-3 wrap-anywhere">
-          {error && <p role="alert" className="text-danger wrap-anywhere">{error}</p>}
+          {error && <p role="alert" className="text-danger wrap-anywhere">{error.message}</p>}
           {changed && <p role="status" className="text-warning">The comparison changed. Use Refresh checks to load the new revision.</p>}
           {!state ? (!error && <p className="flex items-center gap-2 text-fg-muted"><Spinner />Checking this revision…</p>) :
             changed ? null :
-            tab === "finish" ? <Finish api={api} review={id} state={state} visit={inspect} busy={checking}
+            tab === "finish" ? <Finish key={state.ownership + "/" + state.head} api={api} review={id} state={state} visit={inspect} busy={checking}
               home={controls ? () => { onClose(); controls.onHome(); } : undefined}
-              recheck={() => { setError("Couldn’t confirm this revision. Nothing was copied."); void load(); }}
+              recheck={() => load("copy")} refresh={refresh}
               suggest={() => state.token && void load({ kind: "suggest", token: state.token })}
               finish={() => state.token && void load({ kind: "finish", token: state.token })} /> :
             !data ? <section className="grid gap-2" data-test-state={tab === "tests" ? "Unknown" : undefined}>

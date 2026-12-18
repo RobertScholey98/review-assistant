@@ -17,8 +17,8 @@ import { sendOnChord } from "../sendOnChord";
 import type { AgentChoice, ChainN, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 
-export function ReplyQuestion({ api, review, chain, entry, identity, quote, label = "Original reply", refresh }: {
-  api: Api; review: ReviewView; chain: ChainN; entry: number; identity: string; quote: string; label?: string; refresh: () => void;
+export function ReplyQuestion({ api, review, chain, entry, identity, quote, label = "Original reply", requestLabel, refresh }: {
+  api: Api; review: ReviewView; chain: ChainN; entry: number; identity: string; quote: string; label?: string; requestLabel?: string; refresh: () => void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -94,7 +94,7 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
         <DialogHeader heading={result ? "Second opinion" : "Ask about this reply"} />
         <DialogBody>
           <div className="grid min-w-0 gap-1 rounded-lg bg-muted px-3 py-2" data-original-reply>
-            <h3 className="text-xs font-semibold text-fg-muted">{label} · Comment {chain}</h3>
+            <h3 className="text-xs font-semibold text-fg-muted">{label} · {requestLabel ?? "Comment " + chain}</h3>
             <blockquote className="max-h-shot overflow-auto whitespace-pre-wrap wrap-anywhere"><Prose text={excerpt} /></blockquote>
           </div>
           {result ? <>
@@ -106,19 +106,21 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
               <h3 className="flex min-w-0 flex-wrap items-center gap-1 text-xs font-medium wrap-anywhere">
                 <LockKeyhole className="size-3" aria-hidden />Independent opinion · {providerName(result.agent.provider)} · {displayModel(result.agent.model)}
               </h3>
-              <div className="h-shot overflow-auto overscroll-contain wrap-anywhere" aria-live="polite">
+              <div className="max-h-inspector overflow-auto overscroll-contain wrap-anywhere" aria-live="polite">
                 {result.state === "reading" ? <p role="status" className="flex items-center gap-2 text-sm text-fg-muted"><Spinner role="presentation" aria-hidden />Reading the committed source…</p>
                   : result.state === "failed" ? <p role="alert" className="text-warning">{result.error}</p>
                   : <p className="text-base/relaxed whitespace-pre-wrap"><Prose text={result.text} /></p>}
               </div>
             </section>
-            <DialogDescription className="text-xs text-fg-muted">Private in this window. Asking {reader} adds both replies and your question to the original conversation. A later change request shares them with the writer.</DialogDescription>
+            <DialogDescription className="text-xs text-fg-muted">Private in this window. {result.state === "ready"
+              ? <>Asking {reader} shares both replies and your question in the original conversation. A later change request shares them with the writer.</>
+              : "The original conversation stays unchanged."}</DialogDescription>
           </> : <div className={composerSurface}>
             <Textarea ref={field} className={cn(composerField, "max-h-path")} value={question} aria-label="Question" maxLength={2500} readOnly={sending}
-              onKeyDown={e => { if (!e.nativeEvent.isComposing) sendOnChord(e, () => void submit()); }}
+              onKeyDown={e => { if (!e.nativeEvent.isComposing && !e.repeat) sendOnChord(e, () => void submit()); }}
               onChange={e => write(e.target.value)} placeholder={agent ? "What should the independent reader check?" : "What would you like to understand?"} />
             <DialogDescription className="px-1 text-xs text-fg-muted">{agent
-              ? "The independent reader gets your question and the committed source. The original reply stays here for comparison."
+              ? "A separate read-only session gets your question and committed source. The original reply stays here for comparison."
               : reader + " · Read-only. Your question and the quote join this conversation. A later change request shares it with the writer."}</DialogDescription>
             {api.advice && <div inert={sending} className="flex min-w-0 flex-wrap items-center gap-2">
               <Segmented fit="content" aria-label="Ask whom" options={[{ value: "original", label: "Original conversation" }, { value: "independent", label: "Second opinion" }]}

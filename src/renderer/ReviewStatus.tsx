@@ -1,4 +1,3 @@
-import { lazy, Suspense } from "react";
 import type { LearnN } from "../core/learning/types";
 import type { ChainN, ItemId, ReviewView } from "../core/types";
 import type { Api } from "./api";
@@ -6,10 +5,9 @@ import type { ChainFilter } from "./commentsPage";
 import type { ContentsGroup } from "./contents";
 import type { NoteHost } from "./feedback/Promotion";
 import type { Note } from "./feedback/notes";
+import ReviewProgress from "./progress/ReviewProgress";
 import type { Verify } from "./progress/Status";
 import type { Target } from "./progress/model";
-
-const ReviewProgress = lazy(() => import("./progress/ReviewProgress"));
 
 export type Tab = "status" | "activity";
 export type StatusProps = {
@@ -36,9 +34,5 @@ export type StatusProps = {
 };
 
 export function ReviewStatus(props: StatusProps) {
-  return (
-    <Suspense fallback={<p role="status" className="sr-only">Reading review status…</p>}>
-      <ReviewProgress key={props.review.review.id} {...props} />
-    </Suspense>
-  );
+  return <ReviewProgress key={props.review.review.id} {...props} />;
 }

@@ -162,6 +162,9 @@
 /* tw-animate-css reads this at runtime for its slide offsets. It is not a theme key, so it opens no spacing utilities. */
 :root {
   --spacing: 4px;
+  /* Muted ink needs a little more contrast on a raised or tinted surface.
+     Resolve this against the root palette, including a custom theme. */
+  --secondary-ink: color-mix(in oklab, var(--fg-muted) 70%, var(--fg));
 }
 
 :root[data-text-size="medium"] { font-size: 110%; }
@@ -501,7 +504,10 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 .review-sheet {
   width: min(100vw, clamp(688px, 50vw, 800px));
   &[data-verify] { width: min(100vw, clamp(608px, 46vw, var(--spacing-sheet))); }
+  /* A docked sheet has one shared edge with the document. */
+  box-shadow: -1px 0 var(--border-strong);
   & > [data-slot="dialog-header"] {
+    background-color: color-mix(in oklab, var(--canvas) 60%, var(--card));
     /* The tab underline sits just below its button inside a scrolling list. */
     padding-block: var(--spacing-1);
     /* Leave the native window buttons clear on platforms with an overlay. */
@@ -527,7 +533,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     &[data-side="left"] { --panel-x: 3px; }
     &[data-side="right"] { --panel-x: -3px; }
     &[data-slot="dialog-content"]:not(.review-sheet) { --panel-y: 4px; }
-    &.review-sheet { --panel-x: 12px; }
+    &.review-sheet { --panel-x: 6px; }
   }
 }
 @keyframes open-panel {
@@ -537,7 +543,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sheet-content"] { translate: none; }
   [data-slot="sidebar-gap"], [data-slot="sidebar-container"],
-  [data-slot="switch-thumb"],
+  [data-slot="switch-thumb"], [data-slot="switch"], [data-slot="checkbox"],
   summary svg, [data-slot="collapsible-trigger"] svg, [data-sidebar] svg {
     transition: none;
   }
@@ -627,7 +633,37 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
 
 /* A selected row can sit over a sidebar, a hovered parent or a raised menu.
    Use the same opaque tint on each, so secondary text stays readable. */
-:is(button, [role="button"], [data-sidebar="menu-sub-button"]) {
+:is(button, [role="button"], [data-sidebar="menu-sub-button"], [data-slot="select-item"]) {
   --selected: color-mix(in oklab, var(--accent) 12%, var(--card));
 }
 [data-sidebar="menu-button"][data-active] { box-shadow: inset 2px 0 var(--accent); }
+
+/* At either end of a long list show ten whole one-line choices, padding
+   and the scroll arrow. Wrapped paths stay free to take multiple lines. */
+[data-slot="select-list"] {
+  --option-height: max(var(--spacing-7), calc(1.125rem + var(--spacing-2)));
+  max-height: min(var(--available-height), calc(10 * var(--option-height) + var(--spacing-8)));
+}
+
+/* Preserve the hierarchy of secondary labels even over a menu highlight,
+   a selected item, or a tinted reply. Leave ordinary prose unchanged. */
+:is([data-slot="popover-content"], [data-slot="select-content"], [data-slot="overlay-panel"],
+    [data-slot="field-label"], [data-slot="segmented"], .mine-wash,
+    [data-sidebar="menu-button"][data-active], button[aria-pressed="true"]) {
+  --fg-muted: var(--secondary-ink);
+}
+
+/* A focused segment or active sidebar row sits inside a clipped track. */
+[data-slot="segmented"] button:focus-visible {
+  outline-offset: -2px;
+}
+[data-sidebar="menu-button"][data-active]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  [data-slot="select-item"][data-highlighted] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

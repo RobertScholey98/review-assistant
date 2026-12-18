@@ -1,0 +1,64 @@
+/* Reserve the same track as the portaled dialog. Wait for lazy Activity
+   to mount, and release the track in the commit that closes it. The dialog
+   retains its backdrop, focus scope, notices and dismissal behaviour. */
+@media (min-width: 1080px) {
+  body:has(.review-sheet[data-review-status]) { --review-track: clamp(672px, 50vw, 800px); }
+  body:has(.review-sheet[data-verify]) { --review-track: clamp(608px, 46vw, var(--spacing-sheet)); }
+  body .review-sheet:is([data-review-status], [data-verify]) { width: var(--review-track); }
+
+  body:has(.review-sheet) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) {
+    padding-inline-end: var(--review-track);
+
+    /* The inactive title bar identifies the document. Keep the foreground
+       task's controls distinct from commands on the underlying review. */
+    & [data-topbar] {
+      padding-inline: var(--spacing-4);
+      & :is([data-window-start], [data-page-back], [data-header-actions], [data-global-actions], [data-review-switcher]) {
+        display: none;
+      }
+    }
+    & [data-verdict-bar] {
+      /* These are the real, inert controls and their approval scope. */
+      filter: grayscale(1);
+    }
+
+    /* Keep the inspector mounted at its own measure under the sheet so
+       neither closing a tab nor reloading a comparison is necessary. */
+    & [data-sheet-context="document"] > [data-viewer] {
+      position: absolute;
+      inset-block: 0;
+      visibility: hidden;
+    }
+    & [data-sheet-context="source"] > [data-viewer] { max-width: 100%; }
+  }
+}
+
+/* Make room for the document first. Borrow the guide's track without
+   toggling its pin, resetting its scroll or writing a layout preference. */
+@media (1080px <= width < 1720px) {
+  body:has(.review-sheet) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) {
+    & > [data-slot="sidebar"] { position: absolute; visibility: hidden; }
+    & > [data-slot="sidebar-inset"] { margin-inline-start: var(--spacing-2); }
+  }
+}
+
+@media (width < 1080px) {
+  body .review-sheet:is([data-review-status], [data-verify]) {
+    width: 100vw;
+    max-width: none;
+  }
+}
+
+:root[data-traffic-lights]:not([data-fullscreen]) {
+  @media (width >= 1080px) {
+    & body:has(.review-sheet) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) [data-topbar][data-sidebar-state="collapsed"] {
+      padding-left: 82px;
+    }
+  }
+  @media (1080px <= width < 1720px) {
+    & body:has(.review-sheet) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) [data-topbar] { padding-left: 82px; }
+  }
+  @media (width < 1080px) {
+    & .review-sheet > [data-slot="dialog-header"] { padding-left: 90px; }
+  }
+}

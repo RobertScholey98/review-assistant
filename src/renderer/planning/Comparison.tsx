@@ -7,11 +7,12 @@ import { Spinner } from "@/components/ui/spinner";
 import type { Plan, PlanCheckout } from "../../core/planning/types";
 import { Lines } from "../page";
 
-export function PlanSummary({ children }: { children: ReactNode }) {
+export function PlanSummary({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
   return (
-    <summary className="flex min-w-0 cursor-pointer list-none items-start gap-1.5 rounded-sm py-1 text-sm font-medium outline-none">
+    <summary className="flex min-w-0 cursor-pointer list-none items-start gap-1.5 rounded-sm py-1 text-sm font-medium outline-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring">
       <ChevronRight aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted transition-transform [details[open]>summary>&]:rotate-90" />
       <span className="min-w-0">{children}</span>
+      {aside}
     </summary>
   );
 }
@@ -21,16 +22,26 @@ function Checkout({ checkout, label }: { checkout: PlanCheckout; label: string }
   return (
     <div className="grid min-w-0 gap-1 text-xs" data-checkout={checkout.path}>
       <details>
-        <PlanSummary>{label} <span className="ml-1 font-mono text-xs font-normal text-fg-muted">{checkout.branch ?? checkout.head?.slice(0, 8) ?? "Detached"}</span></PlanSummary>
+        <PlanSummary aside={work.clean && (
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-normal text-fg-muted">
+            <CircleCheck aria-hidden className="size-3.5 text-success" />Clean
+          </span>
+        )}>
+          {label} <span className="ml-1 font-mono text-xs font-normal text-fg-muted">{checkout.branch ?? checkout.head?.slice(0, 8) ?? "Detached"}</span>
+        </PlanSummary>
         <p className="py-1 font-mono select-text">{checkout.path}</p>
       </details>
-      {work.clean ? <p className="flex items-center gap-1.5 text-fg-muted"><CircleCheck aria-hidden className="size-3.5 text-success" />No uncommitted changes</p> : (
+      {!work.clean && (
         <div className="grid gap-1 border-l-2 border-warning pl-3" data-plan-excluded>
           <p className="font-medium text-warning">Excluded from review</p>
           <p>Only commits are reviewed. Agents can still see local edits.</p>
           <p>{work.staged} staged · {work.unstaged} unstaged · {work.untracked} untracked{work.conflicted > 0 && ` · ${work.conflicted} conflicted`}</p>
-          {work.overlapping.length > 0 && <p>Different on disk</p>}
-          {work.overlapping.map((path) => <p key={path} className="font-mono">{path}</p>)}
+          {work.overlapping.length > 0 && (
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span>Different on disk</span>
+              {work.overlapping.map((path) => <span key={path} className="font-mono">{path}</span>)}
+            </div>
+          )}
           {work.paths.some((p) => !work.overlapping.includes(p)) && (
             <details>
               <PlanSummary>Tracked edits</PlanSummary>
@@ -45,14 +56,16 @@ function Checkout({ checkout, label }: { checkout: PlanCheckout; label: string }
 
 export function PlanIdentity({ plan }: { plan: Plan }) {
   const { source, project, base, tip, totals } = plan;
+  const excluded = !plan.checkout.uncommitted.clean || plan.tipCheckout?.uncommitted.clean === false;
   const subject = source.kind === "pull-request" ? source.repository + " #" + source.number
     : project.name + " · " + (tip.kind === "branch" ? tip.ref : tip.sha.slice(0, 8)) +
       " against " + (base.kind === "branch" ? base.ref : base.sha.slice(0, 8));
   return (
-    <div className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
+    <div className="flex min-w-0 max-w-dialog items-center gap-2 text-xs text-fg-muted">
       <GitCompareArrows aria-hidden className="size-4 shrink-0" />
       <Truncate>{subject}</Truncate>
       <span className="shrink-0">· {totals.files} changed {totals.files === 1 ? "file" : "files"}</span>
+      {excluded && plan.questions.length > 0 && <span className="shrink-0 text-warning">Local edits excluded</span>}
     </div>
   );
 }
@@ -64,7 +77,7 @@ function revealDetails(panel: HTMLDivElement | null) {
   const reveal = ({ target }: Event) => {
     if (!(target instanceof HTMLDetailsElement)) return;
     if (!target.open) {
-      if (!panel.querySelector(":scope > details[open]")) panel.scrollTop = 0;
+      if (!panel.querySelector(":scope > details[open], [data-plan-facts][open], [data-plan-claims][open]")) panel.scrollTop = 0;
       return;
     }
     const bounds = panel.getBoundingClientRect();
@@ -101,7 +114,7 @@ function Preview({ plan }: { plan: Plan }) {
         </p>
         {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-warning">{note.text}</p>)}
       </div>
-      <div ref={revealDetails} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-3 has-[>details[open]:not([data-plan-files])]:after:block after:h-meter">
+      <div ref={revealDetails} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-3 has-[>details[open]:not([data-plan-files]),[data-plan-facts][open],[data-plan-claims][open]]:after:block after:h-meter">
         <details data-plan-files open={showFiles}>
           <PlanSummary>
             {totals.files} changed {totals.files === 1 ? "file" : "files"}<span className="ml-3 text-success">+{totals.added}</span> <span className="text-danger">−{totals.removed}</span>
@@ -116,7 +129,7 @@ function Preview({ plan }: { plan: Plan }) {
             ))}
           </ul>
         </details>
-        <div className="my-2 grid min-w-0 gap-2 border-y border-border py-2">
+        <div className="my-1.5 grid min-w-0 gap-2 border-y border-border py-1.5">
           <Checkout checkout={checkout} label={plan.project.path !== plan.project.root ? "Selected worktree" : "Selected checkout"} />
           {tipCheckout && tipCheckout.path !== checkout.path && <Checkout checkout={tipCheckout} label="Checkout with the tip" />}
           {!tipCheckout && <p className="text-warning">No checkout has the tip. The review uses the committed comparison.</p>}
@@ -137,18 +150,6 @@ function Preview({ plan }: { plan: Plan }) {
             ))}
           </details>
         ) : null}
-        <details data-plan-facts>
-          <PlanSummary>Git facts and revisions</PlanSummary>
-          <div className="grid min-w-0 gap-2 py-2">
-            <div className="font-mono text-xs text-fg-muted select-text"><p>Base {base.sha}</p><p>Merge base {plan.mergeBase}</p><p>Tip {tip.sha}</p></div>
-            {plan.facts.map((fact) => (
-              <div key={fact.id}>
-                <p>{fact.text}</p>
-                <p className="font-mono text-xs text-fg-muted">{fact.evidence.sha.slice(0, 8)} · {fact.evidence.paths.join(", ")}{fact.evidence.total > fact.evidence.paths.length && ` and ${fact.evidence.total - fact.evidence.paths.length} more`}</p>
-              </div>
-            ))}
-          </div>
-        </details>
         {pr && (
           <details data-plan-checks>
             <PlanSummary>PR checks and linked work</PlanSummary>
@@ -170,26 +171,40 @@ function Preview({ plan }: { plan: Plan }) {
             </div>
           </details>
         )}
-        {plan.claims.length > 0 && (
-          <details data-plan-claims>
-            <PlanSummary>{pr ? "PR and commit claims" : "Commit claims"} · unverified</PlanSummary>
-            {plan.claims.map((claim, i) => (
-              <blockquote className="grid gap-1 py-2" key={i}>
-                <p className="text-xs font-medium text-fg-muted">
-                  {{ description: "PR description", conversation: "PR comment", "linked-work": "Linked work", commit: "Commit message" }[claim.from]}
-                  {claim.sha && <bdi className="font-mono" data-claim-commit={claim.sha}> · {claim.sha.slice(0, 12)}</bdi>}
-                  {claim.who ? " · " + claim.who : " · Author unknown"}{claim.byAuthor && " · PR author"}
-                  {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
-                  {claim.truncated && " · excerpt"}
-                </p>
-                {claim.at && <p className="text-xs text-fg-muted" data-claim-location>
-                  <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment · revision unknown
-                </p>}
-                <p className="whitespace-pre-wrap">{claim.text}</p>
-              </blockquote>
-            ))}
+        <div className="flex min-w-0 flex-wrap gap-x-4">
+          <details data-plan-facts className="min-w-0 open:basis-full">
+            <PlanSummary>Git facts and revisions</PlanSummary>
+            <div className="grid min-w-0 gap-2 py-2">
+              <div className="font-mono text-xs text-fg-muted select-text"><p>Base {base.sha}</p><p>Merge base {plan.mergeBase}</p><p>Tip {tip.sha}</p></div>
+              {plan.facts.map((fact) => (
+                <div key={fact.id}>
+                  <p>{fact.text}</p>
+                  <p className="font-mono text-xs text-fg-muted">{fact.evidence.sha.slice(0, 8)} · {fact.evidence.paths.join(", ")}{fact.evidence.total > fact.evidence.paths.length && ` and ${fact.evidence.total - fact.evidence.paths.length} more`}</p>
+                </div>
+              ))}
+            </div>
           </details>
-        )}
+          {plan.claims.length > 0 && (
+            <details data-plan-claims className="min-w-0 open:basis-full">
+              <PlanSummary>{pr ? "PR and commit claims" : "Commit claims"} <span className="text-xs font-normal text-fg-muted">· unverified</span></PlanSummary>
+              {plan.claims.map((claim, i) => (
+                <blockquote className="grid gap-1 py-2" key={i}>
+                  <p className="text-xs font-medium text-fg-muted">
+                    {{ description: "PR description", conversation: "PR comment", "linked-work": "Linked work", commit: "Commit message" }[claim.from]}
+                    {claim.sha && <bdi className="font-mono" data-claim-commit={claim.sha}> · {claim.sha.slice(0, 12)}</bdi>}
+                    {claim.who ? " · " + claim.who : " · Author unknown"}{claim.byAuthor && " · PR author"}
+                    {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
+                    {claim.truncated && " · excerpt"}
+                  </p>
+                  {claim.at && <p className="text-xs text-fg-muted" data-claim-location>
+                    <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment · revision unknown
+                  </p>}
+                  <p className="whitespace-pre-wrap">{claim.text}</p>
+                </blockquote>
+              ))}
+            </details>
+          )}
+        </div>
       </div>
     </div>
   );

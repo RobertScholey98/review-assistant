@@ -1,6 +1,6 @@
 import { localTimestamp } from "./time";
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
-import { RefreshCw, Square, Unplug } from "lucide-react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronUp, RefreshCw, Square, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { Dialog, DialogBody, DialogContent, DialogHeader } from "@/components/ui/dialog";
@@ -88,6 +88,30 @@ export function SavedRun({ last }: { last: SessionLast }) {
       {events.map((event, index) => <p key={index}>{event.kind.replaceAll("_", " ")} · {event.status} · {localTimestamp(event.at, "second")}</p>)}
     </details>
   </div>;
+}
+
+/** Keep the controls in reach even when a whole request becomes the session title. */
+function SessionTitle({ title }: { title: string }) {
+  const text = useRef<HTMLSpanElement>(null);
+  const [expanded, expand] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const el = text.current;
+    if (!el || expanded) return;
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [title, expanded]);
+  const Icon = expanded ? ChevronUp : ChevronDown;
+  return <span className="flex min-w-0 items-start gap-1">
+    <span ref={text} className={expanded ? "min-w-0" : "line-clamp-2 min-w-0"}>{title}</span>
+    {clipped && <Button variant="ghost" size="icon-xs" aria-expanded={expanded}
+      aria-label={expanded ? "Shorten session title" : "Show full session title"} onClick={() => expand(!expanded)}>
+      <Icon aria-hidden />
+    </Button>}
+  </span>;
 }
 
 /** Keep the transcript and draft for a matching request through a failed refresh.
@@ -192,16 +216,20 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
   return (
     <div className="grid min-w-0 content-start gap-3 wrap-anywhere" data-session-panel={target}>
       <div className="grid min-w-0 gap-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 ref={heading} tabIndex={-1} className="min-w-0 grow basis-path rounded-sm text-lg font-semibold focus-visible:outline-2 focus-visible:outline-ring">{title}</h3>
-          <Button variant="ghost" size="xs" disabled={busy || loading} onClick={refreshAll}>
-            <RefreshCw aria-hidden />{loading ? "Reading…" : "Refresh"}
-          </Button>
-          {run && <Hint side="bottom" label="Ask the provider to stop this run. Existing edits and commits remain.">
-            <Button size="xs" disabled={disabled} onClick={() => void control({ action: "interrupt", run })} data-session-interrupt={run}>
-              <Square aria-hidden className="size-3 fill-current text-danger" />Interrupt run
+        <div className="flex flex-wrap items-start gap-2">
+          <h3 ref={heading} tabIndex={-1} className="min-w-0 grow basis-path rounded-sm text-lg font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-ring">
+            <SessionTitle key={title} title={title} />
+          </h3>
+          <div className="ml-auto flex flex-wrap justify-end gap-1">
+            <Button variant="ghost" size="xs" disabled={busy || loading} onClick={refreshAll}>
+              <RefreshCw aria-hidden />{loading ? "Reading…" : "Refresh"}
             </Button>
-          </Hint>}
+            {run && <Hint side="bottom" label="Ask the provider to stop this run. Existing edits and commits remain.">
+              <Button size="xs" disabled={disabled} onClick={() => void control({ action: "interrupt", run })} data-session-interrupt={run}>
+                <Square aria-hidden className="size-3 fill-current text-danger" />Interrupt run
+              </Button>
+            </Hint>}
+          </div>
         </div>
         {showSaved && !live && <SavedRun last={last} />}
         {live && <p className="text-xs text-fg-muted" data-session-state>

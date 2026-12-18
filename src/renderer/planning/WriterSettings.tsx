@@ -51,7 +51,8 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
           </Callout>}
           <DialogDescription>
             {retry && !retry.blocked ? "Restart with the original instructions and comparison. " : ""}
-            New questions and fixes use this model. Follow-ups share earlier messages in that conversation with the selected provider.
+            {ownership === "peer" ? "New questions use this model." : "New questions and fixes use this model."}{" "}
+            Follow-ups share earlier messages in that conversation with the selected provider.
           </DialogDescription>
           <div className="rounded-lg border border-border-strong bg-card p-1.5">
             <WriterFields api={api} scope="review" agent={agent} ownership={ownership} disabled={working}

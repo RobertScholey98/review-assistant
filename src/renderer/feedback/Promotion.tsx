@@ -1,8 +1,9 @@
 import { useContext, useRef, useState } from "react";
-import { Copy, Plus } from "lucide-react";
+import { Copy, MessageSquare, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Hint } from "@/components/ui/tooltip";
 import { Textarea } from "@/components/ui/textarea";
 import type { ChainAnchor, ItemAnchor, ReviewView } from "../../core/types";
 import type { Seen } from "../../core/learning/types";
@@ -16,11 +17,22 @@ import { noteAt, noteMark, savedNotes, type Note } from "./notes";
 
 export type NoteHost = Context;
 
+function PreviewButton({ copy, open, disabled, note }: { copy: boolean; open: () => void; disabled?: boolean; note?: boolean }) {
+  const hint = copy ? "Edit a copy for the clipboard. Nothing is posted."
+    : "Review what to share before asking a question or adding a pending change.";
+  return <Hint label={hint} side="top">
+    <Button variant="ghost" size={note ? "default" : "xs"} aria-description={hint} aria-haspopup="dialog" disabled={disabled}
+      onClick={open} data-promote={note ? undefined : true} data-promote-note={note || undefined}>
+      {copy ? <Copy aria-hidden /> : <MessageSquare aria-hidden />}Preview feedback
+    </Button>
+  </Hint>;
+}
+
 export function FeedbackButton({ about, text, tip, review }: { about: ChainAnchor; text: string; tip?: string | null; review: ReviewView }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button size="xs" variant="ghost" onClick={() => setOpen(true)} data-promote>Preview feedback</Button>
+      <PreviewButton copy open={() => setOpen(true)} />
       {open && <Preview about={about} review={review} tip={tip} text={text} close={() => setOpen(false)} />}
     </>
   );
@@ -69,15 +81,15 @@ function Preview({ about, text, tip, review, host, seen, close }: {
       <DialogContent size="form" initialFocus={field} data-feedback-preview data-no-dive>
         <DialogHeader heading={copy ? "Preview feedback" : "Share as a comment"} />
         <DialogBody>
-          <DialogDescription>{copy ? "Only the text below will be copied. Nothing is posted." :
-            "Only this source and your edited message will become a new comment. Your private notes stay unchanged."}</DialogDescription>
+          <DialogDescription>{copy ? "Copy feedback puts only the edited text on your clipboard. Nothing is posted." :
+            "Only this source and the edited text become a new comment. Your private notes stay unchanged."}</DialogDescription>
           {!copy && <div data-feedback-source><Source about={about} review={review} seen={seen} /></div>}
           <label className={composerSurface}>
             <span className="px-1 text-xs font-medium text-fg-muted">{copy ? "Text to copy" : "Message to share"}</span>
             <Textarea ref={field} aria-label="Feedback text" rows={5} className={cn(composerField, "max-h-thumb")} readOnly={busy} value={value}
               onChange={(e) => { edit(e.target.value); setCopied(false); }} data-feedback-text />
           </label>
-          {!copy && <p className="text-xs text-fg-muted">Ask now for a read-only answer, or save a change request for the next batch.</p>}
+          {!copy && <p className="text-xs text-fg-muted">Ask read-only starts a private question. Add to pending saves a request to share with the writer when you send the batch.</p>}
           {error && <p role="alert" className="text-danger wrap-anywhere">{error}</p>}
         </DialogBody>
         <DialogFooter>
@@ -166,7 +178,8 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
               <Button variant="ghost" onClick={() => confirmDiscard(false)}>Keep editing</Button>
               <Button variant="destructive" onClick={close}>Discard edits</Button>
             </> : <>
-              {!review.review.settledAt && <Button variant="ghost" disabled={busy || !value.trim()} onClick={() => show(true)} data-promote-note>Preview feedback</Button>}
+              {!review.review.settledAt && <PreviewButton note copy={review.ownership === "peer" || !review.privateRuntime}
+                disabled={busy || !value.trim()} open={() => show(true)} />}
               <Button variant={remove ? "destructive" : "accent"} disabled={!canSave} onClick={() => void save()} data-save-note>{remove ? "Remove note" : "Save note"}</Button>
             </>}
           </div>

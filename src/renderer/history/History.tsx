@@ -11,7 +11,7 @@ import { FullFile } from "../FullFile";
 import { Lines } from "../page";
 import { FileName } from "../inspection/FileName";
 import type { Layout } from "../inspection/model";
-import { approval, comparison, short, switchDirection } from "./comparison";
+import { approval, comparison, revisions, short, switchDirection } from "./comparison";
 import { ChangedFiles, CompareFrom, Revisions, RevisitFiles, Subsequent } from "./Revisions";
 
 type Props = {
@@ -50,6 +50,12 @@ function HistoryNav({ result, query, saving, select, since }: {
   const current = useRef<HTMLButtonElement>(null);
   useEffect(() => { current.current?.scrollIntoView({ block: "nearest" }); }, [query.commit, result]);
   const approvals = new Map(result?.points.map(p => [p.sha, p]));
+  const subjects = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { subject } of result?.commits ?? []) {
+    if (subjects.has(subject)) repeated.add(subject);
+    subjects.add(subject);
+  }
   return <nav aria-label="Changes to this file" className="flex min-h-0 w-1/4 shrink-0 flex-col gap-1 overflow-auto border-r border-border bg-app p-2 text-sm">
     <Button size="choice" variant="ghost" aria-pressed={!query.commit} onClick={() => select({ path: query.path, since })} disabled={saving} data-history-total>
       <GitCompareArrows aria-hidden />Total change
@@ -59,9 +65,10 @@ function HistoryNav({ result, query, saving, select, since }: {
       const point = approvals.get(c.sha);
       return <button ref={query.commit === c.sha ? current : undefined} key={c.sha} type="button" data-history-commit={c.sha} disabled={saving}
         aria-current={query.commit === c.sha ? "true" : undefined} onClick={() => select({ path: query.path, commit: c.sha })}
-        className="grid gap-1 rounded-md px-2 py-2 text-left wrap-anywhere hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring aria-current:bg-selected">
+        className="grid shrink-0 gap-1 rounded-md px-2 py-2 text-left wrap-anywhere hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring aria-current:bg-selected">
         <bdi className="font-medium">{c.subject || short(c.sha)}</bdi>
-        <span className="text-xs text-fg-muted"><span className="font-mono">{short(c.sha)}</span> · {origins[c.origin]}
+        <span className="text-xs text-fg-muted">{origins[c.origin]}
+          {c.subject && repeated.has(c.subject) && <span className="font-mono"> · {short(c.sha)}</span>}
           {!!c.chains.length && " " + c.chains.map(n => "#" + n).join(", ")}
           {c.sha === result.head && <span className="font-medium text-fg"> · Current</span>}
         </span>
@@ -89,6 +96,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
   // Keep the file log available during navigation, but invalidate the displayed patch and token together.
   const result = loaded?.query === query && !error ? loaded.data : undefined;
   const view = result && comparison(result, query);
+  const endpoints = result && revisions(result);
   const selected = view?.commit;
   const diff = result?.diff;
   const moved = !!scope && (scope.head !== current?.head || (result && result.head !== scope.head));
@@ -144,7 +152,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
             <FileName path={path} />
           </DialogDescription>
           <Segmented value={layout} aria-label="History layout" fit="content" options={[
-            { value: "file", label: <><span>Full file</span><span aria-hidden> · inline changes</span></>, hint: "Full file with additions and deletions in place" }, { value: "unified", label: "Diff" }, { value: "split", label: "Side by side" },
+            { value: "file", label: "Full file", hint: "Full file with inline changes, including deleted lines" }, { value: "unified", label: "Diff" }, { value: "split", label: "Side by side" },
           ]} onValueChange={v => {
             if (writing.current) return;
             setLayout(v);
@@ -154,7 +162,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
         {moved && <p className="border-b border-border px-4 py-2 text-sm text-warning" role="alert" data-history-moved>
           The branch moved during this comparison. Close and reopen it to check which files changed.
         </p>}
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 flex-auto">
           <HistoryNav result={loaded?.data.path === path ? loaded.data : undefined} since={since} query={query} saving={saving} select={select} />
           <div ref={panel} tabIndex={-1} role="region" aria-label="Comparison" className="flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             aria-busy={(!error && !result) || saving}>
@@ -162,17 +170,22 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
               <div className="grid justify-items-start gap-3 overflow-auto p-4 text-sm"><p role="alert" className="wrap-anywhere text-danger">{error}</p>
                 <Button variant="outline" onClick={() => select({ path, since })}>Reload comparison</Button>
               </div>
-            ) : !result || !view ? <p className="p-4 text-sm text-fg-muted" role="status">Reading changes…</p> : (
+            ) : !result || !view || !endpoints ? <p className="p-4 text-sm text-fg-muted" role="status">Reading changes…</p> : (
               <>
                 <p role="status" className="sr-only">
                   {view.mode === "blocked" ? "Revert blocked" : result.reverse ? "Preview revert" : selected ? "Single commit" : "Total change"} · {short(result.from)} to {short(result.to)} · {diff?.path}
                 </p>
-                <div className="grid max-h-1/2 shrink-0 grid-cols-1 gap-2 overflow-auto px-3 py-2 text-sm wrap-anywhere">
+                <div className="grid shrink-0 grid-cols-1 gap-2 overflow-auto px-3 py-2 text-sm wrap-anywhere" data-history-summary>
                   {selected ? (
                     <>
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-semibold">{view.mode === "blocked" ? "Original change in reverse" : result.reverse ? "Proposed revert" : "Single commit"}</h3>
-                        <span className="text-fg-muted">{result.reverse ? "Original author" : "by"} <bdi>{selected.author}</bdi></span>
+                        <div className="min-w-0 flex-1 basis-picker">
+                          <h3 className="font-semibold"><bdi>{selected.subject || short(selected.sha)}</bdi></h3>
+                          <p className="text-xs text-fg-muted">
+                            {view.mode === "blocked" ? "Original change in reverse" : result.reverse ? "Proposed revert" : "Single commit"}
+                            {" · "}<bdi>{selected.author}</bdi>
+                          </p>
+                        </div>
                         {!result.reverse && !view.reason && <Button size="xs" variant="outline" className="ml-auto"
                           onClick={() => select(switchDirection(result))} data-history-preview>
                           <Undo2 aria-hidden />Preview revert
@@ -204,9 +217,9 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                 </div>
                 {result.files.length > 1 && <ChangedFiles history={result} disabled={saving} onChange={file => select({ ...query, file })} />}
                 {diff ? (
-                  <div key={key} className="min-h-0 flex-1 overflow-auto border-t border-border bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                  <div key={key} className="min-h-0 flex-auto overflow-auto border-t border-border bg-canvas focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                     data-viewer-body data-history-body role="region" aria-label={view.mode === "blocked" ? "Original change in reverse" : "Historical comparison"} tabIndex={0}>
-                    <FullFile path={diff.path} text={diff.text} objects={diff.objects} metadata={diff.metadata} from={short(result.from)} to={short(result.to)}
+                    <FullFile path={diff.path} text={diff.text} objects={diff.objects} metadata={diff.metadata} from={endpoints.from} to={endpoints.to}
                       item={null} layout={layout} positions={positions} positionKey={key} wrap change={view.change} />
                   </div>
                 ) : <p className="p-4 text-sm text-fg-muted" role="status">No differences between these versions.</p>}
@@ -214,7 +227,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border p-3 text-sm">
                     {view.confirmation ? <p className="mr-auto text-fg-muted">Undo {result.files.length === 1 ? "this file" : "all " + result.files.length + " files"} in a new local commit on <span className="font-mono">{short(result.head)}</span>.</p>
                       : <p className="mr-auto text-warning">Read only · No changes will be applied.</p>}
-                    <Button variant="outline" disabled={saving} onClick={() => select(switchDirection(result))} aria-label="Back to commit">Back to commit <bdi className="font-mono">{short(selected.sha)}</bdi></Button>
+                    <Button variant="outline" disabled={saving} onClick={() => select(switchDirection(result))} aria-label="Back to commit">Back to commit</Button>
                     {view.confirmation ? <Button variant="destructive" disabled={saving} onClick={() => void apply()} data-history-revert>
                       <RotateCcw aria-hidden />{saving ? "Reverting…" : "Commit revert"}
                     </Button> : <Button variant="ghost" onClick={() => select({ ...query })}>Check again</Button>}

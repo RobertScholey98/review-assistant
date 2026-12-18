@@ -91,15 +91,18 @@ export type ChainPlace = { readonly layout: ChainLayout; readonly shift: number 
 /** How far left of centre the page and the verdict bar sit, and whether they glide there or jump. */
 export type PageShift = { readonly px: number; readonly glide: boolean };
 
-/**
- * The layout a column `column` px wide gives a page `page` px wide. The margin shows when the column holds the page, the
- * `gap` and a card `card` px wide side by side. The page then moves left of centre by what the gutter right of it lacks
- * for the gap and the card, rounded up to a whole pixel, while `chains`: the item has a chain the margin places. Only
- * its place moves, never its width.
- */
-export function chainLayout({ column, page, card, gap, chains }: { readonly column: number; readonly page: number; readonly card: number; readonly gap: number; readonly chains: boolean }): ChainPlace {
-  if (column < page + gap + card) return { layout: "markers", shift: 0 };
-  return { layout: "margin", shift: chains ? Math.max(0, Math.ceil(card + gap - (column - page) / 2)) : 0 };
+/** Use the spare width on the right for comments without narrowing the document. */
+export function chainLayout({ column, page, card, gap, chains, reserve = false }: {
+  column: number; page: number; card: number; gap: number; chains: boolean; reserve?: boolean;
+}): ChainPlace {
+  const spare = column - page;
+  const margin = card + gap;
+  if (spare < margin) {
+    // Ease into the reserved margin as the window widens. At the breakpoint
+    // both layouts place the page half a card and gap left of centre.
+    return { layout: "markers", shift: reserve ? Math.max(0, Math.floor(spare - margin / 2)) : 0 };
+  }
+  return { layout: "margin", shift: reserve || chains ? Math.max(0, Math.ceil(margin - spare / 2)) : 0 };
 }
 
 /** What changed the shift the layer measured: the column's or the page's width, or whether the item has a chain the margin places. */
@@ -720,11 +723,11 @@ export const WHOLE_REVIEW = "The whole review";
 export const REMOVED_ITEM = "A removed item";
 
 /** A heading of the open round's list and the rows under it: one item's chains, or those about the whole review. */
-export type RoundGroup = { readonly key: string; readonly title: string; readonly chains: readonly RoundChain[] };
+export type RoundGroup<Row extends RoundChain = RoundChain> = { readonly key: string; readonly title: string; readonly chains: readonly Row[] };
 
 /** The open round's rows under their item's title, in the order each item first comes. */
-export function roundGroups(rows: readonly RoundChain[]): readonly RoundGroup[] {
-  const groups = new Map<string, { readonly title: string; readonly chains: RoundChain[] }>();
+export function roundGroups<Row extends RoundChain>(rows: readonly Row[]): readonly RoundGroup<Row>[] {
+  const groups = new Map<string, { readonly title: string; readonly chains: Row[] }>();
   for (const row of rows) {
     const key = row.item === null ? "review" : `item ${row.item.id}`;
     const title = row.item === null ? WHOLE_REVIEW : row.item.title === null ? REMOVED_ITEM : plainProse(row.item.title);

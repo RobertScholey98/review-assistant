@@ -368,9 +368,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // Ctrl+, opens Settings, as it does in T3 Code and most desktop apps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ",") {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "," && !e.defaultPrevented && !e.repeat && !e.isComposing) {
         e.preventDefault();
-        setSettingsOpen(true);
+        if (!document.querySelector("[data-sheet-context]")) setSettingsOpen(true);
       }
     };
     document.addEventListener("keydown", onKey);

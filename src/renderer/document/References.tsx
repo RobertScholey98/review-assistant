@@ -112,7 +112,11 @@ export function References({ rows, target, name, memory, scope = target }: {
             <button key={row.id} type="button" onClick={row.open} {...{ ["data-" + target]: row.id }}
               className={cn("flex min-w-0 items-baseline gap-2 rounded-sm text-left text-base wrap-anywhere outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 large ? "flex-wrap px-1 py-1.5 gap-y-0.5" : "py-0.5 font-medium text-accent hover:underline")}>
-              <span className={cn("min-w-0", files && "font-mono text-sm", large && "min-w-path flex-1")}>{row.label}</span>
+              <span className={cn("min-w-0", files && "font-mono text-sm", large && "min-w-path flex-1")}>
+                {files && group && row.label.startsWith(group + "/")
+                  ? <><span className="sr-only">{group}/</span>{row.label.slice(group.length + 1)}</>
+                  : row.label}
+              </span>
               {large && row.detail && <span className="text-xs text-fg-muted">{row.detail}</span>}
               {files ? <ArrowUpRight className="size-3.5 shrink-0 self-center text-accent" aria-hidden />
                 : <ArrowRight className="size-3.5 shrink-0 self-center text-accent" aria-hidden />}

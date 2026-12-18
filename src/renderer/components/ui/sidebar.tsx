@@ -103,7 +103,7 @@ function SidebarProvider({
         (event.metaKey || event.ctrlKey)
       ) {
         event.preventDefault()
-        toggleSidebar()
+        if (!document.querySelector("[data-sheet-context]")) toggleSidebar()
       }
     }
 

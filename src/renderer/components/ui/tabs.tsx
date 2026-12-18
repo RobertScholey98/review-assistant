@@ -35,14 +35,27 @@ function Tabs<T extends string>({
   "aria-label": string
 }) {
   const list = useRef<HTMLDivElement>(null)
+  const returnFocus = useRef(false)
   const closable = onClose !== undefined
   useLayoutEffect(() => {
     const viewport = list.current
     const active = viewport?.querySelector('[aria-selected="true"]')?.closest("[data-slot=tab]")
     if (!viewport || !active) return
-    // Confine the scroll to this strip. Keep the entire hit area, including Close, in view.
+    if (returnFocus.current) {
+      returnFocus.current = false
+      active.querySelector<HTMLElement>("[role=tab]")?.focus({ preventScroll: true })
+    }
+    // Fit an integral number of equal slots when scrolling. Both edges then
+    // land in a gap, including after a resize or a keyboard selection.
     const reveal = () => {
       const bounds = viewport.getBoundingClientRect()
+      if (closable) {
+        const style = getComputedStyle(viewport)
+        const gap = parseFloat(style.columnGap)
+        const slots = Math.max(1, Math.floor((bounds.width + gap) / (parseFloat(style.fontSize) * 10 + gap)))
+        viewport.toggleAttribute("data-paged", slots < tabs.length)
+        viewport.style.setProperty("--tab-slots", String(slots))
+      }
       const tab = active.getBoundingClientRect()
       if (tab.left < bounds.left) viewport.scrollLeft -= Math.ceil(bounds.left - tab.left)
       else if (tab.right > bounds.right) viewport.scrollLeft += Math.ceil(tab.right - bounds.right)
@@ -52,10 +65,10 @@ function Tabs<T extends string>({
     resize.observe(viewport)
     resize.observe(active)
     if (!closable) return () => resize.disconnect()
-    // Don't leave an isolated X next to the history arrows when only the tail of a tab fits.
+    // Also suppress partial close targets during a trackpad gesture.
     const clipped = new IntersectionObserver(entries => {
-      for (const entry of entries) entry.target.toggleAttribute("data-clipped", entry.intersectionRatio < 0.5)
-    }, { root: viewport, threshold: 0.5 })
+      for (const entry of entries) entry.target.toggleAttribute("data-clipped", entry.intersectionRatio < 0.99)
+    }, { root: viewport, threshold: 0.99 })
     viewport.querySelectorAll("[data-slot=tab]").forEach(tab => clipped.observe(tab))
     return () => {
       resize.disconnect()
@@ -70,7 +83,12 @@ function Tabs<T extends string>({
             <TabsPrimitive.Tab
               value={t.value}
               {...(itemData === undefined ? {} : { [`data-${itemData}`]: t.value })}
-              onKeyDown={onClose === undefined ? undefined : (e) => e.key === "Delete" && onClose(t.value)}
+              onKeyDown={onClose === undefined ? undefined : (e) => {
+                if (e.key !== "Delete" || e.repeat || e.nativeEvent.isComposing) return
+                e.preventDefault()
+                returnFocus.current = true
+                onClose(t.value)
+              }}
               onAuxClick={onClose === undefined ? undefined : (e) => e.button === 1 && onClose(t.value)}
               className={cn(
                 "relative flex h-7 min-w-0 items-center rounded-md px-2 text-sm text-fg-muted outline-none select-none after:absolute after:inset-x-2 after:-bottom-1.5 after:h-0.5 after:rounded-full hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-active:font-medium data-active:text-fg data-active:after:bg-accent",

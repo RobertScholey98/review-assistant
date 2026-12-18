@@ -197,7 +197,7 @@ function BlockedHint({
  */
 function TooltipLabel({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <span data-slot="tooltip-label" data-open="" className={cn(overlaySurface({ tone: "inverse" }), "flex items-center gap-2 px-3 py-1.5 text-sm", className)}>
+    <span data-slot="tooltip-label" data-open="" className={cn(overlaySurface({ tone: "inverse" }), "flex flex-wrap items-center justify-center gap-0.5 p-1 font-sans text-sm", className)}>
       {children}
     </span>
   )
@@ -214,8 +214,8 @@ function TooltipAction({ className, first = false, ...props }: Omit<ComponentPro
       type="button"
       data-slot="tooltip-action"
       className={cn(
-        "-my-1 flex items-center gap-1.5 rounded-sm px-2 py-1 font-medium outline-none hover:bg-inverse-fg/15 focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-fg/10",
-        first ? "-ml-2" : "-mr-2 ml-1 border-l border-inverse-fg/20 dark:border-fg/15",
+        "relative flex min-h-6 items-center gap-1.5 rounded-sm px-1.5 py-0.5 font-medium whitespace-nowrap outline-none hover:bg-inverse-fg/15 focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-fg/10",
+        !first && "before:absolute before:inset-y-1 before:left-0 before:border-l before:border-current before:opacity-20",
         className,
       )}
       {...props}

@@ -71,6 +71,14 @@ export function displayModel(id: string, title = id) {
   return id;
 }
 
+/** Fit whole rows above or below the trigger. A short list still has room for
+ * the custom ID warning, suggested correction and explicit use action. */
+export function pickerHeight(count: number, row: number, controls: number, available: number) {
+  const capacity = Math.floor((available - controls) / row);
+  const rows = Math.min(8, Math.max(3, count), Math.max(1, capacity));
+  return Math.ceil(controls + rows * row);
+}
+
 export type ModelRow = Choice & { label: string; detail: string; favorite: boolean; selected: boolean };
 
 /** Browsing a provider never selects it. A search spans both providers, including their aliases. */

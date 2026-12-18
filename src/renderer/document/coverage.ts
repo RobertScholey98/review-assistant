@@ -24,6 +24,17 @@ function rowSummary(item: string, coverage: FileCoverage): RowSummary {
   };
 }
 
+function changeCount(matched: number, total: number | null) {
+  const count = total === null ? matched + " verified" : matched === total ? String(matched) : matched + " of " + total;
+  return count + ((total ?? matched) === 1 ? " change" : " changes");
+}
+
+/** File approval can come from a different item. Report only this item's
+ * own matches and never invent a denominator for an uncounted file. */
+export function fileScope({ matched, total }: Pick<RowSummary, "matched" | "total">) {
+  return matched ? changeCount(matched, total) + " covered by this item" : "Item approval excludes this file’s code.";
+}
+
 /** Compare the exact quoted code only. Same-looking examples are no guarantee
  * that the surrounding files have the same behaviour. No effect on decisions. */
 function pattern(rows: readonly FileRow[]): string | null {
@@ -64,9 +75,7 @@ function decisionScope(review: Pick<ReviewView, "items" | "files" | "git">, item
   if (!counts) return scopeLabel("Code scope unavailable");
   const { matched, total, unknown } = counts;
   if (!matched) return null;
-  const count = unknown ? matched + " verified" : matched === total ? String(total) : matched + " of " + total;
-  const noun = (unknown ? matched : total) === 1 ? " change" : " changes";
-  return scopeLabel(count + noun, linked.length > 1 ? linked.length + " files" : undefined);
+  return scopeLabel(changeCount(matched, unknown ? null : total), linked.length > 1 ? linked.length + " files" : undefined);
 }
 
 export function approvalScope(...args: Parameters<typeof decisionScope>) {
@@ -89,9 +98,10 @@ export function coveragePreview(item: ItemId, files: readonly FileView[], exampl
   if (linked.length === 1 && !unknown && matched === total) return null;
   const noun = matched === 1 ? "change" : "changes";
   const where = linked.length === 1 ? "" : " across " + linked.length + " files";
-  const description = unknown || !matched
-    ? (!matched ? "Item approval covers the explanation only." : "Item approval covers " + matched + " verified " + noun + ".") +
-      (linked.every(f => f.coverage?.approved) ? " Code already approved." : " Review code separately in Full file.")
+  const separately = linked.every(f => f.coverage?.approved)
+    ? "Code already approved." : "Review code separately in Full file.";
+  const description = !matched ? separately
+    : unknown ? "This item covers " + matched + " verified " + noun + ". " + separately
     : matched < total
       ? "This item covers " + matched + " of " + total + " changes" + where + "."
       : "This item covers " + matched + " " + noun + where + ".";

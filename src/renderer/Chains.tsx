@@ -11,9 +11,10 @@ import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
-import { CommentActions, composerField, composerSurface, useAccess } from "./feedback/Composer";
+import { CommentActions, ComposerActions, composerField, composerSurface, useAccess } from "./feedback/Composer";
 import { DismissClarification } from "./feedback/Clarification";
-import { entryDetails } from "./feedback/evidence";
+import { commentLabel } from "./progress/work";
+import { entryDetails, replyContext } from "./feedback/evidence";
 import type { FixPreview } from "../core/decisions/fixTypes";
 import { fixForReply, matchesPreview, returnedWork } from "./navigation/handback";
 import { HistoryButton } from "./history/History";
@@ -393,7 +394,7 @@ function WordsBox({
   // and move the button out from under the pointer before the click, so the focus stays in the box.
   const buttonSize = conversation ? "body" : chips ? "default" : "xs";
   const discussing = (
-    <Button variant="ghost" size={buttonSize} disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} className="mr-auto" data-chain-discuss>
+    <Button variant="ghost" size={buttonSize} disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} data-chain-discuss>
       {discussLabel}
     </Button>
   );
@@ -444,7 +445,7 @@ function WordsBox({
           onChange={(e) => write(e.target.value)}
           onKeyDown={(e) => {
             const as = chordOf(e);
-            if (as === null || e.nativeEvent.isComposing) return;
+            if (as === null || e.nativeEvent.isComposing || e.repeat) return;
             e.preventDefault();
             if (privateMode) void send({ access: as === "ask" ? "read-only" : access, now: as !== "ask" && directFollowUp(existing) });
             else void send(as);
@@ -464,16 +465,15 @@ function WordsBox({
       {privateMode ? (
         shown && <CommentActions shortcuts review={review} access={access} select={select} text={text} conversation={existing} sending={sending} send={send} id={line} />
       ) : (
-        <div className={cn("flex min-w-0 flex-wrap items-center justify-end gap-1.5", !shown && "hidden")}
+        <div className={cn("grid min-w-0 gap-1.5", !shown && "hidden")}
           data-slot={footer ? "popover-footer" : undefined} data-box-buttons>
           {hintLine !== null && (
-            <p id={line} className="flex w-full min-w-0 items-center gap-1.5 text-xs text-fg-muted" {...(conversation ? { "data-comments-hint": "" } : { "data-box-hint": "" })}>
+            <p id={line} className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-fg-muted" {...(conversation ? { "data-comments-hint": "" } : { "data-box-hint": "" })}>
               {sending && <Spinner aria-hidden className="size-3.5 shrink-0" />}
               {sending ? BOX_SENDING : hintLine}
             </p>
           )}
-          {discuss}
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">{buttons}</div>
+          <ComposerActions lead={discuss}>{buttons}</ComposerActions>
         </div>
       )}
     </>
@@ -859,23 +859,26 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
             {privateMode ? name : entryWho(entry)}
             {note !== null && <span data-chain-ask-note={note}> · {note}</span>}
           </span>
+          {details?.requestLabel && " · " + details.requestLabel}
+          {privateMode && entry.kind === "request" && entry.round !== null && " · Round " + entry.round}
           , {clock}
         </p>
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted">
           <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse")}>
             <span className="font-semibold text-fg">{name}</span>
-            {privateMode && (entry.kind === "request" || entry.kind === "reply" && entry.by.kind === "author") &&
-              <span className="tabular-nums">Comment {chain.n}</span>}
+            {details?.requestLabel && <span className="tabular-nums">
+              {details.requestLabel}{entry.kind === "request" && entry.round !== null && " · Round " + entry.round}
+            </span>}
             {tag !== null && <Tag>{tag}</Tag>}
             {!privateMode && round !== null && <span>round {round}</span>}
-            <time dateTime={entry.at} className="tabular-nums">{clock}</time>
+            {!privateMode && <time dateTime={entry.at} className="tabular-nums">{clock}</time>}
             {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
           </div>
           {details?.session && <ReplySession session={details.session} />}
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
           {chains && identity && chains.host.review.privateRuntime && !chains.settled && entry.kind === "reply" && (
             <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq}
-              label={name} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
+              label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
           )}
         </div>
         <div className={cn("grid max-w-full min-w-0 gap-2 px-3 py-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm" : "rounded-xl rounded-tl-sm bg-muted")}>
@@ -886,7 +889,11 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
                 target?.focus({ preventScroll: true });
                 target?.scrollIntoView({ block: "center" });
               }}>
-              <Reply aria-hidden className="size-3 shrink-0" /><span className="line-clamp-2 wrap-anywhere"><Prose text={question.text} /></span>
+              <Reply aria-hidden className="size-3 shrink-0" />
+              <span className="line-clamp-2 wrap-anywhere">
+                {questions.length > 1 && "chain" in question && <span className="font-medium text-fg">{commentLabel(question)} · </span>}
+                <Prose text={question.text} />
+              </span>
             </button>
           ))}
           {answers !== null && !(entry.kind === "reply" && privateMode) && (
@@ -1236,7 +1243,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
   const now = Date.now();
   const days = said.map((one) => dayOf(one.entry.at, now));
   const replying = (pointed.to === null ? undefined : byN.get(pointed.to)) ?? null;
-  const original = replying && (clarificationPair(replying)?.question ?? replying.entries[0]);
+  const context = privateMode && replying ? replyContext(chains.host.review, replying) : undefined;
   const point = (to: ChainN | null, focus: Pointed["focus"]) => setPointed({ to, focus });
   /**
    * Sends the box's words to what it points at, `to`. A refusal that lands once the box points elsewhere is said at once
@@ -1328,7 +1335,9 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
           {replying !== null && (
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-comments-replying={replying.n}>
               <Reply aria-hidden className="size-3 shrink-0" />
-              <Truncate className="flex-1">{`Replying to your comment: ${quoteLine(plainProse(original?.text ?? ""))}`}</Truncate>
+              <Truncate className="flex-1">{context
+                ? "Replying to " + context.label + " · " + quoteLine(plainProse(context.text))
+                : `Replying to your comment: ${quoteLine(plainProse(replying.entries[0]?.text ?? ""))}`}</Truncate>
               <Hint label="Stop replying" shortcut="Esc" side="top" align="end">
                 <Button variant="ghost" size="icon-xs" aria-label="Stop replying" onClick={() => point(null, "keep")}>
                   <X aria-hidden />
@@ -1548,10 +1557,13 @@ function wantsIn(root: HTMLElement, id: SectionId, abouts: readonly (readonly [C
 }
 
 /** Whether the margin fits beside the page, and how far the page moves for it, from the width of the pane's column. */
-function layoutOf(page: HTMLElement, pane: HTMLElement | null, card: number, chains: boolean): ChainPlace {
+function layoutOf(page: HTMLElement, pane: HTMLElement | null, card: number, chains: boolean, reserve: boolean): ChainPlace {
   if (pane === null) return { layout: "markers", shift: 0 };
   const column = getComputedStyle(pane);
-  return chainLayout({ column: pane.clientWidth - Number.parseFloat(column.paddingLeft) - Number.parseFloat(column.paddingRight), page: page.offsetWidth, card, gap: MARGIN_INSET, chains });
+  return chainLayout({
+    column: pane.clientWidth - Number.parseFloat(column.paddingLeft) - Number.parseFloat(column.paddingRight),
+    page: page.offsetWidth, card, gap: MARGIN_INSET, chains, reserve,
+  });
 }
 
 /** How the layer draws its chains on selections, where each sits, and where the card open over the content sits. */
@@ -1828,8 +1840,9 @@ export function ChainLayer({
     if (root === null) return;
     const origin = root.getBoundingClientRect();
     const now = state.current;
+    // Reserve room before the first private reply so its arrival cannot move the text.
     const chains = now.marked.length > 0;
-    const { layout, shift } = layoutOf(root, pane, cardWidth, chains);
+    const { layout, shift } = layoutOf(root, pane, cardWidth, chains, !!review.privateRuntime);
     const last = shifted.current;
     const report = shiftReport(last?.px ?? null, shift, last !== null && last.chains !== chains ? "chains" : "width");
     if (report !== null) onShift(report);

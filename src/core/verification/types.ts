@@ -308,4 +308,6 @@ export type Completion = {
   readonly suggestion?: DraftSuggestion;
   readonly token: string | null;
   readonly completedAt: string | null;
+  /** Historical information only. Never authorises a current action. */
+  readonly earlierDecision?: { readonly at: string; readonly head: string };
 };

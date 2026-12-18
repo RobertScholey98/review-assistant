@@ -1,6 +1,8 @@
-import { ArrowUpRight, ChevronRight, Code2, Footprints, ImageIcon, ImageOff } from "lucide-react";
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Check, CircleAlert, ChevronRight, Code2, Copy, Ellipsis, Footprints, ImageIcon, ImageOff } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
+import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
+import { Hint } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import type { Excerpt, ItemId, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
 import { plainProse, proseSpans } from "../core/voice";
@@ -10,7 +12,7 @@ import { SectionDives } from "./Dives";
 import { Absent, BlobImage, Lines, PageSection, Prose } from "./page";
 import { CodeSample, UnifiedSample } from "./document/CodeSample";
 import { excerptRows, type Sources } from "./document/excerpt";
-import { coveragePreview, type CoveragePreview } from "./document/coverage";
+import { coveragePreview, fileScope, type CoveragePreview } from "./document/coverage";
 import { LONG_LIST, References } from "./document/References";
 import { folder } from "./document/referenceIndex";
 import { strings } from "./navigation/state";
@@ -136,11 +138,47 @@ function Part({ icon, title, children, ...data }: { icon: ReactNode; title?: str
   );
 }
 
-/** Keep the text of commands intact for copying and comment anchors. */
-function StepText({ text }: { text: string }) {
-  return proseSpans(text).map((span, i) => !span.code ? span.text :
-    span.text.length > 60 ? <span key={i} data-step-command><Code>{span.text}</Code></span> :
-    <Code key={i}>{span.text}</Code>);
+function CopyText({ text, label }: { text: string; label: string }) {
+  const [result, setResult] = useState("");
+  useEffect(() => {
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(""), 2500);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+  return <span data-no-dive className="inline-flex shrink-0 items-center">
+    <Hint side="top" label={result || label}>
+      <Button size="icon-xs" variant="ghost" aria-label={label} onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setResult("Copied");
+        } catch {
+          setResult("Couldn’t copy. Select the text to copy it manually.");
+        }
+      }}>
+        {!result ? <Copy aria-hidden /> : result === "Copied" ? <Check aria-hidden className="text-success" />
+          : <CircleAlert aria-hidden className="text-warning" />}
+      </Button>
+    </Hint>
+    <span role="status" className="sr-only">{result}</span>
+  </span>;
+}
+
+/** Keep the author's exact text for comment anchors. A sentence-ending
+ * period after a standalone command isn't part of what the reader pastes. */
+export function StepText({ text }: { text: string }) {
+  const spans = proseSpans(text);
+  return spans.map((span, i) => {
+    if (span.code) return span.text.length > 60
+      ? <span key={i} data-step-command>
+          <Code>{span.text}</Code>
+          <CopyText key={span.text} text={span.text} label="Copy command" />
+        </span>
+      : <Code key={i}>{span.text}</Code>;
+    const previous = spans[i - 1];
+    return previous?.code && previous.text.length > 60 && /^\.\s*$/.test(span.text)
+      ? <span key={i} className="sr-only">{span.text}</span>
+      : span.text;
+  });
 }
 
 /** Steps to see the change: what to do once first, each step numbered, and what the user should then see. */
@@ -171,28 +209,35 @@ function StepsList({ steps }: { steps: Steps }) {
   );
 }
 
-function FilePath({ path }: { path: string }) {
+function FilePath({ path, grouped }: { path: string; grouped: boolean }) {
   const start = path.lastIndexOf("/") + 1;
   return <bdi className="min-w-0 font-mono text-xs wrap-anywhere">
-    <span className="text-fg-muted">{path.slice(0, start)}</span><wbr />
+    <span className={grouped ? "sr-only" : "text-fg-muted"}>{path.slice(0, start)}</span><wbr />
     <span className="inline-block max-w-full font-semibold">{path.slice(start)}</span>
   </bdi>;
 }
 
-/**
- * One of the item's files: its path, its line counts, what shows it and Full diff on one line, its note under them, and
- * the excerpts and tests that show it when the row is open. A row that nothing shows has nothing to open.
- */
-function FileLine({ row, earlier, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: { earlier?: boolean; links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void; preview?: CoveragePreview | null }) {
+/** The source and file actions stay visible when the examples are folded. */
+function FileLine({ row, earlier, quiet, grouped, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: {
+  row: FileRow; earlier?: boolean; quiet: boolean; grouped: boolean; compact: boolean; gitLine: boolean;
+  open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void;
+  links?: Sources; preview?: CoveragePreview | null;
+}) {
   const opens = row.excerpts.length > 0;
   const examples = useMemo(() => open ? row.excerpts.map(excerptRows) : [], [open, row.excerpts]);
-  const single = compact ? row.excerpts[0] : undefined;
+  const single = compact || (quiet && row.excerpts.length === 1) ? row.excerpts[0] : undefined;
   const located = earlier && open
     ? row.excerpts.filter((excerpt, i) => links?.line(excerpt, examples[i]!)).length
     : row.excerpts.length;
   const mapped = preview?.rows.get(row.path);
   const available = links?.available.includes(row.path);
   const body = useId();
+  const details = quiet && row.change !== null;
+  const counts = mapped ? (
+    <span data-file-links={row.path} data-no-dive className="text-xs text-fg-muted tabular-nums">
+      {fileScope(mapped)}
+    </span>
+  ) : row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>;
   return (
     <li tabIndex={-1} className="grid min-w-0 gap-1 rounded-sm border-t border-border py-3 text-fg outline-none first:border-t-0 first:pt-0 last:pb-0 focus-visible:ring-2 focus-visible:ring-ring" data-file={row.path} data-file-row={open ? "open" : "shut"}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
@@ -206,30 +251,44 @@ function FileLine({ row, earlier, compact, gitLine, open, onOpen, viewing, onDif
             data-file-toggle
           >
             <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} />
-            <FilePath path={row.path} />
+            <FilePath path={row.path} grouped={grouped} />
           </button>
         ) : (
           <span className="flex min-w-path grow basis-0 items-center gap-1.5">
             <span aria-hidden className="size-3.5 shrink-0" />
-            <FilePath path={row.path} />
+            <FilePath path={row.path} grouped={grouped} />
           </span>
         )}
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" data-file-aside>
-          {row.change !== null ? <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
-          {mapped && (mapped.approved || mapped.gap || mapped.matched !== mapped.total) ? (
-            <span data-file-links={row.path} data-no-dive className={cn("text-xs tabular-nums", mapped.approved ? "text-success" : "text-fg-muted")}>
-              {mapped.approved ? "File approved" : !mapped.total ? "Review separately" : mapped.matched + " of " + mapped.total + " linked"}
-            </span>
-          ) : row.shownBy && !open && <span className="text-xs text-fg-muted">{row.shownBy}</span>}
+        <div className={cn("ml-auto flex min-w-0 flex-wrap items-center justify-end gap-y-1", quiet ? "gap-x-1" : "gap-x-3")} data-file-aside>
+          {row.change !== null ? !details && <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
+          {mapped?.approved && <span className="text-xs text-success">File approved</span>}
+          {!details && counts}
           {single && open && <LineLink excerpt={single} rows={examples[0]!} links={links} />}
           {(row.change !== null || available) && (
-            <Button size="xs" aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => {
+            <Button size="xs" variant={quiet ? "ghost" : "outline"} aria-pressed={viewing} aria-label={`Full file for ${row.path}`} onClick={(e) => {
               if (links && !row.change && !viewing) links.open(row.path, e.currentTarget);
               else onDiff(row.path, e.currentTarget);
             }} data-diff-open={row.path}>
               Full file
             </Button>
           )}
+          {details && row.change && <Popover>
+            <PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label={"File details for " + row.path} data-no-dive />}>
+              <Ellipsis aria-hidden />
+            </PopoverTrigger>
+            <PopoverContent align="end" data-no-dive>
+              <PopoverHeader heading="File details" />
+              <div className="flex min-w-0 items-start gap-2">
+                <bdi className="min-w-0 flex-1 font-mono text-xs wrap-anywhere select-text">{row.path}</bdi>
+                <CopyText text={row.path} label="Copy file path" />
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <Lines change={row.change} />
+                {counts}
+                {mapped?.gap && <span className="text-xs text-warning">Evidence gaps</span>}
+              </div>
+            </PopoverContent>
+          </Popover>}
         </div>
       </div>
       {row.note !== null && (
@@ -241,11 +300,11 @@ function FileLine({ row, earlier, compact, gitLine, open, onOpen, viewing, onDif
         <div id={body} className="mt-1 grid min-w-0 gap-2">
           {earlier && <p data-earlier-revision data-unlocated-example={located < row.excerpts.length || undefined} data-no-dive className="text-xs font-medium text-fg-muted">
             Earlier revision · {located === row.excerpts.length ? "Links open current code" :
-              located ? `${located} of ${row.excerpts.length} examples have a current line link` : "No current line link"}
+              located ? `Current line links for ${located} of ${row.excerpts.length} examples` : "No current line link"}
           </p>}
           <div className="grid min-w-0 gap-4" {...sectionAttr("excerpts")}>
             {row.excerpts.map((x, i) => (
-              <ExcerptBlock key={i} excerpt={x} rows={examples[i]!} compact={x === single} links={links} />
+              <ExcerptBlock key={i} excerpt={x} rows={examples[i]!} compact={compact && x === single} links={x === single ? undefined : links} />
             ))}
           </div>
         </div>
@@ -307,7 +366,7 @@ export function Evidence({
   }, [original]);
   const list = useRef<HTMLUListElement>(null);
   const preview = useMemo(() => {
-    if (!review.privateRuntime || !decisionToken) return null;
+    if (!review.privateRuntime || review.git.kind !== "ok" || !decisionToken) return null;
     const current = review.items.find(i => i.id === item);
     if (current?.decisionToken !== decisionToken) return null;
     // Bindings are for the current comparison. Only fresh examples can
@@ -315,6 +374,8 @@ export function Evidence({
     return coveragePreview(item, review.files, current.freshness === "current" ? e.files : []);
   }, [review, item, decisionToken, e.files]);
   const simple = continuous && e.parts.length === 1 && e.parts[0] === "files" && e.files.length === 1;
+  const directory = preview?.pattern && e.files[0]?.path.includes("/") ? folder(e.files[0].path) : null;
+  const grouped = !!directory && e.files.every(row => folder(row.path) === directory);
   const expandable = e.files.filter(row => row.excerpts.length);
   const field = "evidence:" + item;
   const jumpField = "fileIndex:" + item;
@@ -376,7 +437,7 @@ export function Evidence({
       </Part>
     ),
     files: (
-      <Part key="files" icon={<Code2 aria-hidden className="size-3.5" />} title={e.parts.length > 1 ? "Files" : undefined} data-evidence="files">
+      <Part key="files" icon={<Code2 aria-hidden className="size-3.5" />} title={e.parts.length > 1 && !review.privateRuntime ? "Files" : undefined} data-evidence="files">
         <div className="grid min-w-0 gap-3" {...sectionAttr("files")} data-section-holds={IN_FILE_ROWS.join(" ")}>
           {review.git.kind !== "ok" && (
             <p className="text-sm text-fg-muted">{settled ? "Restore this review to compare files." : "Git is unavailable. File comparisons and line counts are missing."}</p>
@@ -408,12 +469,15 @@ export function Evidence({
                 },
               }))} />
           </div>}
+          {grouped && <bdi className="font-mono text-xs text-fg-muted wrap-anywhere" data-no-dive>{directory}/</bdi>}
           <ul ref={list} className="grid min-w-0">
             {e.files.map((row) => (
               <FileLine
                 key={row.path}
                 row={row}
                 earlier={earlier}
+                quiet={!!review.privateRuntime}
+                grouped={grouped}
                 links={links}
                 preview={preview}
                 compact={row.excerpts.length === 1 && (!row.excerpts[0]!.caption || introductoryText.includes(row.excerpts[0]!.caption))}
@@ -437,7 +501,7 @@ export function Evidence({
   };
   return (
     <PageSection heading="Evidence" data-inline-evidence={simple || undefined} meta={<span className="flex flex-wrap items-baseline gap-x-3 gap-y-1" data-no-dive>
-      {!!e.meta && <span>{e.meta}</span>}
+      {!!e.meta && !preview?.pattern && <span>{e.meta}</span>}
       {revision}
     </span>} {...sectionAttr("evidence")}>
       {e.none !== null && (

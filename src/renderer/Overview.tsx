@@ -28,6 +28,8 @@ import { ChainStateIcon } from "./status";
 import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
 import { Explainers, GuideIntro, Revision } from "./planning/Guide";
+import { ProviderIcon } from "./planning/ProviderIcon";
+import { providerName } from "./progress/labels";
 import type { ReviewMemory } from "./navigation/storage";
 import { ReadingContext } from "./readingState";
 import { NEXT_UNREVIEWED } from "./TopBar";
@@ -244,6 +246,8 @@ export function Overview({
   const cautions = guideCautions(review.items, review.guide?.attentionItems);
   const writer = review.sessions?.find((session) => session.role === "writer");
   const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
+  // The defaults for new sessions may have changed since this writer started.
+  const agent = writer?.agent;
   const fileCount = review.files.filter((f) => f.coverage?.approved).length;
   const gaps = review.files.filter(fileHasGaps);
   const recovery = review.agentSetup?.retry;
@@ -279,6 +283,19 @@ export function Overview({
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
   const waiting = !settled && !recovery && !failedWriter && !writerError && !writer?.pending && (writing || (!writer && writerStarted));
+  const writerLine = agent && !settled && (waiting || !!writer?.pending) && (
+    <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted wrap-anywhere" data-writing-agent>
+      <span className="inline-flex items-center gap-1.5 font-medium text-fg">
+        <ProviderIcon provider={agent.provider} />{providerName(agent.provider)}
+      </span>
+      <span>{agent.model} · {agent.effort} effort</span>
+      <span aria-hidden>·</span>
+      <span className={agent.access === "write" ? "text-warning" : undefined}>
+        {agent.access === "ask" ? "Ask first" : agent.access === "read-only" ? "Read-only" :
+          agent.access === "write" ? "Full access" : "Project default access"}
+      </span>
+    </p>
+  );
   const firstFile = review.git.kind === "ok" ? review.files[0]?.path : undefined;
   const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, pr: prStanding(review.pr), round: review.tighten, writerOpen: startedFor("generate") });
   const sendTighten = () =>
@@ -421,6 +438,7 @@ export function Overview({
                   writer?.pending ? "The writer needs your input" :
                   waiting ? "Writing the review…" : "No items published"}
               </h2>
+              {writerLine}
               <p className="max-w-measure text-sm/relaxed text-fg-muted wrap-anywhere">
                 {settled ? "Bring the review back to continue." :
                   recovery ? privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason) :
@@ -477,7 +495,7 @@ export function Overview({
             <div className="grid min-w-0 gap-1.5 wrap-anywhere">
               <h2 className="text-sm font-semibold">{startedReading ? "Next in the reading order" : "Suggested starting point"}</h2>
               <p className="max-w-sheet text-base/relaxed"><Prose text={suggested.why} /></p>
-              <Button variant="accent" size="choice" className="min-w-0 justify-self-start"
+              <Button variant="accent" size="choice" className="w-fit min-w-0 max-w-full justify-self-start"
                 onClick={() => onItem(suggested.id)} data-continue data-guide-start={suggested.id}>
                 <span className="min-w-0 wrap-anywhere">{suggested.title}</span>
                 <ArrowRight aria-hidden data-icon="inline-end" />
@@ -513,6 +531,7 @@ export function Overview({
                   <Activity aria-hidden />{writer?.pending ? "Writer needs input" : writing ? "Writing…" : "Activity"}
                 </Button>}
               </div>
+              {writerLine}
               {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}
               <ReviewIndex key={review.review.id} review={review} memory={memory} onItem={onItem}
                 onFile={path => onViewer(sourceLink(path, null))} />

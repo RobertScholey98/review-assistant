@@ -47,9 +47,10 @@ export function AnswerReferences({ source, git }: { source: Delivered; git: GitS
   const lines = source.citations ?? [];
   return <details className="min-w-0" data-answer-references>
     <summary className="cursor-pointer rounded-sm py-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
-      {current ? "Cited lines" : "Original lines at " + source.tip.slice(0, 8)} · {lines.length}
+      {current ? "Cited lines" : "Original lines"} · {lines.length}
     </summary>
     <div className="grid min-w-0 gap-2">
+      {!current && <span className="font-mono wrap-anywhere">{source.tip}</span>}
       {lines.map(ref => <div key={address(ref)} className="grid min-w-0 gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-1">
           <bdi className="min-w-0 font-mono wrap-anywhere">{address(ref)}</bdi>

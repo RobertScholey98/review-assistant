@@ -41,6 +41,14 @@ export const sameText = (a: PrDescription, b: PrDescription) => a.title === b.ti
 type Buffer = { memory: ReviewMemory; failed: () => void };
 const pending = new WeakMap<Api, Map<ReviewId, Buffer>>();
 
+/** Reading an old receipt must not start a save or replace a pending editor. */
+export async function decisionDraft(api: Api, id: ReviewId, head: string, owner: Owner) {
+  const result = await api.navigation(id);
+  if (!result.ok) return { error: result.error.message };
+  const buffered = pending.get(api)?.get(id)?.memory.fields;
+  return { text: restoreDraft({ ...result.data, ...buffered }, head, owner).current };
+}
+
 export function draftBuffer(api: Api, id: ReviewId, failed: () => void) {
   const buffers = pending.get(api) ?? new Map<ReviewId, Buffer>();
   pending.set(api, buffers);

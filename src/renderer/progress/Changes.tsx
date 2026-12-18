@@ -1,6 +1,6 @@
 import { localTimestamp } from "../time";
-import { useEffect, useMemo, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, FileClock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { Hint } from "@/components/ui/tooltip";
@@ -99,6 +99,7 @@ export function Effects({ progress: p, effects, preview = false, inWork = false 
           <summary className="cursor-pointer py-0.5">
             {task && "Round " + task.round + " · "}{effect.change} · {commit ? <code>{commit.slice(0, 8)}</code> : "Uncommitted"}
           </summary>
+          {commit && <p className="wrap-anywhere">Commit <code>{commit}</code></p>}
           <p>{effect.attempt !== null && "Attempt " + effect.attempt + " · "}<When at={effect.at} /></p>
         </details>
         {effect.requests.filter((r) => r.review === p.review.review.id).map((r) => {
@@ -124,8 +125,8 @@ function ChangeLink({ commit, progress: p }: { commit: RequestHistory["commits"]
   const { sha, paths, writer } = commit;
   const path = paths[0];
   return <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-journal-commit={sha}>
-    <Hint side="top" label={sha}><code>{sha.slice(0, 8)}</code></Hint>
-    {writer && <Hint side="top" label={writer.agent ? agentLabel(writer.agent) : "View session"}><button className="rounded-sm text-fg underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-2 focus-visible:outline-ring"
+    {!path && <code>{sha.slice(0, 8)}</code>}
+    {writer && <Hint side="top" label={writer.agent ? agentLabel(writer.agent) : "View session"}><button className="min-w-0 rounded-sm text-left wrap-anywhere text-fg underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-2 focus-visible:outline-ring"
       onClick={() => p.activity({ kind: "session", key: writer.key })}
       data-journal-writer={writer.key}>
       {writer.agent ? providerName(writer.agent.provider) + " · " + writer.agent.model : "View writer"}
@@ -165,7 +166,12 @@ function RequestRow({ row, progress: p }: { row: RequestHistory; progress: Progr
     <details className="min-w-0 text-xs text-fg-muted">
       <summary className="cursor-pointer py-0.5">Request details</summary>
       <p>Requested · <When at={r.requestedAt} /></p>
-      {r.basis && <p>{r.basis.exact ? "Requested on " : "Likely requested on "}<Hint side="top" label={r.basis.head}><code>{r.basis.head.slice(0, 8)}</code></Hint></p>}
+      {r.basis && <p>{r.basis.exact ? "Requested on " : "Likely requested on "}<code>{r.basis.head}</code></p>}
+      {commits.map(({ sha, paths, attempt, at }) => <div key={sha} className="mt-1">
+        <p>Commit <code>{sha}</code></p>
+        {attempt && <p>Attempt {attempt.n}{at && <> · <When at={at} /></>}</p>}
+        {paths.map(path => <code className="block" key={path}>{path}</code>)}
+      </div>)}
       {reply && <p>Reply · <When at={reply.at} /></p>}
     </details>
   </article>;
@@ -193,7 +199,6 @@ function Events({ progress: p }: { progress: Progress }) {
         <pre className="min-w-0 rounded-md bg-canvas p-2 whitespace-pre-wrap wrap-anywhere">{"Event " + event.seq + " · " + event.kind + "\n" + JSON.stringify(event.detail, null, 2)}</pre>
       </details>;
     }}</FilteredList>
-    {!events.length && <p className="text-fg-muted">No events recorded yet.</p>}
     {older && <div className="flex flex-wrap items-center gap-2">
       <span className="text-xs text-fg-muted">Showing the latest {events.length} events</span>
       <Button size="xs" onClick={earlier} disabled={readingEarlier} data-older-events>{readingEarlier ? "Loading…" : "Load earlier events"}</Button>
@@ -202,26 +207,47 @@ function Events({ progress: p }: { progress: Progress }) {
   </>;
 }
 
-export function JournalView({ progress: p }: { progress: Progress }) {
+const emptyJournal = {
+  requests: ["No requests have been sent yet.", "Sent requests appear here with their replies and any linked commits."],
+  files: ["No file changes recorded yet.", "For the current comparison, open Files in the guide."],
+  events: ["No events recorded yet.", "When work starts, you can follow each attempt here."],
+};
+
+export function JournalView({ progress: p, standalone }: { progress: Progress; standalone?: boolean }) {
   const { effects, error, loading } = p.journal;
   const requests = useMemo(() => requestHistory(p.review, effects), [p.review, effects]);
   const [section, choose] = useState<"requests" | "files" | "events">(requests.length ? "requests" : "files");
-  return <section className="grid min-w-0 gap-2 wrap-anywhere" data-journal>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-lg font-semibold">Change journal</h3>
+  const header = useRef<HTMLDivElement>(null);
+  function focusSection() {
+    header.current?.querySelector<HTMLButtonElement>('[data-journal-group][aria-pressed="true"]')?.focus();
+  }
+  const empty = section === "requests" ? !requests.length : !loading && !error &&
+    (section === "files" ? !effects.length : !p.journal.events.length && !p.journal.older);
+  return <section className="flex min-h-full min-w-0 flex-col gap-2 wrap-anywhere" data-journal>
+    <div ref={header} className="flex flex-wrap items-center justify-between gap-2">
+      {standalone ? <nav aria-label="Review activity" data-activity-list>
+        <h3 className="text-lg font-semibold tracking-tight">
+          <button className="flex items-center gap-2 rounded-sm hover:text-accent focus-visible:outline-2 focus-visible:outline-ring"
+            data-open-journal aria-pressed="true" onClick={focusSection}
+            onKeyDown={e => { if (e.key === "ArrowRight") { e.preventDefault(); focusSection(); } }}>
+            <FileClock aria-hidden className="size-4 text-fg-muted" />Change journal
+          </button>
+        </h3>
+      </nav> : <h3 className="text-lg font-semibold tracking-tight">Change journal</h3>}
       <Segmented aria-label="Change journal" fit="content" value={section} onValueChange={choose} itemData="journal-group"
         options={[{ value: "requests", label: "Requests" }, { value: "files", label: "Files" }, { value: "events", label: "Events" }]} />
     </div>
     {loading ? <p role="status">Reading changes…</p> : error && <p role="alert" className="text-danger">{error}</p>}
-    {section === "requests" && (requests.length
-      ? <FilteredList name="requests" rows={requests} label="request, file, reply or commit" match={({ request, reply, commits }, filter) =>
-          matchesRequest(request, filter) || !!reply?.text.toLowerCase().includes(filter) ||
-          commits.some(c => c.paths.some(path => path.toLowerCase().includes(filter)))}>
-        {row => <RequestRow key={row.key} row={row} progress={p} />}
-      </FilteredList>
-      : <p className="text-fg-muted">No requests have been sent yet.</p>)}
-    {section === "files" && <Effects progress={p} effects={effects} />}
-    {section === "files" && !loading && !error && !effects.length && <p className="text-fg-muted">No file changes recorded yet.</p>}
+    {empty && <div className="mx-auto flex max-w-popover-md flex-1 flex-col items-center justify-center gap-1 py-6 text-center">
+      <p className="text-base font-medium">{emptyJournal[section][0]}</p>
+      <p className="text-fg-muted">{emptyJournal[section][1]}</p>
+    </div>}
+    {section === "requests" && requests.length > 0 && <FilteredList name="requests" rows={requests} label="request, file, reply or commit" match={({ request, reply, commits }, filter) =>
+      matchesRequest(request, filter) || !!reply?.text.toLowerCase().includes(filter) ||
+      commits.some(c => c.paths.some(path => path.toLowerCase().includes(filter)))}>
+      {row => <RequestRow key={row.key} row={row} progress={p} />}
+    </FilteredList>}
+    {section === "files" && !!effects.length && <Effects progress={p} effects={effects} />}
     {section === "events" && !loading && !error && <Events progress={p} />}
   </section>;
 }

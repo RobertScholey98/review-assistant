@@ -25,66 +25,95 @@
   background: var(--card);
   border-radius: var(--radius-md);
 }
-[data-viewer-tabs] [data-slot=tab] { max-width: min(var(--spacing-picker), 100%); }
+[data-viewer-tabs] [data-slot=tabs] { flex: 1; }
+[data-viewer-tabs] [role=tablist] {
+  width: 100%;
+  scroll-snap-type: x mandatory;
+}
+[data-viewer-tabs] [data-slot=tab] {
+  flex-shrink: 1;
+  scroll-snap-align: start;
+}
+[data-viewer-tabs] [data-paged] [data-slot=tab] {
+  flex: 0 0 calc((100% + var(--spacing-1)) / var(--tab-slots) - var(--spacing-1));
+  max-width: 100%;
+}
+[data-viewer-tabs] [role=tab] { width: 100%; }
+[data-viewer-tabs] [data-source-name] { flex: 1; }
 [data-viewer-tabs] [data-clipped] [data-tab-close] { visibility: hidden; }
 /* Reserve the centre of the tab strip for the selected tab, even at large text. */
 [data-code-destination] {
   max-width: min(24ch, 24cqi);
 }
 [data-viewer-tabs] button:disabled [data-tool-caption] { display: none; }
-@container (max-width: 42rem) {
+@container (max-width: 50rem) {
   [data-code-destination] { display: none; }
 }
-@container (max-width: 25rem) {
+@container (max-width: 32rem) {
   [data-viewer-tabs] [data-tool-caption] { display: none; }
 }
 
-/* Keep file identity and pane actions above the comparison controls. The
-   action names contract before the filename or the Wrap label gives way. */
-[data-short-layout], [data-inline-context] { display: none; }
-[data-viewer="diff"] [data-viewer-title] { grid-template-columns: minmax(0, 1fr); }
+/* Keep the file, layouts and pane actions on one line where possible.
+   In a split, give long paths their own line before shrinking the tools. */
+[data-short-layout], [data-inline-label] { display: none; }
+@container (min-width: 84rem) {
+  [data-inline-label] { display: inline; }
+}
+[data-viewer="diff"] [data-viewer-title] { order: -2; grid-template-columns: minmax(0, 1fr); }
 [data-viewer="diff"] [data-viewer-context] { order: 1; }
-[data-file-layouts] { flex-basis: 100%; }
+[data-file-layouts] { order: -1; }
+@container (width < 46rem) {
+  [data-file-layouts]:has([data-viewer-wrap], [data-slot=segmented]) { flex-basis: 100%; order: 1; }
+}
+[data-file-layouts] [data-viewer-wrap][aria-pressed=true] { color: var(--accent); }
+[data-viewer-title] [data-source-stem], [data-viewer-title] [data-source-stem] + bdi { font-weight: var(--font-weight-semibold); }
 [data-file-navigation] [data-viewer-pin] { min-width: 4.5rem; }
+@container (min-width: 46rem) {
+  [data-file-navigation] { margin-left: 0; }
+  [data-file-layouts] [data-file-tools] { border-left: 1px solid var(--border); padding-left: var(--spacing-1); }
+}
+@container (46rem <= width < 74rem) {
+  [data-file-navigation] [data-tool-caption], [data-file-tools] [data-tool-caption], [data-open-source] span { display: none; }
+  [data-file-navigation] [data-viewer-pin] { min-width: 0; }
+}
+
 [data-file-position] { white-space: nowrap; }
-@container (min-width: 39rem) {
+@container (32rem <= width < 46rem) or (min-width: 56rem) {
   [data-viewer="diff"] [data-viewer-title] {
     display: flex;
     align-items: center;
     gap: var(--spacing-3);
   }
   [data-viewer-context] { flex: 0 0 auto; }
+  [data-viewer-title] > [data-source-name] { flex: 0 1 auto; }
 }
 @container (max-width: 42rem) {
-  [data-viewer-maximise] [data-tool-caption] { display: none; }
+  :is([data-viewer-maximise],[data-viewer-close]) [data-tool-caption] { display: none; }
 }
 @container (max-width: 39rem) {
   [data-file-tools] svg, [data-file-layouts] [data-open-source] svg { display: none; }
 }
-@container (max-width: 35rem) {
+@container (max-width: 35rem) or (46rem <= width < 56rem) {
   [data-wide-layout] { display: none; }
   [data-short-layout] { display: inline; }
   [data-file-layouts] { column-gap: 0; }
 }
-@container (max-width: 34rem) {
-  [data-inline-label] { display: none; }
-}
-@container (29rem <= width <= 34rem) {
-  [data-inline-context] { display: inline; }
-}
-@container (max-width: 27rem) {
+@container (max-width: 31rem) {
   [data-file-tools] svg { display: block; }
   [data-file-tools] [data-tool-caption] { display: none; }
   [data-file-navigation] [data-viewer-pin] { min-width: 0; }
 }
-@container (max-width: 25rem) {
+@container (max-width: 27rem) {
   [data-file-position], [data-return-layout] { display: none; }
   [data-file-layouts] [data-viewer-wrap] svg { display: none; }
 }
-@container (max-width: 21rem) {
+@container (max-width: 24rem) {
   [data-file-navigation] [data-tool-caption] { display: none; }
   [data-file-layouts] [data-open-source] svg { display: block; }
   [data-file-layouts] [data-open-source] span { display: none; }
+}
+@container (max-width: 34rem) {
+  [data-edit-actions] :is([data-copy-draft] span, [data-preview-label]) { display: none; }
 }
 [data-block-count] svg { display: none; }
 @container (max-width: 47rem) {
@@ -98,7 +127,7 @@
   [data-change-nav]:has([data-block-count]) [data-change-word] { display: none; }
 }
 @container (max-width: 26rem) {
-  [data-copy-draft] span, [data-preview-label], [data-change-word] { display: none; }
+  [data-change-word] { display: none; }
   [data-change-nav] :is([data-approve-file], [data-edit-source]) svg { display: none; }
   [data-block-unit], [data-block]:has([data-block-purpose]) [data-block-lines] { display: none; }
 }
@@ -172,11 +201,22 @@
    A whole CSS pixel avoids cumulative drift on long files at larger text sizes. */
 [data-code-input] {
   --gutter: round(up, 4ch + 16px, 1px);
-  line-height: round(nearest, 1.6em, 1px);
+  line-height: round(nearest, 1.75em, 1px);
   font-variant-ligatures: none;
 }
 [data-code-input]:has([data-large=true]) { --gutter: round(up, 7ch + 16px, 1px); }
-[data-code-input]:has(textarea:focus-visible) {
+[data-code-input]::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: var(--gutter);
+  background: var(--canvas);
+}
+[data-code-input]:has(textarea:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
@@ -198,7 +238,7 @@
   background: transparent;
   caret-color: var(--fg);
 }
-[data-edit-code], [data-code-input] textarea { padding-right: 8px; }
+[data-edit-code], [data-code-input] textarea { padding-inline: 12px; }
 [data-edit-layer] {
   overflow: hidden;
   pointer-events: none;
@@ -212,11 +252,14 @@
   width: var(--gutter);
   max-width: var(--gutter);
   padding-right: 12px;
-  background: var(--card);
+  background: var(--canvas);
   color: var(--fg-muted);
   text-align: right;
 }
-[data-edit-number] { position: sticky; left: 0; }
+[data-edit-number] {
+  position: relative;
+  transform: var(--editor-pan, none);
+}
 [data-code-input][data-wrap=true] :is(textarea, [data-edit-code]) {
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -229,3 +272,16 @@
 @media (forced-colors: active) {
   [data-edit-code] { visibility: hidden; }
 }
+
+/* A short patch needs room for the file log and the confirmation. Long
+   histories scroll independently from the patch, even at large type. */
+[data-history] {
+  --history-height: min(48rem, calc(100svh - 96px));
+  height: auto;
+  min-height: min(25rem, var(--history-height));
+  max-height: var(--history-height);
+}
+[data-history-summary] { max-height: calc(var(--history-height) * 0.42); }
+[data-history-commit][aria-current=true] { box-shadow: inset 2px 0 var(--accent); }
+[data-history-revisions] > summary { color: var(--fg-muted); }
+[data-history-revisions] > summary:hover { color: var(--fg); }

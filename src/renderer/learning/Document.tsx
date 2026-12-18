@@ -1,9 +1,9 @@
 import { localTimestamp } from "../time";
-import { Quote, RotateCcw, Undo2 } from "lucide-react";
+import { CornerDownLeft, Quote, RotateCcw, Undo2 } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FollowUp } from "./FollowUp";
-import { AnswerSource } from "../feedback/EvidenceLabel";
+import { AnswerSource, OriginLabel } from "../feedback/EvidenceLabel";
 import { Truncate } from "@/components/ui/truncate";
 import type { LearnAction, LearnN, LearnQuote, LearnSource, LearnStart, LearnView, Passage } from "../../core/learning/types";
 import type { ItemId, ReviewView } from "../../core/types";
@@ -203,8 +203,8 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   return (
     <>
       {about && <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-1.5 text-xs text-fg-muted" data-learn-origin>
-        <Truncate className="min-w-0 flex-1">{targetName(about, review) + ("quote" in about ? " · “" + about.quote + "”" : "")}</Truncate>
-        {source?.origin.tip && <span className="font-mono">{source.origin.tip.slice(0, 8)}</span>}
+        <Truncate className="min-w-0 flex-1">{targetName(about, review) + (current && "quote" in about ? " · “" + about.quote + "”" : "")}</Truncate>
+        <OriginLabel origin={source?.origin} />
         {source && (onSource || (about.kind !== "review" && (item === about.item || onItem))) &&
           <Button size="xs" variant="ghost" onClick={() => jump(source)} data-learn-jump>Source</Button>}
         {count > 0 && !history && <Button size="xs" variant="ghost" data-learn-changes onClick={showChanges}>
@@ -215,8 +215,8 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
       {error && <div role="alert" className="flex max-h-shot shrink-0 items-center gap-2 overflow-auto px-4 py-2 text-sm text-danger wrap-anywhere">{error}
         {n && <Button size="xs" onClick={() => void request()}>Reload</Button>}
       </div>}
-      <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="relative min-h-0 flex-1 overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" data-learn-scroll>
-        <div className="mx-auto grid max-w-measure min-w-0 gap-5" data-learn={n}>
+      <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="relative min-h-0 flex-auto overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" data-learn-scroll data-learn-intro={!current || undefined}>
+        <div className={current ? "mx-auto grid max-w-measure min-w-0 gap-5" : "grid min-w-0"} data-learn={n}>
           {history && doc ? (
             <div className="grid min-w-0 gap-3">
               <div className="grid gap-1">
@@ -278,13 +278,15 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
               <h2 className="text-lg font-semibold">{active ? "Writing your explanation…" : "What would you like to understand?"}</h2>
               {about && "quote" in about && <blockquote className="max-h-shot overflow-y-auto border-l-2 border-border pl-3 text-sm whitespace-pre-wrap text-fg-muted wrap-anywhere">{about.quote}</blockquote>}
               {!active && !settled && <p className="text-sm text-fg-muted" data-learn-audience>
-                Explain asks {reader} to read this source for you. Your question and explanation stay private, outside the writer’s conversation.
-                Leave the question blank for a general explanation.
+                Explain asks {reader} in a new session. Writers can’t see your question or answer. Leave the question blank for a general explanation.
               </p>}
-              {!active && doc?.suggestions.kind === "working" && <p role="status" className="text-xs text-fg-muted">Suggesting questions in a private, read-only session…</p>}
-              {!active && doc?.suggestions.kind === "ready" && !settled && <div className="grid gap-1">
+              {!active && !settled && !error && (!doc || doc.suggestions.kind === "working") &&
+                <div role="status" className="min-h-shot text-sm text-fg-muted">{doc ? "Suggesting questions in a private, read-only session…" : "Opening Learn…"}</div>}
+              {!active && doc?.suggestions.kind === "ready" && !settled && <div className="grid min-h-shot min-w-0 content-center gap-1">
                 <h3 className="text-xs font-medium text-fg-muted">Suggested questions{suggestion && " from " + providerName(suggestion.provider)} · Select to edit</h3>
-                {doc.suggestions.questions.map((q, i) => <Button key={i} size="choice" variant="ghost" data-learn-suggestion={i} disabled={busy} onClick={() => { edit(withSuggestion(draft, q)); box.current?.focus(); }}>{q}</Button>)}
+                {doc.suggestions.questions.map((q, i) => <Button key={i} size="choice" data-learn-suggestion={i} disabled={busy} onClick={() => { edit(withSuggestion(draft, q)); box.current?.focus(); }}>
+                  <span className="min-w-0 flex-1 wrap-anywhere">{q}</span><CornerDownLeft aria-hidden className="text-fg-muted" />
+                </Button>)}
               </div>}
               {!active && doc?.suggestions.kind === "failed" && <p className="text-sm text-fg-muted wrap-anywhere">{privateProblem(doc.suggestions.error)} {!settled && <Button size="xs" disabled={busy} onClick={() => void request({ kind: "suggest" })}>Retry suggestions</Button>}</p>}
             </div>

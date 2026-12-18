@@ -9,7 +9,7 @@ import { JournalView, type Progress } from "./Changes";
 import { Assignment } from "./Assignment";
 import { CheckoutStatus } from "./Checkout";
 import { activityGroups, mayRelease, needsInput, sessionsOf, type Target } from "./model";
-import { agentLabel, progressLabel, roles, sessionStatus, sessionTitle } from "./labels";
+import { agentLabel, progressLabel, roles, sessionHeading, sessionStatus, sessionTitle } from "./labels";
 import { pendingNow, sessionSummary } from "./session";
 import { matchesWork, workSummary, workTitle } from "./work";
 
@@ -54,6 +54,24 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
   </div>;
 }
 
+function AgentSettings({ progress: p, standalone = false }: { progress: Progress; standalone?: boolean }) {
+  const { review } = p;
+  if (!review.privateRuntime) return null;
+  if (!p.changeAgent || review.review.settledAt !== null) return standalone && <p className="p-4 text-xs text-fg-muted">No sessions yet.</p>;
+  return <div className="grid max-h-meter min-w-0 shrink-0 gap-1 overflow-auto border-t border-border bg-canvas px-3 py-2 text-xs wrap-anywhere @pair:max-h-1/3">
+    <div className="flex flex-wrap items-center justify-between gap-1">
+      <div className={standalone ? "grid min-w-0 flex-1 basis-path gap-0.5" : "min-w-0"}>
+        <p className="font-medium">{standalone ? "No sessions yet." : "New sessions"}</p>
+        {standalone && <p className="text-fg-muted">{review.agent ? "New sessions · " + agentLabel(review.agent) : "Check agent settings"}</p>}
+      </div>
+      <Button size="xs" onClick={p.changeAgent} data-change-agent><SlidersHorizontal aria-hidden />{review.agentSetup?.blocked ? "View settings" : review.agentSetup?.retry ? "Review agent settings" : "Change agent"}</Button>
+    </div>
+    {!standalone && <p className="text-fg-muted">{review.agent ? agentLabel(review.agent) : "Check agent settings"}</p>}
+    {review.agentSetup?.retry && <p className="text-warning">{progressLabel(review, review.agentSetup.retry.blocked ?? review.agentSetup.retry.reason)}</p>}
+    {review.agentSetup?.blocked && <p className="text-fg-muted">{progressLabel(review, review.agentSetup.blocked)}</p>}
+  </div>;
+}
+
 export function Activity({ progress: p, selected, turn, refreshView }: { progress: Progress; selected?: Target; turn: number; refreshView?: () => void }) {
   const { review, api } = p;
   const [initial] = useState(() => firstTarget(review));
@@ -64,12 +82,15 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
   const assignments = review.coordination?.assignments.toReversed() ?? [];
   const session = target.kind === "session" ? sessions.find((s) => s.key === target.key) : undefined;
   const assignment = target.kind === "assignment" ? assignments.find((a) => a.id === target.id) : undefined;
+  // With only one destination the journal can use the full panel. Filtering
+  // the list down to zero must never remove the filter or its keyboard focus.
+  const journalOnly = target.kind === "journal" && !sessions.length && !assignments.length && !releases.length;
   const [unavailable, setUnavailable] = useState<string>();
   const [query, setQuery] = useState("");
   const [workOnly, setWorkOnly] = useState(false);
   const filter = query.trim().toLowerCase();
   const visibleSessions = workOnly ? [] : sessions.filter(s => !filter ||
-    [sessionTitle(review, s), sessionSummary(s), sessionStatus(s), roles[s.role], s.agent?.model, s.last?.run?.id].some(v => v?.toLowerCase().includes(filter)));
+    [sessionHeading(review, s), sessionSummary(s), sessionStatus(s), roles[s.role], s.agent?.model, s.last?.run?.id].some(v => v?.toLowerCase().includes(filter)));
   const visibleWork = assignments.filter(a => matchesWork(review, a, filter));
   const groups = activityGroups(review, visibleSessions, visibleWork);
   const urgent = groups.waiting.length + releases.length + groups.urgent.length;
@@ -106,7 +127,7 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
     });
     observer.observe(list);
     return () => observer.disconnect();
-  }, []);
+  }, [journalOnly]);
 
   async function submit(action: CoordinationAction) {
     if (!api || pending.current) return;
@@ -153,8 +174,8 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col text-sm @pair:flex-row" data-review-activity>
-      <div className="flex min-h-0 min-w-0 shrink-0 flex-col border-b border-border bg-canvas @pair:w-1/3 @pair:max-w-inspector @pair:border-r @pair:border-b-0">
+    <div className={journalOnly ? "flex min-h-0 min-w-0 flex-1 flex-col text-sm" : "flex min-h-0 min-w-0 flex-1 flex-col text-sm @pair:flex-row"} data-review-activity>
+      {!journalOnly && <div className="flex min-h-0 min-w-0 shrink-0 flex-col border-b border-border bg-canvas @pair:w-1/3 @pair:max-w-inspector @pair:border-r @pair:border-b-0">
         <nav ref={nav} aria-label="Review activity" onKeyDown={(e) => {
           const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-activity-list] button"));
           const index = rows.indexOf(e.target as HTMLButtonElement);
@@ -175,8 +196,9 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
             {!!assignments.length && <Button size="xs" aria-label="Show requested work only" aria-pressed={workOnly} onClick={() => setWorkOnly(!workOnly)}>Work</Button>}
           </div>}
           <div className="flex min-h-0 flex-col gap-0.5 overflow-auto overscroll-contain scroll-py-1 p-2" data-activity-list>
-            {urgent > 0 && <h3 className="flex items-center gap-1.5 px-2 pb-1 text-xs font-semibold text-warning">
-              <CircleAlert aria-hidden className="size-3.5 shrink-0" />Needs your attention · {urgent}
+            {urgent > 0 && <h3 className="flex items-center gap-1 px-1.5 pb-1 text-xs font-semibold text-warning">
+              <CircleAlert aria-hidden className="size-3.5 shrink-0" />
+              <span className="min-w-0">Needs your attention</span><span className="ml-auto tabular-nums">{urgent}</span>
             </h3>}
             {groups.waiting.map(sessionRow)}
             {releases.map((lease) => <Button key={lease.holder.id} variant="ghost" size="choice" aria-pressed={release === lease}
@@ -197,22 +219,14 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
             {groups.work.map(workRow)}
           </div>
         </nav>
-        {p.changeAgent && review.privateRuntime && review.review.settledAt === null && <div className="grid max-h-meter min-w-0 shrink-0 gap-1 overflow-auto border-t border-border px-3 py-2 text-xs wrap-anywhere @pair:max-h-1/3">
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <p className="min-w-0 font-medium">New sessions<span className="@pair:hidden">{review.agent && " · " + review.agent.model}</span></p>
-            <Button size="xs" onClick={p.changeAgent} data-change-agent><SlidersHorizontal aria-hidden />{review.agentSetup?.blocked ? "View settings" : review.agentSetup?.retry ? "Review agent settings" : "Change agent"}</Button>
-          </div>
-          <p className="text-fg-muted @max-pair:hidden">{review.agent ? agentLabel(review.agent) : "Check agent settings"}</p>
-          {review.agentSetup?.retry && <p className="text-warning">{progressLabel(review, review.agentSetup.retry.blocked ?? review.agentSetup.retry.reason)}</p>}
-          {review.agentSetup?.blocked && <p className="text-fg-muted @max-pair:hidden">{progressLabel(review, review.agentSetup.blocked)}</p>}
-        </div>}
-      </div>
+        <AgentSettings progress={p} />
+      </div>}
       <div ref={details} key={key} role="region" className="min-h-0 min-w-0 flex-1 overflow-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Activity details">
         {error && <p role="alert" className="mb-3 text-danger wrap-anywhere">{error}</p>}
         {(busy || notice) && <p role="status" className="mb-3 text-fg-muted">{busy ? "Updating work…" : notice}</p>}
-        {target.kind === "journal" ? <JournalView progress={p} /> : target.kind === "release" ? (
+        {target.kind === "journal" ? <JournalView progress={p} standalone={journalOnly} /> : target.kind === "release" ? (
           <div className="grid min-w-0 gap-3 wrap-anywhere">
-            <h3 className="text-lg font-semibold">Check the session holding the checkout</h3>
+            <h3 className="text-lg font-semibold tracking-tight">Check the session holding the checkout</h3>
             {release ? <CheckoutStatus key={release.since} lease={release} progress={p} />
               : <p role="status">This session no longer needs confirmation. Check Status for current work.</p>}
           </div>
@@ -220,7 +234,7 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
           <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :
           session && api ? <>
             {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(review, session.error)}</p>}
-            <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionTitle(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
+            <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionHeading(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
               stamp={JSON.stringify([turn, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
               onRead={(ok) => {
                 setUnavailable(ok ? undefined : session.key);
@@ -230,6 +244,7 @@ export function Activity({ progress: p, selected, turn, refreshView }: { progres
               onRefresh={p.refresh} origin={<Origin progress={p} session={session} />} />
           </> : <p role="status">This activity is unavailable. Refresh to check again.</p>}
       </div>
+      {journalOnly && <AgentSettings progress={p} standalone />}
     </div>
   );
 }

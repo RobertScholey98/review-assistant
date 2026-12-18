@@ -1,5 +1,5 @@
 import { ArrowUp, LockKeyhole, PenLine } from "lucide-react";
-import { useContext, useState } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { Segmented } from "@/components/ui/segmented";
@@ -14,6 +14,15 @@ import { directFollowUp, type CommentIntent } from "./conversation";
 // Context, editable text and actions share a focus boundary in every placement.
 export const composerSurface = "grid min-w-0 gap-2 rounded-xl bg-card p-2 ring-1 ring-border-strong focus-within:ring-2 focus-within:ring-ring";
 export const composerField = "min-w-0 resize-none border-0 bg-transparent px-1 py-1 md:text-base";
+
+/** Keep the destination on the left and submission on the right. Narrow cards
+ * can move the submission controls together to a second row. */
+export function ComposerActions({ lead, children }: { lead?: ReactNode; children: ReactNode }) {
+  return <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-composer-actions>
+    {lead}
+    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">{children}</div>
+  </div>;
+}
 
 const choices = [
   { value: "auto", label: "Auto", hint: "Ask for clarification before making uncertain changes" },
@@ -46,7 +55,8 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const scope = change
     ? [conversation && "The writer sees earlier messages and private answers.",
         pending ? "Other requests are pending. Add this one to the batch."
-          : "Start work sends only this request. Pending requests wait."].filter(Boolean).join(" ")
+          : direct ? "Start work sends only this request. Pending requests wait."
+          : "Add to pending saves this request. Start work sends it now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
     : [route.kind === "clarify" && "Clarify before changing code.",
         conversation && "Includes earlier messages.",
@@ -67,23 +77,20 @@ export function CommentActions({ review, access, select, text, conversation, sen
           <p>{scope}</p>
         </>}
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
-          <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
-        </div>}
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-          {change && <Hint side="top" label="Save for the next batch without starting work" shortcut={addFirst ? key : undefined}>
-            <Button variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
-              disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
-          </Hint>}
-          <Hint side="top" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
-            <Button variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
-              disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
-              {!change && <ArrowUp aria-hidden />}{sending ? "Sending…" : action}
-            </Button>
-          </Hint>
-        </div>
-      </div>
+      <ComposerActions lead={!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
+        <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
+      </div>}>
+        {change && <Hint side="top" label="Save for the next batch without starting work" shortcut={addFirst ? key : undefined}>
+          <Button variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
+            disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
+        </Hint>}
+        <Hint side="top" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
+          <Button variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
+            disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
+            {!change && <ArrowUp aria-hidden />}{sending ? "Sending…" : action}
+          </Button>
+        </Hint>
+      </ComposerActions>
     </div>
   );
 }

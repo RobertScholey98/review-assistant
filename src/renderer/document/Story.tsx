@@ -92,10 +92,15 @@ function Example({ block, host, memory, field }: {
       <span><Passage text={block.title} /></span><span className="text-xs font-normal text-fg-muted" data-no-dive>Illustration</span>
     </figcaption>
     <div className="flex flex-wrap gap-1" data-no-dive role="group" aria-label={block.title}>
-      {block.cases.map((c,i) => <Button size="xs" variant={i===index?"outline":"ghost"} key={i} aria-pressed={i===index}
-        onClick={() => { pick(i); memory?.patch({ [field]: i }); }}>
-        <span className="whitespace-normal wrap-anywhere">{c.label}</span>
-      </Button>)}
+      {block.cases.map((c, i) => {
+        const differs = c.before !== undefined && c.before !== c.after;
+        return <Button size="xs" variant={i === index ? "outline" : "ghost"} key={i} aria-pressed={i === index}
+          aria-description={differs ? "The before and after results differ." : undefined}
+          onClick={() => { pick(i); memory?.patch({ [field]: i }); }}>
+          <span className="min-w-0 whitespace-normal wrap-anywhere">{c.label}</span>
+          {differs && <span aria-hidden className="font-medium text-accent" data-result-differs />}
+        </Button>;
+      })}
     </div>
     <div aria-live="polite" className="grid min-w-0 gap-2 text-base wrap-anywhere">
       <div className="font-mono text-sm whitespace-pre-wrap">{selected.input}</div>
@@ -117,7 +122,8 @@ export function StoryBlocks({ host, links, wording, memory }: { wording?: Story;
   const blocks = story.blocks.map((block, i) => ({ block, i }));
   const first = blocks.findIndex(({ block }) => block.kind === "concern");
   if (first > 0) blocks.unshift(...blocks.splice(first, 1));
-  return <div className="grid min-w-0 max-w-measure gap-4 text-lg/relaxed wrap-anywhere" data-story>
+  const cited = new Set<string>();
+  return <div className="grid min-w-0 gap-4 text-lg/relaxed wrap-anywhere" data-story>
     {blocks.map(({block,i}) => {
       // Use the original section even when concerns move or suggested wording is shown.
       const section = storySection(block, story.blocks!);
@@ -148,6 +154,10 @@ export function StoryBlocks({ host, links, wording, memory }: { wording?: Story;
         case "excerpt": {
           const x = excerpts[block.index];
           if (!x) return null;
+          const directory = x.file.slice(0, x.file.lastIndexOf("/") + 1);
+          const name = x.file.slice(directory.length);
+          const repeated = cited.has(x.file) && !excerpts.some(other => other.file !== x.file && other.file.split("/").at(-1) === name);
+          cited.add(x.file);
           const rows = excerptRows(x);
           const line = links.line(x, rows);
           body = <div className="grid min-w-0 gap-1">
@@ -155,7 +165,10 @@ export function StoryBlocks({ host, links, wording, memory }: { wording?: Story;
               <button type="button" className="flex min-w-0 items-center gap-1 rounded-sm py-1 text-left font-mono text-accent hover:underline"
                 onClick={event => links.open(x.file, event.currentTarget, line ?? undefined)}
                 aria-label={"Open " + x.file + (line ? " at line " + line : "")} data-no-dive data-excerpt-location={line ?? undefined}>
-                <bdi className="min-w-0 wrap-anywhere">{x.file}{line && ":" + line}</bdi>
+                <bdi className="min-w-0 wrap-anywhere">
+                  <span className={repeated ? "sr-only" : "text-fg-muted"}>{directory}</span><wbr />
+                  {name}{line && ":" + line}
+                </bdi>
                 <ArrowUpRight className="size-3 shrink-0" aria-hidden />
               </button>
               {host.item.freshness === "behind" && <span className="text-fg-muted">Earlier example</span>}

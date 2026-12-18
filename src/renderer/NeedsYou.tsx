@@ -269,6 +269,7 @@ export function NeedsYou({
   const leaveBox = () => card.current?.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
 
   const status = STATUS[item.status];
+  const olderSummary = review.privateRuntime && item.status === "approved" && item.freshness === "behind";
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
   const chapterName = chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`;
   const chip = needsChip(questions, dismissed);
@@ -279,8 +280,8 @@ export function NeedsYou({
           <Truncate className="text-xs font-semibold text-accent">{chapterName}</Truncate>
         </Hint>
         <span className="shrink-0 text-xs text-fg-muted">{`·  Item ${position + 1} of ${review.items.length}`}</span>
-        {item.status !== "none" && !(changes && item.status === "stale") && <Tag tone={status.tone} data-status={item.status}>
-          {STATUS_LABEL[item.status]}
+        {item.status !== "none" && !(changes && item.status === "stale") && <Tag tone={olderSummary ? "warning" : status.tone} data-status={item.status}>
+          {olderSummary ? "Approved · Earlier summary" : STATUS_LABEL[item.status]}
         </Tag>}
         {changes}
       </p>

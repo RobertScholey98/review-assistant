@@ -76,6 +76,35 @@ export function confirmedTests({ verification, head }: Completion) {
     (!t.required || testLabel(t, verification) === "Passed"));
 }
 
+/** Review reads can repeat after a command. Track the inputs that can change verification,
+ * independently of the periodic checkout check (uncommitted edits may have no review event). */
+export function verificationInputs(review: ReviewView) {
+  return JSON.stringify([
+    review.git, review.tipCheckout, review.ownership, review.completedAt, review.pr,
+    review.items.map(i => [i.id, i.decisionToken, i.approval, i.freshness, i.reviewCheck?.token]),
+    review.files.map(f => [f.path, f.fingerprint, f.coverage]),
+    readiness({ review, marks: [], verification: null }).blockers,
+    review.coordination, review.sessions?.map(s => [s.key, s.status, s.pending, s.agent?.access, s.thread]),
+    review.tests, review.service,
+  ]);
+}
+
+export function readyDraft(state: Completion) {
+  const { head, ownership, draft, completedAt, token, outdatedDescription } = state;
+  if (!head || !draft || !token || !state.verification || !state.readiness.ready || state.readiness.blockers.length ||
+      state.testHold || !confirmedTests(state)) return;
+  return { review: state.verification.target.id, head, ownership, draft, completedAt, token, outdatedDescription };
+}
+
+export type DraftSource = NonNullable<ReturnType<typeof readyDraft>>;
+
+/** Retained text and receipts are historical. Only the fresh response can permit a copy. */
+export function canCopy(source: DraftSource, fresh: Completion) {
+  const current = readyDraft(fresh);
+  return !!current && current.review === source.review && current.ownership === source.ownership &&
+    current.head === source.head && current.token === source.token;
+}
+
 export function groupOf(blocker: Blocker) {
   if (blocker.code.startsWith("tests_")) return "Tests";
   if (blocker.code === "item_parked") return "Parked";

@@ -3,6 +3,7 @@ import { Feedback, type Reaction } from "./document/Preferences";
 import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, MessagesSquare, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { besideSelection } from "@/components/ui/selection-position";
 import { placeInDocument } from "./document/selectionPlace";
 import { noteShortcut, noteSpeech } from "./navigation/keys";
 import { cn } from "cn";
@@ -12,7 +13,7 @@ import { Kbd, SubmitKey } from "@/components/ui/kbd";
 import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
+import { Hint, HintAnchor, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { diveActions, selectedIn } from "../core/machines";
 import { type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
@@ -173,8 +174,6 @@ export type Place = { readonly top: number; readonly x: number };
 const GAP = 6;
 /** How far the pill and the chat stay inside the page's sides. */
 const EDGE = 8;
-/** The room under a selection that the pill needs, or it goes above. */
-const ROOM = 40;
 
 export function placeUnder(box: DOMRect, root: HTMLElement): Place {
   const frame = root.getBoundingClientRect();
@@ -191,14 +190,6 @@ function boxOf(picked: Pick<Picked, "range" | "words" | "surface">): DOMRect {
   if (boxes.length === 0) return picked.range.getBoundingClientRect();
   const [left, top] = [Math.min(...boxes.map((b) => b.left)), Math.min(...boxes.map((b) => b.top))];
   return new DOMRect(left, top, Math.max(...boxes.map((b) => b.right)) - left, Math.max(...boxes.map((b) => b.bottom)) - top);
-}
-
-/** Where the pill goes for a selection: centred under it, or above it when the scroller has no room left below. */
-function pillPlace(box: DOMRect, root: HTMLElement): Place & { readonly above: boolean } {
-  const frame = root.getBoundingClientRect();
-  const scroller = root.closest("[data-page-scroll], [data-viewer-body]")?.getBoundingClientRect() ?? frame;
-  const above = scroller.bottom - box.bottom < ROOM;
-  return { ...placeUnder(box, root), top: above ? box.top - frame.top - GAP : box.bottom - frame.top + GAP, above };
 }
 
 /** Whether any of an element shows in the page's scroller, so news of it needs no notice. */
@@ -261,27 +252,91 @@ const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.prev
  * Selection actions use the tooltip surface. Private reviews also offer a note.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ at, target, selected, onStart, onComment, onNote, onRate, suggests }: {
+function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }: {
   onRate?: (vote: "up" | "down") => void;
-  selected: Range | null;
+  picked: Picked;
   onNote?: () => void;
-  at: Place & { readonly above: boolean };
-  target: DiveTarget;
   onStart: () => void;
   onComment: () => void;
   suggests?: boolean;
 }) {
-  const { ref, left, maxWidth } = useLeft(at.x, EDGE);
-  const [clear, setClear] = useState<{ left: number; top: number } | null>(null);
+  const { target } = picked;
+  const avoidText = !!onNote && !picked.surface;
+  const ref = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number; above: boolean }>();
   useLayoutEffect(() => {
     const el = ref.current;
-    setClear(el && selected && left !== null ? placeInDocument(el, selected, GAP, EDGE) : null);
-  }, [ref, left, maxWidth, selected]);
+    const frame = el?.offsetParent;
+    const view = frame?.closest<HTMLElement>("[data-page-scroll], [data-viewer-body]");
+    if (!el || !frame || !view) return;
+    let visible = false;
+    const measure = (event?: Event) => {
+      const area = frame.getBoundingClientRect();
+      const viewport = view.getBoundingClientRect();
+      const bounds = {
+        left: (picked.surface ? viewport.left : Math.max(area.left, viewport.left)) + EDGE,
+        right: (picked.surface ? viewport.left + view.clientWidth : Math.min(area.right, viewport.right)) - EDGE,
+        top: viewport.top + EDGE,
+        bottom: viewport.top + view.clientHeight - EDGE,
+      };
+      const words = boxOf(picked);
+      if (words.bottom <= viewport.top || words.top >= viewport.bottom || words.right <= viewport.left || words.left >= viewport.right) {
+        visible = false;
+        setPosition(undefined);
+        return;
+      }
+      // A page scroll moves the toolbar with its paragraph. Only search for
+      // a new gap when the toolbar reaches an edge or the text pans.
+      if (visible && event?.target === view && !picked.surface) {
+        const pill = el.getBoundingClientRect();
+        if (pill.top >= bounds.top && pill.bottom <= bounds.bottom) return;
+      }
+      visible = true;
+      // Measure after constraining the width. At large text the actions may
+      // occupy two rows, and a panned diff may be wider than the viewport.
+      el.style.maxWidth = `${bounds.right - bounds.left}px`;
+      // The compact legacy pair stays centred directly under the selection.
+      // For the wider toolbar also try the far side of a short adjacent paragraph.
+      let clear = avoidText ? placeInDocument(el, picked.range, GAP, EDGE) : null;
+      if (!clear && avoidText) {
+        const parent = elementOf(picked.range.startContainer);
+        const line = parent && parseFloat(getComputedStyle(parent).lineHeight);
+        if (line) clear = placeInDocument(el, picked.range, GAP + line, EDGE)
+          ?? placeInDocument(el, picked.range, GAP + 2 * line, EDGE);
+      }
+      if (!clear) {
+        const spot = besideSelection(bounds, words, el.offsetWidth, el.offsetHeight, GAP);
+        clear = { left: spot.left - area.left, top: spot.top - area.top };
+      }
+      const { left, top } = clear;
+      const above = top + area.top < words.top;
+      setPosition(prev => prev?.left === left && prev.top === top && prev.above === above ? prev : { left, top, above });
+    };
+    measure();
+    const watch = new ResizeObserver(() => measure());
+    for (const node of [view, frame, el]) watch.observe(node);
+    view.addEventListener("scroll", measure, true);
+    return () => {
+      watch.disconnect();
+      view.removeEventListener("scroll", measure, true);
+    };
+  }, [picked, avoidText]);
+
+  // When a hint must flip, clear both the menu and the words that opened it.
+  const hint = useMemo(() => ({
+    text: () => null,
+    anchor: () => ({ getBoundingClientRect: () => {
+      const words = boxOf(picked);
+      const pill = ref.current?.getBoundingClientRect() ?? words;
+      const top = Math.min(pill.top, words.top);
+      return new DOMRect(pill.left, top, pill.width, Math.max(pill.bottom, words.bottom) - top);
+    } }),
+  }), [picked]);
   return (
     <div
       ref={ref}
-      className={cn("absolute z-popover select-none", !clear && at.above && "-translate-y-full", left === null && "invisible")}
-      style={{ top: clear?.top ?? at.top, left: clear?.left ?? left ?? 0, maxWidth }}
+      className={cn("absolute z-popover w-max select-none", !position && "invisible")}
+      style={{ top: position?.top ?? 0, left: position?.left ?? 0 }}
       data-no-dive
       data-dive-pill
       data-pill-section={target.section}
@@ -290,14 +345,18 @@ function SelectionPill({ at, target, selected, onStart, onComment, onNote, onRat
       {onNote ? (
         <TooltipLabel>
           <TooltipAction first tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>Comment <Kbd tone="inverse">C</Kbd></TooltipAction>
-          <Hint label={learnHint} disabled={!suggests} side={at.above ? "top" : "bottom"}>
-            <TooltipAction tabIndex={-1} aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
-          </Hint>
-          <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">{noteShortcut}</Kbd></TooltipAction>
-          {onRate && <>
-            <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp className="size-3.5" /></TooltipAction>
-            <TooltipAction aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown className="size-3.5" /></TooltipAction>
-          </>}
+          <HintAnchor.Provider value={hint}>
+            <Hint label={learnHint} disabled={!suggests} side={position?.above ? "top" : "bottom"}>
+              <TooltipAction tabIndex={-1} aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
+            </Hint>
+          </HintAnchor.Provider>
+          <span className="flex gap-0.5">
+            <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">{noteShortcut}</Kbd></TooltipAction>
+            {onRate && <>
+              <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp className="size-3.5" /></TooltipAction>
+              <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown className="size-3.5" /></TooltipAction>
+            </>}
+          </span>
         </TooltipLabel>
       ) : <TooltipLabel>
         <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
@@ -541,7 +600,7 @@ function DiveChat({
   /** The user answered the open question and the server took it, so the chat closes once nothing else is in it. */
   const [answered, setAnswered] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
-  const { ref: panel, left } = useLeft(at.x, 0);
+  const { ref: panel, left, maxWidth } = useLeft(at.x, 0);
   const latest = useRef(text);
   latest.current = text;
 
@@ -610,7 +669,7 @@ function DiveChat({
       aria-labelledby={heading}
       aria-describedby={selection}
       inert={closing}
-      style={{ top: at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
+      style={{ maxWidth, top: at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
         // The chat keeps its own Escape, so the viewer beside the page stays open.
@@ -981,7 +1040,7 @@ export function DiveLayer({
   const tree = useMemo(() => diveTree(dives), [dives]);
   const changed = useMemo(() => new Set(review.files.map((file) => file.path)), [review.files]);
   const items = useMemo(() => review.items.map((one) => one.id), [review.items]);
-  const [picked, setPicked] = useState<(Picked & { readonly at: Place & { readonly above: boolean } }) | null>(null);
+  const [picked, setPicked] = useState<Picked | null>(null);
   const [chat, setChat] = useState<Chat | null>(null);
   const [folds, setFolds] = useState<ReadonlyMap<DiveN, boolean>>(new Map());
   const [fresh, setFresh] = useState<ReadonlySet<DiveN>>(new Set());
@@ -1111,7 +1170,7 @@ export function DiveLayer({
     setPicked(null);
     setNote(selectionAnchor(from));
   };
-  const begin = (from: Picked & { readonly at: Place }) => {
+  const begin = (from: Picked) => {
     if (tools) {
       document.getSelection()?.removeAllRanges();
       setPicked(null);
@@ -1122,7 +1181,8 @@ export function DiveLayer({
     document.getSelection()?.removeAllRanges();
     setPicked(null);
     const frame = from.surface ?? page.current;
-    const open = openChat(null, from.quote, { top: boxOf(from).bottom - (frame?.getBoundingClientRect().top ?? 0) + GAP, x: from.at.x }, from.surface);
+    if (!frame) return;
+    const open = openChat(null, from.quote, placeUnder(boxOf(from), frame), from.surface);
     const body: DiveFrom =
       from.diff !== null
         ? { kind: "diff", item: item.id, diff: from.diff, quote: from.quote }
@@ -1382,7 +1442,7 @@ export function DiveLayer({
     if (root === null || state.current.settled) return null;
     const next = readSelection(root, !!tools);
     if (next === null || document.getSelection()?.toString() === dismissed.current) return null;
-    return { ...next, at: pillPlace(boxOf(next), next.surface ?? root) };
+    return next;
   };
   // The viewer can take away the place a pill or a chat sits in: it closes, or shows a screenshot. The chat is tucked
   // away then, and its words wait for its dive as they do after Esc.
@@ -1500,7 +1560,7 @@ export function DiveLayer({
         react({ vote, quote:picked.quote });
         document.getSelection()?.removeAllRanges();
         setPicked(null);
-      } : undefined} selected={tools && !picked.surface ? picked.range : null} at={picked.at} target={picked.target} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
+      } : undefined} picked={picked} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
       {chat !== null &&
         where(
         <DiveChat

@@ -62,7 +62,11 @@ export function CodeInput({ input, path, value, line, wrap, large, hidden, readO
         mirror.style.transform = `translateY(${first * height - field.scrollTop}px)`;
       } else {
         mirror.scrollTop = field.scrollTop;
-        mirror.scrollLeft = field.scrollLeft;
+        // Sticky positioning stops at the width of a short line. Keep the
+        // entire gutter fixed, even when panning past several screens of code.
+        const pan = field.scrollLeft;
+        mirror.scrollLeft = pan;
+        mirror.style.setProperty("--editor-pan", pan ? `translateX(${pan}px)` : "none");
       }
     };
     const measure = () => {

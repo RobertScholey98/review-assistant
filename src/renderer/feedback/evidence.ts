@@ -1,4 +1,5 @@
-import { entryLabel, exactQuestions, replyText } from "./conversation";
+import { commentLabel } from "../progress/work";
+import { clarificationPair, entryLabel, exactQuestions, replyText } from "./conversation";
 import type { CoordinatedRequest } from "../../core/coordination/types";
 import type { Seen } from "../../core/learning/types";
 import type { ChainEntry, ChainN, ChainView, ListedChain, ReviewView } from "../../core/types";
@@ -33,17 +34,32 @@ export function entryDetails(review: ReviewView, chain: ListedChain | ChainView,
   const writer = entry.kind === "reply" && entry.by.kind === "author";
   const requests = writer ? replyRequests(review, chain.n, entry) : [];
   const recovered = requests.some(r => r.recovered);
+  // A delayed reply can land after another request. Only a single recorded
+  // target belongs in its heading. Grouped replies label each quote instead.
+  const requestLabel = entry.kind === "request" ? commentLabel({ chain: chain.n, seq: entry.seq })
+    : writer && requests.length === 1 && requests[0] ? commentLabel(requests[0])
+    : writer && !requests.length ? "Comment " + chain.n : undefined;
   const questions = writer ? [] : exactQuestions(entry, chain);
   // A direct answer can point back to the question in its heading. Preserve
   // every quote on delayed or grouped answers and all writer replies.
   const direct = questions.length === 1 && questions[0]?.seq === entry.seq - 1 ? questions[0] : undefined;
   return {
     direct, targets: writer ? requests : questions,
-    recovered,
+    recovered, requestLabel,
     session: recovered ? undefined : replySession(review, chain, entry),
     label: recovered ? "Recovered by Review Assistant" : entryLabel(entry, chain),
     text: replyText(entry.text, recovered),
   };
+}
+
+/** Anchor the composer to the words behind the latest reply, even when
+ * another request was added while the writer was working. */
+export function replyContext(review: ReviewView, chain: ListedChain | ChainView) {
+  const last = clarificationPair(chain)?.question ?? chain.entries.at(-1);
+  if (!last) return;
+  const info = entryDetails(review, chain, last);
+  const original = info.targets.length === 1 ? info.targets[0] : undefined;
+  return { label: info.requestLabel ?? "Comment " + chain.n, text: original?.text ?? info.text };
 }
 
 export function replyImpact(requests: readonly CoordinatedRequest[]) {

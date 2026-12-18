@@ -4,16 +4,20 @@ import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/compon
 
 /** Keep the full, selectable SHA available even when two prefixes coincide. */
 export function Commit({ head, label, compared }: { head: string; label: string; compared?: string }) {
-  const ambiguous = compared && compared !== head && compared.slice(0, 8) === head.slice(0, 8);
+  const different = compared && compared !== head;
   return (
     <Popover>
       <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={label + " " + head} />}>
         <GitCommitHorizontal aria-hidden />
-        {ambiguous ? "Other commit" : <span className="font-mono">{head.slice(0, 8)}</span>}
+        {label === "Reviewed commit" ? "Commit" : different ? "Other commit" : label}
       </PopoverTrigger>
       <PopoverContent align="end" size="md">
         <PopoverHeader heading={label} />
-        <span className="font-mono text-xs wrap-anywhere select-all">{head}</span>
+        <p className="font-mono text-xs wrap-anywhere select-all">{head}</p>
+        {different && <>
+          <p className="mt-2 text-xs text-fg-muted">Reviewed commit</p>
+          <p className="font-mono text-xs wrap-anywhere select-all">{compared}</p>
+        </>}
       </PopoverContent>
     </Popover>
   );

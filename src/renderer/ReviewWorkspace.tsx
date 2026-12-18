@@ -24,7 +24,8 @@ import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
 import type { Target as ActivityTarget } from "./progress/model";
-import { useAnswerPosition, useFilePositions, useReadingPosition } from "./navigation/positions";
+import { revealEntry, useAnswerPosition, useFilePositions, useReadingPosition } from "./navigation/positions";
+import "./workspace.css";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
@@ -66,7 +67,7 @@ export type Page = { readonly kind: "overview" } | { readonly kind: "item"; read
 const BACK_BUTTON = 3;
 
 /** Whether a dialog, a select or a popover is open over the page, which keeps the window's keys. */
-const layerOpen = (): boolean => document.querySelector(":popover-open, [data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
+const layerOpen = (): boolean => document.querySelector(":popover-open, [data-sheet-context], [data-slot='dialog-content'], [data-slot='select-content'], [data-slot='popover-content']") !== null;
 
 /** Whether the user is typing in `target`. */
 const typing = (target: EventTarget | null): boolean => target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']") !== null;
@@ -91,16 +92,6 @@ const movedBy = ({ px, glide }: PageShift): Pick<ComponentProps<"div">, "classNa
   className: glide ? "transition-transform duration-150 ease-out motion-reduce:transition-none" : undefined,
   style: px === 0 ? undefined : { translate: `-${px}px 0` },
 });
-
-/** Keep the heading, page and actions on one axis before the first reply.
- * With the guide open, centre the sheet and its margin as a unit. Without
- * the guide, use any spare right gutter first. Never shrink the text. */
-function readingColumn(room: number, guideOpen: boolean): Pick<ComponentProps<"div">, "className" | "style"> {
-  const gutter = `(${room}px - var(--spacing-12) - var(--spacing-sheet)) / 2`;
-  const margin = "(var(--spacing-margin) + var(--spacing-4))";
-  const needed = guideOpen ? `${margin} / 2` : `${margin} - ${gutter}`;
-  return { style: { translate: `calc(-1 * max(0px, min(${gutter}, ${needed})))` } };
-}
 
 function PageSkeleton() {
   return (
@@ -253,6 +244,9 @@ export function ReviewWorkspace({
   }, []);
   // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
   const { open: guideOpen } = useSidebar();
+  const [verifying, setVerifying] = useState<RunTab | null>(null);
+  const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
+  const sheet = !!view && !!(status || verifying);
   const row = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(0);
   useLayoutEffect(() => {
@@ -260,7 +254,8 @@ export function ReviewWorkspace({
   }, [memory, itemId]);
   useLayoutEffect(() => {
     const el = row.current;
-    if (el === null) return;
+    // The code viewer keeps its layout while the dialog borrows its space.
+    if (el === null || sheet) return;
     const read = () => setRoom(el.clientWidth);
     // A guide toggle changes the available width in this very commit.
     // Measure before paint instead of waiting for the next resize delivery.
@@ -268,35 +263,33 @@ export function ReviewWorkspace({
     const sizes = new ResizeObserver(read);
     sizes.observe(el);
     return () => sizes.disconnect();
-  }, [guideOpen]);
+  }, [guideOpen, sheet]);
   const sizing = { ...VIEWER, fallback: clampWidth(room * 0.55, VIEWER) };
   const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
   const limits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
   const stacked = maximised || room > 0 && room < PAGE_MIN + VIEWER.min;
   const width = stacked ? room : clampWidth(viewerWidth, limits);
 
-  const moved = view?.privateRuntime && page.kind === "item" && !checkpoint && !viewer
-    ? readingColumn(room, guideOpen) : movedBy(shift);
   const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view);
   const settled = view !== null && view.review.settledAt !== null;
   const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
-  const visitPage = useCallback((page: Page, replace = false) => {
+  const visitPage = useCallback((page: Page, replace = false, top = scroller.current?.scrollTop) => {
     if (sourceOnly) maximise(false);
-    const top = scroller.current?.scrollTop;
     onRoute((at) => visit(at, page, replace, top), true);
   }, [onRoute, sourceOnly, maximise]);
   const followArticle = useCallback((item: ItemId) => visitPage({ kind: "item", item }, true), [visitPage]);
   const inspecting = viewer !== null;
-  const { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll } = useReadingPosition({
-    memory, scroller, page, revision: shown?.revision.n ?? 0, inspecting, restored: route.restored,
+  const { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll, suspended, heldTop } = useReadingPosition({
+    memory, scroller, page, revision: shown?.revision.n ?? 0, viewer, restored: route.restored, sheet,
     ready: !!view && !continuous && !checkpoint && (!itemId || !!shown),
     flowId: continuous && shown && !maximised ? shown.id : null, followArticle, row, room,
   });
+  const moved = suspended ? {} : movedBy(shift);
   const onPage = useCallback((page: Page, replace = false) => {
     rememberPassage();
-    visitPage(page, replace);
-  }, [rememberPassage, visitPage]);
+    visitPage(page, replace, heldTop);
+  }, [rememberPassage, visitPage, heldTop]);
   const showView = useCallback((state: ViewerState | null, from?: HTMLElement) => {
     if (state) rememberOrigin(from);
     setTabs(t => state === null ? closeTab(t, t.active) : openTab(t, state));
@@ -403,18 +396,22 @@ export function ReviewWorkspace({
   const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
   const refreshView = useCallback(() => setViewTurn((n) => n + 1), []);
 
-  // Git is asked for news on focus and every so often. The server tells the window of anything it finds.
+  // Uncommitted edits can invalidate a test run even when the review is unchanged.
+  // Verify handles window focus itself and shares the workspace's periodic check.
+  const [checkoutCheck, setCheckoutCheck] = useState(0);
   useEffect(() => {
-    const check = () => {
+    const check = (periodic: boolean) => {
       if (document.hidden) return;
+      if (periodic) setCheckoutCheck(n => n + 1);
       const number = ++issued.current;
       void api.act(reviewId, { kind: "check" }).then((r) => r.ok && accept(number, r.data));
     };
-    const timer = setInterval(check, CHECK_MS);
-    addEventListener("focus", check);
+    const timer = setInterval(() => check(true), CHECK_MS);
+    const onFocus = () => check(false);
+    addEventListener("focus", onFocus);
     return () => {
       clearInterval(timer);
-      removeEventListener("focus", check);
+      removeEventListener("focus", onFocus);
     };
   }, [api, reviewId, accept]);
 
@@ -462,9 +459,7 @@ export function ReviewWorkspace({
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [writerSettings, setWriterSettings] = useState(false);
-  const [verifying, setVerifying] = useState<RunTab | null>(null);
   const [testsReturn, setTestsReturn] = useState<"local" | "previous" | null>(null);
-  const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
@@ -502,12 +497,16 @@ export function ReviewWorkspace({
     if (chainAsked || !key) return;
     const frame = requestAnimationFrame(() => {
       entryToShow.current = null;
-      const entry = scroller.current?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
-      entry?.focus({ preventScroll: true });
-      entry?.scrollIntoView({ block: "center", behavior: "instant" });
+      const pane = scroller.current;
+      const entry = pane?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
+      if (!pane || !entry) return;
+      revealEntry(pane, entry);
+      // Focus can change the article's height. Its resize observer must
+      // restore this exchange, not the chain footer's earlier position.
+      rememberPassage();
     });
     return () => cancelAnimationFrame(frame);
-  }, [chainAsked]);
+  }, [chainAsked, rememberPassage]);
   // An ask whose page the user left before it showed is dropped with it.
   useEffect(() => {
     setChainAsked((asked) => (asked !== null && asked.item !== itemId ? null : asked));
@@ -565,18 +564,23 @@ export function ReviewWorkspace({
   // Keyboard opening focuses the dialog's Close button. Its tooltip otherwise
   // consumes the first Escape and leaves the checkpoint over the reading surface.
   useEffect(() => {
-    if (!status && !catchUp.groups.length) return;
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.repeat || event.isComposing || typing(event.target)) return;
-      if (!(event.target instanceof Element) || !event.target.closest("[data-review-status], [data-catch-up]")) return;
+    if (!sheet && !catchUp.groups.length) return;
+    const modalKey = (event: KeyboardEvent) => {
+      // A selection behind the dialog doesn't own the private-note shortcut.
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyN") event.preventDefault();
+      if (event.key !== "Escape" || event.isComposing || !(event.target instanceof Element)) return;
+      const dialog = event.target.closest('[data-slot="dialog-content"]');
+      if (!dialog?.matches("[data-review-status], [data-verify], [data-catch-up]")) return;
+      if (!event.repeat && (typing(event.target) || dialog.matches("[data-verify]") || document.querySelector(":popover-open, [data-slot=select-content], [data-slot=popover-content]"))) return;
       event.preventDefault();
       event.stopPropagation();
-      if (event.target.closest("[data-catch-up]")) catchUp.close();
-      else setStatus(null);
+      if (event.repeat) return;
+      if (dialog.matches("[data-catch-up]")) catchUp.close();
+      else { setStatus(null); setTestsReturn(null); }
     };
-    window.addEventListener("keydown", escape, true);
-    return () => window.removeEventListener("keydown", escape, true);
-  }, [status, catchUp.groups, catchUp.close]);
+    window.addEventListener("keydown", modalKey, true);
+    return () => window.removeEventListener("keydown", modalKey, true);
+  }, [sheet, catchUp.groups, catchUp.close]);
 
   // Alt+Left and a mouse's back button go Back, as in a browser.
   useEffect(() => {
@@ -961,7 +965,8 @@ export function ReviewWorkspace({
           </TopBar>
         }
       >
-        <div ref={row} className={cn("flex min-h-0 min-w-0 flex-1", stacked && "flex-col")} data-workspace-layout={stacked ? "stacked" : "columns"}>
+        <div ref={row} className={cn("flex min-h-0 min-w-0 flex-1", stacked && "flex-col")} data-workspace-layout={stacked ? "stacked" : "columns"}
+          inert={suspended} data-sheet-context={suspended ? maximised ? "source" : "document" : undefined}>
           <section hidden={maximised} className={cn("relative min-h-0 min-w-0 flex-1 flex-col", !maximised && "flex", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}>
             {content}
             {/* A page that scrolls holds the notice itself, clear of the verdict bar; any other state shows it here. */}
@@ -1004,7 +1009,7 @@ export function ReviewWorkspace({
       }} />
       {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
         close={() => setWriterSettings(false)} refresh={refreshView} />}
-      {view && verifying && <Verify api={api} review={view} initial={verifying} route={shown?.content.route}
+      {view && verifying && <Verify api={api} review={view} checkoutCheck={checkoutCheck} initial={verifying} route={shown?.content.route}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onFinished={clearReceipt} onVisit={(b, fromTests = false) => {
           const inspect = (destination: ActivityTarget | "activity") => {
             setTestsReturn(fromTests ? "local" : null);
@@ -1055,7 +1060,7 @@ export function ReviewWorkspace({
         onClose={() => { setStatus(null); setTestsReturn(null); }}
         onItem={go}
         onFile={(path) => {
-          const top = scroller.current?.scrollTop;
+          const top = heldTop ?? scroller.current?.scrollTop;
           onRoute((at) => ({
             ...visit(at, at.page, false, top, true),
             tabs: openTab(at.tabs, { kind: "diff", path, thread: null, item: null }),

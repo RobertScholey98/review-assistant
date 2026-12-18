@@ -1,11 +1,11 @@
 import { localTimestamp } from "../time";
 import { useId, useState, type ReactNode } from "react";
-import { GitFork, RefreshCw, X } from "lucide-react";
+import { ArrowRight, GitFork, RefreshCw } from "lucide-react";
 import { ChoiceMark, DecisionHeading, decisionSurface } from "./Decision";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
-import { requestKey, type AssignmentView, type CoordinationAction, type Hold, type RequestRef } from "../../core/coordination/types";
+import { requestKey, type AssignmentView, type CoordinatedRequest, type CoordinationAction, type Hold, type RequestRef } from "../../core/coordination/types";
 import type { ReviewSession } from "../../core/types";
 import { Effects, type Progress } from "./Changes";
 import { FileList, FilteredList } from "./FileList";
@@ -84,21 +84,55 @@ function Resolve({ progress: p, assignment, hold, busy, submit, cancel }: WorkPr
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-2">
           {cancel}
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            {!ready && <span className="text-xs text-fg-muted">{both ? "Add guidance to save" : "Choose an option to save"}</span>}
-            <Button variant={ready ? "accent" : "outline"} disabled={busy || !ready} aria-describedby={consequence} data-resolve-conflict
-              onClick={() => {
-                if (keep || (both && note.trim())) submit({ kind: "resolve_conflict", hold: hold.id,
-                  resolution: keep ? { kind: "keep", request: keep.request } : { kind: "both", guidance: note.trim() } });
-              }}>Save decision</Button>
-          </div>
+          <Button className="ml-auto" variant={ready ? "accent" : "outline"} disabled={busy || !ready} aria-describedby={consequence} data-resolve-conflict
+            onClick={() => {
+              if (keep || (both && note.trim())) submit({ kind: "resolve_conflict", hold: hold.id,
+                resolution: keep ? { kind: "keep", request: keep.request } : { kind: "both", guidance: note.trim() } });
+            }}>Save decision</Button>
         </div>
       </fieldset>
     </div>
   );
 }
 
-function Controls({ progress: p, assignment: a, busy, submit }: WorkProps) {
+function Original({ progress: p, request: r, step, outcome }: { progress: Progress; request: CoordinatedRequest; step?: string; outcome?: string }) {
+  return <Button size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)}
+    data-request-ref={ref(r)} data-request-outcome={r.outcome ?? "pending"}>
+    <span className="min-w-0 flex-1 wrap-anywhere">
+      <span className="block text-xs font-normal text-fg-muted">
+        {commentLabel(r)}{step && " · " + step}
+        {r.duplicateOf && " · Repeats " + commentLabel(r.duplicateOf)}
+      </span>
+      <span className="whitespace-pre-wrap">{r.text}</span>
+      {outcome && <span className="block text-xs font-normal text-fg-muted" data-recovered-reply={r.recovered || undefined}>{outcome}</span>}
+    </span>
+    <ArrowRight aria-hidden className="size-3.5 text-fg-muted" />
+  </Button>;
+}
+
+function RequestRecord({ progress: p, request: r }: { progress: Progress; request: CoordinatedRequest }) {
+  const reply = r.replySeq;
+  const response = r.recovered ? recoveredResponse(p.review, r) : requestReply(p.review, r);
+  return <div className="grid min-w-0 gap-1">
+    <Original progress={p} request={r} outcome={requestOutcome(r)} />
+    {response && reply != null && <Button size="choice" variant="ghost" onClick={() => p.chain(r.chain, reply)}>
+      <span className="min-w-0 flex-1 border-l-2 border-border-strong pl-2 font-normal whitespace-pre-wrap wrap-anywhere">{r.recovered ? "Open recovered reply" : response}</span>
+      <ArrowRight aria-hidden className="size-3.5 text-fg-muted" />
+    </Button>}
+    <details className="min-w-0 px-2 text-xs text-fg-muted">
+      <summary className="cursor-pointer py-1">Request details</summary>
+      <p>Requested · {localTimestamp(r.requestedAt, "second")}</p>
+      {r.recovered && response && <p className="my-1 whitespace-pre-wrap">{response}</p>}
+      {r.basis && <p>{r.basis.exact ? "Requested at " : "Estimated at "}<code>{r.basis.head}</code></p>}
+      {r.commits.map(sha => <div key={sha} className="mt-1">
+        <p>Commit <code>{sha}</code></p>
+        {r.commitFiles?.[sha]?.map(file => <code className="block" key={file}>{file}</code>)}
+      </div>)}
+    </details>
+  </div>;
+}
+
+function Controls({ progress: p, assignment: a, busy, submit, plan }: WorkProps & { plan: ReturnType<typeof retryPlan> }) {
   const [confirmed, confirm] = useState(false);
   const [note, setNote] = useState("");
   const [cancel, setCancel] = useState(false);
@@ -106,14 +140,13 @@ function Controls({ progress: p, assignment: a, busy, submit }: WorkProps) {
   const readOnly = p.review.ownership === "peer" || p.review.review.settledAt !== null;
   const assignment = a.id;
   const attempt = a.attempts.at(-1);
-  const plan = retryPlan(p.review, a);
   const evidence = attempt && attempt.thread != null ? p.review.sessions?.find(s => s.thread === attempt.thread) : undefined;
   const replies = plan ? replyCount(plan.recovery.replies) : 0;
   const retryLabel = plan?.send ? "Retry" : replies === 0 ? "Confirm and check" : replies === 1 ? "Recover reply" : "Recover replies";
   const mayCancel = ["held", "queued", "unsent", "attention"].includes(a.state);
   const check = p.review.review.settledAt === null && ["working", "unknown", "attention"].includes(a.state);
   const cancelButton = mayCancel && !readOnly && <Button variant="ghost" disabled={busy} onClick={() => setCancel(!cancel)} aria-expanded={cancel}>
-    <X aria-hidden />Cancel work
+    Cancel work
   </Button>;
   const canRetry = !!retryAction(plan, "retry", confirmed);
   function send(kind: "retry" | "restart") {
@@ -127,14 +160,11 @@ function Controls({ progress: p, assignment: a, busy, submit }: WorkProps) {
       {!plan && !a.hold && (mayCancel || a.state === "unknown") && <p>Refresh to check which requests can resume.</p>}
       {plan?.available && <>
         {!plan.blocked && <p>{retryDescription(plan.recovery)}</p>}
-        {!plan.blocked && <ul className="grid min-w-0 gap-1.5 text-xs empty:hidden" data-recovery-plan>
+        {!plan.blocked && <ul className="grid min-w-0 divide-y divide-border empty:hidden" data-recovery-plan>
           {a.requests.map(r => {
             const step = retryStep(plan.recovery, r);
-            return step && <li key={requestKey(r)} className="border-l-2 border-border-strong pl-2">
-              <span className="font-medium">{commentLabel(r)} · {step}</span>
-              <span className="block">{r.text}</span>
-              {r.commits.map(sha => <span key={sha} className="block text-fg-muted"><code>{sha.slice(0, 8)}</code>
-                {r.commitFiles?.[sha]?.map(file => <code key={file}> · {file}</code>)}</span>)}
+            return step && <li key={requestKey(r)} className="min-w-0">
+              <Original progress={p} request={r} step={plan.recovery.work.length && plan.recovery.replies.length ? step : undefined} />
             </li>;
           })}
         </ul>}
@@ -148,7 +178,7 @@ function Controls({ progress: p, assignment: a, busy, submit }: WorkProps) {
             {Object.keys(attempt.leftovers).length > 0 && <p>Uncommitted files · {Object.keys(attempt.leftovers).join(", ")}</p>}
             <details className="text-fg-muted">
               <summary className="cursor-pointer py-1">Attempt {attempt.n} details</summary>
-              <p>Started {localTimestamp(attempt.startedAt, "second")} at <code>{attempt.head.slice(0, 8)}</code> · Run <code>{attempt.run ?? "not recorded"}</code></p>
+              <p>Started {localTimestamp(attempt.startedAt, "second")} at <code>{attempt.head}</code> · Run <code>{attempt.run ?? "not recorded"}</code></p>
               {evidence?.last && <p>Last session check · {localTimestamp(evidence.last.at, "second")} · {sessionStatus(evidence)}
                 {evidence.last.run && evidence.last.run.id !== attempt.run && " · Latest run " + evidence.last.run.id}</p>}
             </details>
@@ -210,6 +240,17 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
     .replace(/^T3 /, "The runtime ").replace(/\bT3 /g, "the runtime ") : description;
   const title = workTitle(p.review, a);
   const recovery = p.review.coordination?.recovery?.[a.id];
+  const plan = retryPlan(p.review, a);
+  // Only fold originals that can already be read in the decision. In particular a
+  // recovered reply still needs its attribution during a partial retry.
+  const choices = p.api && a.hold?.kind === "conflict" && p.review.ownership !== "peer" && p.review.review.settledAt === null
+    ? conflictChoices(p.review, a, a.hold) : [];
+  const inPlan = p.api && plan?.available && !plan.blocked ? plan.recovery : undefined;
+  const visible = a.requests.filter(r => r.replySeq != null || r.recovered ||
+    (!retryStep(inPlan, r) && !choices.some(c => c.key === requestKey(r) && c.original === r.text)));
+  const fixes = (rows: AssignmentView["requests"]) => <FilteredList rows={rows} name="requested fixes" label="request, outcome or file" match={matchesRequest} threshold={4}>
+    {r => <RequestRecord key={requestKey(r)} progress={p} request={r} />}
+  </FilteredList>;
   const identity = JSON.stringify([a.id, a.state, a.hold?.id, latest?.n, latest?.thread, latest?.run, latest?.startedAt, writer,
     a.branch, a.checkout, p.review.tipCheckout, recovery, latest?.head, latest?.leftovers,
     linked?.key, linked?.pending, linked?.last?.state, linked?.last?.run, linked?.last?.connection,
@@ -218,17 +259,17 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
     <section className="grid min-w-0 gap-3 wrap-anywhere" data-assignment-detail={a.id}>
       <div className="grid min-w-0 gap-1">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="mr-auto text-lg font-semibold">{title}</h3>
+          <h3 className="min-w-0 grow basis-picker text-lg font-semibold tracking-tight">{title}</h3>
           {active && <Button variant={linked && pendingNow(linked) ? "accent" : "outline"} onClick={() => p.activity(active)}>{linked && pendingNow(linked) ? "Respond in session" : "View session"}</Button>}
         </div>
-        {reason && <p className="font-medium text-warning">{reason}</p>}
+        {reason && !(inPlan?.retry === "reply" && reason === "Committed with no reply for the request.") && <p className="font-medium text-warning">{reason}</p>}
         {a.state === "queued" && <p>The next attempt will start automatically when the checkout is free.</p>}
         {a.state === "working" && writer !== "blocked" && <p>The checkout stays reserved until Review Assistant confirms the writer stopped and checks commits, replies and uncommitted edits.</p>}
         <details className="min-w-0 text-xs text-fg-muted">
           <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
             Round {a.round} · <code>{a.branch}</code> · Checkout details
           </summary>
-          <p className="mt-1"><code>{a.checkout}</code> · <code>{a.head.slice(0, 8)}</code> · {localTimestamp(a.createdAt, "second")}</p>
+          <p className="mt-1"><code>{a.checkout}</code> · <code>{a.head}</code> · {localTimestamp(a.createdAt, "second")}</p>
         </details>
         {lease && !(lease.holder.kind === "assignment" && lease.holder.id === a.id) && a.state !== "done" && a.state !== "cancelled" &&
           <p className="text-fg-muted">{leaseText(lease, p.review)}</p>}
@@ -237,52 +278,43 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
           <p className="whitespace-pre-wrap">{a.guidance}</p>
         </details>}
       </div>
-      <Controls key={identity} progress={p} assignment={a} busy={busy} submit={submit} />
-      <section className="grid min-w-0 gap-1 border-t border-border pt-3">
-        <h4 className="font-semibold">Requested fixes · {a.requests.length}</h4>
-        <FilteredList rows={a.requests} name="requested fixes" label="request, outcome or file" match={matchesRequest} threshold={4}>{(r) => {
-          const response = r.recovered ? recoveredResponse(p.review, r) : requestReply(p.review, r);
-          return <Button key={requestKey(r)} size="choice" variant="ghost" onClick={() => p.chain(r.chain, r.seq)} data-request-ref={ref(r)} data-request-outcome={r.outcome ?? "pending"}>
-            <span className="min-w-0 wrap-anywhere">{r.text}
-              <span className="block text-xs font-normal text-fg-muted">
-                {commentLabel(r)} · {requestOutcome(r)}
-                {r.duplicateOf && " · Repeats an earlier request"}
-                {r.basis && " · " + (r.basis.exact ? "Requested at " : "Estimated at ") + r.basis.head.slice(0, 8)}
-                {r.commits.map((sha) => " · " + sha.slice(0, 8))}
-              </span>
-              {response && <span className="mt-1 block font-normal whitespace-pre-wrap" data-recovered-reply={r.recovered || undefined}>{response}</span>}
-            </span>
-          </Button>;
-        }}</FilteredList>
-      </section>
-      {effects.length > 0 && <section className="grid min-w-0 gap-2 border-t border-border pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="font-semibold">Recorded changes · {effects.length}</h4>
-          <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "journal" })}>Change journal</Button>
-        </div>
-        <Effects progress={p} effects={effects} inWork />
+      <Controls key={identity} plan={plan} progress={p} assignment={a} busy={busy} submit={submit} />
+      {visible.length > 0 && <section className="grid min-w-0 gap-1 border-t border-border pt-3">
+        <h4 className="font-medium">{visible.length === a.requests.length ? "Requested fixes" : "Other requests"} · {visible.length}</h4>
+        {fixes(visible)}
       </section>}
       {p.journal.error && <p role="alert" className="text-danger">{p.journal.error}</p>}
-      {a.attempts.length > 0 && <section className="grid min-w-0 gap-2 border-t border-border pt-3">
-        <h4 className="font-semibold">Attempts · {a.attempts.length}</h4>
-        {a.attempts.toReversed().map((attempt) => {
-          const session = forThread(sessions, attempt.thread);
-          return <div className="flex flex-wrap items-start gap-2" key={attempt.n}>
-            <details className="min-w-0 grow basis-picker">
-              <summary className="cursor-pointer rounded-sm py-1 focus-visible:outline-2 focus-visible:outline-ring">
-                Attempt {attempt.n} · {attempt.result ?? (a.state === "unknown" ? "End unconfirmed" : "In progress")}
-              </summary>
-              <p>Started {localTimestamp(attempt.startedAt, "second")} at <code>{attempt.head.slice(0, 8)}</code></p>
-              <p>Run <code>{attempt.run ?? "unknown"}</code>{attempt.endedAt && " · Ended " + localTimestamp(attempt.endedAt, "second")}</p>
-              {attempt.sinceRequest.length > 0 && <p>Since the request · {attempt.sinceRequest.join(", ")}</p>}
-              {attempt.sinceAssignment.length > 0 && <p>Since assignment · {attempt.sinceAssignment.join(", ")}</p>}
-              {!!Object.keys(attempt.leftovers).length && <p>Uncommitted · {Object.keys(attempt.leftovers).join(", ")}</p>}
-              <p className="mt-2 whitespace-pre-wrap text-fg-muted">{attempt.prompt}</p>
-            </details>
-            {session && (a.attempts.length > 1 || !linked) && <Button size="xs" variant="ghost" onClick={() => p.activity(session)}>View session</Button>}
-          </div>;
-        })}
-      </section>}
+      <div className="min-w-0 divide-y divide-border border-t border-border empty:hidden">
+        {visible.length < a.requests.length && <details>
+          <summary className="cursor-pointer py-2 font-medium">Requested fixes · {a.requests.length}</summary>
+          {fixes(a.requests)}
+        </details>}
+        {effects.length > 0 && <details>
+          <summary className="cursor-pointer py-2 font-medium">Recorded changes · {effects.length}</summary>
+          <Effects progress={p} effects={effects} inWork />
+          <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "journal" })}>Change journal <ArrowRight aria-hidden /></Button>
+        </details>}
+        {a.attempts.length > 0 && <details>
+          <summary className="cursor-pointer py-2 font-medium">Attempts · {a.attempts.length}</summary>
+          {a.attempts.toReversed().map((attempt) => {
+            const session = forThread(sessions, attempt.thread);
+            return <div className="flex flex-wrap items-start gap-2" key={attempt.n}>
+              <details className="min-w-0 grow basis-picker">
+                <summary className="cursor-pointer rounded-sm py-1 focus-visible:outline-2 focus-visible:outline-ring">
+                  Attempt {attempt.n} · {attempt.result ?? (a.state === "unknown" ? "End unconfirmed" : "In progress")}
+                </summary>
+                <p>Started {localTimestamp(attempt.startedAt, "second")} at <code>{attempt.head}</code></p>
+                <p>Run <code>{attempt.run ?? "unknown"}</code>{attempt.endedAt && " · Ended " + localTimestamp(attempt.endedAt, "second")}</p>
+                {attempt.sinceRequest.length > 0 && <p>Since the request · {attempt.sinceRequest.join(", ")}</p>}
+                {attempt.sinceAssignment.length > 0 && <p>Since assignment · {attempt.sinceAssignment.join(", ")}</p>}
+                {!!Object.keys(attempt.leftovers).length && <p>Uncommitted · {Object.keys(attempt.leftovers).join(", ")}</p>}
+                <p className="mt-2 whitespace-pre-wrap text-fg-muted">{attempt.prompt}</p>
+              </details>
+              {session && (a.attempts.length > 1 || !linked) && <Button size="xs" variant="ghost" onClick={() => p.activity(session)}>View session</Button>}
+            </div>;
+          })}
+        </details>}
+      </div>
     </section>
   );
 }
