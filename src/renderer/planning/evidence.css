@@ -16,13 +16,8 @@
 }
 [data-guide-purpose] { font-size: 1.125rem; line-height: 1.55; }
 
-[data-why-source] {
-  border-inline-start: 2px solid var(--border-strong);
-  padding-inline-start: var(--spacing-4);
-}
-[data-why-source]:is([data-why-source="inference"], [data-why-source="unknown"]) {
-  border-color: var(--warning);
-  & > h2 { color: var(--warning); }
+[data-why-source]:is([data-why-source="inference"], [data-why-source="unknown"]) > h2 {
+  color: var(--warning);
 }
 [data-section="evidence"] { border-top: 1px solid var(--border); }
 [data-review-page="item"] [data-reading-section][data-section="evidence"] {

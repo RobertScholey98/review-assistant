@@ -13,6 +13,9 @@ import { Switch } from "@/components/ui/switch";
 import { openFolderPath, type AppAbout, type Openable } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
 import type { AppSettings, NotifyChoice, PaletteChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
+import { textAgent } from "../core/verification/drafts";
+import { ModelPicker } from "./planning/ModelPicker";
+import type { ReadModels } from "./planning/modelCatalog";
 import { onlyAppearance, ThemeFileError } from "./appearance/reviewTheme";
 import { chosenTheme, paletteNames, readThemeFile } from "./appearance/themeChoice";
 import { askShortcut, backShortcut, confirmShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
@@ -110,7 +113,7 @@ function ImportTheme({ onFile }: { onFile: (file: File) => void }) {
 /** The last theme import: why it failed, or null, and the two moves on it. */
 type Theming = { readonly failure: string | null; readonly onFile: (file: File) => void; readonly onReset: () => void };
 
-function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: Updates, theming: Theming): readonly Page[] {
+function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: Updates, theming: Theming, readModels?: ReadModels): readonly Page[] {
   const s = prefs.settings;
   const setting = <K extends keyof AppSettings>(name: K, value: AppSettings[K]) => save({ settings: { [name]: value } });
   const move = updateMove(updates.state);
@@ -273,15 +276,13 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         ...(about?.privateRuntime ? [{
           id: "textProvider",
           title: "Short writing tasks",
-          description: "Use Terra for Codex or Sonnet for Claude at low effort for Learn suggestions and share drafts. Follow review uses the review writer’s provider.",
+          description: "Choose the model and reasoning level for Learn suggestions, writing feedback and drafts in Finish. These tasks are read-only.",
           control: (
-            <Segmented aria-label="Short writing tasks" itemData="text-provider" fit="content"
-              value={s.textProvider ?? "review"} onValueChange={(provider) => setting("textProvider", provider)}
-              options={[
-                { value: "review", label: "Follow review" },
-                { value: "codex", label: "Terra" },
-                { value: "claudeAgent", label: "Sonnet" },
-              ]} />
+            <div className="grid w-picker max-w-full grid-cols-1 gap-1">
+              <ModelPicker scope="text" read={readModels}
+                agent={s.textProvider && s.textProvider !== "review" ? textAgent(s.textProvider) : null}
+                choose={choice => setting("textProvider", choice ?? "review")} />
+            </div>
           ),
         }] : []),
         ...(about?.skill === null
@@ -415,6 +416,7 @@ function matchingPages(all: readonly Page[], query: string) {
 
 export function SettingsDialog({
   open,
+  readModels,
   onOpenChange,
   prefs,
   save,
@@ -426,6 +428,7 @@ export function SettingsDialog({
   onInstall,
 }: {
   open: boolean;
+  readModels?: ReadModels;
   onOpenChange: (open: boolean) => void;
   prefs: UiPrefs;
   save: (patch: UiPrefsPatch) => void;
@@ -460,7 +463,7 @@ export function SettingsDialog({
     save({ settings: { palette: "review", customTheme: null } });
   };
   const now = useNow();
-  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme });
+  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme }, readModels);
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
   const sections = query ? matchingPages(all, query) : [page];
   const matches = sections.reduce((count, section) => count + section.rows.length, 0);

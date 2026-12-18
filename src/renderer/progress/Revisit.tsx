@@ -80,7 +80,7 @@ export function Revisit({ progress: p, items, noteHost, onOrigin, revisit }: Rev
           const { about, seen, text } = note;
           const current = seen && p.review.git.kind === "ok" && seen.tip === p.review.git.tipSha;
           const open = about.kind === "diff" ? (current ? "Open code" : "Open current file") : "Show passage";
-          return <div key={index} className="mx-2 grid min-w-0 gap-1 border-l-2 border-border pl-3 wrap-anywhere" data-status-note={index}>
+          return <div key={index} className="mx-2 grid min-w-0 gap-1 wrap-anywhere" data-status-note={index}>
             <p className="text-xs text-fg-muted">
               {about.kind !== "item" ? targetName(about, p.review) : seen ? "Whole item" : "Original selection unknown"}
               {seen && <> · <code>{seen.tip.slice(0, 8)}</code> · {comparisonLabel(seen, p.review.git)}</>}

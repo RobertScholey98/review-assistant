@@ -2,7 +2,7 @@ import { closedByUser, type AssignmentView } from "../../core/coordination/types
 import { roundWords } from "../../core/machines";
 import type { AgentChoice, ReviewSession, ReviewView } from "../../core/types";
 import { sessionStatus, sessionSummary } from "./session";
-import { displayModel } from "../planning/modelCatalog";
+import { displayModel, effortLabel } from "../planning/modelCatalog";
 import { plainLabel, privateLabel } from "../navigation/copy";
 
 export const roles: Record<ReviewSession["role"], string> = {
@@ -15,7 +15,7 @@ export function providerName(provider: string) {
 
 export function agentLabel(agent: AgentChoice) {
   const access = { ask: "Ask first", write: "Full access", "read-only": "Read-only" };
-  return [providerName(agent.provider), displayModel(agent.model), agent.effort + " effort", agent.access ? access[agent.access] : "Default access"].join(" · ");
+  return [providerName(agent.provider), displayModel(agent.model), effortLabel(agent.effort).toLowerCase() + " effort", agent.access ? access[agent.access] : "Default access"].join(" · ");
 }
 
 /** Routing handles stay on controls and in diagnostics. Never change a command, path or outgoing message. */

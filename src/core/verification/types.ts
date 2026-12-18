@@ -291,7 +291,7 @@ export type RouteLink =
   | { readonly kind: "refused"; readonly reason: string };
 
 export type DraftSuggestion =
-  | { readonly kind: "writing"; readonly model: string }
+  | { readonly kind: "writing"; readonly model: string; readonly effort?: string }
   | { readonly kind: "failed"; readonly error: string }
   | { readonly kind: "ready"; readonly model: string; readonly text: PrDescription };
 

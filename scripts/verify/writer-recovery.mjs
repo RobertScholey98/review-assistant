@@ -7,6 +7,17 @@ import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
 const dir = tempDir("writer-recovery-");
 const starts = [];
 let app = await privateFixture(join(dir, "home"), bridge => {
+  bridge.models = async () => ({
+    problem: null,
+    providers: [
+      ["codex", "gpt-6.1-terra", ["low", "medium"]],
+      ["claudeAgent", "claude-sonnet-5-5", ["low", "high", "xhigh"]],
+    ].map(([provider, id, levels]) => ({
+      provider, source: "saved", checkedAt: null, problem: null, complete: true,
+      models: [{ id, title: id, aliases: [], isDefault: true, legacy: false,
+        efforts: levels.map(level => ({ id: level, label: level === "xhigh" ? "Extra High" : level, isDefault: level === "high" })) }],
+    })),
+  });
   const start = bridge.start.bind(bridge);
   bridge.start = async input => {
     starts.push(input.agent);
@@ -55,13 +66,22 @@ try {
   await page.keyboard.press("Enter");
   check("Switching to Claude selects Sonnet at Low", await find("[data-review-model]").getAttribute("data-review-model") === "claude-sonnet-5-5"
     && await find('[data-review-effort="low"]').isVisible());
+  await wait('[data-effort-level="low"]:focus');
+  check("Reasoning follows the model and shows the provider default separately", await page.locator("[data-effort-level]").count() === 3
+    && !(await page.locator('[data-effort-level="medium"]').count()) && (await find('[data-effort-level="high"]').innerText()).includes("Default"));
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await wait('[data-effort-level="xhigh"][aria-checked="true"]');
+  check("Choosing Extra High starts no writer", starts.length === 1 && await find('[data-review-effort="xhigh"]').isVisible());
+  await page.keyboard.press("Escape");
+  await find("[data-model-picker]").waitFor({ state: "hidden" });
   await shot("02", "Switch models before restarting with the same PR and permission prompts.");
   await click("[data-restart-writer]");
   await find("[data-review-settings]").waitFor({ state: "hidden" });
   await app.server.service.idle();
   const next = await app.ui.view(id);
   check("One replacement launch keeps the exact comparison and access", starts.length === 2 && starts[1].model === "claude-sonnet-5-5"
-    && starts[1].access === "ask" && starts[1].effort === "low" && next.git.tipSha === initial.git.tipSha
+    && starts[1].access === "ask" && starts[1].effort === "xhigh" && next.git.tipSha === initial.git.tipSha
     && next.git.baseSha === initial.git.baseSha && next.agentSetup.blocked && !next.agentSetup.retry);
   const replay = await app.server.service.changeAgent(id, { token: initial.agentSetup.token, agent: request.agent, retry: true });
   check("A delayed submit does not launch a second author", !replay.ok && starts.length === 2);
@@ -75,7 +95,7 @@ try {
   await page.goto("about:blank");
   app = await app.restart();
   const restored = await app.ui.view(id);
-  check("The new provider and review survive server restart without running again", restored.agent.provider === "claudeAgent"
+  check("The new provider, reasoning level and review survive server restart without running again", restored.agent.provider === "claudeAgent" && restored.agent.effort === "xhigh"
     && restored.items.length === 1 && !restored.agentSetup.retry && starts.length === 2 && git(path, "rev-parse", "HEAD") === old);
   await page.goto(app.server.url);
   await click("[data-new-review]");

@@ -13,7 +13,7 @@ function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {
   return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
 }
 
-const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg" } as const
+const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg", picker: "w-dialog" } as const
 
 /** Only mounted while open. Keep a long workspace menu above the decision
  * bar, including when a reminder adds a row. A dialog has its own workspace. */
@@ -31,7 +31,7 @@ function MenuPositioner(props: PopoverPrimitive.Positioner.Props) {
   return <PopoverPrimitive.Positioner collisionPadding={{ top: 8, right: 8, bottom, left: 8 }} {...props} />
 }
 
-/** Every popover is one of three widths, with 12 px padding and a 12 px gap between its parts. */
+/** Popovers share 12 px padding and a 12 px gap between parts. */
 function PopoverContent({
   size = "sm",
   align = "center",

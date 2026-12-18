@@ -485,7 +485,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 [data-full-file] { font-size: 0.8125rem; }
 [data-full-file] [data-diff="unified"] { font-size: 0.8125rem; line-height: 1.75; }
 [data-full-file] > [data-no-dive], .change-marker { width: 100cqi; }
-.change-marker[aria-current=true] { box-shadow: inset 2px 0 var(--accent); color: var(--accent); }
+.change-marker[aria-current=true] { color: var(--accent); background-color: var(--card); }
 [data-approve-block][aria-pressed=true], [data-approve-file][aria-pressed=true] { color: var(--success); }
 @container (max-width: 520px) {
   [data-item-head] > div { gap: 6px; }
@@ -591,39 +591,23 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 }
 [data-message-entry] { max-width: calc(100% + 2 * var(--spacing-2)); }
 
-/* A keyboard jump to a document marks the gutter. The viewer draws to its
-   edges, so put its mark under the filename, clear of the code. */
+/* Keep keyboard focus inside scrolling surfaces. The viewer uses the
+   filename underline so focus never obscures the code. */
 @media (forced-colors: none) {
   div[data-slot="scroll-pane"]:focus-visible {
-    outline: none;
-    box-shadow: inset 2px 0 var(--ring);
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
   }
   [data-viewer]:has(> [data-viewer-body]:focus-visible) > [data-viewer-head] {
     border-bottom-color: var(--ring);
     box-shadow: inset 0 -1px var(--ring);
   }
   [data-viewer] > [data-viewer-body]:focus-visible { outline: none; }
-  /* A file editor can fill the entire pane. Continue the scroll-pane
-     focus mark down the line number gutter, clear of the first glyph. */
-  [data-viewer] [data-code-input]:has(textarea:focus-visible)::after,
-  [data-viewer] :is([data-source-preview], [data-committed-source]):focus-visible {
-    outline: none;
-    box-shadow: inset 2px 0 var(--ring);
+  [data-chapter-checkpoint]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
   }
-  /* Focus after a jump belongs to the passage. Keep the mark clear of the
-     first character, even when a reply already sits flush with its edge. */
-  :is([data-chapter-checkpoint], [data-chain-entry], [data-message-entry]):focus {
-    outline: none;
-    box-shadow: -3px 0 var(--ring);
-    background-color: color-mix(in oklab, var(--accent) 6%, transparent);
-  }
-  :is([data-chain-entry="reply"], [data-message-entry]):focus {
-    box-shadow: inset 2px 0 var(--ring);
-  }
-  [data-reference-results][data-long-list] button:focus-visible {
-    outline: none;
-    box-shadow: inset 2px 0 var(--ring);
-  }
+  :is([data-chain-entry], [data-message-entry]):focus { background-color: var(--hover); }
 }
 
 /* Native summaries keep their own open state and keyboard handling. A
@@ -694,7 +678,11 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
 :is(button, [role="button"], [data-sidebar="menu-sub-button"], [data-slot="select-item"]) {
   --selected: color-mix(in oklab, var(--accent) 12%, var(--card));
 }
-[data-sidebar="menu-button"][data-active] { box-shadow: inset 2px 0 var(--accent); }
+/* Navigation sits on the sidebar surface. A solid neutral row keeps
+   the colours of the status icons independent of selection. */
+:is([data-sidebar="menu-button"], [data-sidebar="menu-sub-button"], [data-tree-file], [data-settings-page]) {
+  --selected: var(--card);
+}
 
 /* At either end of a long list show ten whole one-line choices, padding
    and the scroll arrow. Wrapped paths stay free to take multiple lines. */

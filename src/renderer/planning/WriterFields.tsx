@@ -1,4 +1,4 @@
-import { Gauge, LockKeyhole, ShieldAlert, ShieldCheck } from "lucide-react";
+import { LockKeyhole, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useId } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { AgentChoice } from "../../core/types";
@@ -14,7 +14,6 @@ type Props = {
   choose: (agent: AgentChoice) => void;
 };
 
-const efforts = { low: "Low", medium: "Medium", high: "High" };
 const permissions = { ask: "Ask first", write: "Full access" };
 
 export function WriterFields({ api, scope, agent, disabled, ownership, choose }: Props) {
@@ -27,7 +26,7 @@ export function WriterFields({ api, scope, agent, disabled, ownership, choose }:
         if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing) return;
         const controls = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(
-          `[data-${scope}-writer], [data-${scope}-effort], [data-${scope}-access]`,
+          `[data-${scope}-writer], [data-${scope}-access]`,
         ));
         const index = controls.findIndex(button => button === event.target);
         if (index < 0 || controls[index]?.getAttribute("aria-expanded") === "true") return;
@@ -37,15 +36,6 @@ export function WriterFields({ api, scope, agent, disabled, ownership, choose }:
         next.focus();
       }}>
         <ModelPicker read={api.models} agent={agent} choose={choose} scope={scope} disabled={disabled}>
-          <Select items={efforts} value={agent.effort} disabled={disabled}
-            onValueChange={effort => effort && choose({ ...agent, effort })}>
-            <SelectTrigger className="w-meter shrink-0 px-1.5" quiet aria-label={"Reasoning effort, " + efforts[agent.effort]} {...{ ["data-" + scope + "-effort"]: agent.effort }}>
-              <Gauge aria-hidden /><SelectValue />
-            </SelectTrigger>
-            <SelectContent align="start">
-              {(["low", "medium", "high"] as const).map(value => <SelectItem key={value} value={value}>{efforts[value]} effort</SelectItem>)}
-            </SelectContent>
-          </Select>
           {ownership === "mine" ? <Select<keyof typeof permissions> items={permissions} value={access} disabled={disabled}
             onValueChange={next => next && choose({ ...agent, access: next })}>
             <SelectTrigger quiet className="w-menu shrink-0 px-1.5" aria-label={"Writer permissions, " + permissions[access]}

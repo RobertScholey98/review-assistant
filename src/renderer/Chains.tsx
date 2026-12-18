@@ -440,9 +440,9 @@ function WordsBox({
             {refused}
           </p>
         )}
-        {pending?.reply && <blockquote id={line + "-clarification"} className={cn("max-h-shot overflow-auto border-l-2 border-warning pl-2 text-xs wrap-anywhere",
+        {pending?.reply && <blockquote id={line + "-clarification"} className={cn("max-h-shot overflow-auto text-xs wrap-anywhere",
           !conversation && existing?.entries.at(-1)?.seq === pending.seq && "sr-only")} data-replying-to={pending.seq}>
-          Reply to clarification · <Prose text={pending.reply.text} />
+          <span className="font-medium text-warning">Reply to clarification · </span><Prose text={pending.reply.text} />
         </blockquote>}
         <Textarea
           ref={hold}
@@ -549,7 +549,7 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
         </Hint>
       </div>
       {open.about.kind === "diff" && <FromDiff spot={open.about.diff} />}
-      <p id={quote} className="line-clamp-2 min-w-0 border-l-2 border-accent pl-2 text-xs text-fg-muted wrap-anywhere" data-chain-quote>
+      <p id={quote} className="line-clamp-2 min-w-0 text-xs text-fg-muted wrap-anywhere" data-chain-quote>
         {open.about.kind === "diff" ? open.about.quote : <Prose text={open.about.quote} />}
       </p>
       <WordsBox draft={open.about} confirm={onConfirm} label="Your comment" placeholder="Ask about it, or say what should change" footer boxRef={box} />
@@ -832,7 +832,7 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
           </li>;
         })}
       </ul>
-      {latest && <div className="grid min-w-0 gap-1 border-l-2 border-warning pl-2" data-fix-later>
+      {latest && <div className="grid min-w-0 gap-1" data-fix-later>
         <p className="font-medium text-warning">Code changed again after this fix</p>
         <p>{latest.subject}</p>
         <details className="min-w-0 text-xs text-fg-muted">
@@ -894,7 +894,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   const simple = privateMode && mine && entry.kind !== "request" && !note;
   const clock = clockOf(entry.at);
   return (
-    <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus:outline-2 focus:outline-offset-2 focus:outline-ring", privateMode && mine && ["ml-auto w-fit", aboutWhole(chain.anchor) ? "max-w-bubble" : "max-w-full"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
+    <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring", privateMode && mine && ["ml-auto w-fit", aboutWhole(chain.anchor) ? "max-w-bubble" : "max-w-full"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
       {entry.kind === "reply" && !privateMode && <Face by={entry.by.kind} />}
       <div className={cn("grid min-w-0 gap-1", privateMode && (mine || !aboutWhole(chain.anchor)) ? "max-w-full" : "max-w-bubble", mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
@@ -927,7 +927,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
         </div>
         <div className={cn("grid max-w-full min-w-0 gap-2 text-base/relaxed", mine ? "mine-wash rounded-xl rounded-tr-sm px-3 py-2" : !privateMode && "rounded-xl rounded-tl-sm bg-muted px-3 py-2")}>
           {questions.map((question) => (
-            <button key={question.seq} type="button" data-answer-to={question.seq} className="flex min-w-0 items-center gap-1.5 rounded-sm border-l-2 border-border-strong pl-2 text-left text-xs text-fg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            <button key={question.seq} type="button" data-answer-to={question.seq} className="flex min-w-0 items-center gap-1.5 rounded-sm text-left text-xs text-fg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               onClick={(e) => {
                 const target = e.currentTarget.closest("[role=log]")?.querySelector<HTMLElement>(`[data-chain-seq="${chain.n}-${question.seq}"]`);
                 target?.focus({ preventScroll: true });
@@ -979,7 +979,7 @@ const noteOf = (chain: ChainView, entry: ChainEntry): string | null => (entry.ki
 function ChainQuote({ anchor, excerpt }: { anchor: ChainAnchor; excerpt?: string | null }) {
   if (aboutWhole(anchor)) return null;
   return (
-    <div className="grid min-w-0 gap-1 border-l-2 border-border-strong pl-3">
+    <div className="grid min-w-0 gap-1">
       {anchor.kind === "diff" && <FromDiff spot={anchor.diff} />}
       {anchor.kind === "section" && anchor.section === "needs" && <p className="text-xs font-semibold text-fg-muted">The agent's question</p>}
       <blockquote className="min-w-0 whitespace-pre-wrap text-fg-muted wrap-anywhere" data-chain-quote>
@@ -1213,7 +1213,7 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
     <>
       <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start", !mine && !privateMode && "pl-10")}>
         {!replying && pending?.reply && chain.entries.at(-1)?.seq !== pending.seq && (
-          <blockquote className="line-clamp-3 border-l-2 border-warning pl-2 text-sm wrap-anywhere">Clarification · <Prose text={pending.reply.text} /></blockquote>
+          <blockquote className="line-clamp-3 text-sm wrap-anywhere"><span className="font-medium text-warning">Clarification · </span><Prose text={pending.reply.text} /></blockquote>
         )}
         <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>} onReply={onReply ?? undefined}>
           {onReply !== null && !chain.ask?.clarification && (

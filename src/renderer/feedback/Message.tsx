@@ -79,7 +79,7 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
           {!details && !gone && api && !error && <li role="status" className="text-xs text-fg-muted">Reading answer details…</li>}
           {entries.map((entry) => {
             const info = entryDetails(review, details ?? chain, entry);
-            return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 max-w-full justify-self-start justify-items-start gap-1 rounded-md focus:ring-2 focus:ring-ring">
+            return <li key={entry.seq} tabIndex={-1} data-message-entry={entry.seq} className="grid min-w-0 max-w-full justify-self-start justify-items-start gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring">
               <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs font-medium text-fg-muted">
                 <span className="text-fg">{info.label}</span>
                 {info.requestLabel && <span>{info.requestLabel}</span>}

@@ -52,7 +52,7 @@ export function GuideIntro({ review, onItem, memory }: {
       <p className="max-w-measure text-lg/relaxed" data-guide-purpose><Prose text={guide.purpose} /></p>
       {guide.approach && guide.approach !== guide.purpose && <p className="max-w-measure text-lg/relaxed" data-guide-approach><Prose text={guide.approach} /></p>}
       {(guide.attention || targets.length > 0) && (
-        <div className="grid min-w-0 gap-1.5 border-l-2 border-warning pl-4 text-lg/relaxed" data-guide-attention>
+        <div className="grid min-w-0 gap-1.5 text-lg/relaxed" data-guide-attention>
           <h2 className="flex items-center gap-1.5 text-sm font-semibold text-warning">
             <TriangleAlert aria-hidden className="size-3.5" />Worth checking
           </h2>

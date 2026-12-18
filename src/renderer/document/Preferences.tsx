@@ -84,7 +84,7 @@ export function Feedback({ api, review, item, reaction, close, onSave }: {
           {!project && review.privateRuntime && api.adaptWriting && " A model can also suggest wording for up to four unread items in this review."}
           {" "}Edit or forget it in Settings → Reading.
         </DialogDescription>
-        {!project && <blockquote className="max-h-path overflow-auto border-l-2 border-border-strong pl-3 wrap-anywhere"><Prose text={reaction.quote} /></blockquote>}
+        {!project && <blockquote className="max-h-path overflow-auto pl-3 text-fg-muted wrap-anywhere"><Prose text={reaction.quote} /></blockquote>}
         <label className={composerSurface}>
           <span className="px-1 text-xs font-medium text-fg-muted">What to remember</span>
           <Textarea className={cn(composerField, "max-h-thumb min-h-shot")} ref={field} readOnly={saving} placeholder="In cases like this…" maxLength={600} value={words} onChange={e => write(e.target.value)} />

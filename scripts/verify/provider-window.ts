@@ -153,6 +153,13 @@ async function run(provider: Provider) {
     await find("[data-model-custom]").click();
     await find("[data-model-search]").fill(agent.model);
     await find('[data-model-option="' + agent.model + '"][data-model-provider="' + provider + '"]').click();
+    const listed = (await response.json()).data.providers.find((p: { provider: string }) => p.provider === provider);
+    const model = listed.models.find((m: { id: string }) => m.id === agent.model);
+    verify("The picker shows the installed provider's reasoning levels in order",
+      await find("[data-effort-level]").evaluateAll(rows => rows.map(row => row.getAttribute("data-effort-level"))),
+      model.efforts.map((level: { id: string }) => level.id));
+    await find('[data-effort-level="low"]').click();
+    await find("[data-model-done]").click();
     await find("[data-model-picker]").waitFor({ state: "hidden" });
     verify("Choosing the offered ID updates the writer at low effort", {
       model: await find("[data-plan-model]").getAttribute("data-plan-model"),
@@ -203,9 +210,11 @@ async function run(provider: Provider) {
     const panel = find(`[data-review-activity] [data-session-panel="${thread}"]`);
     const pending = panel.locator("[data-session-request]");
     await pending.waitFor();
+    const summary = await panel.locator("[data-session-agent] summary").innerText();
+    const name = provider === "codex" ? "Terra 6.1" : "Sonnet 5.5";
     verify("Activity shows the waiting writer and effective permissions", {
       waiting: (await row.innerText()).includes("1 waiting for input"),
-      summary: (await panel.innerText()).includes(`${label} · ${agent.model} · low effort · Approval required`),
+      summary: summary.includes(`${label} · ${name} · low effort · Approval required`) && summary.includes(agent.model),
       agent: first.agent,
     }, { waiting: true, summary: true, agent: { ...agent, runtimeMode: "approval-required" } });
 

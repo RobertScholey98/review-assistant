@@ -1,4 +1,4 @@
-import { displayModel } from "./planning/modelCatalog";
+import { displayModel, effortLabel } from "./planning/modelCatalog";
 import { localTimestamp } from "./time";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, RefreshCw, Square, Unplug } from "lucide-react";
@@ -264,7 +264,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
         {data && <details className="group/agent min-w-0 text-xs text-fg-muted" data-session-agent>
           <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
             {!live && "Previously · "}{roleName && roleName + " · "}{providerName(agent?.provider ?? data.thread.providerInstanceId)}
-            {model && <> · {displayModel(model)}</>}{agent?.effort && " · " + agent.effort + " effort"}
+            {model && <> · {displayModel(model)}</>}{agent?.effort && " · " + effortLabel(agent.effort).toLowerCase() + " effort"}
             {" · "}{agent ? limits[agent.access] : "Access unknown"}
             {model && displayModel(model) !== model && <span className="sr-only group-open/agent:hidden"> · Model ID {model}</span>}
           </summary>
@@ -307,7 +307,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
       {origin}
       {requested && !agent && <details className="text-xs text-fg-muted">
         <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
-          Requested · {providerName(requested.provider)} · {displayModel(requested.model)} · {requested.effort} effort{requested.access && " · " + limits[requested.access]}
+          Requested · {providerName(requested.provider)} · {displayModel(requested.model)} · {effortLabel(requested.effort).toLowerCase()} effort{requested.access && " · " + limits[requested.access]}
         </summary>
         <p className="mt-1">Model ID <code className="select-text text-fg">{requested.model}</code></p>
       </details>}

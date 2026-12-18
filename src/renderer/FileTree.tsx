@@ -58,7 +58,7 @@ function FileRow({
         </button>
       </Hint>
       {selected && (
-        <ul className="my-1 ml-3 grid gap-0.5 border-l-2 border-accent pl-2" data-file-items>
+        <ul className="my-1 ml-5 grid gap-0.5" data-file-items>
           {file.items.length === 0 ? (
             <li className="py-1 text-xs text-fg-muted">No item covers this file.</li>
           ) : (

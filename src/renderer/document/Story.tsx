@@ -171,9 +171,9 @@ export function StoryBlocks({ host, links, wording, memory }: { wording?: Story;
           <summary className="cursor-pointer rounded-sm py-1 text-base font-medium text-fg-muted hover:text-fg"><Passage text={block.title} /></summary>
           <p className="mt-1 pl-5">{words}</p>
         </details>; break;
-        case "inference": body = <div className="border-l-2 border-border pl-4"><p className="text-sm font-medium text-fg-muted">Inferred rationale</p>{words}</div>; break;
+        case "inference": body = <div className="grid gap-1"><p className="text-sm font-medium text-fg-muted">Inferred rationale</p>{words}</div>; break;
         case "example": body = <Example host={host} block={block} field={field} memory={memory} />; break;
-        case "concern": body = <div className="grid gap-2 border-l-2 border-warning pl-4">
+        case "concern": body = <div className="grid gap-2">
           <p className="text-sm font-medium text-warning">Worth checking</p><p>{words}</p>
           {block.fix && <div className="grid justify-items-start gap-2 text-base"><p className="whitespace-pre-wrap"><span className="text-fg-muted">Suggested fix · </span><Passage text={block.fix} story={story} /></p><Proposal host={host} label="Apply fix" words={block.fix} /></div>}
         </div>; break;

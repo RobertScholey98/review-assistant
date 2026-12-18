@@ -53,7 +53,7 @@ function Row({ row, gone, onOpen, onApprove, children, clarification }: { childr
         </span>
       </div>
       {row.quote !== null && (
-        <p className="min-w-0 border-l-2 border-border-strong pl-3 text-sm text-fg-muted wrap-anywhere" data-comment-quote>
+        <p className="min-w-0 pl-3 text-sm text-fg-muted wrap-anywhere" data-comment-quote>
           {row.quote}
         </p>
       )}

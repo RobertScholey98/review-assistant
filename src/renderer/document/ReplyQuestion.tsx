@@ -11,7 +11,7 @@ import { composerField, composerSurface } from "../feedback/Composer";
 import { opinionFor, requestOpinion, subscribeOpinions } from "../feedback/opinion";
 import { Prose } from "../page";
 import { ModelPicker } from "../planning/ModelPicker";
-import { displayModel } from "../planning/modelCatalog";
+import { displayModel, effortLabel } from "../planning/modelCatalog";
 import { providerName } from "../progress/labels";
 import { sendOnChord } from "../sendOnChord";
 import type { AgentChoice, ChainN, ReviewView } from "../../core/types";
@@ -112,7 +112,7 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
             </section>
             <section className="grid min-w-0 gap-1.5 border-t border-border pt-3">
               <h3 className="flex min-w-0 flex-wrap items-center gap-1 text-xs font-medium wrap-anywhere">
-                <LockKeyhole className="size-3" aria-hidden />Independent opinion · {providerName(result.agent.provider)} · {displayModel(result.agent.model)}
+                <LockKeyhole className="size-3" aria-hidden />Independent opinion · {providerName(result.agent.provider)} · {displayModel(result.agent.model)} · {effortLabel(result.agent.effort)}
               </h3>
               <div className="max-h-inspector overflow-auto overscroll-contain wrap-anywhere" aria-live="polite">
                 {result.state === "reading" ? <p role="status" className="flex items-center gap-2 text-sm text-fg-muted"><Spinner role="presentation" aria-hidden />Reading the committed source…</p>

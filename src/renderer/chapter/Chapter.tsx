@@ -92,7 +92,8 @@ export function ChapterCheckpoint({ review, current, next, onItem, onQuestion = 
           {ready && <> · {current.items.filter(i => !read.has(i.id)).length} unread · {current.items.filter(i => parked.has(i.id)).length} parked</>}
         </p>
       </div>
-      {hasFlag && review.guide?.attention && <p className="border-l-2 border-warning pl-3 text-base">
+      {hasFlag && review.guide?.attention && <p className="text-base">
+        <span className="font-medium text-warning">Worth checking · </span>
         <Prose text={review.guide.attention} />
       </p>}
       {long && !!cautions.size && <div className="grid gap-1">{current.items.filter(item => cautions.has(item.id)).map(row)}</div>}

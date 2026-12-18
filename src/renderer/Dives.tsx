@@ -730,7 +730,7 @@ function DiveChat({
           </Button>
         </Hint>
       </div>
-      <p id={selection} className="line-clamp-2 min-w-0 border-l-2 border-accent pl-2 text-xs text-fg-muted wrap-anywhere" data-chat-quote>
+      <p id={selection} className="line-clamp-2 min-w-0 text-xs text-fg-muted wrap-anywhere" data-chat-quote>
         {quote}
       </p>
 
@@ -931,7 +931,7 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
       </div>
       <CollapsibleContent className="grid min-w-0 gap-3 px-3 pt-1 pb-3" data-dive-body={dive.n}>
         {dive.diff !== null && <FromDiff spot={dive.diff} />}
-        <blockquote className="min-w-0 border-l-2 border-border-strong pl-3 text-sm whitespace-pre-line text-fg-muted wrap-anywhere" data-dive-quote>
+        <blockquote className="min-w-0 pl-3 text-sm whitespace-pre-line text-fg-muted wrap-anywhere" data-dive-quote>
           {dive.quote}
         </blockquote>
         <p className="max-w-sheet text-sm/relaxed wrap-anywhere" data-dive-answer>

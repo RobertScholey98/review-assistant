@@ -190,7 +190,7 @@ export type ReviewsOptions = {
   readonly log?: (line: string) => void;
 };
 
-type ShareAttempt = { token: string; thread: ThreadId; model: string; result?: DraftSuggestion };
+type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
 type SavedDecision = { at: string; token: string; head?: string; ownership?: Completion["ownership"] };
 
 /** What git says about a review right now. Everything in it is read, never stored. */
@@ -1409,6 +1409,7 @@ export class Reviews {
       const provider = job.provider ?? (current.ok && current.data.provider === "codex" ? "claudeAgent" : "codex");
       agent = textAgent(provider);
       if (job.model) agent = {...agent, model:job.model};
+      if (job.effort) agent = {...agent, effort:job.effort};
       title = "Independent second opinion";
       context = {question:job.text, file:job.file};
       if (job.file) wanted = [job.file];
@@ -1459,8 +1460,8 @@ export class Reviews {
     const provider = process.env.REVIEW_PROVIDER ?? "codex";
     if (provider !== "codex" && provider !== "claudeAgent") return fail("invalid_action", "Select Codex or Claude as the review provider.");
     const model = process.env.REVIEW_MODEL || (provider === "codex" ? "gpt-6.1-terra" : "claude-sonnet-5-5");
-    const value = process.env.REVIEW_EFFORT;
-    return ok({ provider, model, effort: value === "high" || value === "medium" ? value : "low", access: "ask" });
+    const choice = agentOptionsShape.safeParse({ provider, model, effort: process.env.REVIEW_EFFORT || "low", access: "ask" });
+    return choice.success ? ok(choice.data) : fail("invalid_action", "Check REVIEW_MODEL and REVIEW_EFFORT.");
   }
 
   async verify(id: ReviewId, action?: VerificationAction): Promise<Result<Completion>> {
@@ -1541,7 +1542,7 @@ export class Reviews {
     if (!row || row.token !== token) return;
     if (row.result) return row.result;
     const answer = await this.#sessions.result(id, row.thread).catch(() => null);
-    if (!answer) return { kind: "writing", model: row.model };
+    if (!answer) return { kind: "writing", model: row.model, effort: row.effort ?? "low" };
     const text = answer.kind === "text" && parseDraft(answer.text, owner);
     const result: DraftSuggestion = text ? { kind: "ready", model: row.model, text }
       : { kind: "failed", error: answer.kind === "failed" ? answer.error : "The writer didn’t return usable text. Your draft is unchanged." };
@@ -1589,9 +1590,9 @@ export class Reviews {
         message: draftMessage(v, head, tests, evidence),
       });
       if (started.kind === "failed") return fail("unavailable", started.error);
-      this.#store.setLocal(id, "settings", "share", { thread: started.thread, token, model: agent.model } satisfies ShareAttempt);
+      this.#store.setLocal(id, "settings", "share", { thread: started.thread, token, model: agent.model, effort: agent.effort } satisfies ShareAttempt);
       this.#changed(id);
-      return ok({ ...latest.data, suggestion: { kind: "writing", model: agent.model } });
+      return ok({ ...latest.data, suggestion: { kind: "writing", model: agent.model, effort: agent.effort } });
     });
   }
 

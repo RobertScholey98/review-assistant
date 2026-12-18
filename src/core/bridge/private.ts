@@ -11,7 +11,7 @@ import {
   type AgentOptions, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl,
 } from "./session";
 import { savedModels } from "./modelCache";
-import type { ModelCatalog } from "./models";
+import { EFFORT_OPTION, findModel, supportsEffort, type ModelCatalog } from "./models";
 import { createThreadBridge, type Run } from "./t3";
 
 /** The bridge the private runtime gives the service: the external one, plus choosing an agent and controlling it. */
@@ -34,7 +34,6 @@ const DEFAULT_MODEL = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5"
 const RESUME_MS = 1500;
 /** How long a person who asks for the models waits for the check the runtime makes as it opens. */
 const MODELS_MS = 15_000;
-const EFFORT_OPTION = { codex: "reasoningEffort", claudeAgent: "effort" };
 
 const issues = (error: z.ZodError) => error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
 
@@ -240,17 +239,26 @@ export function createPrivateRuntime(options: Options) {
   /** The runtime refuses a model or effort the provider does not list, so a start never runs on another one. */
   async function start({ agent, ...input }: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult> {
     let chosen: AgentOptions;
+    let option: string[] = [];
     try {
       const checked = agent === undefined ? null : agentOptionsShape.safeParse(agent);
       if (checked?.success === false) return { kind: "failed", error: `This agent cannot be started. ${issues(checked.error)}` };
       chosen = checked?.data ?? defaultAgent();
+      const { provider, model, effort } = chosen;
+      const levels = findModel(savedModels(dir, provider, null), model)?.efforts;
+      if (!supportsEffort(levels, effort)) {
+        const field = agent ? "effort" : "REVIEW_EFFORT";
+        return { kind: "failed", error: `Check ${field} for ${model}. Refresh models and choose an available reasoning level.` };
+      }
+      // A model without an effort descriptor must start without an option, even for legacy settings.
+      if (levels?.length !== 0) option = ["--option", `${EFFORT_OPTION[provider]}=${effort}`];
       await register(input.cwd);
     } catch (e) {
       return { kind: "failed", error: safeText(errorText(e)) };
     }
-    const { provider, model, effort, access } = chosen;
+    const { provider, model, access } = chosen;
     const flags = [
-      "--provider", provider, "--model", model, "--option", `${EFFORT_OPTION[provider]}=${effort}`,
+      "--provider", provider, "--model", model, ...option,
       ...(access === undefined ? [] : ["--runtime-mode", RUNTIME_MODE[access]]),
     ];
     // A command grant and a successful write are separate events. Codex can run an

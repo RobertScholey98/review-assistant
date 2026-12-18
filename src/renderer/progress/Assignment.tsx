@@ -116,7 +116,7 @@ function RequestRecord({ progress: p, request: r }: { progress: Progress; reques
   return <div className="grid min-w-0 gap-1">
     <Original progress={p} request={r} outcome={requestOutcome(r)} />
     {response && reply != null && <Button size="choice" variant="ghost" onClick={() => p.chain(r.chain, reply)}>
-      <span className="min-w-0 flex-1 border-l-2 border-border-strong pl-2 font-normal whitespace-pre-wrap wrap-anywhere">{r.recovered ? "Open recovered reply" : response}</span>
+      <span className="min-w-0 flex-1 font-normal whitespace-pre-wrap wrap-anywhere">{r.recovered ? "Open recovered reply" : response}</span>
       <ArrowRight aria-hidden className="size-3.5 text-fg-muted" />
     </Button>}
     <details className="min-w-0 px-2 text-xs text-fg-muted">

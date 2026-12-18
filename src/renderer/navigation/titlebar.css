@@ -222,7 +222,6 @@
   height: 1px;
   overflow: hidden;
 }
-[data-sidebar-panel=review] :is([data-item-row], [data-chapter-label], [data-path-group-label])[aria-current] { box-shadow: inset 2px 0 var(--accent); }
 
 /* Consecutive untouched items form a quiet track. Preserve each individual
    mark and the high contrast fills for reading, approval and parking. */
@@ -257,7 +256,6 @@
   scroll-padding-block: 3.5rem var(--spacing-2);
 }
 [data-guide-detail] [data-progress-group] { background: var(--raised); }
-[data-guide-detail] [data-progress-item][aria-current] { box-shadow: inset 2px 0 var(--accent); }
 [data-guide-progress] .guide-grid .guide-step[data-current=true] {
   outline-width: 1px;
   outline-offset: -1px;

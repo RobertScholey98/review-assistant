@@ -102,7 +102,7 @@ function CommitReason({ item }: { item: ItemView }) {
     <summary className="w-fit cursor-pointer rounded-sm py-1 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
       Commit message
     </summary>
-    <blockquote className="my-1 grid gap-2 border-l-2 border-border pl-3">
+    <blockquote className="my-1 grid gap-2 pl-4">
       <p className="text-fg whitespace-pre-wrap wrap-anywhere">{source.message || "Empty commit message"}</p>
       {source.truncated && <p>Only the start of this message is shown.</p>}
       <bdi className="font-mono text-xs wrap-anywhere">{sha}</bdi>
@@ -226,7 +226,7 @@ function Outline({ entries, children, continuous }: { entries: readonly OutlineE
               type="button"
               aria-current={here === i ? "location" : undefined}
               onClick={() => go(entry)}
-              className="border-l-2 border-border px-3 py-1 text-left text-base text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring aria-[current]:border-accent aria-[current]:font-semibold aria-[current]:text-fg"
+              className="rounded-md px-3 py-1 text-left text-base text-fg-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring aria-[current]:bg-selected aria-[current]:font-semibold aria-[current]:text-fg"
               data-outline-to={entry.target}
             >
               {entry.label}
@@ -575,7 +575,7 @@ export function ItemPage({
               <h2 className={summarySource ? "mb-1 text-sm font-medium text-fg-muted" : "sr-only"} tabIndex={-1} data-section-heading>
                 {summarySource ? why.label : sectionHeading("summary", c.sections)}
               </h2>
-              {alternative && version && <div data-no-dive data-suggested-wording className="mb-2 flex flex-wrap items-center gap-2 border-l-2 border-accent pl-3 text-sm text-fg-muted">
+              {alternative && version && <div data-no-dive data-suggested-wording className="mb-2 flex flex-wrap items-center gap-2 text-sm text-fg-muted">
                 <span className="mr-auto font-medium">{adjusted ? "Suggested wording" : "Original wording"}</span>
                 <Button size="xs" variant="outline" aria-pressed={adjusted} onClick={() => showWording(adjusted ? null : version)}>
                   {adjusted ? "Show original" : "Try suggested wording"}
@@ -593,8 +593,8 @@ export function ItemPage({
               {flagged && !concern && review.guide?.attention && (
                 sharedWarning ? <details className="mt-2 text-base wrap-anywhere" data-no-dive>
                   <summary className="w-fit cursor-pointer rounded-sm py-1 text-sm font-medium text-warning hover:underline">Worth checking across this review</summary>
-                  <p className="border-l-2 border-warning pl-3"><Prose text={review.guide.attention} /></p>
-                </details> : <p className="mt-2 border-l-2 border-warning pl-3 text-base wrap-anywhere" data-no-dive>
+                  <p className="pl-5"><Prose text={review.guide.attention} /></p>
+                </details> : <p className="mt-2 text-base wrap-anywhere" data-no-dive>
                   <span className="font-medium text-warning">Worth checking · </span>
                   <Prose text={review.guide.attention} />
                 </p>

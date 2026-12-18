@@ -89,7 +89,7 @@ export function ReminderBar({ review, item, onConversation }: {
                 </SelectItem>)}
               </SelectContent>
             </Select> : <p className="text-xs text-fg-muted">No matching messages yet. You can add a link later.</p>}
-            {selected && <div className="grid max-h-path min-w-0 gap-1 overflow-auto border-l-2 border-border-strong pl-3 text-sm wrap-anywhere" data-reminder-context>
+            {selected && <div className="grid max-h-path min-w-0 gap-1 overflow-auto text-sm wrap-anywhere" data-reminder-context>
               <span className="font-medium">{selected.status}</span>
               <span>{selected.question.text}</span>
               {selected.reply && <span className="text-fg-muted">{privateLabel(replyText(selected.reply.text, selected.recovered))}</span>}

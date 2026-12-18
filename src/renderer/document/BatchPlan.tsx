@@ -36,7 +36,7 @@ export function BatchPlan({ api, review, batch, close, send, busy, returnTo }: {
             {roundGroups(requests).map(group => <div key={group.key} className="grid min-w-0 gap-1">
               <h4 className="text-xs font-medium text-fg-muted">{progressLabel(review, group.title)}</h4>
               <ul className="grid min-w-0 gap-2">
-                {group.chains.map((row, i) => <li key={i} className="grid min-w-0 gap-0.5 border-l-2 border-border-strong pl-3">
+                {group.chains.map((row, i) => <li key={i} className="grid min-w-0 gap-0.5">
                   <span className="text-xs text-fg-muted">{row.seq === null ? "Comment " + row.chain : commentLabel({ chain: row.chain, seq: row.seq })}</span>
                   <p className="whitespace-pre-wrap"><Prose text={row.words} /></p>
                 </li>)}

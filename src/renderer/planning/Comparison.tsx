@@ -33,7 +33,7 @@ function Checkout({ checkout, label }: { checkout: PlanCheckout; label: string }
         <p className="py-1 font-mono select-text">{checkout.path}</p>
       </details>
       {!work.clean && (
-        <div className="grid gap-1 border-l-2 border-warning pl-3" data-plan-excluded>
+        <div className="grid gap-1" data-plan-excluded>
           <p className="font-medium text-warning">Excluded from review</p>
           <p>Only commits are reviewed. Agents can still see local edits.</p>
           <p>{work.staged} staged · {work.unstaged} unstaged · {work.untracked} untracked{work.conflicted > 0 && ` · ${work.conflicted} conflicted`}</p>

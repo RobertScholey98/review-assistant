@@ -1,4 +1,4 @@
-import { MODEL as adviceModel } from "../core/bridge/models";
+import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -554,7 +554,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
           z.strictObject({key:z.string().regex(/^[a-f0-9]{32}$/)}),
           z.strictObject({kind:z.literal("plan"),batch:sourceVersion}),
           z.strictObject({kind:z.literal("feedback"),item:itemId,text:z.string().trim().min(1).max(1800),vote:z.enum(["up","down"])}),
-          z.strictObject({kind:z.literal("opinion"),text:z.string().trim().min(1).max(6000),provider:z.enum(["codex","claudeAgent"]).optional(),model:z.string().regex(adviceModel).optional(),file:z.string().max(500).optional()}),
+          z.strictObject({kind:z.literal("opinion"),text:z.string().trim().min(1).max(6000),provider:z.enum(["codex","claudeAgent"]).optional(),model:z.string().regex(adviceModel).optional(),effort:z.string().regex(EFFORT).optional(),file:z.string().max(500).optional()}),
         ]),body);
         return parsed.ok ? service.advice(id,parsed.data) : parsed;
       }),

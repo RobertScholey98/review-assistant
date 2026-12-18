@@ -241,8 +241,8 @@
 /* The location remains visible alongside the addition or deletion tint. */
 [data-inspection="file"] [data-row] > [data-no-dive]:has(+ [data-diff-line][aria-current="location"]),
 [data-source-line][aria-current="location"] > [aria-hidden] {
-  box-shadow: inset 2px 0 var(--accent);
   color: var(--accent);
+  font-weight: var(--font-weight-semibold);
 }
 [data-source-line][aria-current="location"] {
   background-color: var(--hover);
@@ -367,7 +367,6 @@ body [data-history-wide] {
 [data-history-summary] { max-height: calc(var(--history-height) * 0.42); }
 [data-history-title] { display: inline-block; min-width: 7.5em; }
 [data-history] nav [aria-current=true] {
-  box-shadow: inset 3px 0 var(--accent);
   background: var(--selected);
 }
 [data-history] nav [aria-current=true] > bdi { font-weight: var(--font-weight-semibold); }

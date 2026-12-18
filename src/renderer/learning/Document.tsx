@@ -242,7 +242,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
                     <span className="text-xs text-fg-muted">{revisionSummary(r)}</span>
                     {question && question.quotes.length > 0 && <details className="mt-1 text-xs text-fg-muted">
                       <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Quoted passages{question.on && " · Revision " + question.on}</summary>
-                      {question.quotes.map((q, i) => <div key={i} className="mt-1 border-l-2 border-border pl-2 whitespace-pre-wrap">
+                      {question.quotes.map((q, i) => <div key={i} className="mt-1 pl-2 whitespace-pre-wrap">
                         <blockquote>{q.quote}</blockquote>
                         {q.comment && <p className="font-medium text-fg">{q.comment}</p>}
                       </div>)}
@@ -273,7 +273,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
                   {question?.read && <AnswerSource source={question.read} git={review.git} />}
                   {about && "quote" in about && <details className="min-w-0">
                     <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">Original selection</summary>
-                    <blockquote className="mt-1 border-l-2 border-border pl-3 whitespace-pre-wrap wrap-anywhere">{about.quote}</blockquote>
+                    <blockquote className="mt-1 pl-3 whitespace-pre-wrap wrap-anywhere">{about.quote}</blockquote>
                   </details>}
                 </div>
                 {doc?.stale && <p className="text-sm text-warning" data-learn-stale>The code has changed. Rebuild to check the whole explanation against the latest code.</p>}
@@ -290,7 +290,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
           ) : (
             <div className="grid min-w-0 gap-3">
               <h2 className="text-lg font-semibold">{active ? "Writing your explanation…" : "What would you like to understand?"}</h2>
-              {about && "quote" in about && <blockquote className="max-h-shot overflow-y-auto border-l-2 border-border pl-3 text-sm whitespace-pre-wrap text-fg-muted wrap-anywhere">{about.quote}</blockquote>}
+              {about && "quote" in about && <blockquote className="max-h-shot overflow-y-auto pl-3 text-sm whitespace-pre-wrap text-fg-muted wrap-anywhere">{about.quote}</blockquote>}
               {!active && !settled && <p className="text-sm text-fg-muted" data-learn-audience>
                 Explain asks {reader} in a separate read-only session. Writers can’t see your question or answer. Leave the question blank for a general explanation.
               </p>}
@@ -342,7 +342,7 @@ function PassageBlock({ passage, change, difference, quote, openFile, canOpen, b
         <summary className="cursor-pointer rounded-sm text-xs focus-visible:ring-2 focus-visible:ring-ring">
           {difference.before ? "Before" : "Quoted in"} · Revision {difference.revision}
         </summary>
-        <div className="mt-1 grid min-w-0 gap-1 border-l-2 border-border pl-2 wrap-anywhere">
+        <div className="mt-1 grid min-w-0 gap-1 pl-2 wrap-anywhere">
           {difference.before ? <>
             {difference.before.heading && difference.before.heading !== passage.heading && <span>{difference.before.heading}</span>}
             <Markdown source={difference.before.text} />
@@ -371,8 +371,7 @@ function PassageBlock({ passage, change, difference, quote, openFile, canOpen, b
     </>
   );
   return (
-    <section tabIndex={-1} className="relative grid min-w-0 gap-2 focus-visible:outline-2 focus-visible:outline-ring" data-change={change} data-passage={passage.id}>
-      {change && <span aria-hidden className="absolute inset-y-0 -left-3 border-l-2 border-accent" />}
+    <section tabIndex={-1} className="grid min-w-0 gap-2 focus-visible:outline-2 focus-visible:outline-ring" data-change={change} data-passage={passage.id}>
       {passage.aside ? <details data-learn-aside>
         <summary className="cursor-pointer rounded-sm text-sm font-medium wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring">{passage.heading || "More detail"}{change && " · " + change}</summary>
         <div className="grid min-w-0 gap-2 pt-2">{content}</div>

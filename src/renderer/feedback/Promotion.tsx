@@ -44,7 +44,7 @@ function Source({ about, review, seen }: { about: ChainAnchor; review: ReviewVie
   const latest = git.kind === "ok" && seen && (seen.tip !== git.tipSha || (seen.base !== null && seen.base !== git.mergeBase));
   return <div className="grid min-w-0 gap-1.5 text-sm wrap-anywhere">
     <span className="font-medium">{targetName(about, review)}</span>
-    {"quote" in about && <blockquote className="max-h-path overflow-auto border-l-2 border-border-strong pl-3 whitespace-pre-wrap">{about.quote}</blockquote>}
+    {"quote" in about && <blockquote className="max-h-path overflow-auto pl-3 text-fg-muted whitespace-pre-wrap">{about.quote}</blockquote>}
     {seen && <details className="min-w-0 text-xs text-fg-muted">
       <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
         {comparisonLabel(seen, git)} · Revision <span className="font-mono">{seen.tip.slice(0, 8)}</span>

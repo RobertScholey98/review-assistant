@@ -1,38 +1,41 @@
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, Plus, RefreshCw, Search, Star, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, ChevronDown, Plus, RefreshCw, Search, Star, TriangleAlert, X } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Truncate } from "@/components/ui/truncate";
-import { MODEL } from "../../core/bridge/models";
+import { Hint } from "@/components/ui/tooltip";
+import { ReasoningColumn } from "./ReasoningColumn";
+import { modelShortcut } from "../navigation/keys";
+import { MODEL, supportsEffort } from "../../core/bridge/models";
 import type { AgentChoice } from "../../core/types";
 import { ProviderIcon } from "./ProviderIcon";
-import { displayModel, modelListHeight, modelOptions, pickerRows, providerName, refreshedCatalog, sameModel, type Choice, type ModelCatalog, type ReadModels, type Source } from "./modelCatalog";
+import { displayModel, effortForModel, effortLabel, modelListHeight, modelOptions, pickerRows, providerName, refreshedCatalog, sameModel, type Choice, type ModelCatalog, type ReadModels, type Source } from "./modelCatalog";
 
 export const ModelFavorites = createContext<{ favorites: readonly Choice[]; save: (value: Choice[]) => void } | null>(null);
 
 type Props = {
   read?: ReadModels;
-  scope: "plan" | "review";
-  agent: AgentChoice;
-  choose: (agent: AgentChoice) => void;
   disabled?: boolean;
   children?: ReactNode;
-};
+} & (
+  | { scope: "plan" | "review"; agent: AgentChoice; choose: (agent: AgentChoice) => void }
+  | { scope: "text"; agent: AgentChoice | null; choose: (choice: Choice & { effort: string } | null) => void }
+);
 
-export function ModelPicker({ read, agent, choose, scope, disabled, children }: Props) {
+export function ModelPicker(props: Props) {
+  const { read, agent, scope, disabled, children } = props;
+  const initialProvider = agent?.provider ?? "codex";
   const saved = useContext(ModelFavorites);
   const favorites = saved?.favorites ?? [];
-  // Keep the trigger and its warning in place if discovery changes the list mid-search.
   const [opening, setOpening] = useState<{
-    selection?: ReturnType<typeof modelOptions>;
     side: "top" | "bottom" | "right";
     space?: HTMLElement;
     room: number;
   }>();
   const open = !!opening;
-  const [source, setSource] = useState<Source>(agent.provider);
+  const [source, setSource] = useState<Source>(initialProvider);
   const [query, setQuery] = useState("");
   const [customId, setCustomId] = useState<string | null>(null);
   const custom = customId !== null;
@@ -43,6 +46,7 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
   const refreshFocus = useRef<Element | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const load = useCallback(async (start: boolean) => {
     if (!read) return;
@@ -53,7 +57,7 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
       const result = await (start ? read(true) : read());
       if (request.current !== id) return;
       if (result.ok) {
-        refreshFocus.current = list.current?.contains(document.activeElement) ? document.activeElement : null;
+        refreshFocus.current = popup.current?.contains(document.activeElement) ? document.activeElement : null;
         setCatalog(previous => refreshedCatalog(previous, result.data));
       } else setFailed(true);
     } catch {
@@ -94,15 +98,16 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
     const below = window.innerHeight - rect.bottom;
     const room = Math.max(above, below) - 14; // Trigger gap and an inset from the title or viewport edge.
     setOpening(space ? {
-      selection, side: "right", space, room: space.clientHeight - 24,
+      side: "right", space, room: space.clientHeight - 24,
     } : {
-      selection, room, side: above >= below ? "top" : "bottom",
+      room, side: above >= below ? "top" : "bottom",
     });
-    setSource(agent.provider);
+    setSource(initialProvider);
     setQuery("");
     setCustomId(null);
     // Opening a review only reads the saved list. The model button can start discovery, never a turn.
-    if (!checking && !catalog?.providers.some(p => p.models.length)) void load(true);
+    const providerList = catalog?.providers.find(p => p.provider === initialProvider);
+    if (!checking && !providerList?.models.some(m => m.efforts !== undefined)) void load(true);
   }
 
   const space = opening?.space;
@@ -116,51 +121,49 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
     return () => sizes.disconnect();
   }, [space]);
 
-  const provider = source === "favorites" ? agent.provider : source;
+  const provider = source === "favorites" ? initialProvider : source;
   const entry = catalog?.providers.find(p => p.provider === provider);
-  const selection = catalog && modelOptions(catalog, agent);
+  const selection = catalog && agent ? modelOptions(catalog, agent) : undefined;
   const rows = custom ? [] : pickerRows(catalog, agent, favorites, source, query, selection?.suggestion);
-  const triggerSelection = opening ? opening.selection : selection;
-  const current = triggerSelection?.match;
-  const text = displayModel(agent.model, current?.id === agent.model ? current.title : undefined);
+  const current = selection?.match;
+  const levels = current?.efforts;
+  const staleLevel = !!agent && !supportsEffort(levels, agent.effort);
+  const effort = agent && levels?.length !== 0
+    ? levels?.find(level => level.id === agent.effort)?.label ?? effortLabel(agent.effort) : null;
+  const text = agent ? displayModel(agent.model, current?.id === agent.model ? current.title : undefined) : "Follow review";
   const value = customId ?? query;
   const typed = value.trim();
   const validId = MODEL.test(typed);
   const searching = !custom && !!typed;
 
-  // Keep search on the same baseline through filtering and refresh. The
-  // standalone picker can still open upwards, so freeze its height there.
-  const fitFrame = useCallback((frame: HTMLDivElement | null) => {
-    if (!opening || !frame) return;
-    if (opening.side !== "bottom" && frame.style.height && frame.style.maxHeight === opening.room + "px") return;
-    const results = frame.querySelector<HTMLElement>("[data-model-list]");
-    const row = results?.firstElementChild;
-    const height = row?.getBoundingClientRect().height;
-    frame.style.maxHeight = opening.room + "px";
-    frame.style.height = "";
-    if (!results || !height) return;
-    if (!rows.length) {
-      frame.style.height = Math.ceil(frame.getBoundingClientRect().height) + "px";
-      return;
-    }
-    const chrome = frame.getBoundingClientRect().height - results.getBoundingClientRect().height + parseFloat(getComputedStyle(results).paddingBottom);
-    // A short catalogue still needs room for the custom choice and its correction.
-    const count = opening.side === "bottom" ? rows.length : Math.max(5, rows.length);
-    frame.style.height = modelListHeight(count, height, chrome, opening.room) + "px";
-  }, [opening, rows.length, source, searching, customId, checking, failed, catalog]);
-
-  const options = catalog && modelOptions(catalog, { ...agent, provider, model: custom ? typed : "" });
+  const options = catalog && modelOptions(catalog, { provider, model: custom ? typed : "" });
   const problem = failed ? "Couldn’t refresh models." : options?.problem;
   // Custom guidance already includes provider-specific failures.
   const status = checking ? "Checking installed providers…" : custom && !failed ? null : problem;
   const listHint = source === "favorites" ? "Favourites"
     : entry?.source === "none" || !entry ? "Presets" : !entry.complete ? "Partial list"
     : entry.source === "saved" ? "Saved models" : "Live models";
-  const warning = triggerSelection?.unlisted;
-  const correction = triggerSelection?.suggestion;
+  const warning = selection?.unlisted;
+  const correction = selection?.suggestion;
   const suggestion = custom ? options?.suggestion : undefined;
   const guidance = typed && !validId ? "Enter a valid model ID of up to 100 characters."
     : options?.guidance || (options?.match ? "Listed by " + providerName[provider] + "." : "Use the exact ID from your provider.");
+  // Size once per opening so changing providers, filtering and choosing a level
+  // leave search in place. Allow enough rows for a full reasoning column.
+  const fitFrame = useCallback((frame: HTMLDivElement | null) => {
+    if (!frame || !opening) return;
+    const results = frame.querySelector<HTMLElement>("[data-model-list]");
+    const row = results?.querySelector("[data-model-row]")?.getBoundingClientRect().height;
+    if (!row || !results) {
+      frame.style.height = Math.min(opening.room, 380) + "px";
+      return;
+    }
+    const controls = frame.getBoundingClientRect().height - results.getBoundingClientRect().height
+      + parseFloat(getComputedStyle(results).paddingBottom);
+    const count = Math.max(7, results.childElementCount);
+    frame.style.height = modelListHeight(count, row, controls, opening.room) + "px";
+  }, [opening]);
+
   // The portal can mount after the trigger renders. Run this when the list is
   // attached and when the visible results change, without scrolling the form.
   const positionList = useCallback((container: HTMLDivElement | null) => {
@@ -180,9 +183,26 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
     return () => sizes.disconnect();
   }, [source, typed, catalog, custom]);
 
+  function commit({ provider, model }: Choice, effort: string) {
+    if (props.scope === "text") props.choose({ provider, model, effort });
+    else props.choose({ ...props.agent, provider, model, effort });
+  }
+  function focusLevel() {
+    const group = popup.current?.querySelector("[data-model-picker-effort]");
+    const button = group?.querySelector<HTMLButtonElement>('[data-effort-level][aria-checked="true"]')
+      ?? group?.querySelector<HTMLButtonElement>("[data-effort-level]");
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: "nearest" });
+  }
   function select(choice: Choice) {
-    choose({ ...agent, provider: choice.provider, model: choice.model });
-    setOpening(undefined);
+    const next = catalog && modelOptions(catalog, choice).match?.efforts;
+    commit(choice, effortForModel(next, agent?.effort ?? "low"));
+    if (!open || (!next?.length && !checking)) {
+      setOpening(undefined);
+      return;
+    }
+    if (searching || custom) browse(choice.provider);
+    requestAnimationFrame(focusLevel);
   }
   function browse(next: Source) {
     setSource(next);
@@ -206,22 +226,24 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
       : [...favorites, { provider: row.provider, model: row.model }]);
   }
 
+  const fillTrigger = !!children || scope === "text";
   return (
     <Popover open={open} onOpenChange={toggle}>
       <div className={cn("flex min-w-0 items-center gap-1", children && "w-full")}>
         <PopoverTrigger render={
-          <Button ref={trigger} variant="ghost" disabled={disabled} className={cn("min-w-0 max-w-picker shrink", children && "flex-1")}
-            aria-label={"Choose model, " + providerName[agent.provider] + " " + agent.model + (warning ? ", unlisted" : "")}
-            {...{ ["data-" + scope + "-writer"]: "", ["data-" + scope + "-model"]: agent.model }}>
-            <ProviderIcon provider={agent.provider} />
-            <Truncate className={children ? "flex-1 text-left" : undefined}>{text || "Choose model"}</Truncate>
-            {warning && <TriangleAlert aria-hidden className="text-warning" />}
+          <Button ref={trigger} variant={scope === "text" ? "outline" : "ghost"} disabled={disabled} className={cn("min-w-0 max-w-picker shrink", fillTrigger && "flex-1")}
+            aria-label={(scope === "text" ? "Short writing tasks model, " : "Choose model, ") + (agent ? providerName[agent.provider] + " " + agent.model + (effort ? ", " + effort : "") : text) + (warning ? ", unlisted" : "")}
+            {...{ ["data-" + scope + "-writer"]: "", ["data-" + scope + "-model"]: agent?.model ?? "review" }}>
+            {agent ? <ProviderIcon provider={agent.provider} /> : <BookOpen aria-hidden />}
+            <Truncate className={fillTrigger ? "flex-1 text-left" : undefined}>{text || "Choose model"}</Truncate>
+            {effort && agent && <Truncate className="max-w-meter text-xs text-fg-muted" {...{ ["data-" + scope + "-effort"]: agent.effort }}>{effort}</Truncate>}
+            {(warning || staleLevel) && <TriangleAlert aria-hidden className="text-warning" />}
             <ChevronDown aria-hidden />
           </Button>
         } />
         {children}
       </div>
-      {warning && (
+      {warning && agent && (
         <div className={cn("flex min-w-0 basis-full items-center gap-2 px-2 text-xs", scope === "plan" ? "order-first" : "order-last flex-wrap")} data-model-unlisted>
           <span className="text-warning" role="status">Model isn’t listed by {providerName[agent.provider]}.</span>
           {correction && <span className={cn("min-w-0", open && "invisible")}><Button size="xs" disabled={disabled} className="max-w-full" onClick={() => {
@@ -232,7 +254,7 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
           </Button></span>}
         </div>
       )}
-      <PopoverContent size={space ? "lg" : "sm"} align="start" side={opening?.side ?? "bottom"}
+      <PopoverContent ref={popup} size={space ? "lg" : "picker"} align={scope === "text" ? "end" : "start"} side={opening?.side ?? "bottom"}
         sideOffset={space ? ({ positioner }) => {
           const pane = space.getBoundingClientRect();
           return pane.left - (trigger.current?.getBoundingClientRect().right ?? pane.left) + (pane.width - positioner.width) / 2;
@@ -242,6 +264,12 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter") event.stopPropagation();
+          if (event.defaultPrevented) return;
+          if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !custom && /^[1-9]$/.test(event.key)) {
+            const row = rows[Number(event.key) - 1];
+            if (row) { event.preventDefault(); event.stopPropagation(); select(row); }
+            return;
+          }
           if (event.altKey || event.ctrlKey || event.metaKey) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
@@ -254,9 +282,15 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
             (event.key.length === 1 && event.key !== " "))) {
             input.current?.focus({ preventScroll: true });
           }
-          if (event.key === "ArrowRight" && el.hasAttribute("data-model-option")) {
-            event.preventDefault();
-            el.closest("[data-model-row]")?.querySelector<HTMLButtonElement>("[data-model-favorite]")?.focus();
+          if (event.key === "ArrowRight" && !custom && !event.shiftKey) {
+            if (el.hasAttribute("data-model-option")) {
+              event.preventDefault();
+              el.click();
+            } else if (el === input.current && input.current.selectionStart === value.length) {
+              event.preventDefault();
+              if (searching && rows[0]) select(rows[0]);
+              else focusLevel();
+            }
           }
           if (event.key === "ArrowLeft" && el.hasAttribute("data-model-favorite")) {
             event.preventDefault();
@@ -264,47 +298,53 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
           }
         }}>
         <div ref={fitFrame} className="group/picker -m-3 flex min-h-0 flex-col">
-          {space && <div className="flex min-w-0 shrink-0 items-center gap-2 pt-2 pr-2 pl-3">
-            <h3 className="shrink-0 text-base font-semibold">Writer model</h3>
-            <div className="ml-auto flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
-              <span>Selected</span>
-              <ProviderIcon provider={agent.provider} />
-              <Truncate className="font-mono">{agent.model}</Truncate>
-            </div>
-            <Button size="xs" variant="ghost" onClick={() => setOpening(undefined)} aria-label="Close model picker">
-              <Kbd>Esc</Kbd><X aria-hidden />
-            </Button>
-          </div>}
-          <div className="mx-1.5 mt-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md bg-card px-2 inset-ring inset-ring-border-strong focus-within:inset-ring-2 focus-within:inset-ring-ring">
-            {custom ? <ProviderIcon provider={provider} /> : <Search className="size-4 shrink-0 text-fg-muted" aria-hidden />}
-            <input ref={input} className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-muted" value={value} spellCheck={false} autoComplete="off" data-model-search
-              aria-label={custom ? "Custom model ID" : "Search models"} placeholder={custom ? "Enter a " + providerName[provider] + " model ID" : "Search all models…"}
-              aria-description={custom && validId ? "Enter uses the exact ID as typed." : searching && rows[0]
-                ? "Enter chooses " + providerName[rows[0].provider] + " " + rows[0].label + "." : undefined}
-              onChange={e => custom ? setCustomId(e.target.value) : setQuery(e.target.value)}
-              onKeyDown={e => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== "Enter") return;
-                e.preventDefault();
-                if (custom) {
-                  if (validId) select({ provider, model: typed });
-                } else if (!typed) {
-                  setOpening(undefined);
-                } else if (rows[0]) select(rows[0]);
-              }} />
-            <div className="size-6 shrink-0">
-              {value && <Button variant="ghost" size="icon-xs" aria-label="Clear" onClick={() => { if (custom) setCustomId(""); else setQuery(""); input.current?.focus(); }}><X /></Button>}
-            </div>
-          </div>
-          <div className={cn("flex min-h-0 grow", space ? "mt-2 border-t border-border" : "flex-col")}>
-            <div role="group" aria-label="Browse models" className={cn("flex shrink-0 gap-1 p-1.5", space && "flex-col border-r border-border bg-canvas")}>
-              {(["codex", "claudeAgent", "favorites"] as const).map(key => (
-                <Button key={key} variant="ghost" size={space ? "choice" : "xs"} className={space ? undefined : "flex-1"} aria-pressed={!custom && !searching && source === key}
-                  {...{ ["data-" + scope + "-provider"]: key }} onClick={() => browse(key)}>
-                  {key === "favorites" ? <><Star aria-hidden />Favourites</> : <><ProviderIcon provider={key} />{providerName[key]}</>}
-                </Button>
-              ))}
+          <div className="flex min-h-0 flex-1">
+            <div role="group" aria-label="Browse models" className="flex shrink-0 flex-col items-center gap-1 border-r border-border bg-canvas p-1.5">
+              {(["favorites", "codex", "claudeAgent"] as const).map(key => {
+                const label = key === "favorites" ? "Favourites" : providerName[key];
+                return <Hint key={key} label={label} side="left">
+                  <Button variant="ghost" size="icon" aria-label={label} aria-pressed={!custom && !searching && source === key}
+                    {...{ ["data-" + scope + "-provider"]: key }} onClick={() => browse(key)}>
+                    {key === "favorites" ? <Star aria-hidden className="fill-current" /> : <ProviderIcon provider={key} />}
+                  </Button>
+                </Hint>;
+              })}
             </div>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="mx-2 flex min-h-10 shrink-0 items-center gap-2 border-b border-border px-1 focus-within:border-accent">
+                {custom ? <ProviderIcon provider={provider} /> : <Search className="size-4 shrink-0 text-fg-muted" aria-hidden />}
+                <input ref={input} className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-muted" value={value} spellCheck={false} autoComplete="off" data-model-search
+                  aria-label={custom ? "Custom model ID" : "Search models"} placeholder={custom ? "Enter a " + providerName[provider] + " model ID" : "Search all models…"}
+                  aria-description={custom && validId ? "Enter uses the exact ID as typed." : searching && rows[0]
+                    ? "Enter chooses " + providerName[rows[0].provider] + " " + rows[0].label + "." : undefined}
+                  onChange={e => custom ? setCustomId(e.target.value) : setQuery(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key !== "Enter") return;
+                    e.preventDefault();
+                    if (custom) {
+                      if (validId) select({ provider, model: typed });
+                    } else if (!typed) {
+                      setOpening(undefined);
+                    } else if (rows[0]) select(rows[0]);
+                  }} />
+                <div className="size-6 shrink-0">
+                  {value && <Button variant="ghost" size="icon-xs" aria-label="Clear" onClick={() => { if (custom) setCustomId(""); else setQuery(""); input.current?.focus(); }}><X /></Button>}
+                </div>
+              </div>
+              {props.scope === "text" && !custom && !searching && (
+                <div className="shrink-0 border-b border-border p-1.5">
+                  <Button variant="ghost" size="choice" data-follow-review aria-pressed={!agent}
+                    onClick={() => { props.choose(null); setOpening(undefined); }}>
+                    <span className="grid gap-0.5">
+                      <span className="flex items-center gap-1.5">
+                        <BookOpen aria-hidden /> Follow review
+                        {!agent && <Check aria-hidden className="size-3.5 text-accent" />}
+                      </span>
+                      <span className="text-xs font-normal text-fg-muted">Terra for Codex, Sonnet for Claude.</span>
+                    </span>
+                  </Button>
+                </div>
+              )}
               <div className="flex min-h-7 shrink-0 items-center gap-1.5 px-3 py-1 text-xs text-fg-muted">
                 {status ? (
                   <span role="status" data-model-status={custom ? undefined : ""} className={checking ? "" : "flex min-w-0 items-center gap-1.5 font-medium text-warning"}>
@@ -319,7 +359,7 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
                 ) : searching ? <span role="status" className="font-medium text-fg">All providers · {rows.length} {rows.length === 1 ? "match" : "matches"}</span>
                   : <>
                     <span>{listHint}{source !== "favorites" && " · " + providerName[provider]}</span>
-                    {rows.length > 0 && <span className="ml-auto">{rows.length} {rows.length === 1 ? "model" : "models"}</span>}
+                    {!space && rows.length > 0 && <span className="ml-auto">{rows.length} {rows.length === 1 ? "model" : "models"}</span>}
                   </>}
               </div>
               <div ref={positionList} data-model-list className="min-h-7 grow overflow-y-auto overscroll-contain px-1.5 pb-1.5">
@@ -334,7 +374,7 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
                       <ProviderIcon provider={provider} />
                       <Truncate>{"Use " + displayModel(suggestion.id, suggestion.title)}</Truncate>
                       <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs font-normal text-accent group-focus-visible/button:hidden">
-                        Suggested
+                        {!space && "Suggested"}
                         <span aria-hidden className="hidden group-has-[[data-model-search]:focus]/picker:flex"><Kbd>↓</Kbd></span>
                       </span>
                       <span aria-hidden className="ml-auto hidden group-focus-visible/button:flex"><Kbd>Enter</Kbd></span>
@@ -357,9 +397,11 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
                       </span>
                       {row.detail === "Unlisted" ? <span className="shrink-0 text-xs text-warning">Unlisted</span>
                         : searching ? <span className="shrink-0 text-xs font-normal text-fg-muted">{providerName[row.provider]}</span>
-                        : row.provider === agent.provider && row.model === selection?.suggestion?.id
+                        : row.provider === agent?.provider && row.model === selection?.suggestion?.id
                         ? <span className="shrink-0 text-xs text-accent">Suggested</span>
                         : row.detail && <span className="shrink-0 text-xs font-normal text-fg-muted">{row.detail}</span>}
+                      {!space && !row.detail && !searching && index < 9 &&
+                        <span aria-hidden className="text-fg-muted group-focus-visible/button:hidden"><Kbd>{modelShortcut(index)}</Kbd></span>}
                       <span aria-hidden className={cn("hidden shrink-0 group-focus-visible/button:flex",
                         searching && index === 0 && "group-has-[[data-model-search]:focus]/picker:flex")}><Kbd>Enter</Kbd></span>
                       {saved && <span aria-hidden className="w-6 shrink-0" />}
@@ -376,16 +418,19 @@ export function ModelPicker({ read, agent, choose, scope, disabled, children }: 
                 )) : <p role="status" className="px-2 py-3 text-center text-xs text-fg-muted">{typed ? "No matching models" : "Star a model to keep it here."}</p>}
               </div>
             </div>
+            <ReasoningColumn model={text} value={agent?.effort} levels={levels} checking={checking}
+              choose={id => { if (agent) commit(agent, id); }} back={() => input.current?.focus()} />
           </div>
           <div className="flex shrink-0 items-center gap-1 border-t border-border p-1.5">
             <Button variant="ghost" size="xs" data-model-custom onClick={() => {
-              setCustomId(custom ? null : typed || (provider === agent.provider ? agent.model : ""));
+              setCustomId(custom ? null : typed || (provider === agent?.provider ? agent.model : ""));
               input.current?.focus();
             }}>{custom ? <><ArrowLeft aria-hidden />Back to models</> : <><Plus aria-hidden />Use a custom {providerName[provider]} ID</>}</Button>
             {read && <Button variant={problem && !checking ? "outline" : "ghost"} size="xs" className="ml-auto" aria-disabled={checking}
               aria-label={problem && !checking ? "Retry model refresh" : "Refresh available models"} onClick={() => { if (!checking) void load(true); }} data-check-models>
               <RefreshCw aria-hidden className={checking ? "motion-safe:animate-spin" : ""} />{problem && !checking ? "Retry" : "Refresh"}
             </Button>}
+            <Button variant="ghost" size="xs" onClick={() => setOpening(undefined)} data-model-done>Done</Button>
           </div>
         </div>
       </PopoverContent>

@@ -9,7 +9,7 @@ import type { PrDescription, ReviewId, ReviewView } from "../../core/types";
 import type { Blocker, Completion, VerificationView } from "../../core/verification/types";
 import type { Api } from "../api";
 import { localTimestamp } from "../time";
-import { displayModel } from "../planning/modelCatalog";
+import { displayModel, effortLabel } from "../planning/modelCatalog";
 import { onDesktopClose } from "../closing";
 import type { ReviewMemory } from "../navigation/storage";
 import { canCopy, destination, groupOf, readyDraft, testLabel, type DraftSource } from "./status";
@@ -132,7 +132,7 @@ function Preview({ text, label, disabled, use, suggestion }: {
   text: PrDescription; label: string; disabled: boolean; use: () => void; suggestion?: boolean;
 }) {
   return (
-    <div className="grid min-w-0 gap-2 border-l-2 border-accent pl-3" data-suggested-text={suggestion || undefined}>
+    <div className="grid min-w-0 gap-2" data-suggested-text={suggestion || undefined}>
       <div className="max-h-picker overflow-auto whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring"
         tabIndex={0} role="region" aria-label={label}>
         {text.title && <p className="font-medium">{text.title}</p>}
@@ -353,7 +353,7 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
             {suggestion?.kind === "writing" ? "Writing…" : suggestion ? "Suggest again" : peer ? "Suggest a reply" : "Suggest PR text"}
           </Button>
           <span className="min-w-0 text-xs text-fg-muted">
-            <ModelName id={suggestion?.kind === "writing" ? suggestion.model : state.textAgent.model} /> · Low effort · Read-only
+            <ModelName id={suggestion?.kind === "writing" ? suggestion.model : state.textAgent.model} /> · {effortLabel(suggestion?.kind === "writing" ? suggestion.effort ?? "low" : state.textAgent.effort)} effort · Read-only
           </span>
         </div>
         <p className="text-xs text-fg-muted">

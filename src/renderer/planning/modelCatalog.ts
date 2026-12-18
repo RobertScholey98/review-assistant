@@ -1,7 +1,7 @@
 import { localTimestamp } from "../time";
 import { models } from "./choices";
 import type { AgentChoice, Result } from "../../core/types";
-import { checkModel, type ModelCatalog, type ModelOption } from "../../core/bridge/models";
+import { checkModel, findModel, supportsEffort, type EffortOption, type ModelCatalog, type ModelOption } from "../../core/bridge/models";
 
 export type { ModelCatalog };
 export type ReadModels = (start?: boolean) => Promise<Result<ModelCatalog>>;
@@ -26,11 +26,11 @@ const problems = {
   check_failed: "The provider couldn’t list its models.",
 };
 
-export function modelOptions(catalog: ModelCatalog, agent: AgentChoice) {
+export function modelOptions(catalog: ModelCatalog, agent: Choice) {
   const entry = catalog.providers.find(p => p.provider === agent.provider);
   const models = entry?.models ?? [];
   const typed = agent.model.trim();
-  const match = models.find(m => m.id === typed) ?? models.find(m => m.aliases.some(alias => alias.toLowerCase() === typed.toLowerCase()));
+  const match = findModel(entry, typed);
   const advice = !match && typed.length <= 160 ? checkModel(entry, typed) : null;
   const suggestion = advice?.kind === "unlisted" ? advice.suggestions[0] : undefined;
   const date = entry?.checkedAt && Number.isFinite(Date.parse(entry.checkedAt)) ? localTimestamp(entry.checkedAt) : null;
@@ -62,6 +62,17 @@ export type Source = Choice["provider"] | "favorites";
 export const providerName = { codex: "Codex", claudeAgent: "Claude" };
 export const sameModel = (a: Choice, b: Choice) => a.provider === b.provider && a.model === b.model;
 
+/** Retain a compatible choice. Never carry a model-specific level to an unknown model. */
+export function effortForModel(levels: readonly EffortOption[] | undefined, previous: string) {
+  if (!levels) return supportsEffort(levels, previous) ? previous : "low";
+  return levels.find(level => level.id === previous)?.id
+    ?? levels.find(level => level.isDefault)?.id ?? levels[0]?.id ?? "default";
+}
+
+export function effortLabel(value: string) {
+  return value === "xhigh" ? "Extra High" : value.charAt(0).toUpperCase() + value.slice(1).replace(/[-_]/g, " ");
+}
+
 export function displayModel(id: string, title = id) {
   if (title && title !== id) return title;
   const claude = /^claude-(sonnet|opus|haiku|fable)-(\d+)-(\d+)$/i.exec(id);
@@ -90,14 +101,14 @@ export function modelListHeight(count: number, row: number, controls: number, av
 export type ModelRow = Choice & { label: string; detail: string; favorite: boolean; selected: boolean };
 
 /** Browsing a provider never selects it. A search spans both providers, including their aliases. */
-export function pickerRows(catalog: ModelCatalog | undefined, agent: AgentChoice, favorites: readonly Choice[], source: Source, query: string, suggestion?: ModelOption) {
+export function pickerRows(catalog: ModelCatalog | undefined, agent: Choice | null, favorites: readonly Choice[], source: Source, query: string, suggestion?: ModelOption) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const result: ModelRow[] = [];
   for (const provider of ["codex", "claudeAgent"] as const) {
     if (!words.length && source !== "favorites" && provider !== source) continue;
     const entry = catalog?.providers.find(entry => entry.provider === provider);
     const list = entry?.models ?? [];
-    const current = agent.provider === provider ? agent.model.trim() : null;
+    const current = agent?.provider === provider ? agent.model.trim() : null;
     const byId = new Map<string, ModelOption | undefined>(list.map(m => [m.id, m]));
     if (!list.length) byId.set(models[provider], undefined);
     for (const item of favorites) if (item.provider === provider && !byId.has(item.model)) byId.set(item.model, undefined);
@@ -117,7 +128,7 @@ export function pickerRows(catalog: ModelCatalog | undefined, agent: AgentChoice
   result.sort((a, b) => Number(b.favorite) - Number(a.favorite) || Number(a.detail === "Legacy") - Number(b.detail === "Legacy"));
   // In the provider list, keep an unlisted choice next to the correction even
   // in a short popup. Search ranking and starred rows stay independent.
-  if (suggestion && !words.length && source === agent.provider) {
+  if (suggestion && !words.length && source === agent?.provider) {
     const current = result.findIndex(row => row.selected && !row.favorite);
     const replacement = result.findIndex(row => row.model === suggestion.id && !row.favorite);
     if (replacement >= 0 && current > replacement + 1) {

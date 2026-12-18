@@ -159,6 +159,51 @@ describe("listing the models", () => {
   const models = { codex: [{ slug: "gpt-6.1-terra", name: "Terra" }], claudeAgent: [{ slug: "claude-sonnet-5-5", name: "Sonnet" }] };
   const ids = (catalog: ModelCatalog) => catalog.providers.map((p) => [p.source, ...p.models.map((m) => m.id)]);
 
+  it.each([
+    [codex, "reasoningEffort", "xhigh", "Extra High"],
+    [claude, "effort", "max", "Max"],
+  ] as const)("reads only selectable levels from $provider and starts with the exact advertised ID", async (agent, id, value, label) => {
+    const descriptor = {
+      type: "select", id, currentValue: "medium", promptInjectedValues: ["instruction"],
+      options: [
+        { id: "medium", label: "Medium" }, { id: value, label, description: "private" },
+        { id: "instruction", label: "Hidden" }, { id: "--option", label: "Invalid" }, { id: value, label: "Duplicate" },
+      ],
+    };
+    const capabilities = { optionDescriptors: [{ ...descriptor, id: "unrelated" }, descriptor] };
+    const { bridge, start, startCall, calls } = fixture({ models: {
+      ...models, [agent.provider]: [{ slug: agent.model, name: "Example", aliases: ["latest"], capabilities }],
+    } });
+    const catalog = await bridge.models({ start: true });
+    expect(catalog.providers.find(p => p.provider === agent.provider)?.models[0]?.efforts).toEqual([
+      { id: "medium", label: "Medium", isDefault: true }, { id: value, label, isDefault: false },
+    ]);
+    expect(await start({ ...agent, effort: "instruction" })).toMatchObject({ kind: "failed" });
+    expect(await start({ ...agent, effort: "low" })).toMatchObject({ kind: "failed" });
+    expect(calls().map(c => c.args[0])).toEqual(["serve"]);
+    expect(await start({ ...agent, model: "latest", effort: value })).toMatchObject({ kind: "started" });
+    expect(flag(startCall()?.args, "--option")).toBe(id + "=" + value);
+  });
+
+  it("honours provider defaults and omits the option for models without reasoning settings", async () => {
+    const { bridge, start, startCall } = fixture({ models: {
+      ...models, codex: [
+        { ...models.codex[0], capabilities: { optionDescriptors: [] } },
+        { slug: "future", name: "Future", capabilities: { optionDescriptors: [{
+          type: "select", id: "reasoningEffort", currentValue: "low",
+          options: [{ id: "low", label: "Low" }, { id: "deep", label: "Deep", isDefault: true }],
+        }] } },
+      ],
+    } });
+    const catalog = await bridge.models({ start: true });
+    expect(catalog.providers[0]?.models.map(m => m.efforts)).toEqual([[], [
+      { id: "low", label: "Low", isDefault: false }, { id: "deep", label: "Deep", isDefault: true },
+    ]]);
+    expect(await start({ ...codex, effort: "xhigh" })).toMatchObject({ kind: "failed" });
+    expect(await start({ ...codex, effort: "default" })).toMatchObject({ kind: "started" });
+    expect(startCall()?.args).not.toContain("--option");
+  });
+
   it("starts nothing until a person asks, and then no thread", async () => {
     const { bridge, runtime, open, calls } = fixture({ models });
     expect(await bridge.models()).toMatchObject({ problem: null, providers: [{ provider: "codex", source: "none", checkedAt: null, models: [] }, { provider: "claudeAgent", source: "none" }] });

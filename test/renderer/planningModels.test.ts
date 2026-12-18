@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { writer } from "../../src/renderer/planning/choices";
 import { prefRows, readPrefs, uiPrefsPatch } from "../../src/core/prefs";
-import { pickerRows, modelLabel, modelOptions, type ModelCatalog } from "../../src/renderer/planning/modelCatalog";
+import { effortForModel, pickerRows, modelLabel, modelOptions, type ModelCatalog } from "../../src/renderer/planning/modelCatalog";
 
 const entry = {
   provider: "codex", source: "saved", problem: null, complete: false, checkedAt: "2026-01-01T11:00:00Z",
@@ -47,6 +47,32 @@ describe("model picker", () => {
   const agent = { ...writer("codex"), model: "alpha-1" };
   const star = { provider: "claudeAgent", model: "alpha-1" } as const;
   const both: ModelCatalog = { ...catalog, providers: [...catalog.providers, { ...entry, provider: star.provider }] };
+
+  it("keeps compatible levels and uses the newly selected model's default for incompatible levels", () => {
+    const levels = [
+      { id: "xhigh", label: "Extra High", isDefault: false },
+      { id: "auto", label: "Automatic", isDefault: true },
+    ];
+    expect(effortForModel(levels, "xhigh")).toBe("xhigh");
+    expect(effortForModel(levels, "ultra")).toBe("auto");
+    expect(effortForModel([], "xhigh")).toBe("default");
+    expect(effortForModel(undefined, "xhigh")).toBe("low");
+  });
+
+  it("leaves every model unselected while following the review", () => {
+    expect(pickerRows(both, null, [star], "codex", "alpha")).toMatchObject([
+      { ...star, selected: false }, { provider: "codex", selected: false },
+    ]);
+  });
+
+  it("stores the short writing model independently of favourites and rejects invalid IDs or extra permissions", () => {
+    const patch = uiPrefsPatch.parse({ settings: { textProvider: { ...star, effort: "xhigh" }, favoriteModels: [] } });
+    const rows = prefRows(patch).map(([key, value]) => ({ key, json: JSON.stringify(value) }));
+    expect(readPrefs(rows).settings.textProvider).toEqual({ ...star, effort: "xhigh" });
+    for (const textProvider of [{ ...star, model: "--bad" }, { ...star, access: "write" }, { ...star, effort: "--bad" }, { ...star, provider: "unknown" }]) {
+      expect(uiPrefsPatch.safeParse({ settings: { textProvider } }).success).toBe(false);
+    }
+  });
 
   it("scopes a blank search and matches provider, alias and title across providers when typing", () => {
     expect(pickerRows(both, agent, [], "claudeAgent", " ")).toMatchObject([{ provider: "claudeAgent", selected: false }]);

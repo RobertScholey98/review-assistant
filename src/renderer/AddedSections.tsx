@@ -15,7 +15,7 @@ export type Drawing = { readonly api: Api; readonly item: ItemView; readonly bas
 function QuoteBlock({ quote: q }: { quote: Quote }) {
   const meta = [q.date, q.source].filter((x): x is string => x !== null).join(" · ");
   return q.answer !== null ? (
-    <div className="grid max-w-measure min-w-0 gap-0.5 border-l-2 border-success pl-3" data-quote="said">
+    <div className="grid max-w-measure min-w-0 gap-0.5" data-quote="said">
       {q.question !== null && (
         <span className="text-base text-fg-muted">
           Asked: <Prose text={q.question} />
@@ -27,7 +27,7 @@ function QuoteBlock({ quote: q }: { quote: Quote }) {
       {meta !== "" && <span className="text-xs text-fg-muted wrap-anywhere">{meta}</span>}
     </div>
   ) : (
-    <div className="grid max-w-measure min-w-0 gap-0.5 border-l-2 border-warning pl-3" data-quote="recorded">
+    <div className="grid max-w-measure min-w-0 gap-0.5" data-quote="recorded">
       <span className="text-base text-fg-muted">Recorded as your decision, without your words</span>
       {q.question !== null && (
         <span className="text-base">

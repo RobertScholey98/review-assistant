@@ -7,12 +7,7 @@ import type { ChainAnchor, DiveN, Result, ReviewId, StartInput, ThreadId, Thread
 // ---- the provider ----
 
 /** The model a session runs on. `access` is always sent, so a runtime never has to guess it. */
-export type StartAgent = {
-  readonly provider: "codex" | "claudeAgent";
-  readonly model: string;
-  readonly effort: "low" | "medium" | "high";
-  readonly access?: "read-only" | "ask" | "write";
-};
+export type StartAgent = Readonly<NonNullable<StartInput["agent"]>>;
 
 /** What a session is for, which picks the model the user configured for it. `suggest` is the lightest. */
 export type PrivateRole = "question" | "learn" | "suggest";

@@ -205,7 +205,7 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
             {!running && <time className="ml-auto text-xs text-fg-muted tabular-nums" dateTime={run.finishedAt ?? run.startedAt}>{localTimestamp(run.finishedAt ?? run.startedAt)}</time>}
           </>}
         </div>
-        {diagnostic && <p data-test-diagnostic className="line-clamp-3 border-l-2 border-danger pl-3 font-mono text-sm wrap-anywhere">{diagnostic}</p>}
+        {diagnostic && <p data-test-diagnostic className="line-clamp-3 font-mono text-sm text-danger wrap-anywhere">{diagnostic}</p>}
         {another && <p className="text-fg-muted wrap-anywhere">Wait for {another.plan} to finish or select it to stop the run.</p>}
         {!!stale.length && run && !unknown && <p className="text-warning">
           This run used {staleWords(stale)}. {plan?.token && !running && "Rerun on the reviewed commit."}
@@ -259,11 +259,11 @@ function ServiceHealth({ service }: { service: ServiceView }) {
         <p key={p.code} data-service-problem={p.code} role="status" className="text-warning wrap-anywhere">{p.message}</p>
       ))}
       {cause && !problems.some((p) => state.kind === "starting" && p.code === "failed" && p.message.includes(cause)) &&
-        <div className="grid gap-1 border-l-2 border-danger pl-3 wrap-anywhere" data-service-cause>
-          <h4 className="text-xs font-medium text-fg-muted">First error</h4>
+        <div className="grid gap-1 wrap-anywhere" data-service-cause>
+          <h4 className="text-xs font-medium text-danger">First error</h4>
           <p className="font-mono">{cause}</p>
         </div>}
-      {earlier && <div className="grid gap-1 border-l-2 border-warning pl-3 text-sm wrap-anywhere" data-earlier-failure>
+      {earlier && <div className="grid gap-1 text-sm wrap-anywhere" data-earlier-failure>
         <h4 className="flex flex-wrap items-center gap-1.5 font-medium">Earlier failure <Commit head={earlier.head} label="Earlier failure commit" />
           <time className="text-xs text-fg-muted" dateTime={earlier.at}>{localTimestamp(earlier.at)}</time>
         </h4>

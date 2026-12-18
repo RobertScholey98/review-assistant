@@ -535,6 +535,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           )}
           <SettingsDialog
             open={settingsOpen}
+            readModels={api.models}
             onOpenChange={setSettingsOpen}
             prefs={prefs}
             save={savePrefs}

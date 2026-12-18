@@ -33,7 +33,7 @@ export function Attention({ progress: p, verify }: { progress: Progress; verify?
   const latestHeld = latest && p.review.attention?.some(({ target }) => target?.kind === "release" && target.sessionKey === latest.key &&
     rows.some(row => row.to.kind === "release" && row.to.operation === target.operation));
   return <>
-    {rows.length > 0 && <section className="grid min-w-0 gap-1 border-l-2 border-warning pl-3" data-status-attention>
+    {rows.length > 0 && <section className="grid min-w-0 gap-1" data-status-attention>
       <h3 className="font-semibold text-warning">Needs your attention · {rows.length}</h3>
       {rows.map((row) => <Button key={row.key} variant="ghost" size="choice" onClick={() => open(row.to)} data-attention-chain={row.to.kind === "chain" ? row.to.chain : undefined} data-repair-agent={row.to.kind === "agent" || undefined}>
         <span className="min-w-0 flex-1 wrap-anywhere">{row.title}<span className="line-clamp-2 font-normal text-fg-muted">{row.detail}</span></span>

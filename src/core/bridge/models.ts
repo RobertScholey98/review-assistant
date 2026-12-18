@@ -4,6 +4,17 @@ import type { Provider } from "./session";
 
 // Passed as its own command-line argument, so a model id cannot start like a flag.
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+// Option ids are opaque provider values. Labels are for display only.
+export const EFFORT = /^[A-Za-z][A-Za-z0-9_.-]{0,47}$/;
+export const EFFORT_OPTION = { codex: "reasoningEffort", claudeAgent: "effort" } as const;
+export type EffortOption = { readonly id: string; readonly label: string; readonly isDefault: boolean };
+
+/** Keep old settings working when the runtime has not reported a model's capabilities yet. */
+export function supportsEffort(levels: readonly EffortOption[] | undefined, effort: string) {
+  if (!levels) return ["low", "medium", "high"].includes(effort);
+  if (!levels.length) return effort === "default" || effort === "low";
+  return levels.some(level => level.id === effort);
+}
 
 export type ModelOption = {
   readonly id: string;
@@ -12,7 +23,14 @@ export type ModelOption = {
   readonly aliases: readonly string[];
   readonly isDefault: boolean;
   readonly legacy: boolean;
+  /** Missing when capabilities are unknown. An empty list means no effort control. */
+  readonly efforts?: readonly EffortOption[];
 };
+
+export function findModel(list: ProviderModels | undefined, id: string) {
+  return list?.models.find(m => m.id === id)
+    ?? list?.models.find(m => m.aliases.some(alias => alias.toLowerCase() === id.toLowerCase()));
+}
 
 export type ProviderModels = {
   readonly provider: Provider;
@@ -52,8 +70,8 @@ function distance(a: string, b: string): number {
 export function checkModel(list: ProviderModels | undefined, id: string): ModelCheck {
   const typed = id.trim();
   if (list === undefined || list.models.length === 0 || typed === "") return { kind: "unknown" };
+  if (findModel(list, typed)) return { kind: "listed" };
   const lower = typed.toLowerCase();
-  if (list.models.some((m) => m.id === typed || m.aliases.some((alias) => alias.toLowerCase() === lower))) return { kind: "listed" };
   const near = list.models
     .map((m) => ({ id: m.id, off: Math.min(...[m.id, m.title, ...m.aliases].map((name) => distance(lower, name.toLowerCase()))), legacy: m.legacy }))
     .filter(({ off }) => off <= Math.max(1, Math.min(3, Math.floor(typed.length / 4))))

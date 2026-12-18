@@ -10,7 +10,7 @@ it("keeps the selected reply local and polls an independent reader only by handl
   const id = "review-one" as ReviewId;
   const n = 3 as ChainN;
   const key = opinionKey(id, n, 2, "then");
-  const agent: AgentChoice = { provider: "claudeAgent", model: "chosen", effort: "low", access: "read-only" };
+  const agent: AgentChoice = { provider: "claudeAgent", model: "chosen", effort: "xhigh", access: "read-only" };
   const comparison = { agent, question: "Should a blank become zero?", quote: "An exact private selection." };
   const advice = vi.fn<NonNullable<Api["advice"]>>()
     .mockResolvedValueOnce({ ok: true, data: { key: "handle", model: "chosen" } })
@@ -23,7 +23,7 @@ it("keeps the selected reply local and polls an independent reader only by handl
     await vi.advanceTimersByTimeAsync(1600);
     await result;
     expect(advice.mock.calls).toEqual([
-      [id, { kind: "opinion", text: comparison.question, provider: agent.provider, model: agent.model, file: "load.ts" }],
+      [id, { kind: "opinion", text: comparison.question, provider: agent.provider, model: agent.model, effort: agent.effort, file: "load.ts" }],
       [id, { key: "handle" }],
     ]);
     expect(opinionFor(key)).toMatchObject({ state: "ready", quote: comparison.quote, question: comparison.question, text: "No.", agent: { model: "actual" } });

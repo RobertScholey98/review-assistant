@@ -1,14 +1,13 @@
-import { MODEL } from "./models";
+import { EFFORT, MODEL } from "./models";
 import { z } from "zod";
 import { fail, ok, type Result, type SessionActivity } from "../types";
 
 /** What the private runtime lets a person choose about a session, see about it and do to it. */
 
 export const PROVIDERS = ["codex", "claudeAgent"] as const;
-export const EFFORTS = ["low", "medium", "high"] as const;
 export const ACCESS = ["read-only", "ask", "write"] as const;
 export type Provider = (typeof PROVIDERS)[number];
-export type Effort = (typeof EFFORTS)[number];
+export type Effort = string;
 /**
  * `read-only` reads files and nothing else: the runtime withholds writing, MCP and delegation tools. `ask` puts each
  * command and edit to the person. `write` works unattended with full access, as every session did before this existed.
@@ -27,7 +26,7 @@ export { MODEL };
 export const agentOptionsShape: z.ZodType<AgentOptions> = z.strictObject({
   provider: z.enum(PROVIDERS),
   model: z.string().regex(MODEL, "is not a model name"),
-  effort: z.enum(EFFORTS),
+  effort: z.string().regex(EFFORT, "is not an effort id"),
   access: z.enum(ACCESS).optional(),
 });
 

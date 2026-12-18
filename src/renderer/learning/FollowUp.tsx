@@ -70,7 +70,7 @@ export function FollowUp({ hidden, doc, draft, edit, add, restore, busy, box, fo
     {!!selection.length && !older && <Button size="xs" className="justify-self-start" disabled={busy} onMouseDown={(e) => e.preventDefault()}
       onClick={() => add(selection)} data-quote-selection><Quote />{selection.length > 1 ? "Quote " + selection.length + " passages" : "Quote selection"}</Button>}
     {!!draft.quotes.length && <div className="grid max-h-path min-w-0 gap-2 overflow-y-auto px-1 py-1">
-      {draft.quotes.map((q, i) => <div key={q.passage + "/" + i} className="grid min-w-0 gap-1 border-l-2 border-accent pl-2" data-learn-quote={q.passage}>
+      {draft.quotes.map((q, i) => <div key={q.passage + "/" + i} className="grid min-w-0 gap-1" data-learn-quote={q.passage}>
         <div className="flex min-w-0 items-start gap-1 text-xs text-fg-muted">
           <QuotedPassage quote={q.quote} label={(original?.passages.find(p => p.id === q.passage)?.heading || "Quote " + (i + 1)) + (on ? " · Revision " + on : "")} />
           <Button size="icon-xs" variant="ghost" aria-label={"Remove quote " + (i + 1)} disabled={busy} onClick={() => remove(i)}><X /></Button>

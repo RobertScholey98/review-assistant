@@ -30,7 +30,7 @@ import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
 import { Explainers, GuideIntro, Revision } from "./planning/Guide";
 import { ProviderIcon } from "./planning/ProviderIcon";
-import { displayModel } from "./planning/modelCatalog";
+import { displayModel, effortLabel } from "./planning/modelCatalog";
 import { activityWaiting } from "./progress/model";
 import { pendingNow } from "./progress/session";
 import { providerName } from "./progress/labels";
@@ -299,7 +299,7 @@ export function Overview({
         <ProviderIcon provider={agent.provider} />{providerName(agent.provider)}
       </span>
       <Hint side="right" label={agent.model} disabled={model === agent.model}>
-        <span tabIndex={model === agent.model ? undefined : 0}>{model} · {agent.effort} effort</span>
+        <span tabIndex={model === agent.model ? undefined : 0}>{model} · {effortLabel(agent.effort).toLowerCase()} effort</span>
       </Hint>
       <span aria-hidden>·</span>
       <span className={agent.access === "write" ? "text-warning" : undefined}>

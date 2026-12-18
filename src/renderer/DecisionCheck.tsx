@@ -105,7 +105,7 @@ export function DecisionCheck({ pending, current, answer, inspect, blocked, conv
               : "The writer left a decision for you. You can respond on the item or accept the current approach."}
           </DialogDescription>
           {current && questions.length > 0 && (
-            <ul className="grid gap-2 border-l-2 border-accent pl-3">
+            <ul className="grid list-disc gap-2 pl-4">
               {questions.map((q, i) => <li key={i} className="wrap-anywhere">{plainProse(q)}</li>)}
             </ul>
           )}

@@ -58,6 +58,28 @@ async function writer(ownership: "mine" | "peer" = "mine", agent = { ...terra, m
 }
 
 describe("review-specific provider recovery", () => {
+  it("uses a pinned short writing model after restart and lets Learn follow the writer's provider again", async () => {
+    const { service, id, bridge, open } = await writer("mine", { ...sonnet, model: "other-writer", effort: "high" });
+    bridge.finish(bridge.started[0]!.thread);
+    await service.pollAsks();
+    const model = { provider: "codex", model: "custom/short-v2", effort: "persistent" } as const;
+    expect(service.setPrefs({ settings: { textProvider: model } }).ok).toBe(true);
+    await service.close();
+    const reopened = open();
+    const suggest = async (expected: AgentChoice) => {
+      const count = bridge.attempts.length;
+      await read(reopened.openLearn(id, { about: { kind: "review" } }));
+      await reopened.idle();
+      expect(bridge.attempts).toHaveLength(count + 1);
+      expect(bridge.attempts.at(-1)?.agent).toEqual({ ...expected, access: "read-only" });
+    };
+    await suggest(model);
+    reopened.setPrefs({ settings: { textProvider: "codex" } });
+    await suggest(terra);
+    reopened.setPrefs({ settings: { textProvider: "review" } });
+    await suggest(sonnet);
+  });
+
   it.each([
     ["provider", sonnet],
     ["model", { ...terra, model: "different-model" }],

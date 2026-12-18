@@ -1,5 +1,5 @@
 import { insightSchema, type Insight } from "./reading";
-import { MODEL } from "./bridge/models";
+import { EFFORT, MODEL } from "./bridge/models";
 import { z } from "zod";
 import { themeColorToHex } from "../renderer/appearance/t3/themeColors";
 import { MOBILE_THEME_IDS, THEME_COLOR_ROLES, type ThemeDefinition } from "../renderer/appearance/t3/themePalettes";
@@ -32,6 +32,10 @@ export type PaletteChoice = (typeof PALETTES)[number];
 /** System alerts for a thread that couldn't start, raised while the window is in the background. */
 export type NotifyChoice = "off" | "silent" | "sound";
 
+const savedModel = z.strictObject({ provider: z.enum(["codex", "claudeAgent"]), model: z.string().regex(MODEL) });
+const writingModel = savedModel.extend({ effort: z.string().regex(EFFORT).optional() });
+type SavedModel = z.infer<typeof savedModel>;
+
 /**
  * The choices Settings holds. The main process acts on `theme`, `palette`, `customTheme`, `autoUpdate` and
  * `skillUpdate`, since it owns the native theme, the title bar, the updater and the skill copy; the window draws the
@@ -43,9 +47,9 @@ export type AppSettings = {
   readonly insights?: readonly Insight[];
   readonly theme: ThemeChoice;
   readonly textSize?: "standard" | "medium" | "large";
-  readonly favoriteModels?: readonly { provider: "codex" | "claudeAgent"; model: string }[];
-  /** Short, read-only suggestions and optional share text use this provider at low effort. */
-  readonly textProvider?: "review" | "codex" | "claudeAgent";
+  readonly favoriteModels?: readonly SavedModel[];
+  /** A pinned model or the review provider's default. Older builds stored just the provider. */
+  readonly textProvider?: "review" | z.infer<typeof writingModel> | SavedModel["provider"];
   readonly palette: PaletteChoice;
   /** The imported theme, kept while another palette is chosen. Only its name and colours are stored. */
   readonly customTheme: ThemeDefinition | null;
@@ -100,8 +104,8 @@ const SETTING = {
   insights: z.array(insightSchema).max(200),
   theme: z.enum(["system", "light", "dark"]),
   textSize: z.enum(["standard", "medium", "large"]),
-  favoriteModels: z.array(z.strictObject({ provider: z.enum(["codex", "claudeAgent"]), model: z.string().regex(MODEL) })).max(100),
-  textProvider: z.enum(["review", "codex", "claudeAgent"]),
+  favoriteModels: z.array(savedModel).max(100),
+  textProvider: z.union([z.enum(["review", "codex", "claudeAgent"]), writingModel]),
   palette: z.enum(PALETTES),
   customTheme: customTheme.nullable(),
   notifications: z.enum(["off", "silent", "sound"]),

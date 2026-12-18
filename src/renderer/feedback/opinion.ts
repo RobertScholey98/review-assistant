@@ -30,7 +30,7 @@ export async function requestOpinion(api: Pick<Api, "advice">, review: ReviewId,
   };
   const { agent, question } = comparison;
   publish({ ...comparison, state: "reading" });
-  let input: Advice | { key: string } = { kind: "opinion", text: question, provider: agent.provider, model: agent.model, file };
+  let input: Advice | { key: string } = { kind: "opinion", text: question, provider: agent.provider, model: agent.model, effort: agent.effort, file };
   const deadline = Date.now() + 180000;
   try {
     while (Date.now() < deadline) {

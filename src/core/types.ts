@@ -433,7 +433,7 @@ export type SendResult =
 export type AgentChange = { token: string; agent: AgentChoice; retry: boolean };
 export type AgentSetup = { token: string; blocked?: string; retry?: { thread: ThreadN; reason: string; blocked?: string } };
 
-export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: "low" | "medium" | "high"; access?: "read-only" | "ask" | "write" };
+export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: string; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
   readonly source?: Pick<ReviewSession, "role" | "chain" | "learn">;
   readonly agent?: AgentChoice;

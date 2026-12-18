@@ -164,7 +164,7 @@ export const authorGuide = [
 export type Advice =
   | {kind:"feedback"; item: import("./types").ItemId; text:string; vote?: "up" | "down"}
   | {kind:"plan"; batch:string}
-  | {kind:"opinion"; text:string; provider?: "codex" | "claudeAgent"; model?:string; file?:string};
+  | {kind:"opinion"; text:string; provider?: "codex" | "claudeAgent"; model?:string; effort?:string; file?:string};
 export type AdviceResult = {key:string; model:string; text?:string};
 
 export function advicePrompt(job: Advice, context: unknown, memory: string) {

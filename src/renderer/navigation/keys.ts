@@ -1,5 +1,6 @@
 // Display names only. KeyboardEvent and aria-keyshortcuts use the standard modifier names.
 const mac = typeof navigator !== "undefined" && /Macintosh/.test(navigator.userAgent);
+export const modelShortcut = (index: number) => (mac ? "⌘" : "Ctrl+") + (index + 1);
 export const sidebarShortcut = mac ? "⌘B" : "Ctrl+B";
 export const settingsShortcut = mac ? "⌘," : "Ctrl+,";
 export const noteShortcut = mac ? "⌥N" : "Alt+N";
