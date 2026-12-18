@@ -27,7 +27,7 @@ import { statusFacts, type Target } from "./navigation/notifications";
 import { GuideTrack } from "./navigation/GuideTrack";
 import { GuideFind } from "./navigation/GuideFind";
 import { guideCautions, guideProgress, guideSelection } from "./navigation/progress";
-import { guideReminder, repeatedTitles } from "./navigation/guideRows";
+import { guideReminder, repeatedTitles, revealGuideItem } from "./navigation/guideRows";
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
@@ -115,7 +115,7 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
   }, [shown]);
   if (sync === null) return null;
   const { behind, uncovered } = review.sync;
-  const scope = behind && uncovered ? "items & files to update" : behind
+  const scope = behind
     ? behind === 1 ? "item behind the code" : "items behind the code"
     : uncovered === 1 ? "file to cover" : "files to cover";
   const off = sync.off !== null || sending;
@@ -130,8 +130,11 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
       <RefreshCw aria-hidden className={cn(sync.off === "working" && "animate-spin motion-reduce:animate-none")} />
       <span><span data-sync-label>{sync.label}</span><span aria-hidden> review</span></span>
       {sync.count > 0 && (
-        <span className="ml-auto text-xs text-fg-muted">
-          <Count data-sync-count>{sync.count}</Count> <span aria-hidden>{scope}</span>
+        <span className="ml-auto text-xs text-fg-muted" data-sync-scope>
+          <Count data-sync-count className={behind && uncovered ? "sr-only" : undefined}>{sync.count}</Count>
+          <span aria-hidden>{behind && uncovered
+            ? `${behind} ${behind === 1 ? "item" : "items"} behind · ${uncovered} ${uncovered === 1 ? "file" : "files"} to cover`
+            : " " + scope}</span>
         </span>
       )}
     </SidebarMenuButton>
@@ -302,23 +305,22 @@ export function ReviewPanel({
     if (!panel || !head) return;
     const row = panel.querySelector<HTMLElement>("[data-item-row][aria-current]");
     if (!row) return;
-    const reveal = () => {
-      const bounds = panel.getBoundingClientRect();
-      const top = bounds.top + head.offsetHeight;
-      // Use the same clearance for jumps as keyboard focus, including the fade above Messages.
-      const bottom = bounds.top + panel.clientHeight - parseFloat(getComputedStyle(panel).scrollPaddingBottom);
-      const item = row.getBoundingClientRect();
-      if (item.top >= top && item.bottom <= bottom) return;
-      // Start on a whole row and leave context above a jump when it fits.
-      const previous = row.parentElement?.previousElementSibling?.getBoundingClientRect();
-      const start = previous && item.bottom - previous.top <= bottom - top ? previous.top : item.top;
-      panel.scrollTop += Math.floor(start - top);
-    };
-    const sizes = new ResizeObserver(reveal);
+    const sizes = new ResizeObserver(() => revealGuideItem(panel, head, row));
     sizes.observe(panel);
     sizes.observe(head);
     sizes.observe(row);
-    return () => sizes.disconnect();
+    // Deliberate browsing takes over until the next navigation. A change
+    // in scrollTop alone can also come from a resize clamping the range.
+    const stop = () => sizes.disconnect();
+    panel.addEventListener("wheel", stop, { passive: true });
+    panel.addEventListener("pointerdown", stop);
+    panel.addEventListener("keydown", stop);
+    return () => {
+      stop();
+      panel.removeEventListener("wheel", stop);
+      panel.removeEventListener("pointerdown", stop);
+      panel.removeEventListener("keydown", stop);
+    };
   }, [activeItem, currentGroup, tab, open]);
 
   return (
@@ -379,6 +381,12 @@ export function ReviewPanel({
         ref={panelRef}
         className="motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in-0 motion-safe:slide-in-from-right-3"
         data-sidebar-panel="review"
+        onFocus={(e) => {
+          const row = e.target;
+          if (!row.matches("[data-item-row]:focus-visible")) return;
+          const head = row.closest("[data-chapter], [data-path-group]")?.querySelector("[data-chapter-head], [data-path-group-head]");
+          if (head) revealGuideItem(e.currentTarget, head, row);
+        }}
         onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-file-item], [data-tree-dir], [data-chapter-label], [data-path-group-label], [data-comments-entry]")}
       >
         {review === null && failed ? (
@@ -447,29 +455,37 @@ export function ReviewPanel({
                             aria-current={atCheckpoint ? "page" : undefined} {...hook(group, "-label")}>
                             {atCheckpoint && <span className="sr-only">Reading checkpoint</span>}
                             <span className="min-w-4 shrink-0 text-right text-xs text-fg-muted tabular-nums" data-group-number>{group.n}</span>
-                            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-                              <span className="line-clamp-2 min-w-0 font-medium wrap-anywhere" data-group-title>
-                                {plainLabel(group.title)}
+                            <span className="grid min-w-0 flex-1 gap-0.5">
+                              <span className="flex min-w-0 items-start gap-2">
+                                <span className="line-clamp-2 min-w-0 flex-1 font-medium wrap-anywhere" data-group-title>
+                                  {plainLabel(group.title)}
+                                </span>
+                                <span aria-hidden data-group-count>
+                                  <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
+                                </span>
+                                <span className="sr-only">{approved} of {all.length} approved</span>
                               </span>
-                              {flagged > 0 && (
-                                <span className="ml-auto flex min-w-0 items-center gap-1 text-xs text-warning wrap-anywhere" data-group-cautions={flagged}>
-                                  <TriangleAlert aria-hidden />
-                                  <span aria-hidden>{flag}</span>
-                                  <span className="sr-only">{flagged} worth checking{flagged === 1 && flags[0] !== "Worth checking" && " · " + flags[0]}</span>
+                              {(flagged > 0 || threads !== null || diving !== null || replied) && (
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  {flagged > 0 && (
+                                    <span className="flex min-w-0 items-center gap-1 text-xs text-warning wrap-anywhere" data-group-cautions={flagged}>
+                                      <TriangleAlert aria-hidden />
+                                      <span aria-hidden>{flag}</span>
+                                      <span className="sr-only">{flagged} worth checking{flagged === 1 && flags[0] !== "Worth checking" && " · " + flags[0]}</span>
+                                    </span>
+                                  )}
+                                  <span className="ml-auto flex shrink-0 items-center gap-1.5 empty:hidden">
+                                    {threads !== null && (
+                                      <>
+                                        <StatusMark status={threads} />
+                                        <span className="sr-only">{STATUS_LABEL[threads]}</span>
+                                      </>
+                                    )}
+                                    {diving !== null && <DiveMark mark={diving} />}
+                                    {replied && <ReplyMark />}
+                                  </span>
                                 </span>
                               )}
-                            </span>
-                            <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                              {threads !== null && (
-                                <>
-                                  <StatusMark status={threads} />
-                                  <span className="sr-only">{STATUS_LABEL[threads]}</span>
-                                </>
-                              )}
-                              {diving !== null && <DiveMark mark={diving} />}
-                              {replied && <ReplyMark />}
-                              <Count className={cn("text-xs", approved === all.length && "text-success")}>{`${approved}/${all.length}`}</Count>
-                              <span className="sr-only">approved</span>
                             </span>
                             <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
                           </SidebarMenuButton>
@@ -482,6 +498,14 @@ export function ReviewPanel({
                             const caution = cautions.get(item.id);
                             const identity = !caution && short?.get(item.id);
                             const reminder = parked.has(item.id) && reminders.get(item.id);
+                            const marks = (
+                              <span data-item-marks className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-muted empty:hidden">
+                                {parked.has(item.id) && <Bookmark aria-label="Parked" className="size-3.5" />}
+                                {notes.has(item.id) && <StickyNote aria-label="Private note" className="size-3.5" />}
+                                {item.dive !== null && <DiveMark mark={item.dive} />}
+                                {replies.has(item.id) && <ReplyMark />}
+                              </span>
+                            );
                             const state = [
                               ready && (read.has(item.id) ? "Seen" : "Unseen"),
                               item.status !== "none" && item.status !== "stale" && item.status !== "behind" && STATUS_LABEL[item.status],
@@ -513,20 +537,22 @@ export function ReviewPanel({
                                           ? <>{identity}<span data-repeat-tail>{title.slice(identity.length)}</span></>
                                           : title}
                                       </span>
-                                      {caution && (
-                                        <span className="flex items-center gap-1 text-xs font-medium text-warning" data-row-caution>
-                                          <TriangleAlert aria-hidden className="size-3 shrink-0" />
-                                          {caution === "Worth checking" && review.guide?.attentionItems?.includes(item.id) ? "Flagged by writer" : caution}
+                                      {(caution || reminder) && (
+                                        <span className="mt-0.5 flex min-w-0 flex-wrap items-start gap-x-2 gap-y-0.5 text-xs">
+                                          <span className="grid min-w-0 gap-0.5 wrap-anywhere">
+                                            {caution && (
+                                              <span className="flex items-center gap-1 font-medium text-warning" data-row-caution>
+                                                <TriangleAlert aria-hidden className="size-3 shrink-0" />
+                                                {caution === "Worth checking" && review.guide?.attentionItems?.includes(item.id) ? "Flagged by writer" : caution}
+                                              </span>
+                                            )}
+                                            {reminder && <span data-row-reminder className="text-fg-muted">{guideReminder(reminder, review)}</span>}
+                                          </span>
+                                          {marks}
                                         </span>
                                       )}
-                                      {reminder && <span data-row-reminder className="block text-xs text-fg-muted">
-                                        {guideReminder(reminder, review)}
-                                      </span>}
                                     </span>
-                                    {parked.has(item.id) && <Bookmark aria-label="Parked" className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />}
-                                    {notes.has(item.id) && <StickyNote aria-label="Private note" className="size-3.5 shrink-0 text-fg-muted" />}
-                                    {item.dive !== null && <DiveMark mark={item.dive} className="mt-0.5" />}
-                                    {replies.has(item.id) && <ReplyMark className="mt-0.5" />}
+                                    {!caution && !reminder && marks}
                                     <span className="sr-only">{STATUS_LABEL[item.status]}</span>
                                   </SidebarMenuSubButton>
                                 </Hint>

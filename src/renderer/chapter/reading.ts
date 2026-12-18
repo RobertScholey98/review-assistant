@@ -23,3 +23,12 @@ export function neighbours(group: ContentsGroup | undefined, active: ItemId | nu
   const index = group.items.findIndex(row => row.id === active);
   return index < 0 ? [] : group.items.slice(Math.max(index - 2, 0), index + 3);
 }
+
+/** A checkpoint is navigation only. Prefer a concrete question to a normal
+ * unread item, breaking ties in favour of the chapter just read. */
+export function checkpointDecision(chapter: ContentsGroup, items: readonly ItemListing[]) {
+  const candidates = [...chapter.items, ...items].filter(item => item.approval.state !== "approved");
+  return candidates.find(item => item.reviewCheck?.questions.length)
+    ?? candidates.find(item => item.reviewCheck || item.approval.state === "stale")
+    ?? candidates[0];
+}

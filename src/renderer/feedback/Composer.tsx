@@ -55,13 +55,13 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const audience = change ? provider + " writer · " + writer : provider + " · Private · Read-only";
   const scope = change
     ? [conversation && "The writer sees earlier messages and private answers.",
-        pending ? "Other requests are pending. Add this one to the batch."
-          : direct ? "Start work sends only this request. Pending requests wait."
-          : "Add to pending saves this request. Start work sends it now."].filter(Boolean).join(" ")
+        pending ? "Add to pending, then send together from Requests."
+          : direct ? "Start work sends only this request. Other requests wait."
+          : "Add to pending for later or start work now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
     : [route.kind === "clarify" && "Clarify first.",
         conversation && "Includes earlier messages.",
-        "A later change request shares this conversation with the writer."].filter(Boolean).join(" ");
+        "Requesting a change later shares this conversation with the writer."].filter(Boolean).join(" ");
   const action = change ? "Start work" : route.kind === "clarify" && text.trim() ? "Clarify" : review.agent ? "Ask " + provider : "Ask privately";
   const addFirst = change && !direct;
   const key = shortcuts ? confirmShortcut : undefined;
@@ -75,20 +75,20 @@ export function CommentActions({ review, access, select, text, conversation, sen
             {change ? <PenLine className="size-3" aria-hidden /> : <LockKeyhole className="size-3" aria-hidden />}
             {idle ? provider + " · Auto" : audience}
           </div>
-          <p>{idle ? "Questions are private. Change requests go to the writer." : scope}</p>
+          <p>{sending ? (change ? "Submitting request…" : "Sending privately…") : idle ? "Questions are private. Sent requests go to the writer." : scope}</p>
         </>}
       </div>
       <ComposerActions lead={!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
         <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
       </div>}>
-        {change && <Hint side="top" label="Save for the next batch without starting work" shortcut={addFirst ? key : undefined}>
+        {change && <Hint side="top" label="Save in Requests without starting work" shortcut={addFirst ? key : undefined}>
           <Button variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
             disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
         </Hint>}
         <Hint side="top" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
           <Button variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
             disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
-            {!change && <ArrowUp aria-hidden />}{sending ? "Sending…" : action}
+            {!change && <ArrowUp aria-hidden />}{action}
           </Button>
         </Hint>
       </ComposerActions>

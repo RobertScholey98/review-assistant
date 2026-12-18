@@ -39,3 +39,47 @@ export function repeatedTitles(group: ContentsGroup) {
   }
   return short;
 }
+
+/** After a jump or keyboard focus, put the first whole neighbour under the
+ * sticky chapter. Walk back only as far as the visible rows. A selected row
+ * growing to three lines can leave a clipped neighbour even when it fits. */
+export function revealGuideItem(panel: HTMLElement, head: Element, row: HTMLElement) {
+  const entry = row.parentElement;
+  const list = entry?.parentElement;
+  if (!entry || !list || !panel.clientHeight) return;
+  const top = panel.getBoundingClientRect().top;
+  const start = top + head.getBoundingClientRect().height;
+  const end = top + panel.clientHeight - parseFloat(getComputedStyle(panel).scrollPaddingBottom);
+  const item = row.getBoundingClientRect();
+  if (end <= start || !item.height) return;
+
+  // For an upward jump keep one preceding row for context when it fits.
+  if (item.top < start - 1) {
+    const before = entry.previousElementSibling?.getBoundingClientRect().top;
+    panel.scrollTop += Math.floor((before !== undefined && item.bottom - before <= end - start ? before : item.top) - start);
+    return;
+  }
+
+  // Prefer the smallest move with a complete first row. At the end of a
+  // chapter, scrolling back a little can be the only way to reveal it.
+  let first = item.top;
+  let clipped = false;
+  for (let prev = entry.previousElementSibling; prev && first > start + 1; prev = prev.previousElementSibling) {
+    const box = prev.getBoundingClientRect();
+    if (box.bottom <= start + 1) break;
+    clipped = box.top < start - 1;
+    if (item.bottom - box.top > end - start) break;
+    first = box.top;
+  }
+  if (!clipped && item.bottom <= end + 1) return;
+
+  // At the last item the browser otherwise clamps the landing mid-row.
+  // Add only the missing clearance above Messages, never an extra row.
+  const target = panel.scrollTop + Math.floor(first - start);
+  const range = panel.scrollHeight - panel.clientHeight;
+  if (range <= 0) return;
+  const extra = parseFloat(list.style.marginBottom) || 0;
+  const needed = Math.max(0, target - (range - extra));
+  if (needed !== extra) list.style.marginBottom = needed ? needed + "px" : "";
+  panel.scrollTop = target;
+}

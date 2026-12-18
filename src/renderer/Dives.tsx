@@ -2,9 +2,10 @@ import { Feedback, type Reaction } from "./document/Preferences";
 import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, GraduationCap, MessageCircleQuestionMark, MessageSquare, MessagesSquare, RotateCcw, StickyNote, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { besideSelection, clearOfControls } from "@/components/ui/selection-position";
+import { besideParagraph, besideSelection, clearOfControls } from "@/components/ui/selection-position";
 import { placeInDocument } from "./document/selectionPlace";
 import { noteShortcut, noteSpeech } from "./navigation/keys";
+import { ReadingSelection } from "./navigation/positions";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -248,13 +249,16 @@ export function useLeft(x: number, pad: number) {
 const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(), onMouseDown: (e: { preventDefault(): void }) => e.preventDefault() };
 
 // In a narrow split use the verdict bar's icons and keep the shortcuts visible.
-function SelectionAction({ icon: Icon, label, shortcut, ...props }: ComponentProps<typeof TooltipAction> & {
-  icon: typeof MessageSquare; label: string; shortcut: string;
+function SelectionAction({ icon: Icon, label, shortcut, suggests, ...props }: ComponentProps<typeof TooltipAction> & {
+  icon: typeof MessageSquare; label: string; shortcut: string; suggests?: boolean;
 }) {
   return (
-    <TooltipAction className="@max-sm:gap-1 @max-sm:px-1" tabIndex={-1} {...props} {...keepSelection}>
-      <Icon aria-hidden className="size-3.5 @sm:hidden" />
-      <span className="@max-sm:sr-only">{label}</span> <Kbd tone="inverse">{shortcut}</Kbd>
+    <TooltipAction className="@max-md:gap-1 @max-md:px-1" tabIndex={-1} {...props} {...keepSelection}>
+      <Icon aria-hidden className={cn("size-3.5", suggests ? "@sm:hidden" : "@md:hidden")} />
+      <span className={suggests ? "@max-sm:sr-only" : "@max-md:sr-only"}>
+        {label}{suggests && <span aria-hidden className="text-xs font-normal"> · Suggest questions</span>}
+      </span>
+      <Kbd tone="inverse">{shortcut}</Kbd>
     </TooltipAction>
   );
 }
@@ -320,6 +324,10 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
           const clear = placeInDocument(el, picked.range, gap, EDGE);
           return clear && { left: clear.left + area.left, top: clear.top + area.top };
         });
+        const paragraph = parent?.closest("p");
+        if (!spot && paragraph?.contains(picked.range.endContainer)) {
+          spot = besideParagraph(bounds, words, paragraph.getBoundingClientRect(), width, height, GAP, line, controls);
+        }
       }
       spot ??= besideSelection(bounds, words, width, height, GAP);
       const left = spot.left - area.left, top = spot.top - area.top;
@@ -359,22 +367,29 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
     >
       {onNote ? (
         <HintAnchor.Provider value={hint}>
-          <TooltipLabel>
-            <Hint label="Comment on this selection" side={side}>
-              <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
-            </Hint>
-            <Hint label={learnHint} disabled={!suggests} side={side}>
-              <SelectionAction icon={GraduationCap} label="Learn" shortcut="D" aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} onClick={onStart} data-pill-dive />
-            </Hint>
-            <span className="flex gap-0.5">
-              <Hint label="Add a private note" side={side}>
-                <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
+          <TooltipLabel className="flex-col">
+            <span className="flex flex-wrap items-center justify-center gap-0.5">
+              <Hint label="Comment on this selection" side={side}>
+                <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
               </Hint>
-              {onRate && <>
-                <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp className="size-3.5" /></TooltipAction>
-                <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown className="size-3.5" /></TooltipAction>
-              </>}
+              <Hint label={learnHint} disabled={!suggests} side={side}>
+                <SelectionAction icon={GraduationCap} label="Learn" suggests={suggests} shortcut="D" aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} onClick={onStart} data-pill-dive />
+              </Hint>
+              <span className="flex gap-0.5">
+                <Hint label="Add a private note" side={side}>
+                  <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
+                </Hint>
+                {onRate && <>
+                  <Hint label="Helpful explanation" side={side}>
+                    <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp aria-hidden className="size-3.5" /></TooltipAction>
+                  </Hint>
+                  <Hint label="Improve explanation" side={side}>
+                    <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown aria-hidden className="size-3.5" /></TooltipAction>
+                  </Hint>
+                </>}
+              </span>
             </span>
+            {suggests && <span aria-hidden className="text-center text-xs @sm:hidden">Learn suggests questions</span>}
           </TooltipLabel>
         </HintAnchor.Provider>
       ) : <TooltipLabel>
@@ -1052,6 +1067,7 @@ export function DiveLayer({
   const page = useRef<HTMLDivElement>(null);
   const dives = item.dives;
   const { tools, dialog } = useLearning({ api, review, refresh, item: item.id, onDiff });
+  const selection = useContext(ReadingSelection);
   const [reaction, react] = useState<Reaction>();
   const [note, setNote] = useState<SelectionAnchor>();
   const reviewId = review.review.id;
@@ -1185,12 +1201,14 @@ export function DiveLayer({
 
   const selectionAnchor = (from: Picked) => anchorOf(item.id, { section: from.target.section, diff: from.diff, quote: from.quote });
   const takeNote = (from: Picked) => {
+    selection.current = from.words;
     document.getSelection()?.removeAllRanges();
     setPicked(null);
     setNote(selectionAnchor(from));
   };
   const begin = (from: Picked) => {
     if (tools) {
+      selection.current = from.words;
       document.getSelection()?.removeAllRanges();
       setPicked(null);
       tools.open({ about: selectionAnchor(from), seen: seenIn(review) });
@@ -1577,6 +1595,7 @@ export function DiveLayer({
       {note && !settled && <NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} />}
       {picked !== null && !settled && where(<SelectionPill suggests={review.privateRuntime} onRate={review.privateRuntime && !picked.surface ? vote => {
         react({ vote, quote:picked.quote });
+        selection.current = picked.words;
         document.getSelection()?.removeAllRanges();
         setPicked(null);
       } : undefined} picked={picked} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}

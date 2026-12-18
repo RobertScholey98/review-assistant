@@ -1,6 +1,7 @@
 import { CloudOff, FileX } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
+import { WritingPanel } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { SidebarInset, useSidebar } from "@/components/ui/sidebar";
@@ -24,7 +25,7 @@ import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
 import type { Target as ActivityTarget } from "./progress/model";
-import { revealEntry, useAnswerPosition, useFilePositions, useReadingPosition } from "./navigation/positions";
+import { ReadingSelection, revealEntry, useAnswerPosition, useFilePositions, useReadingPosition, useWritingOrigin } from "./navigation/positions";
 import "./workspace.css";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
@@ -203,7 +204,8 @@ export function ReviewWorkspace({
     setPrefs((old) => applyPrefs(old, patch));
     memory.patch(patch);
   }, [memory]);
-  const filePositions = useFilePositions(memory);
+  const { selection, mount, origin } = useWritingOrigin();
+  const filePositions = useFilePositions(memory, !!origin);
   const setTabs = useCallback((change: SetStateAction<ViewerTabs>) => onRoute((at) => {
     const tabs = typeof change === "function" ? change(at.tabs) : change;
     return tabs === at.tabs ? at : { ...at, tabs };
@@ -246,7 +248,7 @@ export function ReviewWorkspace({
   const { open: guideOpen } = useSidebar();
   const [verifying, setVerifying] = useState<RunTab | null>(null);
   const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
-  const sheet = !!view && !!(status || verifying);
+  const sheet = !!view && !!(status || verifying || origin);
   const row = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(0);
   useLayoutEffect(() => {
@@ -280,8 +282,8 @@ export function ReviewWorkspace({
   }, [onRoute, sourceOnly, maximise]);
   const followArticle = useCallback((item: ItemId) => visitPage({ kind: "item", item }, true), [visitPage]);
   const inspecting = viewer !== null;
-  const { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll, suspended, heldTop } = useReadingPosition({
-    memory, scroller, page, revision: shown?.revision.n ?? 0, viewer, restored: route.restored, sheet,
+  const { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll, suspended, codeOrigin, heldTop } = useReadingPosition({
+    memory, scroller, page, revision: shown?.revision.n ?? 0, viewer, restored: route.restored, sheet, origin,
     ready: !!view && !continuous && !checkpoint && (!itemId || !!shown),
     flowId: continuous && shown && !maximised ? shown.id : null, followArticle, row, room,
   });
@@ -464,6 +466,17 @@ export function ReviewWorkspace({
   const windowControls = useContext(WindowControls);
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
+  // Wait for the target article, including when the checkpoint used the
+  // same item id. The normal Q action then preserves its reading position.
+  const questionTarget = useRef<ItemId | null>(null);
+  useLayoutEffect(() => {
+    if (!questionTarget.current) return;
+    if (itemId === questionTarget.current && !checkpoint && !itemError) {
+      if (!shown) return;
+      needs.current?.jump();
+    }
+    questionTarget.current = null;
+  }, [itemId, checkpoint, itemError, shown]);
   const advance = useCallback((open = go) => {
     if (itemId !== null && !shown) return;
     const after = items[position + 1];
@@ -866,6 +879,7 @@ export function ReviewWorkspace({
     );
   } else if (checkpoint && current) {
     content = scroll(<ChapterCheckpoint review={view} current={current} next={groups[atGroup + 1]}
+      onQuestion={id => { questionTarget.current = id; go(id); }}
       onItem={go} onChain={openChain} onFinish={() => setVerifying("finish")} onOverview={() => onPage({ kind: "overview" })} />);
   } else {
     const before = items[position - 1];
@@ -948,6 +962,8 @@ export function ReviewWorkspace({
     if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in " + context + "." });
   }
   return (
+    <WritingPanel.Provider value={mount}>
+    <ReadingSelection.Provider value={selection}>
     <LearnIntegration.Provider value={{
       memory,
       related: windowControls?.reviews?.filter(r => r.id !== reviewId).map(({ id, title }) => ({ id, title })),
@@ -973,6 +989,7 @@ export function ReviewWorkspace({
         header={
           <TopBar>
             <ReviewBar
+              backPage={route.back.at(-1)?.page} items={view?.items}
               project={view?.project.name ?? null}
               title={view?.review.title ?? title}
               base={view?.review.base ?? null}
@@ -990,7 +1007,7 @@ export function ReviewWorkspace({
         }
       >
         <div ref={row} className={cn("flex min-h-0 min-w-0 flex-1", stacked && "flex-col")} data-workspace-layout={stacked ? "stacked" : "columns"}
-          inert={suspended} data-sheet-context={suspended ? maximised ? "source" : "document" : undefined}>
+          inert={suspended} data-sheet-context={suspended ? maximised || codeOrigin ? "source" : "document" : undefined}>
           <section hidden={maximised} className={cn("relative min-h-0 min-w-0 flex-1 flex-col", !maximised && "flex", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}
             data-private-reading={view?.privateRuntime && page.kind === "item" || undefined}
             data-reading-split={inspecting && !guideOpen && !suspended || undefined}>
@@ -1098,5 +1115,7 @@ export function ReviewWorkspace({
       />}
     </ReadingContext.Provider>
     </LearnIntegration.Provider>
+    </ReadingSelection.Provider>
+    </WritingPanel.Provider>
   );
 }

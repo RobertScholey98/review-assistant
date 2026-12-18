@@ -60,7 +60,7 @@ function tabLabel(state: ViewerState, paths: string[], active: boolean) {
   return (
     <span className="flex min-w-0 items-center gap-1">
       {state.pinned && <Pin className="size-3 shrink-0 text-accent" aria-label="Pinned" />}
-      <FileName path={state.path} label={active ? state.path : tabPath(state.path, paths)} />
+      <FileName path={state.path} label={tabPath(state.path, paths)} showParent={active} />
       {state.thread !== null && <span data-tab-thread className="shrink-0">· thread {state.thread}</span>}
     </span>
   );
@@ -83,7 +83,7 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
   return (
     <div className="flex h-10 min-w-0 items-center gap-1" data-viewer-tabs>
       {state.kind === "diff" && (back || forward) && (
-        <div className="flex shrink-0 items-center border-r border-border pr-1">
+        <div className="flex shrink-0 items-center border-r border-border pr-1" data-code-navigation>
           <Tool label="Back in code" caption="Back" detail={backTo} destination={backTo} shortcut={modifier + " ←"} keys="Alt+ArrowLeft" disabled={!back} onClick={() => onTabs(codeHistory(tabs, -1))} data-viewer-back>
             <ArrowLeft aria-hidden />
           </Tool>
@@ -98,11 +98,14 @@ function OpenTabs({ tabs, state, onTabs }: { tabs: ViewerTabs; state: ViewerStat
         value={tabKey(state)}
         onValueChange={choose}
         onClose={(key) => onTabs(closeTab(tabs, tabs.open.findIndex((s) => tabKey(s) === key)))}
-        tabs={tabs.open.map((s) => ({ value: tabKey(s), label: tabLabel(s, paths, s === state), closeLabel: `Close ${tabName(s)}` }))}
+        tabs={tabs.open.map((s) => ({
+          value: tabKey(s), label: tabLabel(s, paths, s === state), closeLabel: `Close ${tabName(s)}`,
+          name: s.kind === "diff" ? [s.path, s.thread && `thread ${s.thread}`, s.pinned && "pinned"].filter(Boolean).join(", ") : undefined,
+        }))}
       />
       <Select value={tabKey(state)} onValueChange={key => { if (key) choose(key); }}>
         <SelectTrigger quiet className="ml-auto shrink-0" aria-label="Switch open tab" data-tab-picker={tabs.open.length}>
-          <span>{tabs.open.length}<span data-tab-unit> tabs</span></span>
+          <span className="tabular-nums">{tabs.open.length}<span data-tab-unit> tabs</span></span>
         </SelectTrigger>
         <SelectContent align="end" className="w-popover-sm">
           {tabs.open.map(tab => (
@@ -558,12 +561,12 @@ export function Viewer({
         options={[
           { value: "file", label: <><span>Full file</span><span aria-hidden className="sr-only" data-inline-label><span data-inline-context> · inline changes</span></span></>, hint: "Full file with inline changes, including deleted lines" },
           { value: "unified", label: "Diff", hint: "Show only changes and nearby lines" },
-          { value: "split", label: <span data-wide-layout data-short-layout>Side by side</span>, hint: "Compare before and after with wrapped lines" },
+          { value: "split", label: <><span data-wide-layout>Side by side</span><span data-short-layout>Split</span></>, hint: "Compare before and after with wrapped lines" },
         ]}
       />
     );
     const historyAvailable = state.thread === null && !shared && !plain && !editing;
-    tools = (comparisonTools || plain || showImports || historyAvailable) && (
+    tools = (comparisonTools || showImports || historyAvailable) && (
       <>
         {comparisonTools}
         {(plain || comparisonTools) && (layout !== "split" ? wrap : (
@@ -623,6 +626,7 @@ export function Viewer({
       ) : plain ? (
         <PlainSource
           key={viewKey} path={result.diff.path} text={result.diff.text} plain={result.diff.plain} wrap={prefs.wrap}
+          wrapControl={!comparisonTools && !showImports ? wrap : undefined}
           focusLine={focusLine ?? (!positions.current.has(positionKey) ? sourceLine : undefined)}
           positions={positions} positionKey={positionKey}
         />

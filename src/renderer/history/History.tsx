@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { FileClock, GitCompareArrows, MessageSquareReply, RotateCcw, Undo2 } from "lucide-react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FileClock, GitCompareArrows, Maximize2, MessageSquareReply, Minimize2, RotateCcw, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, WritingPanel } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
 import { Hint } from "@/components/ui/tooltip";
 import type { ChangeHistory, HistoryCommit, HistoryQuery, ItemChanges } from "../../core/history/types";
@@ -10,6 +10,9 @@ import type { Api } from "../api";
 import { FullFile } from "../FullFile";
 import { Lines } from "../page";
 import { FileName } from "../inspection/FileName";
+import { wrapAnchor } from "../inspection/position";
+import { useWiderThan } from "../hooks/use-mobile";
+import { useCardDialog } from "../feedback/MarginDialogs";
 import type { Layout } from "../inspection/model";
 import { approval, comparison, revisions, short, switchDirection } from "./comparison";
 import { ChangedFiles, CompareFrom, Revisions, RevisitFiles, Subsequent } from "./Revisions";
@@ -29,15 +32,15 @@ type Props = {
 };
 
 export function HistoryButton({ label, ...props }: Props & { label?: string }) {
-  const [open, setOpen] = useState(false);
+  const { show, dialog } = useCardDialog(close => <HistoryDialog {...props} onClose={close} />);
   return (
     <>
       <Hint side="bottom" label="Compare with an approval or inspect a single commit">
-        <Button aria-label={label ?? "File history"} size={label ? "xs" : "icon-xs"} variant="ghost" onClick={() => setOpen(true)} data-file-history>
+        <Button aria-label={label ?? "File history"} size={label ? "xs" : "icon-xs"} variant="ghost" onClick={show} data-file-history>
           <FileClock aria-hidden />{label}
         </Button>
       </Hint>
-      {open && <HistoryDialog {...props} onClose={() => setOpen(false)} />}
+      {dialog}
     </>
   );
 }
@@ -83,6 +86,65 @@ export function HistoryDialog(props: Props & { onClose: () => void }) {
 }
 
 function HistoryView({ api, review, path: first, commit, onClose, onSaved, onChain, onFollowUp, scope: current, onReview, layout: initial = "unified" }: Props & { onClose: () => void }) {
+  // Take the same snapshot of the reading position as the other side panels.
+  // Nested dialogs leave the outer panel and its return target alone.
+  const mount = useContext(WritingPanel);
+  const [trigger] = useState(() => {
+    const opener = document.activeElement;
+    return opener?.closest("[data-workspace-layout]") && !opener.closest("[role=dialog]") ? opener : null;
+  });
+  const room = useWiderThan(1200);
+  const docked = !!mount && room && !!trigger;
+  // Keep the original request on the right when opening a patch from the rail.
+  const [origin] = useState(() => {
+    const layer = trigger?.closest("[data-chain-margin]")?.closest("[data-chain-layer]");
+    const entry = trigger?.closest<HTMLElement>("[data-chain-seq]")?.dataset.chainSeq;
+    return layer ? { layer, entry } : null;
+  });
+  const [marginEdge, setMarginEdge] = useState<number>();
+  useLayoutEffect(() => {
+    if (!docked) return;
+    if (!origin) return mount(trigger);
+    // Use the space up to the conversation, including the guide and the
+    // reading column. Leave the original reply and its scroll untouched.
+    const measure = () => {
+      const left = origin.layer.querySelector("[data-chain-margin]")?.getBoundingClientRect().left ?? 0;
+      setMarginEdge(left > 740 ? Math.floor(left) - 12 : undefined);
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(document.documentElement);
+    resize.observe(origin.layer);
+    // The rail is re-created when a narrow window switches back from markers.
+    const layout = new MutationObserver(measure);
+    layout.observe(origin.layer, { attributes: true, attributeFilter: ["data-chain-layer"] });
+    // The reading column also translates to make room for a card without
+    // resizing. Track that shift even when no transition runs.
+    const column = origin.layer.closest("[data-page-scroll]")?.firstElementChild;
+    if (column) {
+      layout.observe(column, { attributes: true, attributeFilter: ["style"] });
+      column.addEventListener("transitionend", measure);
+    }
+    return () => {
+      resize.disconnect();
+      layout.disconnect();
+      column?.removeEventListener("transitionend", measure);
+    };
+  }, [docked, mount, trigger, origin]);
+  const returnToReply = () => {
+    if (!origin || trigger?.isConnected) return true;
+    const { layer, entry } = origin;
+    const patch = entry && commit ? layer.querySelector<HTMLElement>(
+      `[data-chain-seq="${entry}"] [data-changed-in="${CSS.escape(commit)}"] [data-file-history]`
+    ) : null;
+    return patch ?? layer.closest<HTMLElement>("[data-page-scroll]");
+  };
+  const [wide, setWide] = useState(false);
+  const restore = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    restore.current?.();
+    restore.current = undefined;
+  }, [wide]);
   const [scope] = useState(current);
   const [layout, setLayout] = useState(initial);
   const [since, setSince] = useState(scope?.since);
@@ -146,7 +208,10 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
   };
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !writing.current) onClose(); }}>
-      <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive>
+      <DialogContent size="page" data-history data-history-mode={view?.mode} data-no-dive data-history-margin={docked && marginEdge !== undefined || undefined}
+        finalFocus={origin ? returnToReply : undefined}
+        style={docked && !wide && marginEdge ? { width: marginEdge } : undefined}
+        className={docked ? "review-sheet" : undefined} data-history-docked={docked || undefined} data-history-wide={wide || undefined}>
         <DialogHeader heading={<span data-history-title className={view?.mode === "blocked" ? "text-warning" : undefined}>
           {view?.mode === "blocked" ? "Revert blocked" : query.reverse ? "Preview revert" : "File history"}
         </span>}>
@@ -160,9 +225,20 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
             setLayout(v);
             if ((v === "file") !== query.full) choose({ ...query, full: v === "file" });
           }} />
+          <Hint side="bottom" label={wide ? "Restore history size" : "Expand history"} hoverOnly>
+            <Button variant="ghost" size="icon" aria-label={wide ? "Restore history size" : "Expand history"} data-history-expand
+              onClick={() => {
+                restore.current = wrapAnchor(panel.current?.querySelector("[data-history-body]") ?? null);
+                setWide(!wide);
+              }}>
+              {wide ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+            </Button>
+          </Hint>
         </DialogHeader>
         {moved && <p className="border-b border-border px-4 py-2 text-sm text-warning" role="alert" data-history-moved>
-          The branch moved during this comparison. Close and reopen it to check which files changed.
+          {query.reverse
+            ? "The item’s file list is from a different revision. Git will check this preview again before committing."
+            : "The item’s file list is from a different revision. Reopen history to refresh it before reviewing the item."}
         </p>}
         <div className="flex min-h-0 flex-auto">
           <HistoryNav result={loaded?.data.path === path ? loaded.data : undefined} since={since} query={query} saving={saving} select={select} />
@@ -227,8 +303,8 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
                 ) : <p className="p-4 text-sm text-fg-muted" role="status">No differences between these versions.</p>}
                 {result.reverse && selected && (
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border p-3 text-sm">
-                    {view.confirmation ? <p className="mr-auto text-fg-muted">Undo {result.files.length === 1 ? "this file" : "all " + result.files.length + " files"} in a new local commit on <span className="font-mono">{short(result.head)}</span>.</p>
-                      : <p className="mr-auto text-warning">Read only · No changes will be applied.</p>}
+                    {view.confirmation ? <p className="min-w-0 flex-1 basis-menu text-fg-muted">Undo {result.files.length === 1 ? "this file" : "all " + result.files.length + " files"} in a new local commit on <span className="font-mono">{short(result.head)}</span>.</p>
+                      : <p className="min-w-0 flex-1 basis-menu text-warning">Read only · No changes will be applied.</p>}
                     <Button variant="outline" disabled={saving} onClick={() => select(switchDirection(result))} aria-label="Back to commit">Back to commit</Button>
                     {view.confirmation ? <Button variant="destructive" disabled={saving} onClick={() => void apply()} data-history-revert>
                       <RotateCcw aria-hidden />{saving ? "Reverting…" : "Commit revert"}

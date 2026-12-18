@@ -48,10 +48,11 @@ export function RetryButton({ name, blocked = null, retry, ...props }: { name: s
   );
 }
 
-/** One chain of a round: the start of the request, which opens the chain on its item, and for the open round, Take out. */
-function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1 }: { row: RoundChain & { seq?: number | null }; outcome?: string; requests?: number; onOpen: (() => void) | null; onTakeOut?: () => Promise<unknown> }) {
+/** The menu scrolls as a whole. Leave each pending request readable before
+ * the user chooses to send, even when its item can no longer be opened. */
+function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1, pending = false }: { row: RoundChain & { seq?: number | null }; outcome?: string; requests?: number; pending?: boolean; onOpen: (() => void) | null; onTakeOut?: () => Promise<unknown> }) {
   const [busy, run] = useBusy();
-  const excerpt = <span className="line-clamp-2 min-w-0 wrap-anywhere" data-round-words><Prose text={row.words} /></span>;
+  const excerpt = <span className={pending ? "min-w-0 font-normal whitespace-pre-wrap wrap-anywhere" : "line-clamp-2 min-w-0 wrap-anywhere"} data-round-words><Prose text={row.words} /></span>;
   const identity = row.seq != null ? commentLabel({ chain: row.chain, seq: row.seq }) : undefined;
   const words = identity || outcome ? <span className="grid min-w-0 gap-0.5">
     <span className="text-xs font-normal text-fg-muted">{[identity, outcome].filter(Boolean).join(" · ")}</span>
@@ -59,7 +60,7 @@ function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1 }: { row: Roun
   </span> : excerpt;
   const withdraw = requests > 1 ? "Take all " + requests + " pending requests in this conversation out of the round" : undefined;
   return (
-    <li className="flex min-w-0 items-center gap-1" data-round-row={row.chain} data-chain-state={row.state}>
+    <li className={pending ? "flex min-w-0 items-start gap-1" : "flex min-w-0 items-center gap-1"} data-round-row={row.chain} data-chain-state={row.state}>
       {onOpen === null ? (
         <span className="flex min-w-0 flex-1 px-2 py-1 text-fg-muted">
           {words}
@@ -138,7 +139,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const label = (
     <>
       <Send aria-hidden />
-      <span>Send<span data-send-detail> changes</span></span>
+      {sending ? <span>Sending…</span> : <span>Send<span data-send-detail> changes</span></span>}
       <Count className="text-accent-fg" data-send-count>
         {requests}
       </Count>
@@ -148,7 +149,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
     <Hint side="left" label={activity
       ? "Send all pending requests to writers for local changes"
       : "Send this round to the review’s author"}>
-      <Button variant="accent" aria-label={`Send changes ${requests}`} disabled={sending} onClick={() => {
+      <Button variant="accent" aria-busy={sending} aria-label={`${sending ? "Sending" : "Send changes"} ${requests}`} disabled={sending} onClick={() => {
         // A private batch loses its Send button once accepted.
         setOpen(false);
         menu.current?.focus({ preventScroll: true });
@@ -175,7 +176,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           <Hint label={activity ? planToken ? "Review requests or plan first" : "Review requests and work underway" : "Requested changes, and the rounds underway"} side="left">
             <PopoverTrigger
               render={
-                <Button ref={menu} variant={activity ? "ghost" : "outline"} size={activity ? "default" : "icon"}
+                <Button ref={menu} variant="ghost" size={activity ? "default" : "icon"}
                   aria-label={`${menuName}, ${needsReview ? "work needs your attention in Status" : look.name}`} data-rounds-menu={glyph.tone ?? "none"}>
                   {activity && <span>Requests</span>}
                   {activity && requests > 0 && glyph.tone === null ? <ChevronDown aria-hidden /> :
@@ -186,14 +187,14 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           </Hint>
           {!activity && sendButton}
         </div>
-        <PopoverContent size="md" align="end" data-rounds-popup>
+        <PopoverContent size={activity && requests ? "lg" : "md"} align="end" data-rounds-popup>
           <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={review.privateRuntime
             ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
-              : requests ? "Send changes starts work on all pending requests. Writers can read their conversations and commit fixes locally."
+              : requests ? "Send changes starts work on all pending requests. Writers can read these conversations and commit locally."
                 : "Writers can commit fixes locally. Open Activity to follow their work."
             : "Send changes sends these to the review's author as one round."} />
           {planToken && <Button size="choice" data-plan-first disabled={sending} onClick={() => {setOpen(false);plan(planToken);}}>
-            <ListChecks aria-hidden />Plan first<span className="ml-auto text-xs text-fg-muted">Read-only</span>
+            <ListChecks aria-hidden />Plan first<span className="ml-auto text-xs text-fg-muted">Read-only · No edits</span>
           </Button>}
           {problem && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(review, problem)}</p>}
           {review.privateRuntime && !!requests && blocked && <p className="text-warning wrap-anywhere">{blocked}</p>}
@@ -203,7 +204,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
             </p>
           )}
           {roundGroups(pending).map((group) => (
-            <section key={group.key} className="grid min-w-0 gap-1" data-round-group={group.key}>
+            <section key={group.key} className="grid min-w-0 shrink-0 gap-1" data-round-group={group.key}>
               <h3 className="flex min-w-0 text-xs font-semibold text-fg-muted" data-round-group-title>
                 <Truncate>{review.privateRuntime ? progressLabel(review, group.title) : group.title}</Truncate>
               </h3>
@@ -211,7 +212,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                 {group.chains.map((row, index) => {
                   const count = counts.get(row.chain) ?? 1;
                   const last = group.chains[index + 1]?.chain !== row.chain;
-                  return <RoundRow key={row.chain + "/" + index} requests={count} row={row}
+                  return <RoundRow key={row.chain + "/" + index} requests={count} row={row} pending
                     onOpen={opener(row)} onTakeOut={settled || !last ? undefined : () => act({ kind: "withdraw_chain", chain: row.chain })} />;
                 })}
               </ul>

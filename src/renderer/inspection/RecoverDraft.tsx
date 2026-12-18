@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SourceTokens } from "../SourceTokens";
-import type { SourceDraft } from "./draft";
+import { defaultSubject, type SourceDraft } from "./draft";
 import { recoverText } from "./reconcile";
 
 /** No writes here. The user applies a resolution to a new draft, then sees its diff against the new commit. */
@@ -47,9 +47,11 @@ export function RecoverDraft({ path, draft, latest, onPreview }: {
         </>}
       </div>
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
-        <span className="min-w-0 flex-1 basis-menu text-xs text-fg-muted">
+        <span className="min-w-0 flex-1 basis-menu text-xs wrap-anywhere text-fg-muted">
           {value === latest.original ? "There’s no change to commit. Go back to keep or discard your original draft."
-            : "Preview replaces this draft. You can undo it before committing."}
+            : value !== null && value !== draft.value && draft.subject?.trim() && draft.subject !== defaultSubject(path)
+              ? <>Preview starts with “<bdi>{defaultSubject(path)}</bdi>”. You can restore the previous subject or the original draft.</>
+              : "Preview replaces this draft. You can undo it before committing."}
         </span>
         <Button disabled={value === null || value === latest.original} onClick={() => value !== null && onPreview(value)} data-preview-recovery>
           Preview new draft

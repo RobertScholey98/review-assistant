@@ -182,7 +182,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
               ]} />
           )}
         </DialogHeader>
-        <div className="flex min-h-0 flex-1 divide-x divide-border" inert={starting}>
+        <div className="group/setup flex min-h-0 flex-1 divide-x divide-border" inert={starting}>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {revising ? (
               outlineOnly
@@ -258,10 +258,10 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
             {privateRuntime && (
               <div className="grid min-w-0 shrink-0 gap-1.5 px-5 pt-2 pb-4">
                 <FieldLabel>Review writer</FieldLabel>
-                <div className="grid min-w-0 gap-1 rounded-lg border border-border-strong bg-card p-1.5 focus-within:border-ring">
+                <div className="group/writer grid min-w-0 gap-1 rounded-lg border border-border-strong bg-card p-1.5 focus-within:border-ring">
                   {!revising && <textarea aria-label="Review instructions" rows={2} value={instructions}
                     onChange={event => setInstructions(event.target.value)} data-review-instructions
-                    className="max-h-meter min-h-12 w-full resize-y bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
+                    className="max-h-meter min-h-12 w-full resize-y bg-transparent group-not-has-[[data-model-unlisted]]/writer:min-h-16 px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
                     placeholder="What should the writer focus on? (optional)" />}
                   <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
                 </div>
@@ -270,9 +270,11 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
           </div>
           {privateRuntime && (
             <div className="flex min-w-0 flex-1 flex-col bg-canvas">
-              {revising && !outlineOnly ? <PlanEditor plan={plan} draft={draft} change={setDraft} /> : (
-                <>
-                  {!folder && recent.length > 0 ? (
+              {/* The model menu borrows this column. Keep the plan and comparison
+                  mounted so closing it restores the exact draft and scroll. */}
+              <div data-model-space className="flex min-h-0 flex-1 flex-col group-has-[[data-plan-writer][aria-expanded=true]]/setup:invisible">
+                {revising && !outlineOnly ? <PlanEditor plan={plan} draft={draft} change={setDraft} />
+                  : !folder && recent.length > 0 ? (
                     <div className="grid min-w-0 gap-1 overflow-y-auto p-5">
                       <FieldLabel>Recent checkouts</FieldLabel>
                       {recent.map(repoPath => (
@@ -284,22 +286,21 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                       ))}
                     </div>
                   ) : <Comparison inspection={inspection} refresh={recheck} />}
-                  {!revising && plan && (
-                    <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-5 py-3">
-                      <div className="grid min-w-0 gap-0.5">
-                        <h3 className="text-sm font-medium">{planned ? "Your reading plan" : "Proposed reading plan"}</h3>
-                        <span className="text-xs text-fg-muted">
-                          {chapterCount} {chapterCount === 1 ? "chapter" : "chapters"}
-                          {plan.questions.length > 0 && ` · ${plan.questions.length} optional ${plan.questions.length === 1 ? "question" : "questions"}`}
-                        </span>
-                      </div>
-                      <Button autoFocus={planned} disabled={starting} onClick={() => {
-                        setDraft(planned ? draft : proposal(plan));
-                        setEditing(true);
-                      }} data-plan-edit>{planned ? "Edit plan" : "Plan with me"}</Button>
-                    </div>
-                  )}
-                </>
+              </div>
+              {!revising && plan && (
+                <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-5 py-3">
+                  <div className="grid min-w-0 gap-0.5">
+                    <h3 className="text-sm font-medium">{planned ? "Your reading plan" : "Proposed reading plan"}</h3>
+                    <span className="text-xs text-fg-muted">
+                      {chapterCount} {chapterCount === 1 ? "chapter" : "chapters"}
+                      {plan.questions.length > 0 && ` · ${plan.questions.length} optional ${plan.questions.length === 1 ? "question" : "questions"}`}
+                    </span>
+                  </div>
+                  <Button autoFocus={planned} disabled={starting} onClick={() => {
+                    setDraft(planned ? draft : proposal(plan));
+                    setEditing(true);
+                  }} data-plan-edit>{planned ? "Edit plan" : "Plan with me"}</Button>
+                </div>
               )}
             </div>
           )}

@@ -2,6 +2,8 @@ import type { ChainN, ItemId } from "../types";
 
 export type Restore = { readonly kind: "restore" } | { readonly kind: "manual"; readonly reason: string };
 
+export type FixCommit = { readonly sha: string; readonly subject: string; readonly files: readonly string[] };
+
 /** What the window shows before the user accepts a fix. Echo `token` back as `approve_chain.fix`. */
 export type FixPreview = {
   readonly token: string;
@@ -9,7 +11,9 @@ export type FixPreview = {
   /** The chain's last entry seq and the tip the preview read, for the window to spot a stale view. */
   readonly seq: number | null;
   readonly tip: string;
-  readonly commits: readonly { readonly sha: string; readonly subject: string; readonly files: readonly string[] }[];
+  readonly commits: readonly FixCommit[];
+  /** Later commits on the same paths, oldest first. Omitted when order is uncertain. */
+  readonly later?: readonly FixCommit[];
   readonly restore: Restore;
 };
 

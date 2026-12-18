@@ -49,6 +49,15 @@ export function mayRelease(review: ReviewView, lease: Lease) {
     lease.state === "unknown" && lease.holder.kind === "operation";
 }
 
+/** Count decisions on the unfiltered Activity page, independently of unread messages. */
+export function activityWaiting(
+  review: ReviewView,
+  groups = activityGroups(review, sessionsOf(review), [...(review.coordination?.assignments ?? [])]),
+) {
+  const releases = review.coordination?.leases.filter((lease) => mayRelease(review, lease)) ?? [];
+  return groups.waiting.length + groups.urgent.length + releases.length;
+}
+
 export function leaseText(lease: Lease, review?: ReviewView) {
   if (review?.privateRuntime) {
     const holder = lease.holder.kind === "assignment" ? "A fix writer" : lease.session ? "A review session" : "Another operation";

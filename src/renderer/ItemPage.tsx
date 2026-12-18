@@ -238,7 +238,7 @@ function Outline({ entries, children, continuous }: { entries: readonly OutlineE
   );
   if (children) return (
     <Popover open={shown} onOpenChange={show}>
-      <Hint label="Item details and sections" side="bottom">
+      <Hint label="Item details and sections" side="top">
         <PopoverTrigger ref={trigger} render={<Button size="icon" variant="ghost" aria-label={label} data-item-outline />}>
           <List aria-hidden />
         </PopoverTrigger>
@@ -251,7 +251,7 @@ function Outline({ entries, children, continuous }: { entries: readonly OutlineE
     </Popover>
   );
   return <>
-    <Hint label={label} side="bottom">
+    <Hint label={label} side="top">
       <Button ref={trigger} size="icon" variant="ghost" aria-label={label} popoverTarget={id} data-item-outline><List aria-hidden /></Button>
     </Hint>
     <nav ref={nav} id={id} popover="auto" aria-label="On this item" className="m-auto max-h-thumb max-w-sm overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-3 text-fg" data-no-dive data-outline>
@@ -429,16 +429,35 @@ export function ItemPage({
   const scope = stale ? item.sinceApproval : undefined;
   const affected = scope?.files[0];
   const check = stale ? review.items.find(i => i.id === item.id)?.reviewCheck : undefined;
-  const [comparing, setComparing] = useState<string | null>(null);
+  const [comparing, setComparing] = useState<{ key: string; path: string } | null>(null);
   const comparisonKey = scope && affected ? JSON.stringify([item.id, scope.since]) : null;
-  const compare = scope && affected ? (
-    <Hint label="See the changes since you approved this item" side="bottom">
-      <Button size="xs" variant="caution" data-warn data-status="stale" data-compare-item
-        onClick={() => setComparing(comparisonKey)}>
-        <FileDiff aria-hidden />Compare {scope.files.length === 1 ? "change" : scope.files.length + " changed files"}
+  const compareFile = (path: string) => {
+    if (comparisonKey) setComparing({ key: comparisonKey, path });
+  };
+  const sharedRevision = !!review.privateRuntime && !continuous && behind && !!affected &&
+    evidence.files.filter(row => row.excerpts.length).length > 1;
+  const compare = scope && affected ? <>
+    <Hint label="Compare with your last approval of this item" side="top">
+      <Button size="xs" variant="outline" data-status="stale" data-compare-item
+        onClick={() => compareFile(affected.path)}>
+        <FileDiff aria-hidden className="text-warning" />{scope.files.length === 1 ? "Changes since approval" : "Compare " + scope.files.length + " changed files"}
       </Button>
     </Hint>
-  ) : null;
+    {scope.files.length > 1 && <span className="flex min-w-0 items-center gap-1" data-changed-files>
+      {scope.files.slice(0, 2).map(({ path, change }) => (
+        <Hint key={path} label={"Compare " + change.path + " since approval"} side="top">
+          <Button size="xs" variant="ghost" className="min-w-0 shrink" aria-label={"Compare " + change.path + " since approval"}
+            data-compare-file={path} onClick={() => compareFile(path)}>
+            <Truncate className="font-mono text-accent">{change.path.slice(change.path.lastIndexOf("/") + 1)}</Truncate>
+          </Button>
+        </Hint>
+      ))}
+      {scope.files.length > 2 && <span className="text-xs text-fg-muted">+{scope.files.length - 2}</span>}
+    </span>}
+    {sharedRevision && <span className="basis-full text-xs text-fg-muted" data-earlier-revision>
+      Examples from an earlier revision · Line links open current code
+    </span>}
+  </> : null;
   const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs}
     onChain={(n) => onChain(item.id, n)} changes={review.privateRuntime ? compare : null} />;
   const leadFile = (affected && review.files.find(f => f.path === affected.change.path)?.path)
@@ -522,7 +541,7 @@ export function ItemPage({
       onComment={(from) => chains.current?.comment(from)}
     >
       <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
-        {scope && affected && comparing === comparisonKey && <HistoryDialog path={affected.path} scope={scope} api={api}
+        {scope && affected && comparing?.key === comparisonKey && <HistoryDialog path={comparing.path} scope={scope} api={api}
           review={review.review.id} onClose={() => setComparing(null)} onSaved={refresh} onChain={n => {
             const anchor = review.itemChains.find(c => c.n === n)?.anchor;
             onChain(anchor && anchor.kind !== "review" ? anchor.item : null, n);
@@ -556,11 +575,12 @@ export function ItemPage({
               <h2 className={summarySource ? "mb-1 text-sm font-medium text-fg-muted" : "sr-only"} tabIndex={-1} data-section-heading>
                 {summarySource ? why.label : sectionHeading("summary", c.sections)}
               </h2>
-              {alternative && version && <div data-no-dive data-suggested-wording className="flex items-center gap-2 text-sm text-fg-muted">
-                <Button size="xs" variant="ghost" aria-pressed={adjusted} onClick={() => showWording(adjusted ? null : version)}>
+              {alternative && version && <div data-no-dive data-suggested-wording className="mb-2 flex flex-wrap items-center gap-2 border-l-2 border-accent pl-3 text-sm text-fg-muted">
+                <span className="mr-auto font-medium">{adjusted ? "Suggested wording" : "Original wording"}</span>
+                <Button size="xs" variant="outline" aria-pressed={adjusted} onClick={() => showWording(adjusted ? null : version)}>
                   {adjusted ? "Show original" : "Try suggested wording"}
                 </Button>
-                <Button size="xs" variant="ghost" onClick={async () => {
+                <Button size="xs" variant="ghost" aria-label="Dismiss suggested wording" onClick={async () => {
                   const result = await api.dismissAdaptation?.(review.review.id, item.id);
                   if (result?.ok) { showWording(null); refresh(); }
                 }}>Dismiss</Button>
@@ -592,7 +612,7 @@ export function ItemPage({
                 data-banner={stale ? "stale" : "behind"}
                 actions={
                   <>
-                    {scope && affected && <Button size="xs" variant="accent" data-file-history onClick={() => setComparing(comparisonKey)}>
+                    {scope && affected && <Button size="xs" variant="accent" data-file-history onClick={() => compareFile(affected.path)}>
                       <FileDiff aria-hidden />Changes since approval
                     </Button>}
                     {leadFile && (
@@ -688,6 +708,8 @@ export function ItemPage({
                   decisionToken={item.decisionToken}
                   continuous={continuous}
                   earlier={behind}
+                  sharedRevision={sharedRevision}
+                  changedFiles={review.privateRuntime ? scope?.files : undefined}
                   revision={<>
                     {review.privateRuntime && item.freshness === "unknown" && <span>Item revision unknown</span>}
                     {!continuous && !review.privateRuntime && <Revision review={review} />}

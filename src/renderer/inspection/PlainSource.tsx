@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronDown, ChevronUp } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DIFF_CAP } from "../diff";
@@ -12,7 +12,8 @@ import { tokenize } from "./syntax";
 type Destination = { line: number; match?: { column: number; query: string }; top?: number; left?: number };
 
 /** The read-only tip. Search and jump operate on source line numbers, never diff rows. */
-export const PlainSource = memo(function PlainSource({ path, text, plain, focusLine, positions, positionKey, wrap }: Pick<InspectionDiff, "path" | "text" | "plain"> & {
+export const PlainSource = memo(function PlainSource({ path, text, plain, focusLine, positions, positionKey, wrap, wrapControl }: Pick<InspectionDiff, "path" | "text" | "plain"> & {
+  wrapControl?: ReactNode;
   focusLine?: number;
   positions: Positions;
   positionKey: string;
@@ -105,6 +106,7 @@ export const PlainSource = memo(function PlainSource({ path, text, plain, focusL
           <Button size="icon-xs" variant="ghost" aria-label="Jump to line" disabled={!lines.length} onClick={() => go(Number(jump.current?.value))}><ArrowRight aria-hidden /></Button>
         </div>
         <span role="status" className="px-1 tabular-nums">{message || (lines.length ? `Line ${target.line} of ${lines.length}` : "Empty file")}</span>
+        {wrapControl}
         {lines.length > DIFF_CAP && (
           <div className="flex basis-full flex-wrap items-center gap-1">
             <Button size="xs" variant="ghost" disabled={!start} onClick={() => go(start - DIFF_CAP + 1)}>Previous</Button>

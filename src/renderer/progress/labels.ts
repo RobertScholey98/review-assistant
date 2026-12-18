@@ -39,10 +39,14 @@ export function workSubject(task: AssignmentView) {
   return task.requests.find(r => !closedByUser(r.outcome)) ?? task.requests[0];
 }
 
-export function sessionHeading(review: ReviewView, session: ReviewSession) {
-  const task = session.thread == null ? undefined : review.coordination?.assignments.findLast(
+export function sessionWork(review: ReviewView, session: ReviewSession) {
+  return session.thread == null ? undefined : review.coordination?.assignments.findLast(
     (a) => a.attempts.some((attempt) => attempt.thread === session.thread),
   );
+}
+
+export function sessionHeading(review: ReviewView, session: ReviewSession) {
+  const task = sessionWork(review, session);
   return progressLabel(review, (task && workSubject(task)?.text) ?? session.title).replace(/\s+/g, " ").trim() || roles[session.role];
 }
 

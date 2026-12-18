@@ -5,9 +5,10 @@ import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import type { Tally } from "../core/types";
+import type { ItemListing, Tally } from "../core/types";
+import type { Page } from "./ReviewWorkspace";
 import { GlobalActions, HeaderHints, PageBack, ReviewSwitcher, WindowControls } from "./navigation/Controls";
-import { plainLabel } from "./navigation/copy";
+import { backDestination, plainLabel } from "./navigation/copy";
 import { Mark } from "./Mark";
 import { Meter, tallyText } from "./Meter";
 
@@ -42,7 +43,7 @@ export const NEXT_UNREVIEWED = {
 
 /**
  * One open review's header: Back, where it is, its two branches, how far the review has got, the way to the next item,
- * and the controls that send requests. At narrower widths the item gets its own line.
+ * and the controls that send requests. The item keeps its own line even when a sheet borrows the guide.
  */
 export function ReviewBar({
   project,
@@ -55,6 +56,8 @@ export function ReviewBar({
   onStatus,
   verify,
   onBack,
+  backPage,
+  items,
   onNext,
   rounds,
 }: {
@@ -71,6 +74,8 @@ export function ReviewBar({
   verify?: ReactNode;
   /** Goes back to the page shown before, or null when there is none. */
   onBack: (() => void) | null;
+  backPage?: Page;
+  items?: readonly ItemListing[];
   /** Null when nothing is left to review. */
   onNext: (() => void) | null;
   /** Send changes and its dropdown, once the review has loaded. */
@@ -84,7 +89,7 @@ export function ReviewBar({
   const privateRuntime = useContext(WindowControls)?.privateRuntime;
   return (
     <>
-      <PageBack onBack={onBack} />
+      <PageBack onBack={onBack} destination={backDestination(backPage, items, privateRuntime)} />
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb data-has-page={page !== null || undefined}>
         {project !== null && page === null && (
           <>
@@ -95,7 +100,7 @@ export function ReviewBar({
           </>
         )}
         <HeaderHints>
-          <Hint label={`Overview · ${project ? project + " · " : ""}${reviewName}`} side="right">
+          <Hint label={<span data-scope-hint>Overview · {project && project + " · "}{reviewName}</span>} side="right">
             <button
               type="button"
               onClick={onOverview}
@@ -108,14 +113,11 @@ export function ReviewBar({
           </Hint>
           <ReviewSwitcher />
           {location !== null && (
-            <>
-              <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-              <Hint label={location} side="right">
-                <span className="flex min-w-0 font-medium" aria-current="page" tabIndex={0}>
-                  <Truncate>{location}</Truncate>
-                </span>
-              </Hint>
-            </>
+            <Hint label={<span data-scope-hint>{location}</span>} side="right">
+              <span className="flex min-w-0 font-medium" aria-current="page" tabIndex={0}>
+                <Truncate>{location}</Truncate>
+              </span>
+            </Hint>
           )}
         </HeaderHints>
       </nav>

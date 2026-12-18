@@ -23,7 +23,7 @@ import { Chains } from "./chains";
 import { locateEvidence } from "./evidence";
 import { Coverage, decisionToken } from "./coverage";
 import { beforeApproval, type ApprovalUndo } from "./decisions/undo";
-import { chainCommits, commitRange, FIX_NAMESPACE, fixToken, isAncestor, restoreDecision, type AcceptedFix, type ChainStand, type FixAccepted, type FixPreview } from "./decisions/fixes";
+import { chainCommits, commitRange, FIX_NAMESPACE, fixToken, isAncestor, laterFixChanges, restoreDecision, type AcceptedFix, type ChainStand, type FixAccepted, type FixPreview } from "./decisions/fixes";
 import { changesSinceApproval, inspectHistory, reverseChange } from "./history/inspection";
 import { scanImpacts } from "./history/impacts";
 import { importIndex } from "./history/definitions";
@@ -2326,7 +2326,12 @@ export class Reviews {
     });
     const sequence = this.#store.decisions.sequence(id, "item", item);
     const token = fixToken({ review: id, item, revision: row.revision, chain: n, seq, commits: shown.map((c) => c.sha), git, restore: restore.kind, sequence });
-    const preview: FixPreview = { token, item, seq, tip: git.tipSha, commits: shown.map(({ sha, subject, files }) => ({ sha, subject, files })), restore };
+    const later = laterFixChanges(branch, shown, git.tipSha);
+    const preview: FixPreview = {
+      token, item, seq, tip: git.tipSha, restore,
+      commits: shown.map(({ sha, subject, files }) => ({ sha, subject, files })),
+      ...(later && { later }),
+    };
     return ok({ preview, chain, row, content, live, git, tipBlobs, accepted, seq, sequence, prior, open: chains.find((c) => c.n === n)?.open ?? null });
   }
 

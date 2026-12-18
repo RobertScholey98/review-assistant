@@ -45,6 +45,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   const [draft, setDraft] = useState(() => readDraft(n ? load("draft", n) : null));
   const earlyDraft = useRef<Draft | undefined>(initialQuestion ? { text: initialQuestion, quotes: [] } : undefined);
   const box = useRef<HTMLTextAreaElement>(null);
+  const focusQuote = useRef<number | null>(null);
   const page = useRef<HTMLDivElement>(null);
   const pending = useRef(false);
   const seq = useRef(0);
@@ -85,7 +86,13 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   const request = async (action?: LearnAction) => {
     if (!n || pending.current) return;
     const ticket = ++seq.current;
-    if (action) { pending.current = true; setBusy(true); }
+    if (action) {
+      pending.current = true;
+      // Move before disabling the trigger. Never refocus on a response, which may
+      // arrive after a Tab, a trip to history, or even closing this document.
+      (history ? page.current : box.current ?? page.current)?.focus({ preventScroll: true });
+      setBusy(true);
+    }
     fail("");
     const sent = load("draft", n);
     try {
@@ -96,7 +103,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
       update(result.data);
       // Closing, reopening and editing another draft while the request travels must not clear it.
       if (action?.kind === "ask" && load("draft", n) === sent) edit({ text: "", quotes: [] });
-      if (action?.kind === "restore") toggle(false);
+      if (action?.kind === "restore" && history && page.current === document.activeElement) toggle(false);
       if (action) refresh();
     } catch {
       if (ticket === seq.current) fail("Couldn’t read the explanation. Reload before trying again.");
@@ -160,21 +167,15 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   };
   const quotedElsewhere = draft.quotes.length > 0 && draft.on !== current?.n;
   const add = (quotes: LearnQuote[]) => {
-    if (!current || busy || quotedElsewhere) return;
+    if (!current || busy || quotedElsewhere || !quotes.length) return;
+    focusQuote.current = draft.quotes.length;
     edit(addQuotes(draft, quotes, current.n));
     document.getSelection()?.removeAllRanges();
     select([]);
-    requestAnimationFrame(() => {
-      const fields = page.current?.parentElement?.querySelectorAll<HTMLTextAreaElement>("[data-learn-quote] textarea");
-      fields?.[draft.quotes.length]?.focus();
-    });
   };
   const ask = () => {
     const action = doc && askAction(doc, draft);
-    if (!busy && action) {
-      box.current?.focus();
-      void request(action);
-    }
+    if (!busy && action) void request(action);
   };
   const showHistory = () => {
     if (!history && page.current) {
@@ -205,22 +206,25 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   return (
     <>
       {about && <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-1.5 text-xs text-fg-muted" data-learn-origin>
-        <Truncate className="min-w-0 flex-1">{targetName(about, review) + (current && "quote" in about ? " · “" + about.quote + "”" : "")}</Truncate>
+        <Truncate className="min-w-menu flex-1">{targetName(about, review) + (current && "quote" in about ? " · “" + about.quote + "”" : "")}</Truncate>
         <OriginLabel origin={source?.origin} />
         {source && (onSource || (about.kind !== "review" && (item === about.item || onItem))) &&
           <Button size="xs" variant="ghost" onClick={() => jump(source)} data-learn-jump>Source</Button>}
-        {count > 0 && !history && <Button size="xs" variant="ghost" data-learn-changes onClick={showChanges}>
-          {count === 1 ? "Show change" : "Next change · " + count}
-        </Button>}
-        {current && <Button size="xs" variant="ghost" aria-pressed={history} onClick={showHistory} data-learn-history>
-          {history ? "Back to explanation" : "Revision history"}
-          {!history && multiple && <span className="text-fg-muted tabular-nums">{current.n} of {doc.revisions.length}</span>}
-        </Button>}
+        {current && <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
+          {count > 0 && !history && <Button size="xs" variant="ghost" data-learn-changes onClick={showChanges}>
+            {count === 1 ? "Show change" : "Next change · " + count}
+          </Button>}
+          <Button size="xs" variant="ghost" aria-pressed={history} onClick={showHistory} data-learn-history
+            aria-label={history ? "Back to explanation" : "Revision history"} aria-description={multiple ? "Revision " + current.n + " of " + doc.revisions.length : undefined}>
+            {history ? "Back to explanation" : "History"}
+            {!history && multiple && <span className="text-fg-muted tabular-nums">{current.n}/{doc.revisions.length}</span>}
+          </Button>
+        </div>}
       </div>}
       {error && <div role="alert" className="flex max-h-shot shrink-0 items-center gap-2 overflow-auto px-4 py-2 text-sm text-danger wrap-anywhere">{error}
         {n && <Button size="xs" onClick={() => void request()}>Reload</Button>}
       </div>}
-      <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="scroll-gutter relative min-h-0 flex-auto overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" data-learn-scroll data-learn-intro={!current || undefined}>
+      <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="scroll-gutter relative min-h-0 flex-auto overflow-y-auto overscroll-contain px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-learn-intro:grow-0" data-learn-scroll data-learn-intro={!current || undefined}>
         <div className={current ? "mx-auto grid max-w-measure min-w-0 gap-5" : "grid min-w-0"} data-learn={n}>
           {history && doc ? (
             <div className="grid min-w-0 gap-3">
@@ -255,10 +259,12 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
               <div className="grid min-w-0 gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
                   <h2 className="mr-auto min-w-0 text-lg font-semibold text-fg wrap-anywhere">{current.document.title}</h2>
-                  {doc?.canUndo && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "undo" })} data-learn-undo><Undo2 />Undo to revision {current.parent}</Button>}
-                  {!settled && <Hint side="top" label="Ask for a new explanation using the latest code">
-                    <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "rebuild" })} data-learn-rebuild><RotateCcw />Rebuild</Button>
-                  </Hint>}
+                  <div className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden">
+                    {doc?.canUndo && <Button size="xs" variant="ghost" disabled={busy || active} onClick={() => void request({ kind: "undo" })} data-learn-undo><Undo2 />Undo to revision {current.parent}</Button>}
+                    {!settled && <Hint side="top" hoverOnly label="Ask for a new explanation using the latest code">
+                      <Button size="xs" variant="ghost" aria-description="Start a read-only session to rewrite this explanation using the latest code" disabled={busy || active} onClick={() => void request({ kind: "rebuild" })} data-learn-rebuild><RotateCcw />Rebuild</Button>
+                    </Hint>}
+                  </div>
                 </div>
                 {question && <p className="line-clamp-2 text-sm text-fg-muted wrap-anywhere" data-learn-cause>
                   {questionTitle(question)}
@@ -286,7 +292,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
               <h2 className="text-lg font-semibold">{active ? "Writing your explanation…" : "What would you like to understand?"}</h2>
               {about && "quote" in about && <blockquote className="max-h-shot overflow-y-auto border-l-2 border-border pl-3 text-sm whitespace-pre-wrap text-fg-muted wrap-anywhere">{about.quote}</blockquote>}
               {!active && !settled && <p className="text-sm text-fg-muted" data-learn-audience>
-                Explain asks {reader} in a new session. Writers can’t see your question or answer. Leave the question blank for a general explanation.
+                Explain asks {reader} in a separate read-only session. Writers can’t see your question or answer. Leave the question blank for a general explanation.
               </p>}
               {!active && !settled && !error && (!doc || doc.suggestions.kind === "working") &&
                 <div role="status" className="min-h-shot text-sm text-fg-muted">{doc ? "Suggesting questions in a private, read-only session…" : "Opening Learn…"}</div>}
@@ -309,7 +315,8 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
             {(activeQuestion(q) || !settled) && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void request({ kind: activeQuestion(q) ? "stop" : "retry", question: q.n })} data-learn-recovery={q.n}>{activeQuestion(q) ? "Stop" : "Retry"}</Button>}
           </div>)}
       </div>}
-      {!settled && !history && <FollowUp doc={doc} draft={draft} busy={busy} box={box} selection={selection} edit={edit} add={add} restore={restore} ask={ask} />}
+      {!settled && <FollowUp hidden={history} doc={doc} draft={draft} busy={busy} box={box} focusQuote={focusQuote}
+        selection={selection} edit={edit} add={add} restore={restore} ask={ask} />}
     </>
   );
 }

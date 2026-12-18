@@ -5,6 +5,7 @@ import { sectionHeading } from "../../core/types";
 import { privateLabel } from "../navigation/copy";
 import type { Api } from "../api";
 import type { Notice } from "../notice";
+import { foldsInMargin } from "../chainPage";
 
 export type CommentIntent = { access: Access; now: boolean; seen?: Seen };
 export type Context = {
@@ -116,6 +117,17 @@ export function directFollowUp(conversation?: Pick<ChainView,"entries"> | null) 
     entries.some(e => e.kind === "reply" && e.by.kind === "author" && e.seq > last.seq);
 }
 
+/** Other anchors stay at their source. Prefer an explicit destination, then
+ * an unanswered decision or pending request, then the newest discussion.
+ * A reply arriving elsewhere must not pull the editor out from under us. */
+export function leadDiscussion(chains: readonly ChainView[], selected: ChainN | null) {
+  const available = chains.filter(chain => !foldsInMargin(chain));
+  return (available.find(chain => chain.n === selected)
+    ?? available.findLast(chain => chain.ask?.clarification)
+    ?? available.findLast(chain => chain.entries.some(e => e.kind === "request" && e.round === null))
+    ?? available.at(-1))?.n;
+}
+
 export function onlyRequest(view: ReviewView, n: ChainN, text: string) {
   const open = view.rounds.open;
   if (view.ownership === "peer" || view.review.settledAt !== null || open.length !== 1 || open[0]?.chain !== n) return false;
@@ -157,11 +169,11 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
   if (route.kind === "clarify") return report("Clarifying your comment", "No changes requested. Reply here to confirm what should change.");
   if (route.kind === "investigate") return report("Checking the code", "Read-only. The answer will appear in this conversation.");
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
-  if (!intent.now) return report("Added to pending review", "Use Send changes when you're ready.");
+  if (!intent.now) return report("Added to Requests", "Pending until you choose Send changes.");
   // Once converse succeeded, never invite a second submission even if delivery fails.
   const previous = [...review.chains, ...review.itemChains].find(c=>c.n===chain);
   const follow = typeof target === "number" && directFollowUp(previous);
-  if (!follow && review.rounds.open.length) return report("Added to pending review", "Other requests are pending. Nothing was sent.", true);
+  if (!follow && review.rounds.open.length) return report("Added to Requests", "Other requests are pending. Nothing was sent.", true);
   const fresh = await api.view(id);
   if (!fresh.ok) return report("Couldn't check pending requests", fresh.error.message, true);
   const updated = [...fresh.data.chains, ...fresh.data.itemChains].find(c=>c.n===chain);

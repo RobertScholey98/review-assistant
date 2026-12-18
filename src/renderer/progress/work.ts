@@ -49,17 +49,30 @@ export function workTitle(review: ReviewView, a: AssignmentView) {
   }
 }
 
-export function workSummary(review: ReviewView, a: AssignmentView) {
+export function workFocus(review: ReviewView, a: AssignmentView) {
   const open = recoveryFor(review, a);
   const request = open?.work[0] ?? open?.replies[0];
   const first = request && a.requests.find((r) => requestKey(r) === requestKey(request));
-  return progressLabel(review, (first ?? workSubject(a))?.text ?? a.grouping);
+  return first ?? workSubject(a);
+}
+
+export function workSummary(review: ReviewView, a: AssignmentView, focus = workFocus(review, a)) {
+  return progressLabel(review, focus?.text ?? a.grouping);
 }
 
 /** Entries include replies and questions. A sequence number is an entry in the
  * original comment, never the position of a request in a batch or a hold. */
 export function commentLabel({ chain, seq }: Pick<RequestRef, "chain" | "seq">) {
   return "Comment " + chain + (seq > 1 ? " · entry " + seq : "");
+}
+
+/** When two choices are entries of one comment, identify the first one too. */
+export function requestTargets(work: AssignmentView, subject = workSubject(work)) {
+  const { requests } = work;
+  const label = (r: RequestRef) => commentLabel(r) + (r.seq === 1 && requests.some(other =>
+    other.chain === r.chain && other.seq !== r.seq) ? " · entry 1" : "");
+  if (requests.length > 2 && subject) return label(subject) + " and " + (requests.length - 1) + " more";
+  return requests.map(label).join(" and ");
 }
 
 export function conflictLabel(hold: Hold, request: RequestRef) {

@@ -1,4 +1,4 @@
-import { ArrowUp, Check, ChevronDown, GitCommitHorizontal, History, PenLine, Reply, Sparkles, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, GitCommitHorizontal, History, PenLine, Reply, Sparkles, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { SubmitKey } from "@/components/ui/kbd";
@@ -12,7 +12,7 @@ import { CHAIN_STATE_LABEL } from "../core/machines";
 import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
 import { plainProse } from "../core/voice";
 import { CommentActions, ComposerActions, composerField, composerSurface, useAccess } from "./feedback/Composer";
-import { revealConversation, useComposerPosition } from "./feedback/position";
+import { fixPreviewOffset, revealConversation, useComposerPosition } from "./feedback/position";
 import { DismissClarification } from "./feedback/Clarification";
 import { commentLabel } from "./progress/work";
 import { entryDetails, replyContext } from "./feedback/evidence";
@@ -21,8 +21,9 @@ import { fixForReply, matchesPreview, returnedWork } from "./navigation/handback
 import { HistoryButton } from "./history/History";
 import { opinionKey } from "./feedback/opinion";
 import { ReplyQuestion } from "./document/ReplyQuestion";
-import { blockingComment, clarificationPair, converse, directFollowUp, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
+import { blockingComment, clarificationPair, converse, directFollowUp, leadDiscussion, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
 import { FeedbackButton } from "./feedback/Promotion";
+import { MarginDialogs } from "./feedback/MarginDialogs";
 import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
 import type { Api } from "./api";
@@ -144,6 +145,8 @@ const ChainContext = createContext<Chains | null>(null);
 
 /** What a page that draws chains hands the actions they share: the review, how to act on it, what a screen reader is told, and how the page lays chains out now. */
 type ChainHost = {
+  /** A link into a resolved conversation must reveal its entries before focus moves. */
+  readonly asked?: ChainN | null;
   readonly api: Api;
   readonly review: ReviewView;
   readonly act: Act;
@@ -454,13 +457,13 @@ function WordsBox({
           }}
           placeholder={pending ? "What should happen?" : placeholder}
           aria-label={pending ? "Reply to clarification" : label}
-          rows={grows || privateMode ? 1 : 2}
+          rows={grows || privateMode || conversation ? 1 : 2}
           readOnly={sending}
           aria-busy={sending || undefined}
           aria-describedby={described}
           className={cn(composerField, "max-h-shot overflow-y-auto", sending && "text-fg-muted",
             grows && !privateMode && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16",
-            privateMode ? "min-h-8" : conversation && "min-h-12")}
+            (privateMode || conversation) && "min-h-8")}
           data-chain-words
         />
       </div>
@@ -588,7 +591,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
   const fixHere = canAccept && aboutWhole(chain.anchor) && work?.request.replySeq === chain.entries.at(-1)?.seq;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {fixHere ? <FixDecision chains={chains} chain={chain} /> : privateMode ? <PrivateStatus chain={chain} /> : <ChainStateTag state={chain.state} />}
+      {fixHere ? <FixDecision chains={chains} chain={chain} /> : privateMode ? <PrivateStatus chain={chain} compact={canAccept || inOpenRound(chain)} /> : <ChainStateTag state={chain.state} />}
       {heading}
       {!chains.settled && pending && <>
         <Button size="xs" variant="accent" data-chain-reply data-clarification-reply={pending.seq}
@@ -773,10 +776,26 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const work = chains.returned.get(chain.n);
+  const decision = useRef<HTMLDivElement>(null);
+  const startedAt = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const panel = decision.current;
+    const pane = panel?.closest<HTMLElement>("[data-page-scroll]");
+    if (!preview || !pane || !panel || document.activeElement !== panel ||
+      pane.scrollTop !== startedAt.current || !panel.querySelector("[data-accept-fix]")) return;
+    const reply = panel.closest("[role=log]")?.querySelector(`[data-chain-seq="${chain.n}-${work?.request.replySeq}"]`);
+    pane.scrollTop += fixPreviewOffset(pane.getBoundingClientRect(), panel.getBoundingClientRect(), reply?.getBoundingClientRect());
+  }, [preview]);
   if (!work || !fixForReply(review, chain, work)) return null;
   const current = preview && matchesPreview(review, chain, preview, work);
   const blocker = current ? blockingComment(preview, review) : undefined;
+  const latest = current ? preview.later?.at(-1) : undefined;
+  const pathInReview = (path: string) => review.files.some(file => file.path === path);
+  const historyPath = latest?.files.find(pathInReview) ?? preview?.commits.flatMap(c => c.files).find(pathInReview);
   const inspect = async () => {
+    const panel = decision.current;
+    panel?.focus({ preventScroll: true });
+    startedAt.current = panel?.closest("[data-page-scroll]")?.scrollTop;
     setBusy(true);
     setError("");
     const result = await api.fixPreview(review.review.id, chain.n);
@@ -795,16 +814,17 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
     setPreview(null);
     setBusy(false);
   };
-  return <div className="grid min-w-0 max-w-full gap-1.5 text-sm wrap-anywhere" data-fix-decision={chain.n}>
+  return <div ref={decision} tabIndex={-1} role="group" aria-label={"Fix for " + commentLabel(work.request)}
+    className="grid min-w-0 max-w-full gap-1.5 rounded-sm text-sm wrap-anywhere outline-none focus-visible:ring-2 focus-visible:ring-ring" data-fix-decision={chain.n}>
     {!current && <Button type="button" size="xs" variant="accent" data-preview-fix disabled={busy}
       className="justify-self-start" onClick={() => void inspect()}>{busy ? "Checking…" : "Review fix"}</Button>}
     {error && <p role="alert" className="text-danger">{error}</p>}
     {preview && !current && <p role="status" className="text-warning">The comparison changed. Check the latest fix before accepting.</p>}
     {current && <>
-      <p className="font-medium">Changes for Comment {chain.n}</p>
+      <p className="font-medium">Changes for {commentLabel(work.request)}</p>
       <ul className="grid min-w-0 gap-1">
         {preview.commits.map(commit => {
-          const path = commit.files.find(p => review.files.some(file => file.path === p)) ?? commit.files[0];
+          const path = commit.files.find(pathInReview) ?? commit.files[0];
           return <li key={commit.sha} className="min-w-0" data-fix-commit={commit.sha}>
             {commit.subject}
             {path && <HistoryButton label="View patch" path={path} commit={commit.sha} api={api} review={review.review.id} onSaved={refresh} />}
@@ -812,6 +832,23 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
           </li>;
         })}
       </ul>
+      {latest && <div className="grid min-w-0 gap-1 border-l-2 border-warning pl-2" data-fix-later>
+        <p className="font-medium text-warning">Code changed again after this fix</p>
+        <p>{latest.subject}</p>
+        <details className="min-w-0 text-xs text-fg-muted">
+          <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+            Later changes · {preview.later?.length}
+          </summary>
+          {preview.later?.map(commit => <div key={commit.sha} className="grid min-w-0 gap-0.5 py-1">
+            <span>{commit.subject} · <span className="font-mono">{commit.sha}</span></span>
+            {commit.files.map(path => <span key={path} className="font-mono">{path}</span>)}
+          </div>)}
+        </details>
+      </div>}
+      {historyPath && <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs text-fg-muted">
+        <HistoryButton label="File history" path={historyPath} api={api} review={review.review.id} onSaved={refresh} />
+        {preview.commits.some(commit => commit.files.length > 1) && <span className="font-mono">{historyPath}</span>}
+      </div>}
       <p data-fix-restore={preview.restore.kind} className="text-xs text-fg-muted">
         {preview.restore.kind === "restore"
           ? "Accepting resolves this conversation and restores your previous item approval if the checks still pass."
@@ -826,7 +863,10 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
         <Button type="button" size="xs" variant="accent" disabled={busy} data-accept-fix onClick={() => void accept()}>
           <Check aria-hidden />Accept fix
         </Button>
-        <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => setPreview(null)}>Cancel</Button>
+        <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => {
+          setPreview(null);
+          requestAnimationFrame(() => decision.current?.querySelector<HTMLElement>("[data-preview-fix]")?.focus());
+        }}>Cancel</Button>
       </div>
     </>}
   </div>;
@@ -880,8 +920,8 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           </div>
           {details?.session && <ReplySession session={details.session} />}
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
-          {chains && identity && chains.host.review.privateRuntime && !chains.settled && entry.kind === "reply" && (
-            <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq}
+          {chains && identity && chains.host.review.privateRuntime && entry.kind === "reply" && (
+            <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq} compact={!aboutWhole(chain.anchor) && !!details?.requestLabel}
               label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
           )}
         </div>
@@ -999,7 +1039,7 @@ function AlsoChanged({ chain }: { chain: ChainView }) {
 function NextWords({ chain, footer, chips, boxRef }: { chain: ChainView; footer?: boolean; chips?: boolean; boxRef?: Ref<HTMLTextAreaElement> }) {
   const chains = useContext(ChainContext);
   if (chains === null || chains.settled) return null;
-  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder="Say more, or answer the reply" footer={footer} chips={chips} boxRef={boxRef} thread={chain.discuss.kind} grows reveal={chains.host.review.privateRuntime || chains.host.review.ownership === "peer"} />;
+  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder={`Reply to Comment ${chain.n}…`} footer={footer} chips={chips} boxRef={boxRef} thread={chain.discuss.kind} grows reveal={chains.host.review.privateRuntime || chains.host.review.ownership === "peer"} />;
 }
 
 function CloseButton({ onClose }: { onClose: () => void }) {
@@ -1080,13 +1120,36 @@ type Spot = { readonly top: number; readonly at: "quote" | "section" | "gone" };
  */
 function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; at: Spot["at"] | undefined; open: boolean; dialog: boolean; onToggle: () => void }) {
   const look = CHAIN_LOOK[chain.state];
-  const review = useContext(ChainContext)?.host.review;
-  const state = review?.privateRuntime || review?.ownership === "peer" ? outcome(chain) : CHAIN_STATE_LABEL[chain.state];
+  const chains = useContext(ChainContext);
+  const review = chains?.host.review;
+  const privateMode = review?.privateRuntime || review?.ownership === "peer";
+  const state = privateMode ? outcome(chain) : CHAIN_STATE_LABEL[chain.state];
   const name = `${state} ${chainName(chain)}`;
+  const draft = chains?.drafts.get(draftKey({ kind: "chain", n: chain.n }));
+  if (!dialog && privateMode && !aboutWhole(chain.anchor)) {
+    const question = chain.entries.findLast(e => e.kind !== "reply");
+    const count = chain.entries.filter(e => e.kind === "reply").length;
+    const replies = count === 1 ? "1 reply" : count + " replies";
+    const source = chain.anchor.kind === "diff" ? chain.anchor.diff.file : chain.anchor.quote;
+    return <Button variant="ghost" size="choice" aria-expanded={false} onClick={onToggle}
+      data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={at}
+      aria-label={`Comment ${chain.n} · ${name} · ${replies}${draft ? " · Draft" : ""} · ${question?.text ?? ""}`}>
+      <ChevronRight aria-hidden className="text-fg-muted" />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-fg-muted">
+          <span className={chain.ask?.clarification ? "font-semibold text-warning" : undefined}>{state}</span>
+          {draft && <span className="font-medium text-accent">Draft</span>}
+          <span className="ml-auto tabular-nums">{replies}</span>
+        </span>
+        <Truncate>{plainProse(question?.text ?? source)}</Truncate>
+        <Truncate className="text-xs font-normal text-fg-muted">{`Comment ${chain.n} · ${source}`}</Truncate>
+      </span>
+    </Button>;
+  }
   return (
     // No hint: the marker takes the focus once its chain starts, and a hint would cover the words it marks.
-    <Button variant="outline" size="icon-xs" aria-label={name} aria-expanded={open} aria-haspopup={dialog ? "dialog" : undefined} onClick={onToggle} data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={at}>
-      <look.icon aria-hidden className={TONE_TEXT[look.tone]} />
+    <Button variant="outline" size="icon-xs" aria-label={draft && privateMode ? "Draft · " + name : name} aria-expanded={open} aria-haspopup={dialog ? "dialog" : undefined} onClick={onToggle} data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={at}>
+      {draft && privateMode ? <PenLine aria-hidden className="text-accent" /> : <look.icon aria-hidden className={TONE_TEXT[look.tone]} />}
     </Button>
   );
 }
@@ -1144,6 +1207,7 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
   const chains = useContext(ChainContext);
   const answering = chain.ask?.status.kind === "working";
   const privateMode = chains?.host.review.privateRuntime || chains?.host.review.ownership === "peer";
+  const draft = privateMode && !replying && chains?.drafts.get(draftKey({ kind: "chain", n: chain.n }));
   const pending = clarificationPair(chain);
   return (
     <>
@@ -1153,9 +1217,9 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
         )}
         <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>} onReply={onReply ?? undefined}>
           {onReply !== null && !chain.ask?.clarification && (
-            <Button variant="ghost" size="xs" aria-label={`Reply to the ${chainName(chain)}`} onClick={onReply} data-chain-reply>
+            <Button variant="ghost" size="xs" aria-label={`${draft ? "Resume draft reply" : "Reply"} to the ${chainName(chain)}`} onClick={onReply} data-chain-reply>
               <Reply aria-hidden />
-              Reply
+              {draft ? "Resume draft" : "Reply"}
             </Button>
           )}
         </ChainHead>
@@ -1210,6 +1274,13 @@ const QUIET = { "aria-live": "off" } as const;
 function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>; chains: readonly ChainView[]; shown?: boolean; goneDives?: readonly SectionId[] }) {
   const chains = useContext(ChainContext);
   const [pointed, setPointed] = useState<Pointed>({ to: null, focus: null });
+  const [expanded, expand] = useState<ReadonlySet<ChainN>>(new Set());
+  const asked = chains?.host.asked;
+  useLayoutEffect(() => {
+    if (asked != null && all.some(chain => chain.n === asked && aboutWhole(chain.anchor) && chain.state === "approved")) {
+      expand(before => new Set(before).add(asked));
+    }
+  }, [asked]);
   // Keep an opened composer at its writing height. Otherwise a pointer down on
   // Reply blurs the field and moves that same button before the click lands.
   const [opened, setOpened] = useState(false);
@@ -1234,7 +1305,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
     const now = document.activeElement;
     if (at === null || now === at.el || (now !== null && now !== document.body)) return;
     const card = log.current?.querySelector<HTMLElement>(`[data-chain-card="${at.chain}"]`);
-    (card?.querySelector<HTMLElement>("[data-chain-reply]") ?? card)?.focus({ preventScroll: true });
+    (card?.querySelector<HTMLElement>("[data-chain-reply], [data-resolved-thread]") ?? card)?.focus({ preventScroll: true });
   });
   const onC = useCallback((el: HTMLDivElement | null) => {
     if (el === null) return;
@@ -1271,6 +1342,13 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
   const rows = said.flatMap((one, i) => {
     const chain = byN.get(one.chain);
     if (chain === undefined) return [];
+    // Collapse only settled exchanges. A specific return, draft or reply
+    // always takes precedence. Keep interleaved entries in their original order.
+    const resolved = privateMode && chain.state === "approved" && whole.length > 1 &&
+      replying !== chain && !chains.drafts.has(draftKey({ kind: "chain", n: chain.n }));
+    const folded = resolved && asked !== chain.n && !expanded.has(chain.n);
+    const first = one.entry === chain.entries[0];
+    if (folded && !first) return [];
     const day = days[i] ?? "";
     return [
       ...((privateMode && days[0] === days.at(-1)) || (i > 0 && days[i - 1] === day)
@@ -1280,10 +1358,26 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
               {day}
             </li>,
           ]),
-      <li key={`${one.chain} ${one.entry.seq}`} className="min-w-0" data-entry-chain={chain.n}>
+      ...(resolved && first ? [
+        <li key={`resolved ${chain.n}`} className="min-w-0" data-chain-card={folded ? chain.n : undefined}>
+          <Button size="choice" variant="ghost" aria-expanded={!folded} data-resolved-thread={chain.n}
+            onClick={() => expand(before => {
+              const next = new Set(before);
+              if (folded) next.add(chain.n);
+              else next.delete(chain.n);
+              return next;
+            })}>
+            {folded ? <ChevronRight aria-hidden /> : <ChevronDown aria-hidden />}
+            <span className="text-xs text-fg-muted" data-message-outcome={folded || undefined}>Resolved</span>
+            <Truncate className="flex-1 font-normal">{plainProse(one.entry.text)}</Truncate>
+            <span className="text-xs text-fg-muted tabular-nums">{chain.entries.length} {chain.entries.length === 1 ? "message" : "messages"}</span>
+          </Button>
+        </li>
+      ] : []),
+      ...(!folded ? [<li key={`${one.chain} ${one.entry.seq}`} className="min-w-0" data-entry-chain={chain.n}>
         <Entry chain={chain} entry={one.entry} note={noteOf(chain, one.entry)} answers={one.answers} round={one.round} />
-      </li>,
-      ...(one.last
+      </li>] : []),
+      ...(one.last && !folded
         ? [
             // Keyed by its chain, so an entry that lands at the end leaves it, and the focus in it, where they are.
             <li key={`foot ${chain.n}`} {...QUIET} tabIndex={-1} className="-mt-2 grid min-w-0 gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-chain-card={chain.n}>
@@ -1364,7 +1458,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [] }: { about: E
               draft={{ kind: "chain", n: replying.n }}
               confirm={sendTo(replying.n)}
               label={`Your next words on the ${chainName(replying)}`}
-              placeholder="Say more, or answer the reply"
+              placeholder="Write a reply…"
               boxRef={box}
               thread={replying.discuss.kind}
               conversation
@@ -1454,7 +1548,7 @@ export function ReviewComments({
   const frame = useRef<HTMLDivElement>(null);
   const [say, live] = useSay("data-chain-live");
   const sends = useSends(review.review.id);
-  const chains = chainActions({ api, review, act, tell, refresh, say, layout: () => "markers", openItem: onItem, sections: null, sends, showNotice });
+  const chains = chainActions({ api, review, asked, act, tell, refresh, say, layout: () => "markers", openItem: onItem, sections: null, sends, showNotice });
   useReplyNews(review.chains, (chain) => inView(frame.current?.querySelector(commentsCardOf(chain.n))), () => "markers", say, showNotice, onShow);
   useLayoutEffect(() => {
     if (asked === null) return;
@@ -1659,6 +1753,9 @@ export function ChainLayer({
   const marked = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) ? [] : [{ chain, about: chain.anchor }]));
   const [box, setBox] = useState<Box | null>(null);
   const [card, setCard] = useState<ChainN | null>(null);
+  const [selected, selectDiscussion] = useState<ChainN | null>(null);
+  const privateRail = !!review.privateRuntime || review.ownership === "peer";
+  const lead = privateRail ? leadDiscussion(marked.map(({ chain }) => chain), selected) : undefined;
   /** The card over the content opened to be read, which takes the focus itself and leaves the caret out of its box. */
   const [reading, setReading] = useState<ChainN | null>(null);
   const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
@@ -1696,7 +1793,7 @@ export function ChainLayer({
     setBox(null);
     if (inside) open.back?.focus({ preventScroll: true });
   };
-  const host: ChainHost = { api, review, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem, showComment: onShow, sections: item.content.sections, story: item.content.story, sends, showNotice };
+  const host: ChainHost = { api, review, asked, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem, showComment: onShow, sections: item.content.sections, story: item.content.story, sends, showNotice };
   /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
   const startFrom = async (open: Box, text: string, as: Submission): Promise<Refusal | null> => {
     const done = await beginChain(host, open.about, text, as);
@@ -1709,6 +1806,7 @@ export function ChainLayer({
     if (still) {
       paint("comment", null);
       setBox(null);
+      if (privateRail) selectDiscussion(done.chain);
       if (open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
       else focusNext.current = `${markerOf(done.chain)}, ${marginCardOf(done.chain)}`;
     }
@@ -1724,7 +1822,10 @@ export function ChainLayer({
     setReading(null);
     setCard(opening ? n : null);
     // In the margin the card takes its marker's place, so the focus goes on to the card.
-    if (opening && state.current.layout === "margin") focusNext.current = marginCardOf(n);
+    if (opening && state.current.layout === "margin") {
+      if (privateRail) setShowing(n);
+      else focusNext.current = marginCardOf(n);
+    }
   };
   const closeCard = () => {
     const n = state.current.card;
@@ -1737,6 +1838,7 @@ export function ChainLayer({
   /** The card that holds the focus paints the words its chain quotes, and the paint goes with the focus. */
   const paints = (n: ChainN): Paints => ({
     onFocus: () => {
+      if (privateRail && card === null) selectDiscussion(n);
       const quote = quotes.current.get(n);
       painted.current = quote === undefined ? null : n;
       paint("chain", quote === undefined ? null : [quote]);
@@ -1790,7 +1892,7 @@ export function ChainLayer({
       if (el === null || el.closest("[data-slot='toast'], [data-slot='dialog-content'], [data-slot='dialog-overlay'], [data-model-picker]") !== null) return;
       if (state.current.box !== null && el.closest("[data-chain-box]") === null) tuck();
       const n = state.current.card;
-      if (n !== null && el.closest(`[data-chain-card="${n}"], [data-chain-marker="${n}"]`) === null) setCard(null);
+      if (n !== null && el.closest(`[data-chain-card="${n}"], [data-chain-marker="${n}"], [data-chain-margin] [data-chain-marker]`) === null) setCard(null);
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
@@ -1799,11 +1901,11 @@ export function ChainLayer({
   useEffect(() => {
     if (settled) tuck();
   }, [settled]);
-  // In the margin a card is open only while its chain folds, so one opened from its marker shuts when an Ask unfolds it,
-  // and the chain folds to its marker again once it may.
+  // A marker expansion stops being temporary when the same card becomes
+  // the main discussion. Its existing focus and contents stay in place.
   useEffect(() => {
-    if (layout === "margin" && marked.some(({ chain }) => chain.n === card && !foldsInMargin(chain))) setCard(null);
-  }, [layout, card, item.chains]);
+    if (layout === "margin" && marked.some(({ chain }) => chain.n === card && (privateRail ? chain.n === lead : !foldsInMargin(chain)))) setCard(null);
+  }, [layout, card, item.chains, privateRail, lead]);
   useEffect(
     () => () => {
       paint("comment", null);
@@ -1823,6 +1925,10 @@ export function ChainLayer({
     const onSelection = now.marked.find(({ chain }) => chain.n === n)?.chain;
     setBox(null);
     paint("comment", null);
+    if (privateRail && onSelection) {
+      selectDiscussion(n);
+      if (!foldsInMargin(onSelection)) setCard(null);
+    }
     if (onSelection !== undefined && now.layout === "markers") {
       setReading(n);
       return setCard(n);
@@ -1926,6 +2032,7 @@ export function ChainLayer({
     if (showing === null) return;
     const chain = item.chains.find((other) => other.n === showing);
     if (chain === undefined || (!aboutWhole(chain.anchor) && layout === "markers")) return setShowing(null);
+    if (privateRail && !aboutWhole(chain.anchor) && measured.current && !samePlaced(placed, measured.current)) return;
     const target = frame.current?.querySelector<HTMLElement>(aboutWhole(chain.anchor) ? commentsCardOf(chain.n) : marginCardOf(chain.n));
     if (target == null) return;
     target.focus({ preventScroll: true });
@@ -1959,8 +2066,9 @@ export function ChainLayer({
     if (target.contains(document.activeElement)) focusNext.current = null;
   });
 
-  /** A chain in the margin is its card, folded to a marker while it is approved or working on a request and its card is shut. */
-  const folded = (chain: ChainView) => foldsInMargin(chain) && card !== chain.n;
+  // A temporary expansion replaces the lead discussion until dismissed.
+  // Never stack a blank reply box for each selection in the private rail.
+  const folded = (chain: ChainView) => privateRail ? chain.n !== (card ?? lead) : foldsInMargin(chain) && card !== chain.n;
   const top = (n: ChainN) => spots.get(n)?.top ?? 0;
   const opened = placed.opened !== null && placed.opened.n === card ? marked.find(({ chain }) => chain.n === card)?.chain : undefined;
   return (
@@ -1976,36 +2084,38 @@ export function ChainLayer({
               </div>
             );
           })}
-        {layout === "margin" && marked.length > 0 && (
-          <ul aria-label="Comments beside the item" className="absolute inset-y-0 w-margin" style={{ left: `calc(100% + ${MARGIN_INSET}px)` }} data-no-dive data-chain-margin>
-            {/* Drawn top down, so Tab walks the margin in the order it reads. */}
-            {[...marked]
-              .sort((a, b) => top(a.chain.n) - top(b.chain.n))
-              .map(({ chain }) => {
-                const spot = spots.get(chain.n);
-                // A chain not placed yet is drawn out of sight, so the next measure has its height.
-                const at = { top: spot?.top ?? 0, visibility: spot === undefined ? "hidden" : undefined } as const;
-                return folded(chain) ? (
-                  <li key={chain.n} ref={watchChain} className="absolute inset-x-0 flex" style={at} data-margin-chain={chain.n}>
-                    <ChainMarker chain={chain} at={spot?.at} open={false} dialog={false} onToggle={() => toggle(chain.n)} />
-                  </li>
-                ) : (
-                  <ChainItem
-                    key={chain.n}
-                    ref={watchChain}
-                    chain={chain}
-                    onClose={card === chain.n && foldsInMargin(chain) ? closeCard : undefined}
-                    chips={false}
-                    gone={spot?.at === "gone"}
-                    className="absolute inset-x-0"
-                    style={at}
-                    {...paints(chain.n)}
-                    data-margin-chain={chain.n}
-                  />
-                );
-              })}
-          </ul>
-        )}
+        <MarginDialogs>
+          {layout === "margin" && marked.length > 0 && (
+            <ul aria-label="Comments beside the item" className="absolute inset-y-0 w-margin" style={{ left: `calc(100% + ${MARGIN_INSET}px)` }} data-no-dive data-chain-margin>
+              {/* Drawn top down, so Tab walks the margin in the order it reads. */}
+              {[...marked]
+                .sort((a, b) => top(a.chain.n) - top(b.chain.n))
+                .map(({ chain }) => {
+                  const spot = spots.get(chain.n);
+                  // A chain not placed yet is drawn out of sight, so the next measure has its height.
+                  const at = { top: spot?.top ?? 0, visibility: spot === undefined ? "hidden" : undefined } as const;
+                  return folded(chain) ? (
+                    <li key={chain.n} ref={watchChain} className="absolute inset-x-0 flex" style={at} data-margin-chain={chain.n}>
+                      <ChainMarker chain={chain} at={spot?.at} open={false} dialog={false} onToggle={() => toggle(chain.n)} />
+                    </li>
+                  ) : (
+                    <ChainItem
+                      key={chain.n}
+                      ref={watchChain}
+                      chain={chain}
+                      onClose={card === chain.n && (privateRail || foldsInMargin(chain)) ? closeCard : undefined}
+                      chips={false}
+                      gone={spot?.at === "gone"}
+                      className="absolute inset-x-0"
+                      style={at}
+                      {...paints(chain.n)}
+                      data-margin-chain={chain.n}
+                    />
+                  );
+                })}
+            </ul>
+          )}
+        </MarginDialogs>
         {opened !== undefined && placed.opened !== null && <ChainCard key={opened.n} chain={opened} at={placed.opened.at} gone={spots.get(opened.n)?.at === "gone"} caret={reading !== opened.n} paints={paints(opened.n)} onClose={closeCard} />}
         {box !== null && !settled && where(<CommentBox key={box.id} open={box} onConfirm={(text, as) => startFrom(box, text, as)} onTuck={tuck} />, box.surface)}
       </ChainContext.Provider>

@@ -1,5 +1,5 @@
 import { useContext, useId, useRef, useState, type ReactNode } from "react";
-import { FlaskConical, ArrowUpRight } from "lucide-react";
+import { Check, FlaskConical, ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Code } from "@/components/ui/kbd";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -99,8 +99,9 @@ function Example({ block, host, memory, field }: {
         return <Button size="xs" variant={i === index ? "outline" : "ghost"} key={i} aria-pressed={i === index}
           aria-description={differs ? "The before and after results differ." : undefined}
           onClick={() => { pick(i); memory?.patch({ [field]: i }); }}>
+          <Check aria-hidden className={i === index ? "text-accent" : "invisible"} />
           <span className="min-w-0 whitespace-normal wrap-anywhere">{c.label}</span>
-          {differs && <span aria-hidden className="font-medium text-accent" data-result-differs />}
+          {differs && <span aria-hidden className="font-medium text-fg-muted" data-result-differs />}
         </Button>;
       })}
     </div>

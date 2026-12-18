@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type ToggleEvent } from "react";
+import { useRef, type ReactNode, type RefObject, type ToggleEvent } from "react";
 import { ChevronDown, ChevronRight, CircleCheck, GitCompareArrows, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -76,7 +76,7 @@ export function PlanIdentity({ plan }: { plan: Plan }) {
 function revealDetails({ target, currentTarget: panel }: ToggleEvent<HTMLDivElement>) {
   if (!(target instanceof HTMLDetailsElement)) return;
   if (!target.open) {
-    if (!panel.querySelector(":scope > details[open], [data-plan-facts][open], [data-plan-claims][open]")) panel.scrollTop = 0;
+    if (!panel.querySelector(":scope > details[open], [data-plan-checks][open], [data-plan-facts][open], [data-plan-claims][open]")) panel.scrollTop = 0;
     return;
   }
   const bounds = panel.getBoundingClientRect();
@@ -86,8 +86,7 @@ function revealDetails({ target, currentTarget: panel }: ToggleEvent<HTMLDivElem
   }
 }
 
-function Preview({ plan }: { plan: Plan }) {
-  const panel = useRef<HTMLDivElement>(null);
+function Preview({ plan, panel }: { plan: Plan; panel: RefObject<HTMLDivElement | null> }) {
   const { source, tip, base, totals, checkout, tipCheckout } = plan;
   const pr = source.kind === "pull-request" ? source : null;
   const sameBranches = pr && tip.kind === "branch" && tip.ref === pr.tipBranch && base.kind === "branch" && base.ref === pr.baseBranch;
@@ -112,7 +111,7 @@ function Preview({ plan }: { plan: Plan }) {
         {plan.notes.filter((note) => note.code !== "uncommitted" && (note.code !== "tip_not_checked_out" || tipCheckout)).map((note, i) => <p key={i} className="text-warning">{note.text}</p>)}
       </div>
       <ScrollPane ref={panel} tabIndex={-1} role="region" aria-label="Comparison details" onToggle={revealDetails} inset="none"
-        className="peer mb-0 overscroll-contain px-3 pb-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+        className="mb-0 overscroll-contain px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
         <details data-plan-files open={showFiles}>
           <PlanSummary>
             {totals.files} changed {totals.files === 1 ? "file" : "files"}<span className="ml-3 text-success">+{totals.added}</span> <span className="text-danger">−{totals.removed}</span>
@@ -148,70 +147,66 @@ function Preview({ plan }: { plan: Plan }) {
             ))}
           </details>
         ) : null}
-        {pr && (
-          <details data-plan-checks>
-            <PlanSummary>PR checks and linked work</PlanSummary>
-            <div className="grid gap-1 py-2">
-              <p className="text-xs text-fg-muted">Provider checks at <span className="font-mono select-text">{tip.sha.slice(0, 12)}</span></p>
-              {pr.checks === null ? "Checks unavailable" : pr.checks.length === 0 ? "No checks reported" : pr.checks.map((c, i) => <p key={i}>{c.name} · {c.state}</p>)}
-              <p className="text-xs text-fg-muted">Local test runs are tracked separately.</p>
-              {pr.linkedWork.map((w) => <p key={w.id}>Linked work · {w.id}{w.title && ` · ${w.title}`}</p>)}
-              <p>{pr.conversations === null ? "Conversations unavailable" : `Conversations · ${pr.conversations}`}</p>
-              {!!pr.verdicts?.length && (
-                <div className="mt-2 grid gap-1 text-xs text-fg-muted" data-pr-verdicts>
-                  <p className="font-medium text-fg">Reviews on the pull request</p>
-                  {pr.verdicts.map((v, i) => (
-                    <p key={i}>{v.who} · {v.verdict.replaceAll("-", " ")} · {v.current === null ? "revision unknown" :
-                      v.current ? "this revision" : "earlier revision"}</p>
-                  ))}
-                </div>
-              )}
-            </div>
-          </details>
-        )}
-        <div className="flex min-w-0 flex-wrap gap-x-4">
-          <details data-plan-facts className="min-w-0 open:basis-full">
-            <PlanSummary>Git facts and revisions</PlanSummary>
-            <div className="grid min-w-0 gap-2 py-2">
-              <div className="font-mono text-xs text-fg-muted select-text"><p>Base {base.sha}</p><p>Merge base {plan.mergeBase}</p><p>Tip {tip.sha}</p></div>
-              {plan.facts.map((fact) => (
-                <div key={fact.id}>
-                  <p>{fact.text}</p>
-                  <p className="font-mono text-xs text-fg-muted">{fact.evidence.sha.slice(0, 8)} · {fact.evidence.paths.join(", ")}{fact.evidence.total > fact.evidence.paths.length && ` and ${fact.evidence.total - fact.evidence.paths.length} more`}</p>
-                </div>
-              ))}
-            </div>
-          </details>
-          {plan.claims.length > 0 && (
-            <details data-plan-claims className="min-w-0 open:basis-full">
-              <PlanSummary>{pr ? "PR and commit claims" : "Commit claims"} <span className="text-xs font-normal text-fg-muted">· unverified</span></PlanSummary>
-              {plan.claims.map((claim, i) => (
-                <blockquote className="grid gap-1 py-2" key={i}>
-                  <p className="text-xs font-medium text-fg-muted">
-                    {{ description: "PR description", conversation: "PR comment", "linked-work": "Linked work", commit: "Commit message" }[claim.from]}
-                    {claim.sha && <bdi className="font-mono" data-claim-commit={claim.sha}> · {claim.sha.slice(0, 12)}</bdi>}
-                    {claim.who ? " · " + claim.who : " · Author unknown"}{claim.byAuthor && " · PR author"}
-                    {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
-                    {claim.truncated && " · excerpt"}
-                  </p>
-                  {claim.at && <p className="text-xs text-fg-muted" data-claim-location>
-                    <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment · revision unknown
-                  </p>}
-                  <p className="whitespace-pre-wrap">{claim.text}</p>
-                </blockquote>
-              ))}
+        {/* Give an expanded checks section room to align on its own summary.
+            The preceding excluded paths can then scroll away as whole lines. */}
+        <div className="pb-3 has-[[data-plan-checks][open]]:min-h-full">
+          {pr && (
+            <details data-plan-checks>
+              <PlanSummary>PR checks and linked work</PlanSummary>
+              <div className="grid gap-1 py-2">
+                <p className="text-xs text-fg-muted">Provider checks at <span className="font-mono select-text">{tip.sha.slice(0, 12)}</span></p>
+                {pr.checks === null ? "Checks unavailable" : pr.checks.length === 0 ? "No checks reported" : pr.checks.map((c, i) => <p key={i}>{c.name} · {c.state}</p>)}
+                <p className="text-xs text-fg-muted">Local test runs are tracked separately.</p>
+                {pr.linkedWork.map((w) => <p key={w.id}>Linked work · {w.id}{w.title && ` · ${w.title}`}</p>)}
+                <p>{pr.conversations === null ? "Conversations unavailable" : `Conversations · ${pr.conversations}`}</p>
+                {!!pr.verdicts?.length && (
+                  <div className="mt-2 grid gap-1 text-xs text-fg-muted" data-pr-verdicts>
+                    <p className="font-medium text-fg">Reviews on the pull request</p>
+                    {pr.verdicts.map((v, i) => (
+                      <p key={i}>{v.who} · {v.verdict.replaceAll("-", " ")} · {v.current === null ? "revision unknown" :
+                        v.current ? "this revision" : "earlier revision"}</p>
+                    ))}
+                  </div>
+                )}
+              </div>
             </details>
           )}
+          <div className="flex min-w-0 flex-wrap gap-x-4">
+            <details data-plan-facts className="min-w-0 open:basis-full">
+              <PlanSummary>Git facts and revisions</PlanSummary>
+              <div className="grid min-w-0 gap-2 py-2">
+                <div className="font-mono text-xs text-fg-muted select-text"><p>Base {base.sha}</p><p>Merge base {plan.mergeBase}</p><p>Tip {tip.sha}</p></div>
+                {plan.facts.map((fact) => (
+                  <div key={fact.id}>
+                    <p>{fact.text}</p>
+                    <p className="font-mono text-xs text-fg-muted">{fact.evidence.sha.slice(0, 8)} · {fact.evidence.paths.join(", ")}{fact.evidence.total > fact.evidence.paths.length && ` and ${fact.evidence.total - fact.evidence.paths.length} more`}</p>
+                  </div>
+                ))}
+              </div>
+            </details>
+            {plan.claims.length > 0 && (
+              <details data-plan-claims className="min-w-0 open:basis-full">
+                <PlanSummary>{pr ? "PR and commit claims" : "Commit claims"} <span className="text-xs font-normal text-fg-muted">· unverified</span></PlanSummary>
+                {plan.claims.map((claim, i) => (
+                  <blockquote className="grid gap-1 py-2" key={i}>
+                    <p className="text-xs font-medium text-fg-muted">
+                      {{ description: "PR description", conversation: "PR comment", "linked-work": "Linked work", commit: "Commit message" }[claim.from]}
+                      {claim.sha && <bdi className="font-mono" data-claim-commit={claim.sha}> · {claim.sha.slice(0, 12)}</bdi>}
+                      {claim.who ? " · " + claim.who : " · Author unknown"}{claim.byAuthor && " · PR author"}
+                      {claim.thread && " · " + (claim.thread === "wont-fix" ? "won’t fix" : claim.thread.replace("-", " "))}
+                      {claim.truncated && " · excerpt"}
+                    </p>
+                    {claim.at && <p className="text-xs text-fg-muted" data-claim-location>
+                      <span className="font-mono">{claim.at.path}{claim.at.line != null && "#" + claim.at.line}</span> · at time of comment · revision unknown
+                    </p>}
+                    <p className="whitespace-pre-wrap">{claim.text}</p>
+                  </blockquote>
+                ))}
+              </details>
+            )}
+          </div>
         </div>
       </ScrollPane>
-      <div className="hidden shrink-0 justify-center py-1 peer-data-more:flex">
-        <Button size="xs" variant="ghost" onClick={() => {
-          const el = panel.current;
-          if (!el) return;
-          el.focus({ preventScroll: true });
-          el.scrollTop += Math.max(1, el.clientHeight - 32);
-        }}>More comparison details<ChevronDown aria-hidden /></Button>
-      </div>
     </div>
   );
 }
@@ -219,11 +214,21 @@ function Preview({ plan }: { plan: Plan }) {
 export type Inspection = { kind: "idle" | "loading" } | { kind: "failed"; message: string } | { kind: "ready"; plan: Plan };
 
 export function Comparison({ inspection, refresh }: { inspection: Inspection; refresh: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
   return (
-    <section aria-label="Git comparison" className="flex min-h-0 min-w-0 flex-1 flex-col" data-inspection={inspection.kind}>
+    <section aria-label="Git comparison" className="group/comparison flex min-h-0 min-w-0 flex-1 flex-col" data-inspection={inspection.kind}>
       <div className="flex shrink-0 items-center gap-2 px-5 pt-5 pb-2">
         <GitCompareArrows aria-hidden className="size-4 text-fg-muted" />
         <h3 className="mr-auto text-base font-semibold">Git comparison</h3>
+        {/* Overflow must not change the height of the pane we just measured. */}
+        <div className="hidden group-has-[[data-more]]/comparison:flex">
+          <Button size="xs" variant="ghost" onClick={() => {
+            const el = panel.current;
+            if (!el) return;
+            el.focus({ preventScroll: true });
+            el.scrollTop += Math.max(1, el.clientHeight - 32);
+          }}>More <span className="in-data-[text-size=large]:sr-only">comparison </span>details<ChevronDown aria-hidden /></Button>
+        </div>
         {inspection.kind !== "idle" && <Button variant="ghost" size="xs" aria-disabled={inspection.kind === "loading"}
           onClick={() => { if (inspection.kind !== "loading") refresh(); }} data-plan-refresh>
           <RefreshCw aria-hidden />{inspection.kind === "failed" ? "Try again" : "Refresh"}
@@ -237,7 +242,7 @@ export function Comparison({ inspection, refresh }: { inspection: Inspection; re
       {inspection.kind === "failed" && <div className="overflow-y-auto px-5 pb-5">
         <Callout tone="danger" heading="Couldn't compare these revisions" role="alert"><p className="wrap-anywhere">{inspection.message}</p></Callout>
       </div>}
-      {inspection.kind === "ready" && <Preview plan={inspection.plan} />}
+      {inspection.kind === "ready" && <Preview plan={inspection.plan} panel={panel} />}
     </section>
   );
 }

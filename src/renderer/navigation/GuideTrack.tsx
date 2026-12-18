@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/ui/tooltip";
 import type { ItemId, ItemListing } from "../../core/types";
@@ -37,6 +37,7 @@ export function GuideTrack({ groups, progress, position, ready, onItem }: {
   ready: boolean;
   onItem: (id: ItemId) => void;
 }) {
+  const heading = useId();
   const [start, setStart] = useState<ItemId>();
   const [hover, setHover] = useState<ItemId>();
   const marks = useRef<HTMLSpanElement>(null);
@@ -105,15 +106,15 @@ export function GuideTrack({ groups, progress, position, ready, onItem }: {
           }}>
           {start && groups.map(group => group.items.length > 0 && (
             <section key={group.key} className="grid min-w-0 gap-0.5">
-              <h3 className="sticky top-0 z-sticky flex min-w-0 items-center justify-between gap-2 px-2 py-1 font-semibold" data-progress-group>
+              <h3 id={heading + group.key} className="sticky top-0 z-sticky flex min-w-0 items-center justify-between gap-2 px-2 py-1 font-semibold" data-progress-group>
                 <span className="line-clamp-2 wrap-anywhere">{plainLabel(group.title)}</span>
                 <span className="shrink-0 text-xs font-normal text-fg-muted">
-                  {group.items.filter(item => item.approval.state === "approved").length}/{group.items.length} approved
+                  {group.items.filter(item => item.approval.state === "approved").length} of {group.items.length} approved
                 </span>
               </h3>
               {group.items.map(item => {
                 const state = states.get(item.id);
-                return <button key={item.id} type="button" data-progress-item={item.id}
+                return <button key={item.id} type="button" data-progress-item={item.id} aria-describedby={heading + group.key}
                   ref={item.id === start ? focus : undefined} aria-current={item.id === current || undefined}
                   onClick={() => { setStart(undefined); onItem(item.id); }}
                   className="flex min-w-0 items-baseline justify-between gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-current:bg-selected">

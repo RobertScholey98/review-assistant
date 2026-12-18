@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowUpRight, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
@@ -25,6 +25,7 @@ export function ReminderBar({ review, item, onConversation }: {
 }) {
   const { reminders, save } = useReading();
   const current = reminders.get(item.id);
+  const field = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState<LinkedReminder | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -56,17 +57,20 @@ export function ReminderBar({ review, item, onConversation }: {
     <Dialog open={draft !== null} onOpenChange={(open) => { if (!open && !saving) setDraft(null); }}>
       <DialogContent size="form" data-reminder-form>
         <DialogHeader heading="Private reminder" />
-        {draft && <DialogBody>
-          <DialogDescription>{plainProse(item.content.title)}</DialogDescription>
-          <Select disabled={saving} items={reasons} value={draft.reason} onValueChange={(reason) => {
-            if (reason !== null && reason !== draft.reason) setDraft({ reason, text: draft.text });
-          }}>
-            <SelectTrigger aria-label="Why this is parked" data-reminder-reason><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {(Object.keys(reasons) as Reminder["reason"][]).map((r) =>
-                <SelectItem value={r} key={r} data-reason={r}>{reasons[r]}</SelectItem>)}
-            </SelectContent>
-          </Select>
+        {draft && <DialogBody className="min-w-0 content-start gap-4">
+          <DialogDescription className="font-medium wrap-anywhere">{plainProse(item.content.title)}</DialogDescription>
+          <div className="grid min-w-0 gap-1.5">
+            <span className="font-medium">Why this is parked</span>
+            <Select disabled={saving} items={reasons} value={draft.reason} onValueChange={(reason) => {
+              if (reason !== null && reason !== draft.reason) setDraft({ reason, text: draft.text });
+            }}>
+              <SelectTrigger className="w-full" aria-label="Why this is parked" data-reminder-reason><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {(Object.keys(reasons) as Reminder["reason"][]).map((r) =>
+                  <SelectItem value={r} key={r} data-reason={r}>{reasons[r]}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
           {links && <div className="grid min-w-0 gap-1.5">
             <span className="text-sm font-medium">{draft.reason === "feedback" ? "Link a change request" : "Link a question"} <span className="font-normal text-fg-muted">(optional)</span></span>
             {options.length || draft.chain ? <Select disabled={saving} value={key}
@@ -85,18 +89,29 @@ export function ReminderBar({ review, item, onConversation }: {
                 </SelectItem>)}
               </SelectContent>
             </Select> : <p className="text-xs text-fg-muted">No matching messages yet. You can add a link later.</p>}
-            {selected && <div className="grid max-h-shot min-w-0 gap-1 overflow-auto border-l-2 border-border-strong pl-3 text-xs wrap-anywhere" data-reminder-context>
+            {selected && <div className="grid max-h-path min-w-0 gap-1 overflow-auto border-l-2 border-border-strong pl-3 text-sm wrap-anywhere" data-reminder-context>
               <span className="font-medium">{selected.status}</span>
-              <span className="text-fg-muted" data-reminder-origin>{targetName(selected.chain.anchor, review)}{selected.chain.origin?.tip && " · " + selected.chain.origin.tip.slice(0, 8)}</span>
               <span>{selected.question.text}</span>
               {selected.reply && <span className="text-fg-muted">{privateLabel(replyText(selected.reply.text, selected.recovered))}</span>}
+              <details className="min-w-0 text-xs text-fg-muted" data-reminder-origin>
+                <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                  {targetName(selected.chain.anchor, review)}{selected.chain.origin?.tip && " · " + selected.chain.origin.tip.slice(0, 8)}
+                </summary>
+                <div className="grid gap-1 pt-1">
+                  <span>Comment {selected.chain.n} · Entry {selected.question.seq}</span>
+                  {selected.chain.origin?.tip && <span>Revision <span className="font-mono">{selected.chain.origin.tip}</span></span>}
+                  {selected.chain.origin?.base && <span>Base <span className="font-mono">{selected.chain.origin.base}</span></span>}
+                </div>
+              </details>
             </div>}
           </div>}
-          <label className="grid gap-2 text-sm">{prompts[draft.reason]}
-            <Textarea readOnly={saving} value={draft.text} maxLength={2000} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+          <label className="grid min-w-0 gap-1.5 text-sm">{prompts[draft.reason]}
+            <Textarea ref={field} className="max-h-thumb min-h-shot" readOnly={saving} value={draft.text} maxLength={2000} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
           </label>
-          {draft.reason === "ask" && !draft.text && <Button className="justify-self-start" size="xs" variant="ghost" onClick={() =>
-            setDraft({ ...draft, text: ("What should I check about “" + plainProse(item.content.title) + "” before approving?").slice(0, 2000) })}>Start with a question</Button>}
+          {draft.reason === "ask" && !draft.text && <Button className="justify-self-start" size="xs" variant="ghost" onClick={() => {
+            setDraft({ ...draft, text: ("What should I check about “" + plainProse(item.content.title) + "” before approving?").slice(0, 2000) });
+            field.current?.focus();
+          }}>Start with a question</Button>}
           {failed && <p role="alert" className="text-danger">Couldn’t save. Your reminder is still here. Try again.</p>}
           <p className="text-xs text-fg-muted">This reminder stays private. Saving sends nothing.</p>
         </DialogBody>}

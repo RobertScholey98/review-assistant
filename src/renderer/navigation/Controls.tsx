@@ -40,10 +40,10 @@ export function HeaderHints({ children }: { children: ReactNode }) {
   );
 }
 
-export function PageBack({ onBack }: { onBack: (() => void) | null }) {
+export function PageBack({ onBack, destination }: { onBack: (() => void) | null; destination?: string }) {
   const controls = useContext(WindowControls);
-  const back = controls?.backLabel;
-  const target = back && (controls.privateRuntime ? privateLabel(back) : plainLabel(back));
+  const back = controls?.backLabel ?? destination;
+  const target = back && (controls?.privateRuntime ? privateLabel(back) : plainLabel(back));
   const label = target ? "Back to " + target : "Back";
   if (!onBack) return (
     <BlockedHint label="There is no page to go back to" side="bottom" className="flex shrink-0" data-page-back-blocked>
@@ -53,9 +53,10 @@ export function PageBack({ onBack }: { onBack: (() => void) | null }) {
     </BlockedHint>
   );
   return (
-    <Hint label={label} shortcut={backShortcut} side="bottom" align="start">
-      <Button variant="ghost" size="xs" aria-label="Back" data-return={!!back || undefined} aria-description={label} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
-        <ArrowLeft aria-hidden /><Truncate>{target || label}</Truncate>
+    <Hint label={<span data-scope-hint>{label}</span>} shortcut={backShortcut} side="bottom" align="start">
+      <Button variant="ghost" size="xs" aria-label="Back" data-return={!!controls?.backLabel || undefined} aria-description={label} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
+        <ArrowLeft aria-hidden /><span>Back</span>
+        {target && <Truncate data-back-target>{"to " + target}</Truncate>}
       </Button>
     </Hint>
   );

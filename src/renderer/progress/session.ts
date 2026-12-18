@@ -81,6 +81,15 @@ export function liveControls(data: SessionActivity | undefined, recorded: Readon
 
 type Receipt = NonNullable<ReviewSession["controls"]>[number];
 
+/** A later attempt can reuse a session. Only a receipt for this run describes its stop. */
+export function interruption(session: ReviewSession | undefined, run: string | null | undefined) {
+  if (!run) return;
+  const receipt = session?.controls?.find(r => r.run === run && r.action === "interrupt");
+  if (receipt?.outcome === "stopped") return "Run interrupted";
+  if (receipt?.outcome === "stopping") return "Stop requested";
+  if (receipt?.outcome === "unconfirmed") return "Stop request unconfirmed";
+}
+
 export function receiptText({ action, outcome }: Receipt) {
   if (outcome === "stopped") return "Run stopped";
   if (outcome === "stopping") return "Stop requested";

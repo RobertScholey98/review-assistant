@@ -31,6 +31,8 @@ import { Prose, Section } from "./page";
 import { Explainers, GuideIntro, Revision } from "./planning/Guide";
 import { ProviderIcon } from "./planning/ProviderIcon";
 import { displayModel } from "./planning/modelCatalog";
+import { activityWaiting } from "./progress/model";
+import { pendingNow } from "./progress/session";
 import { providerName } from "./progress/labels";
 import type { ReviewMemory } from "./navigation/storage";
 import { ReadingContext } from "./readingState";
@@ -84,10 +86,11 @@ function Stat({ value, of, label, tone }: { value: number; of?: number; label: s
  * showing, and a count of none is no link.
  */
 function CommentCounts({ review, onComments }: { review: ReviewView; onComments: (filter: ChainFilter) => void }) {
+  const counts = stateCounts(review);
   return (
-    <div role="group" aria-label="Comments by state" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm" data-comment-counts>
+    <div role="group" aria-label={review.privateRuntime ? "Conversations by state" : "Comments by state"} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm" data-comment-counts>
       <span className="text-xs text-fg-muted">{review.privateRuntime ? "Messages" : "Comments"}</span>
-      {stateCounts(review).map(({ state, count, label }) =>
+      {counts.filter(({ count }) => !review.privateRuntime || count > 0).map(({ state, count, label }) =>
         count === 0 ? (
           <span key={state} className="flex items-center gap-1.5 text-fg-muted tabular-nums" data-comment-count={state}>
             <ChainStateIcon state={state} />
@@ -103,7 +106,9 @@ function CommentCounts({ review, onComments }: { review: ReviewView; onComments:
             data-comment-count-link
           >
             <ChainStateIcon state={state} />
-            {label}
+            {review.privateRuntime ? count + " " + {
+              open: "open", working: "in progress", waiting: count === 1 ? "reply ready" : "replies ready", approved: "resolved",
+            }[state] : label}
           </button>
         ),
       )}
@@ -247,6 +252,8 @@ export function Overview({
   const guided = !!review.guide || !!review.privateRuntime;
   const cautions = guideCautions(review.items, review.guide?.attentionItems);
   const writer = review.sessions?.find((session) => session.role === "writer");
+  const needsInput = writer && pendingNow(writer) > 0;
+  const attention = review.privateRuntime && !settled ? activityWaiting(review) : 0;
   const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
   // The defaults for new sessions may have changed since this writer started.
   const agent = writer?.agent;
@@ -285,8 +292,8 @@ export function Overview({
   /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
-  const waiting = !settled && !recovery && !failedWriter && !writerError && !writer?.pending && (writing || (!writer && writerStarted));
-  const writerLine = agent && !settled && (waiting || !!writer?.pending) && (
+  const waiting = !settled && !recovery && !failedWriter && !writerError && !needsInput && (writing || (!writer && writerStarted));
+  const writerLine = agent && !settled && (waiting || needsInput) && (
     <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted wrap-anywhere" data-writing-agent>
       <span className="inline-flex items-center gap-1.5 font-medium text-fg">
         <ProviderIcon provider={agent.provider} />{providerName(agent.provider)}
@@ -300,6 +307,14 @@ export function Overview({
           agent.access === "write" ? "Full access" : "Project default access"}
       </span>
     </p>
+  );
+  const empty = review.items.length === 0;
+  const activity = review.privateRuntime && onActivity && (
+    <Button size={attention || empty ? "default" : "xs"} variant={empty && needsInput ? "accent" : attention || empty ? "outline" : "ghost"} onClick={onActivity} data-writer-activity>
+      <Activity aria-hidden className={attention && !empty ? "text-warning" : undefined} />
+      {attention ? `Activity · ${attention} ${attention === 1 ? "needs" : "need"} attention` :
+        empty ? "Open Activity" : waiting ? "Writing…" : "Activity"}
+    </Button>
   );
   const firstFile = review.git.kind === "ok" ? review.files[0]?.path : undefined;
   const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, pr: prStanding(review.pr), round: review.tighten, writerOpen: startedFor("generate") });
@@ -441,14 +456,14 @@ export function Overview({
                 {waiting && <Spinner aria-hidden className="size-4 text-fg-muted" />}
                 {settled ? "No items to show" :
                   recovery ? (recovery.blocked ? "The comparison changed" : "The writer couldn’t finish") :
-                  writer?.pending ? "The writer needs your input" :
+                  needsInput ? "The writer needs your input" :
                   waiting ? "Writing the review…" : "No items published"}
               </h2>
               {writerLine}
               <p className="max-w-measure text-sm/relaxed text-fg-muted wrap-anywhere">
                 {settled ? "Bring the review back to continue." :
                   recovery ? privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason) :
-                  writer?.pending ? "Open Activity to answer a question or review a permission request." :
+                  needsInput ? "Open Activity to answer a question or review a permission request." :
                   failedWriter ? "Check the error above, then retry." :
                   writer?.status === "unreachable" ? "Check the writer’s connection in Activity before trying again." :
                   waiting ? "Items appear here as the writer publishes them. You can come back later." :
@@ -457,15 +472,13 @@ export function Overview({
             </div>
             {!settled && <div className="flex min-w-0 flex-wrap items-center gap-2">
               {recovery && !recovery.blocked && !review.agentSetup?.blocked && changeAgent}
-              {onActivity && <Button variant={writer?.pending ? "accent" : "outline"} onClick={onActivity} data-writer-activity>
-                <Activity aria-hidden />Open Activity
-              </Button>}
+              {activity}
               {waiting && firstFile && (
                 <Button variant="ghost" onClick={() => onViewer(sourceLink(firstFile, null))} data-first-file>
                   <FileSearch aria-hidden />Inspect first changed file
                 </Button>
               )}
-              {writer && !waiting && !writer.pending && !recovery && !failedWriter && !writerError && changeAgent}
+              {writer && !waiting && !needsInput && !recovery && !failedWriter && !writerError && changeAgent}
             </div>}
           </section>
         ) : (
@@ -515,7 +528,7 @@ export function Overview({
                 </Button>
               ) : onNext === null ? (
                 <span className="text-sm text-fg-muted" data-all-reviewed>
-                  {NEXT_UNREVIEWED.none}.
+                  {attention ? "The remaining items have open discussions." : NEXT_UNREVIEWED.none + "."}
                 </span>
               ) : (
                 <Button variant="accent" onClick={onNext} data-continue>
@@ -535,9 +548,7 @@ export function Overview({
                   className="rounded-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                   {gaps.length} {gaps.length === 1 ? "file" : "files"} with evidence gaps
                 </button>}
-                {review.privateRuntime && onActivity && <Button size="xs" variant="ghost" onClick={onActivity} data-writer-activity>
-                  <Activity aria-hidden />{writer?.pending ? "Writer needs input" : writing ? "Writing…" : "Activity"}
-                </Button>}
+                {activity}
               </div>
               {writerLine}
               {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}

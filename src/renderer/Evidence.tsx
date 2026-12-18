@@ -1,5 +1,5 @@
 import { ArrowUpRight, Check, CircleAlert, ChevronRight, Code2, Copy, Ellipsis, Footprints, ImageIcon, ImageOff } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/ui/tooltip";
@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import type { Excerpt, ItemId, ReviewView, Shot, Steps, StoredImage, TestRef } from "../core/types";
 import { plainProse, proseSpans } from "../core/voice";
 import { Code } from "@/components/ui/kbd";
+import { chip } from "@/components/ui/chip";
+import type { ItemChanges } from "../core/history/types";
 import type { Api } from "./api";
 import { SectionDives } from "./Dives";
 import { Absent, BlobImage, Lines, PageSection, Prose } from "./page";
@@ -170,7 +172,10 @@ export function StepText({ text }: { text: string }) {
   return spans.map((span, i) => {
     if (span.code) return span.text.length > 60
       ? <span key={i} data-step-command>
-          <Code>{span.text}</Code>
+          <code data-slot="code" className={cn(chip, "rounded-sm font-mono text-fg")}>
+            {span.text.split(/(?<=[/,;(])/).map((part, index) =>
+              <Fragment key={index}>{index > 0 && <wbr />}{part}</Fragment>)}
+          </code>
           <CopyText key={span.text} text={span.text} label="Copy command" />
         </span>
       : <Code key={i}>{span.text}</Code>;
@@ -218,8 +223,9 @@ function FilePath({ path, grouped }: { path: string; grouped: boolean }) {
 }
 
 /** The source and file actions stay visible when the examples are folded. */
-function FileLine({ row, earlier, quiet, grouped, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: {
+function FileLine({ row, earlier, sharedRevision, changed, quiet, grouped, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: {
   row: FileRow; earlier?: boolean; quiet: boolean; grouped: boolean; compact: boolean; gitLine: boolean;
+  sharedRevision?: boolean; changed: boolean;
   open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void;
   links?: Sources; preview?: CoveragePreview | null;
 }) {
@@ -261,6 +267,7 @@ function FileLine({ row, earlier, quiet, grouped, compact, gitLine, open, onOpen
         )}
         <div className={cn("ml-auto flex min-w-0 flex-wrap items-center justify-end gap-y-1", quiet ? "gap-x-1" : "gap-x-3")} data-file-aside>
           {row.change !== null ? !details && <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
+          {changed && <span className="text-xs font-medium text-warning">Changed since approval</span>}
           {mapped?.approved && <span className="text-xs text-success">File approved</span>}
           {!details && counts}
           {single && open && <LineLink excerpt={single} rows={examples[0]!} links={links} />}
@@ -298,7 +305,7 @@ function FileLine({ row, earlier, quiet, grouped, compact, gitLine, open, onOpen
       )}
       {open && opens && (
         <div id={body} className="mt-1 grid min-w-0 gap-2">
-          {earlier && <p data-earlier-revision data-unlocated-example={located < row.excerpts.length || undefined} data-no-dive className="text-xs font-medium text-fg-muted">
+          {earlier && (!sharedRevision || located < row.excerpts.length) && <p data-earlier-revision data-unlocated-example={located < row.excerpts.length || undefined} data-no-dive className="text-xs font-medium text-fg-muted">
             Earlier revision · {located === row.excerpts.length ? "Links open current code" :
               located ? `Current line links for ${located} of ${row.excerpts.length} examples` : "No current line link"}
           </p>}
@@ -327,6 +334,8 @@ export function Evidence({
   inlineExcerpts,
   continuous,
   earlier,
+  sharedRevision,
+  changedFiles,
   decisionToken,
   revision,
   evidence: original,
@@ -344,6 +353,8 @@ export function Evidence({
   inlineExcerpts?: boolean;
   continuous?: boolean;
   earlier?: boolean;
+  sharedRevision?: boolean;
+  changedFiles?: ItemChanges["files"];
   decisionToken?: string;
   revision: ReactNode;
   evidence: EvidenceView;
@@ -355,15 +366,19 @@ export function Evidence({
   onDiff: (path: string, from: HTMLElement) => void;
 }) {
   const { base, tip } = review.review;
+  // The recorded path is the approval identity. Examples may use either
+  // side of a rename. Never infer a change from an absent file approval.
+  const changed = useMemo(() => new Set(changedFiles?.flatMap(({ path, change }) => [path, change.path])), [changedFiles]);
   // The test catalogue lives only inside the opt-in disclosure, even if
   // the author selected a test as the lead evidence. Keep actual changed files.
   const e = useMemo(() => {
     const files = original.files.filter(f => f.listed || f.excerpts.length || f.change).map(f => ({
       ...f, tests: [], shownBy: f.excerpts.length ? (f.excerpts.length === 1 ? "an excerpt" : f.excerpts.length+" excerpts") : null
     }));
+    if (changed.size) files.sort((a, b) => Number(changed.has(b.path)) - Number(changed.has(a.path)));
     return { ...original, files, meta: files.length > 1 ? files.length + " files" : "",
       open: files.find(f => f.path === original.open && f.excerpts.length)?.path ?? null };
-  }, [original]);
+  }, [original, changed]);
   const list = useRef<HTMLUListElement>(null);
   const preview = useMemo(() => {
     if (!review.privateRuntime || review.git.kind !== "ok" || !decisionToken) return null;
@@ -476,6 +491,8 @@ export function Evidence({
                 key={row.path}
                 row={row}
                 earlier={earlier}
+                sharedRevision={sharedRevision}
+                changed={changed.has(row.path)}
                 quiet={!!review.privateRuntime}
                 grouped={grouped}
                 links={links}

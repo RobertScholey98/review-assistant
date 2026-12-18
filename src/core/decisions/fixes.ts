@@ -1,4 +1,4 @@
-import type { Restore } from "./fixTypes";
+import type { FixCommit, Restore } from "./fixTypes";
 export type { Restore, FixAccepted, FixPreview } from "./fixTypes";
 import { COMMENT_TRAILER, type ChainN, type GitState, type ItemId, type ReviewId } from "../types";
 import { checkoutGit as git } from "./checkout";
@@ -53,6 +53,30 @@ export async function isAncestor(repo: string, older: string, newer: string): Pr
 /** The commits the user is shown for a chain: those on the review's branch whose trailer names it. */
 export const chainCommits = (commits: readonly RangeCommit[], review: ReviewId, chain: ChainN): RangeCommit[] =>
   commits.filter((c) => c.trailers.includes(`${review}/${chain}`));
+
+/** Show edits since the last fix of each path. A merge can interleave
+ * independent histories, so only label changes on a linear path to the tip.
+ * This is context for the preview and never counts as accepted work. */
+export function laterFixChanges(branch: readonly RangeCommit[], shown: readonly RangeCommit[], tip: string): FixCommit[] | undefined {
+  if (!shown.length) return;
+  const fixes = new Set(shown.map((commit) => commit.sha));
+  const paths = new Set(shown.flatMap((commit) => commit.files));
+  const later: FixCommit[] = [];
+  let parent = tip;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const commit = branch[i]!;
+    if (commit.sha !== parent || commit.parents.length !== 1) return;
+    parent = commit.parents[0]!;
+    if (fixes.delete(commit.sha)) {
+      // Walking backwards, anything older is already reflected in this fix.
+      for (const path of commit.files) paths.delete(path);
+      if (!fixes.size) return later.reverse();
+      continue;
+    }
+    const files = commit.files.filter((path) => paths.has(path));
+    if (files.length) later.push({ sha: commit.sha, subject: commit.subject, files });
+  }
+}
 
 export type FixShown = {
   readonly review: ReviewId;

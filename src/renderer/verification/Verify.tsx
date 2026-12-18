@@ -43,9 +43,12 @@ export function VerifyTrigger({ review, onOpen }: { review: ReviewView; onOpen: 
 }
 
 type Action = VerificationAction | { kind: "finish"; token: string } | { kind: "suggest"; token: string };
+type Destination = Pick<Blocker, "chain" | "thread" | "target" | "item" | "path"> & {
+  code: Blocker["code"] | "current_file";
+};
 type VerifyProps = {
   review: ReviewView; api: Api; initial: RunTab; route?: string; onClose: () => void;
-  onVisit: (blocker: Blocker, returnToTests?: boolean) => void; onRefresh: () => void;
+  onVisit: (destination: Destination, returnToTests?: boolean) => void; onRefresh: () => void;
   checkoutCheck?: number;
   onFinished?: (id: ReviewView["review"]["id"]) => void;
 };
@@ -206,7 +209,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
               <span className="@max-pair:hidden" aria-hidden>·</span>
               <Truncate className="font-mono">{review.review.tip}</Truncate>
             </DialogDescription>
-            {state?.head && !changed && <Commit head={state.head} label="Reviewed commit" project={review.project.name} branch={review.review.tip} />}
+            {state?.head && !changed && (tab !== "finish" || !readyDraft(state)) && <Commit head={state.head} label="Reviewed commit" project={review.project.name} branch={review.review.tip} />}
           </div>
           <Tabs<RunTab> value={tab} onValueChange={(next) => {
             setFromBlocker(false);
@@ -225,6 +228,10 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
           {!state ? (!error && <p className="flex items-center gap-2 text-fg-muted"><Spinner />Checking this revision…</p>) :
             changed ? null :
             tab === "finish" ? <Finish key={state.ownership + "/" + state.head} api={api} review={id} state={state} visit={inspect} busy={checking}
+              comparison={review} openFile={path => {
+                onClose();
+                onVisit({ code: "current_file", path });
+              }}
               home={controls ? () => { onClose(); controls.onHome(); } : undefined}
               recheck={() => load("copy")} refresh={refresh}
               suggest={() => state.token && void load({ kind: "suggest", token: state.token })}
@@ -246,7 +253,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
                       <p className="font-semibold">Checkout in use{other && " · " + plainLabel(other.title)}</p>
                       <p className="text-fg-muted wrap-anywhere">{held.title}</p>
                       {suite && blocker && (other || (!held.otherReview && held.target)) &&
-                        <p className="mt-1 text-xs text-fg-muted">Use Back to Tests in Activity to return to <span className="font-mono">{suite.plan}</span> without running it.</p>}
+                        <p className="mt-1 text-xs text-fg-muted"><span className="font-medium text-fg">Back to Tests</span> returns here without running a command.</p>}
                     </div>
                     {blocker && (held.otherReview ? other : held.target) && (
                       <Button onClick={() => inspect(blocker)}>{other ? "Open review" : "View activity"}</Button>

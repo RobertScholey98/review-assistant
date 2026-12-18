@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { locationSpans } from "../../core/learning/locations";
@@ -43,6 +43,7 @@ export function AnswerMarkdown({ source, read, git, className }: {
 
 export function AnswerReferences({ source, git }: { source: Delivered; git: GitState }) {
   const { onFile } = useContext(LearnIntegration);
+  const [full, showFull] = useState(false);
   const current = git.kind === "ok" && source.tip === git.tipSha;
   const lines = source.citations ?? [];
   return <details className="min-w-0" data-answer-references>
@@ -50,7 +51,11 @@ export function AnswerReferences({ source, git }: { source: Delivered; git: GitS
       {current ? "Cited lines" : "Original lines"} · {lines.length}
     </summary>
     <div className="grid min-w-0 gap-2">
-      {!current && <span className="font-mono wrap-anywhere">{source.tip}</span>}
+      {!current && <button type="button" aria-expanded={full} onClick={() => showFull(!full)}
+        aria-label={full ? "Shorten revision " + source.tip : "Show full revision " + source.tip.slice(0, 8)}
+        className="min-w-0 justify-self-start rounded-sm text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        Revision <span className="font-mono wrap-anywhere">{full ? source.tip : source.tip.slice(0, 8) + "…"}</span>
+      </button>}
       {lines.map(ref => <div key={address(ref)} className="grid min-w-0 gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-1">
           <bdi className="min-w-0 font-mono wrap-anywhere">{address(ref)}</bdi>

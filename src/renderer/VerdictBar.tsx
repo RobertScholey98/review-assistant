@@ -46,10 +46,15 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
   column: Pick<ComponentProps<"div">, "className" | "style">;
 }) {
   const scopeId = useId();
-  const { detail, files } = approvalLabel(review, item);
+  const { kind, detail, files } = approvalLabel(review, item);
   const approved = item.approval.state === "approved";
   const revisit = review.privateRuntime && item.approval.state === "stale";
   const approveLabel = revisit ? "Approve again" : "Approve item";
+  const approvalHint = approved ? "Reopen this item and keep the code decisions"
+    : revisit ? "Review the current revision before approving"
+    : kind === "explanation" ? "Approve the explanation and leave code approvals unchanged"
+    : kind === "code" ? "Approve the explanation and only its matched code changes"
+    : "Approve this item and stay here";
   const settled = review.review.settledAt !== null;
   const ApprovalHint = settled ? BlockedHint : Hint;
   const { notes, parked, ready, save } = useReading();
@@ -88,7 +93,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
             </>}
           </div>
           <div className="flex min-w-0 items-center gap-2" data-verdict-decisions>
-            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approved ? "Reopen this item and keep the code decisions" : revisit ? "Review the current revision before approving" : "Approve this item and stay here"} data-verdict-settled={settled || undefined}>
+            <ApprovalHint side="top" label={settled ? "This review is settled. Bring it back to change your verdict." : approvalHint} data-verdict-settled={settled || undefined}>
               <Button variant="outline" aria-describedby={scopeId} aria-label={approved ? "Undo approval" : approveLabel} data-approve-again={revisit || undefined} aria-pressed={approved} disabled={settled} aria-busy={deciding || undefined}
                 onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
                 onClick={event => {
@@ -106,6 +111,7 @@ export function VerdictBar({ review, noteHost, item, act, onPrevious, onNext, ch
                 <span id={scopeId} className="text-xs font-normal whitespace-normal tabular-nums" data-approval-scope>
                   {position !== undefined && <span className="sr-only">Item {position + 1} · {plainLabel(item.content.title)}. </span>}
                   {detail}{files && <span className="whitespace-nowrap"> · {files}</span>}
+                  {kind === "explanation" && " · excludes code"}
                 </span>
               </Button>
             </ApprovalHint>

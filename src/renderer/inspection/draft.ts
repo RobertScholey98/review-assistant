@@ -17,6 +17,13 @@ type Version = {
 
 export type SourceDraft = Version & { prior?: Version };
 
+/** The subject describes the old draft. Carry it forward only when the
+ * reviewer kept those exact lines. Further typing is always deliberate. */
+export function reconciledDraft(draft: SourceDraft, latest: SourceDraft, value: string): SourceDraft {
+  const { prior, ...original } = draft;
+  return { ...latest, value, subject: value === draft.value ? draft.subject : undefined, prior: original };
+}
+
 export const draftsOf = reviewDrafts<string, SourceDraft>().of;
 
 const digest = /^[a-f0-9]{64}$/;
@@ -26,18 +33,18 @@ const key = (draft: SourceDraft) => prefix + draft.fingerprint;
 function savedDraft(field: string, saved: unknown): saved is [string, SourceDraft] {
   if (!Array.isArray(saved) || saved.length !== 2) return false;
   const [path, value] = saved;
-  return typeof path === "string" && !!path && !path.includes("\0") && validVersion(value) && field === key(value) &&
+  return typeof path === "string" && !!path && !path.includes("\0") && validVersion(value, true) && field === key(value) &&
     (value.prior === undefined || (validVersion(value.prior) && value.prior.prior === undefined));
 }
 
-function validVersion(input: unknown): input is SourceDraft {
+function validVersion(input: unknown, allowRecovery = false): input is SourceDraft {
   if (!input || typeof input !== "object") return false;
   const value = input as Partial<SourceDraft>;
   return typeof value.fingerprint === "string" && digest.test(value.fingerprint) &&
     typeof value.revision === "string" && digest.test(value.revision) &&
     (value.ending === "\n" || value.ending === "\r\n") &&
     typeof value.value === "string" && typeof value.original === "string" &&
-    value.value !== value.original &&
+    (value.value !== value.original || (allowRecovery && value.prior !== undefined)) &&
     (value.subject === undefined || (typeof value.subject === "string" && value.subject.length <= SUBJECT_LIMIT && cleanSubject(value.subject) === value.subject)) &&
     (value.tip === undefined || (typeof value.tip === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.tip)));
 }

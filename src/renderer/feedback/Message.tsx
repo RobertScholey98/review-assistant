@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import type { ChainView, ListedChain, ReviewView } from "../../core/types";
 import type { Api } from "../api";
@@ -9,6 +9,8 @@ import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./Evid
 import { entryDetails } from "./evidence";
 import { clarificationPair, outcome, privateProblem } from "./conversation";
 import { FeedbackButton } from "./Promotion";
+import { ReplyQuestion } from "../document/ReplyQuestion";
+import { opinionFor, opinionKey, subscribeOpinions } from "./opinion";
 
 export function Message({ review, chain, api, refresh }: { review: ReviewView; chain: ListedChain | ChainView; api?: Api; refresh?: () => void }) {
   const [expanded, setExpanded] = useState(false);
@@ -25,6 +27,12 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
   const earlier = source && (review.git.kind !== "ok" || source.tip !== review.git.tipSha || source.base !== review.git.mergeBase);
   const summary = last?.kind === "reply" && !expanded ? entryDetails(review, details ?? chain, last) : undefined;
   const gone = "gone" in chain && chain.gone;
+  const comparisons = () => entries.flatMap(entry => {
+    if (entry.kind !== "reply") return [];
+    const identity = opinionKey(review.review.id, n, entry.seq, entry.at);
+    return opinionFor(identity) ? [{ entry, identity }] : [];
+  });
+  const opinions = useSyncExternalStore(subscribeOpinions, () => comparisons().length, () => 0);
   // ListedChain may omit private answer metadata. Fetch only an expanded item's log.
   useEffect(() => {
     if (!api || !expanded || gone || anchor.kind === "review" || "ask" in chain) return;
@@ -46,6 +54,11 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
         {!expanded && latest?.kind === "request" && <span>{commentLabel({ chain: n, seq: latest.seq })}</span>}
         <OriginLabel origin={origin} chain={chain} />
         {summary?.session && <ReplySession session={summary.session} />}
+        {api && review.privateRuntime && opinions > 0 && comparisons().map(({ entry, identity }) => {
+          const info = entryDetails(review, details ?? chain, entry);
+          return <ReplyQuestion key={identity} savedOnly identity={identity} api={api} review={review} chain={n}
+            entry={entry.seq} label={info.label} requestLabel={info.requestLabel} quote={info.text} refresh={refresh ?? (() => {})} />;
+        })}
         {peer && latest && <FeedbackButton review={review} about={anchor} tip={origin?.tip} text={latest.text} />}
       </div>
       {details?.ask?.problem && <p role="alert" className="text-danger wrap-anywhere" data-ask-problem>{privateProblem(details.ask.problem)}</p>}

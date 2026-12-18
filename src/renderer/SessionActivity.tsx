@@ -28,7 +28,7 @@ function Responses({ controls, current }: { controls: NonNullable<ReviewSession[
   const latest = controls[0];
   if (!latest) return null;
   const uncertain = controls.filter(r => r.outcome === "unconfirmed").length;
-  return <details className="grid min-w-0 gap-2 text-xs text-fg-muted" data-session-responses>
+  return <details className="min-w-0 text-xs text-fg-muted open:w-full" data-session-responses>
     <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
       Your responses · {controls.length}
       {uncertain > 0 && <span className="text-warning"> · {uncertain} unconfirmed</span>}
@@ -55,11 +55,12 @@ function Responses({ controls, current }: { controls: NonNullable<ReviewSession[
 
 function Events({ session }: { session: SessionState }) {
   return (
-    <details className="text-xs text-fg-muted" data-session-events>
+    <details className="min-w-0 text-xs text-fg-muted open:w-full" data-session-events>
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
-        Run and event details · {session.runs.length} {session.runs.length === 1 ? "run" : "runs"} · {session.events.length} {session.events.length === 1 ? "event" : "events"}
+        Run history
       </summary>
-      <p className="my-2 text-xs text-fg-muted">Latest 10 runs and 50 events at most · {session.agent.runtimeMode}</p>
+      <p className="my-2 text-xs text-fg-muted">{session.runs.length} {session.runs.length === 1 ? "run" : "runs"} · {session.events.length} {session.events.length === 1 ? "event" : "events"}
+        {" · "}Latest 10 runs and 50 events at most · {session.agent.runtimeMode}</p>
       {session.activeRun && !session.runs.some(r => r.id === session.activeRun) && <p className="py-1 text-xs">Active run <code>{session.activeRun}</code></p>}
       {session.runs.map((run) => <p key={run.id} className="py-1 text-xs">
         <code>{run.id}</code> · {run.status}{run.reroutedTo && " · Rerouted to " + run.reroutedTo}
@@ -220,6 +221,29 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
     }
   }
 
+  const foldMessages = !!origin && !failure && data && data.thread.pendingRequestCount > 0 &&
+    (loading || requests.length > 0);
+  const messages = data && <div className="grid min-w-0 gap-2">
+    {!data.messages.length && <p className="text-fg-muted">No messages yet.</p>}
+    {data.messages.toReversed().map((message, i) => {
+      const from = message.role === "assistant" ? "Assistant" : message.role === "system" ? "System" : "Request";
+      const preview = message.role === "assistant" ? label(message.text) : "";
+      if (!privateRuntime || preview === message.text) return (
+        <div key={i} className="grid min-w-0 gap-1">
+          {!singleReply && <h5 className="text-xs font-medium text-fg-muted">{from}</h5>}
+          <p className="whitespace-pre-wrap">{message.text}</p>
+        </div>
+      );
+      return <div key={i} className="grid min-w-0 gap-1">
+        {preview && <>{!singleReply && <h5 className="text-xs font-medium text-fg-muted">{from}</h5>}<p className="whitespace-pre-wrap">{preview}</p></>}
+        <details className="min-w-0 text-xs text-fg-muted">
+          <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">{preview ? "Original message" : from + " details"}</summary>
+          <p className="mt-1 whitespace-pre-wrap">{message.text}</p>
+        </details>
+      </div>;
+    })}
+  </div>;
+
   return (
     <div className="grid min-w-0 content-start gap-3 wrap-anywhere" data-session-panel={target}>
       <div className="grid min-w-0 gap-1">
@@ -256,7 +280,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
         {recent && <p className="text-xs text-fg-muted" data-recent-event>
           {recent.label} · <time dateTime={recent.at}>{localTimestamp(recent.at)}</time>
         </p>}
-        {latest?.reroutedTo && <p className="text-warning">Run rerouted to {displayModel(latest.reroutedTo)} · See run and event details</p>}
+        {latest?.reroutedTo && <p className="text-warning">Run rerouted to {displayModel(latest.reroutedTo)} · See run history</p>}
         {live && !session && <p className="text-fg-muted">Messages only. Run details and controls aren’t available for this session.</p>}
         {loading && <p role="status" className="text-fg-muted">Checking live activity…</p>}
         {!loading && failure && <div className="mt-2 flex min-w-0 items-start gap-2 rounded-lg bg-canvas p-3" data-session-unavailable>
@@ -287,31 +311,25 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
         </summary>
         <p className="mt-1">Model ID <code className="select-text text-fg">{requested.model}</code></p>
       </details>}
-      {controls?.length ? <Responses controls={controls} current={latest?.id ?? last?.run?.id} /> : null}
-      {live?.session && <Events session={live.session} />}
-      {data && <section className="grid min-w-0 gap-3 border-t border-border pt-3" data-session-transcript>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 empty:hidden">
+        {controls?.length ? <Responses controls={controls} current={latest?.id ?? last?.run?.id} /> : null}
+        {live?.session && <Events session={live.session} />}
+        {foldMessages && <>
+          <details className="min-w-0 open:w-full" data-session-transcript>
+            <summary className="cursor-pointer text-xs font-medium text-fg-muted">
+              {singleReply ? "Message from " + actor : "Recent messages · " + (data.messages.length === 20 ? "Latest 20" : data.messages.length)}
+            </summary>
+            <div className="pt-2">{messages}</div>
+          </details>
+          <div className="ml-auto">{refreshButton}</div>
+        </>}
+      </div>
+      {data && !foldMessages && <section className="grid min-w-0 gap-2 border-t border-border pt-2" data-session-transcript>
         <div className="flex flex-wrap items-center justify-between gap-1">
           <h4 className="font-medium">{singleReply ? "Latest message from " + (agent ? actor : "the agent") : live ? "Recent messages" : "Previously loaded messages"}{data.messages.length === 20 && " · Latest 20"}</h4>
           {origin && !failure && refreshButton}
         </div>
-        {!data.messages.length && <p className="text-fg-muted">No messages yet.</p>}
-        {data.messages.toReversed().map((message, i) => {
-          const from = message.role === "assistant" ? "Assistant" : message.role === "system" ? "System" : "Request";
-          const preview = message.role === "assistant" ? label(message.text) : "";
-          if (!privateRuntime || preview === message.text) return (
-            <div key={i} className="grid min-w-0 gap-1">
-              {!singleReply && <h5 className="text-xs font-medium text-fg-muted">{from}</h5>}
-              <p className="whitespace-pre-wrap">{message.text}</p>
-            </div>
-          );
-          return <div key={i} className="grid min-w-0 gap-1">
-            {preview && <>{!singleReply && <h5 className="text-xs font-medium text-fg-muted">{from}</h5>}<p className="whitespace-pre-wrap">{preview}</p></>}
-            <details className="min-w-0 text-xs text-fg-muted">
-              <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">{preview ? "Original message" : from + " details"}</summary>
-              <p className="mt-1 whitespace-pre-wrap">{message.text}</p>
-            </details>
-          </div>;
-        })}
+        {messages}
       </section>}
     </div>
   );

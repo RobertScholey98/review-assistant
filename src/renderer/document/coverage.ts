@@ -63,22 +63,22 @@ function bindings(item: ItemId, linked: readonly FileView[]) {
   return { rows, total, matched, unknown };
 }
 
-function scopeLabel(changes: string, files?: string, detail = changes) {
-  return { changes, files, detail, label: changes + (files ? " · " + files : "") };
+function scopeLabel(kind: "code" | "explanation" | "unknown", changes: string, files?: string, detail = changes) {
+  return { kind, changes, files, detail, label: changes + (files ? " · " + files : "") };
 }
 
 function decisionScope(review: Pick<ReviewView, "items" | "files" | "git">, item: Pick<ItemView, "id" | "decisionToken">) {
   const listing = review.items.find(i => i.id === item.id);
-  if (review.git.kind !== "ok" || !item.decisionToken || listing?.decisionToken !== item.decisionToken) return scopeLabel("Code scope unavailable");
+  if (review.git.kind !== "ok" || !item.decisionToken || listing?.decisionToken !== item.decisionToken) return scopeLabel("unknown", "Code scope unavailable");
   const linked = review.files.filter(f => f.items.includes(item.id));
   const counts = bindings(item.id, linked);
-  if (!counts) return scopeLabel("Code scope unavailable");
+  if (!counts) return scopeLabel("unknown", "Code scope unavailable");
   const { matched, total, unknown } = counts;
   if (!matched) return null;
   const denominator = unknown ? null : total;
   const files = linked.length > 1 ? linked.length + " files" : undefined;
   const changes = changeCount(matched, denominator);
-  return scopeLabel(changes, files, files ? changes : changeCount(matched, denominator, true));
+  return scopeLabel("code", changes, files, changeCount(matched, denominator, true));
 }
 
 export function approvalScope(...args: Parameters<typeof decisionScope>) {
@@ -87,7 +87,7 @@ export function approvalScope(...args: Parameters<typeof decisionScope>) {
 
 /** The item may show code even when approval cannot credit any of it. */
 export function approvalLabel(...args: Parameters<typeof decisionScope>) {
-  return decisionScope(...args) ?? scopeLabel("Explanation only");
+  return decisionScope(...args) ?? scopeLabel("explanation", "Explanation only");
 }
 
 /** A preview of the server's bindings at the current comparison. Counts each

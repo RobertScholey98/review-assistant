@@ -3,6 +3,18 @@ import { alignConversation } from "../navigation/positions";
 
 type Bounds = Pick<DOMRect, "top" | "bottom">;
 
+/** Move just far enough to see the decision. Keep the reply heading if the
+ * whole exchange fits. For a very tall preview, start at its heading. */
+export function fixPreviewOffset(frame: Bounds, decision: Bounds, reply?: Bounds) {
+  const height = frame.bottom - frame.top;
+  const top = reply && decision.bottom - reply.top <= height ? Math.min(reply.top, decision.top) : decision.top;
+  const available = top - frame.top;
+  if (decision.bottom - top > height) return available - 8;
+  if (available < 0) return Math.max(available - 8, decision.bottom - frame.bottom);
+  if (decision.bottom <= frame.bottom - 8) return 0;
+  return Math.min(available, decision.bottom - frame.bottom + 12);
+}
+
 /** Leave a deliberate reading position alone. At the start of an item a saved
  * draft may have its last row straddling the fold. Use only the space above
  * the title to reveal it. Editing gives the caret and controls priority. */

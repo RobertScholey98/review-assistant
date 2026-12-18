@@ -21,9 +21,10 @@
 [data-viewer="diff"] [data-viewer-head], [data-viewer-tabs] {
   container-type: inline-size;
 }
+[data-viewer="diff"] [data-viewer-head] { container-name: viewer-head; }
 [data-viewer-tabs] { flex: 1; }
 [data-viewer-tabs] [data-slot=tab]:has([aria-selected=true]) {
-  background: var(--card);
+  background: var(--selected);
   border-radius: var(--radius-md);
 }
 [data-viewer-tabs] [data-slot=tabs] { flex: 1; }
@@ -32,7 +33,7 @@
   scroll-snap-type: x mandatory;
 }
 [data-viewer-tabs] [data-slot=tab] {
-  flex-shrink: 1;
+  flex: 1 0 0;
   scroll-snap-align: start;
 }
 [data-viewer-tabs] [data-paged] [data-slot=tab] {
@@ -40,25 +41,32 @@
   max-width: 100%;
 }
 [data-viewer-tabs] [role=tab] { width: 100%; }
-[data-viewer-tabs] [role=tablist]:not([data-paged]) [data-slot=tab] {
-  min-width: 10em;
-}
 [data-viewer-tabs] [data-source-name] { flex: 1; }
+/* Give the name the first line. Its optional directory can join it on the
+   left if the whole segment fits. Distinguishing paths always stay inline. */
+[data-optional-parent] {
+  flex-flow: row-reverse wrap;
+  justify-content: flex-end;
+  height: 1lh;
+  overflow: hidden;
+}
+[data-optional-parent] > bdi { order: 1; }
 [data-viewer-tabs] [data-clipped] [data-tab-close] { visibility: hidden; }
 /* Back and Forward stay the same size as the user traverses history.
    The tab chooser always has the full path, including for duplicate names. */
-[data-viewer-tabs] [data-tool-caption], [data-code-destination] { display: none; }
+[data-viewer-tabs] [data-viewer-forward] [data-tool-caption], [data-code-destination] { display: none; }
 @container (min-width: 52rem) {
   [data-viewer-tabs] button:has([data-code-destination]) [data-tool-caption] { display: inline; width: 4em; }
   [data-code-destination] { display: flex; width: 18ch; }
 }
-@container (max-width: 26rem) {
-  [data-tab-unit] { display: none; }
+@container (max-width: 22rem) {
+  [data-viewer-tabs] [data-viewer-back] [data-tool-caption] { display: none; }
+  [data-viewer-tabs] [data-tab-picker] { padding-inline: var(--spacing-1); gap: var(--spacing-1); }
 }
-@container (max-width: 16rem) {
+@container (max-width: 19rem) {
   /* The panel still shows the active thread and pin beside the tab. */
   [data-viewer-tabs] [aria-selected=true] :is([data-tab-thread], [aria-label="Pinned"]) { display: none; }
-  [data-viewer-tabs] [data-tab-picker] { padding-inline: var(--spacing-1); gap: 0; }
+  [data-viewer-tabs] [data-tab-picker] { gap: 0; }
   [data-viewer-tabs] :is([data-viewer-back], [data-viewer-forward]) { padding-inline: var(--spacing-1); }
 }
 
@@ -81,11 +89,22 @@
   text-indent: -2ch;
 }
 [data-file-tools] { gap: var(--spacing-1); }
+[data-short-layout] { display: none; }
 [data-file-layouts] [data-viewer-wrap][aria-pressed=true],
 [data-file-navigation] [aria-pressed=true] { color: var(--accent); }
 @container (max-width: 42rem) {
   [data-file-navigation] [data-tool-caption] { display: none; }
-  [data-file-tools] [data-viewer-imports] span { display: none; }
+}
+@container viewer-head (38rem < width <= 46rem) {
+  [data-viewer-title]:has([data-viewer-tabs]):has([data-file-position]) {
+    flex-wrap: wrap;
+    row-gap: 0;
+    & [data-viewer-context] {
+      order: 1;
+      flex-basis: 100%;
+      padding: 0 var(--spacing-1) var(--spacing-1);
+    }
+  }
 }
 @container (max-width: 38rem) {
   [data-viewer="diff"] [data-viewer-title] {
@@ -101,24 +120,57 @@
     padding: 0 var(--spacing-1) var(--spacing-1);
   }
   [data-file-layouts] { gap: var(--spacing-1); }
-  [data-file-tools] [data-tool-caption], [data-wrap-unit] { display: none; }
+  [data-file-tools] [data-file-history] [data-tool-caption], [data-wrap-unit] { display: none; }
 }
-@container (max-width: 30rem) {
+@container (max-width: 33rem) {
   [data-file-layouts] [data-open-source] span, [data-return-layout] { display: none; }
   [data-file-tools] { gap: 0; }
 }
 @container (max-width: 26rem) {
   [data-file-layouts] { column-gap: 0; }
-}
-@container (max-width: 22rem) {
+  [data-file-layouts] [data-viewer-imports] svg { display: none; }
   [data-file-layouts] [data-viewer-wrap] svg { display: none; }
   [data-file-layouts] [data-viewer-layout], [data-file-tools] [data-slot=button] { padding-inline: var(--spacing-1); }
+}
+@container viewer-head (max-width: 32rem) {
+  /* Keep room for a useful name even with the tab picker, pin and close.
+     Code traversal stays next to file traversal on the context line. */
+  [data-viewer="diff"] [data-viewer-tabs] { position: relative; }
+  [data-viewer="diff"] [data-code-navigation] {
+    position: absolute;
+    inset: 100% auto auto 0;
+    width: 6rem;
+    justify-content: space-between;
+  }
+  [data-viewer="diff"] [data-code-navigation] [data-viewer-back] [data-tool-caption] { display: inline; }
+  [data-viewer="diff"] [data-viewer-title]:has([data-code-navigation]) [data-viewer-context] {
+    margin-left: 6rem;
+    flex-wrap: wrap;
+  }
+}
+@container viewer-head (max-width: 23rem) {
+  [data-wide-layout] { display: none; }
+  [data-short-layout] { display: inline; }
+  [data-viewer-title]:has([data-viewer-tabs]) {
+    --history-space: 0rem;
+    &:has([data-code-navigation]) { --history-space: 6rem; }
+    & [data-tab-picker] {
+      position: absolute;
+      top: 100%;
+      left: var(--history-space);
+    }
+  }
+  [data-viewer="diff"] [data-viewer-title]:has([data-viewer-tabs]) [data-viewer-context] {
+    margin-left: calc(var(--history-space) + 4.5rem);
+    flex-wrap: wrap;
+  }
 }
 @container (max-width: 34rem) {
   [data-edit-actions] :is([data-copy-draft] span, [data-preview-label]) { display: none; }
 }
 [data-block-count] svg { display: none; }
-@container (max-width: 47rem) {
+[data-file-stale] [data-source-name] { max-width: 100%; font-size: inherit; }
+@container (max-width: 54rem) {
   [data-file-stale] { order: 1; flex-basis: 100%; }
 }
 @container (max-width: 36rem) {
@@ -280,6 +332,37 @@
 [data-history] {
   --history-height: min(34rem, calc(100svh - 96px));
   height: var(--history-height);
+  container: history / inline-size;
+}
+/* Keep the same document measure throughout preview, expansion and return.
+   The expanded patch covers the document without reflowing it again. */
+body:has([data-history-docked]) { --review-track: clamp(728px, 54vw, 960px); }
+body [data-slot="dialog-overlay"]:has(~ [data-history-docked]:not([data-history-wide])) {
+  background: var(--shade);
+  backdrop-filter: saturate(45%);
+}
+body [data-history-docked] {
+  --history-height: 100svh;
+  inset: 0 0 0 auto;
+  translate: none;
+  width: var(--review-track);
+  border-radius: 0;
+}
+body [data-history-margin] { inset: 0 auto 0 0; }
+:root[data-traffic-lights]:not([data-fullscreen]) [data-history-margin] > [data-slot="dialog-header"] {
+  padding-left: 90px;
+}
+body [data-history-wide] {
+  --history-height: calc(100svh - 48px);
+  width: calc(100vw - 48px);
+  inset: 24px;
+  translate: none;
+  border-radius: var(--radius-lg);
+}
+@container history (width < 44rem) {
+  [data-history] > [data-slot="dialog-header"] { flex-wrap: wrap; }
+  [data-history] [data-slot="dialog-description"] { order: 1; flex-basis: 100%; padding-inline: 0; }
+  [data-history] [data-revisit-files] { flex-wrap: wrap; }
 }
 [data-history-summary] { max-height: calc(var(--history-height) * 0.42); }
 [data-history-title] { display: inline-block; min-width: 7.5em; }

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ItemId } from "../../core/types";
 import { activeArticle, useFlowPosition } from "../chapter/useChapter";
 import type { Page } from "../ReviewWorkspace";
@@ -20,10 +20,18 @@ function positions<T>(memory: ReviewMemory, field: string, read: (value: unknown
   return map;
 }
 
-export function useFilePositions(memory: ReviewMemory) {
+export function useFilePositions(memory: ReviewMemory, writing: boolean) {
   const [map] = useState(() => positions<[number, number]>(memory, "files", (p) =>
     Array.isArray(p) && offset(p[0]) && offset(p[1]) ? [p[0], p[1]] : null));
-  return useRef<Map<string, [number, number]>>(map);
+  const ref = useRef<Map<string, [number, number]>>(map);
+  // Temporary line wrapping and horizontal panning still fire the viewer's
+  // scroll events. Keep them out of the saved positions, even on app close.
+  useLayoutEffect(() => {
+    if (!writing) return;
+    ref.current = new Map(map);
+    return () => { ref.current = map; };
+  }, [map, writing]);
+  return ref;
 }
 
 type Passage = { top: number; anchor?: string; within?: number; revision?: number; width?: number };
@@ -49,6 +57,32 @@ function capture(pane: HTMLElement, revision: number): Passage {
 type Bounds = Pick<DOMRect, "top" | "bottom">;
 type Title = { heading: Element; inset: number };
 type Citation = { button: HTMLElement; y: number; title?: Title };
+
+// The selection toolbar clears the browser selection to let the editor take
+// focus. Retain just the ranges it read (one side of a split diff).
+export const ReadingSelection = createContext<RefObject<readonly Range[]>>({ current: [] });
+
+type WritingOrigin = { words: readonly Range[]; trigger: Element | null };
+
+export function useWritingOrigin() {
+  const selection = useRef<readonly Range[]>([]);
+  const [origin, setOrigin] = useState<WritingOrigin>();
+  const mount = useCallback((trigger: Element | null) => {
+    const words = selection.current;
+    setOrigin({ words, trigger: words.length ? null : trigger });
+    if (words.length && "highlights" in CSS) {
+      const mark = new Highlight();
+      for (const word of words) mark.add(word);
+      CSS.highlights.set("writing", mark);
+    }
+    return () => {
+      selection.current = [];
+      setOrigin(undefined);
+      if ("highlights" in CSS) CSS.highlights.delete("writing");
+    };
+  }, []);
+  return { selection, mount, origin };
+}
 
 function visibleTitle(root: Element, frame: Bounds): Title | undefined {
   const heading = root.querySelector("[data-item-head] h1");
@@ -133,7 +167,13 @@ export function revealEntry(pane: HTMLElement, entry: HTMLElement) {
 
 /** Neighbours can wrap to very different heights in the temporary column.
  * Keep the block being read in sight, falling back to the current article. */
-function readingAnchor(pane: HTMLElement | null) {
+function readingAnchor(pane: HTMLElement | null, origin?: WritingOrigin) {
+  const trigger = origin?.trigger;
+  if (pane && trigger instanceof HTMLElement && pane.contains(trigger) && trigger.matches("button")) {
+    const y = trigger.getBoundingClientRect().top;
+    const title = visibleTitle(activeArticle(pane) ?? pane, pane.getBoundingClientRect());
+    return () => alignCitation(pane, trigger, y, { title });
+  }
   if (!pane?.clientHeight || !pane.scrollTop) return;
   const frame = pane.getBoundingClientRect();
   const middle = frame.top + frame.height / 2;
@@ -152,6 +192,37 @@ function readingAnchor(pane: HTMLElement | null) {
     const space = pane.clientHeight - box.height;
     const top = space < 0 ? offset : Math.max(0, Math.min(offset, space));
     alignPassage(pane, target, box.top - pane.getBoundingClientRect().top - top, title);
+  };
+}
+
+/** Keep the chosen words in view after wrapping, even when the reviewer
+ * narrows the sheet again. Scroll the owning pane only, never the window. */
+function selectionAnchor(pane: HTMLElement, words: readonly Range[]) {
+  const first = words[0]!;
+  const last = words.at(-1)!;
+  const offset = first.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  const title = visibleTitle(activeArticle(pane) ?? pane, pane.getBoundingClientRect());
+  return () => {
+    if (!pane.contains(first.startContainer) || !pane.clientHeight) return;
+    const a = first.getBoundingClientRect();
+    const b = last.getBoundingClientRect();
+    const frame = pane.getBoundingClientRect();
+    const controls = pane.querySelector<HTMLElement>("[data-inspection-controls]");
+    const inset = controls ? controls.offsetHeight + 8 : 0;
+    const top = Math.max(inset, Math.min(offset, pane.clientHeight - (b.bottom - a.top)));
+    const by = a.top - frame.top - top;
+    pane.scrollTop += title && pane.contains(title.heading)
+      ? passageOffset(frame, { top: a.top, bottom: b.bottom }, by, [], title.heading.getBoundingClientRect(), title.inset)
+      : by;
+    if (pane.scrollWidth > pane.clientWidth) {
+      const line = first.startContainer.parentElement?.closest("[data-diff-line]");
+      const gutter = line?.previousElementSibling?.getBoundingClientRect().width ?? 0;
+      const room = pane.clientWidth - gutter;
+      const left = frame.left + gutter;
+      if (a.left < left || Math.max(a.right, b.right) > left + room) {
+        pane.scrollLeft += a.left - left - Math.max(0, (room - (Math.max(a.right, b.right) - a.left)) / 2);
+      }
+    }
   };
 }
 
@@ -227,7 +298,7 @@ function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | 
  * chapters follow an article instead. Snapshot either before navigation,
  * while the current content and its final scroll offset are still available. */
 export function useReadingPosition({
-  memory, scroller, page, revision, viewer, ready, restored, flowId, followArticle, row, room, sheet,
+  memory, scroller, page, revision, viewer, ready, restored, flowId, followArticle, row, room, sheet, origin,
 }: {
   memory: ReviewMemory;
   scroller: RefObject<HTMLDivElement | null>;
@@ -241,11 +312,13 @@ export function useReadingPosition({
   row: RefObject<HTMLDivElement | null>;
   room: number;
   sheet: boolean;
+  origin?: WritingOrigin;
 }) {
   // Snapshot the original layout before lending space to a modal. The
   // temporary column must never persist a scroll or select another article.
   const [held, hold] = useState<{
     page: Page; viewer: ViewerState | null; top?: number; align?: () => void;
+    code: boolean; origin?: WritingOrigin;
     file?: { pane: HTMLElement; top: number; left: number };
   }>();
   const inspecting = viewer !== null;
@@ -261,7 +334,12 @@ export function useReadingPosition({
     if (sheet && !held) {
       rememberPassage();
       const pane = row.current?.querySelector<HTMLElement>("[data-viewer-body]");
-      hold({ page, viewer, top: scroller.current?.scrollTop, align: readingAnchor(scroller.current),
+      const words = origin?.words ?? [];
+      const start = words[0]?.startContainer;
+      const code = !!start && !!pane?.contains(start);
+      const source = code ? pane : scroller.current;
+      const align = start && source?.contains(start) ? selectionAnchor(source, words) : readingAnchor(scroller.current, origin);
+      hold({ page, viewer, top: scroller.current?.scrollTop, align, code, origin,
         file: pane ? { pane, top: pane.scrollTop, left: pane.scrollLeft } : undefined });
     } else if (!sheet && held) {
       hold(undefined);
@@ -272,10 +350,21 @@ export function useReadingPosition({
         file.pane.scrollTop = file.top;
         file.pane.scrollLeft = file.left;
       }
+      // Let the focus scope release the workspace before returning. Selection
+      // pills disappear on use, so return to the pane that owned the words.
+      if (held.origin) {
+        const target = held.code ? file?.pane : scroller.current;
+        const trigger = held.origin.trigger;
+        queueMicrotask(() => {
+          if (!target?.isConnected || document.activeElement !== document.body || document.querySelector("[role=dialog]")) return;
+          if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+          if (document.activeElement === document.body) target.focus({ preventScroll: true });
+        });
+      }
     }
-  }, [sheet, held, rememberPassage, scroller, row, page, viewer]);
+  }, [sheet, held, rememberPassage, scroller, row, page, viewer, origin]);
   useLayoutEffect(() => {
-    const pane = scroller.current;
+    const pane = held?.code ? held.file?.pane : scroller.current;
     if (!suspended || !pane || !held.align || page !== held.page) return;
     held.align();
     const resize = new ResizeObserver(held.align);
@@ -318,7 +407,7 @@ export function useReadingPosition({
   const onScroll = () => {
     if (!suspended && flowReturn.current && flowReturn.current.top !== scroller.current?.scrollTop) flowReturn.current = null;
   };
-  return { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll, suspended, heldTop: held?.top };
+  return { rememberPassage, rememberOrigin, viewerOrigin, selectArticle, onScroll, suspended, codeOrigin: held?.code, heldTop: held?.top };
 }
 
 /** Opening the source pane can replace a margin conversation with a compact card.

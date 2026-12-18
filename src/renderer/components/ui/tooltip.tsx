@@ -141,9 +141,22 @@ function Hint({
     <Tooltip
       disabled={disabled}
       disableHoverablePopup={row !== null}
-      onOpenChange={hoverOnly ? (open, event) => {
-        if (open && event.reason === "trigger-focus") event.cancel()
-      } : undefined}
+      onOpenChange={(open, event) => {
+        if (open && event.reason === "trigger-focus") {
+          // Keep icon names, truncated labels, shortcuts and extra context.
+          // A duplicate of a fully visible label can obscure the next line.
+          const button = event.trigger
+          if (hoverOnly || (!name && !shortcut && typeof label === "string" &&
+            button instanceof HTMLButtonElement && button.innerText.trim() === label &&
+            !button.querySelector(".sr-only, [data-cut], .truncate") && button.scrollWidth <= button.clientWidth)) {
+            event.cancel()
+          }
+        }
+        // Let the nearest popup handle Escape. A nested select or menu
+        // still owns its dismissal and stops the key at its own boundary.
+        if (event.reason === "escape-key" && event.event.target instanceof Element &&
+          event.event.target.closest('[role="dialog"], [data-slot="popover-content"]')) event.allowPropagation()
+      }}
     >
       <TooltipTrigger render={children} />
       <TooltipContent side={side} align={align} anchor={row?.anchor} sideOffset={row === null ? undefined : rowOffset(row)} covers={row?.text}>

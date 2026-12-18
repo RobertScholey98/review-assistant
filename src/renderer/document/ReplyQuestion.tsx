@@ -17,8 +17,10 @@ import { sendOnChord } from "../sendOnChord";
 import type { AgentChoice, ChainN, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 
-export function ReplyQuestion({ api, review, chain, entry, identity, quote, label = "Original reply", requestLabel, refresh }: {
+export function ReplyQuestion({ api, review, chain, entry, identity, quote, label = "Original reply", requestLabel, refresh, savedOnly = false, compact = false }: {
   api: Api; review: ReviewView; chain: ChainN; entry: number; identity: string; quote: string; label?: string; requestLabel?: string; refresh: () => void;
+  savedOnly?: boolean;
+  compact?: boolean;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -29,7 +31,7 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   const [error, fail] = useState("");
   const [other, choose] = useState<AgentChoice>();
   const [comparing, compare] = useState(false);
-  const saved = useSyncExternalStore(subscribeOpinions, () => opinionFor(identity));
+  const saved = useSyncExternalStore(subscribeOpinions, () => opinionFor(identity), () => undefined);
   const result = comparing ? saved : undefined;
   const agent = result?.agent ?? other;
   const reader = review.agent ? providerName(review.agent.provider) : "Review";
@@ -37,7 +39,9 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
     const selection = document.getSelection();
     const source = from.closest("[data-chain-seq]")?.querySelector("[data-chain-text]");
     const text = selection && source?.contains(selection.anchorNode) && source.contains(selection.focusNode) ? selection.toString().trim() : "";
-    select((text && quote.includes(text) ? text : quote).slice(0, 1500));
+    // A selection can cross Markdown delimiters missing from the rendered text.
+    // Both endpoints must be inside this exact reply.
+    select((text || quote).slice(0, 1500));
     compare(resume);
     trigger.current = from;
     from.focus({ preventScroll: true });
@@ -78,16 +82,20 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
       refresh();
     } finally { send(false); }
   };
-  if (review.review.settledAt) return null;
+  const readOnly = savedOnly || !!review.review.settledAt;
+  if (readOnly && !saved) return null;
+  const action = api.advice ? "Ask about this reply or get a second opinion" : "Ask about this reply";
+  const savedLabel = saved?.state === "reading" ? "Reading…" : saved?.state === "failed" ? "Opinion unavailable" : "View opinion";
   return <>
-    <Hint side="top" label="Ask about this reply or get a second opinion">
-      <Button size="icon-xs" variant="ghost" data-ask-reply={entry} aria-label="Ask about this reply or get a second opinion"
+    {!readOnly && <Hint side="top" label={action} hoverOnly={!compact}>
+      <Button size={compact ? "icon-xs" : "xs"} variant="ghost" data-ask-reply={entry} aria-label={action}
         aria-haspopup="dialog" onMouseDown={e => e.preventDefault()} onClick={e => open(e.currentTarget)}>
-        <MessageCircleQuestion aria-hidden />
+        <MessageCircleQuestion aria-hidden />{!compact && "Ask"}
       </Button>
-    </Hint>
-    {saved && <Button size="xs" variant="ghost" data-view-opinion={entry} aria-haspopup="dialog" onClick={e => open(e.currentTarget, true)}>
-      <LockKeyhole aria-hidden />{saved.state === "reading" ? "Reading…" : saved.state === "failed" ? "Opinion unavailable" : "View opinion"}
+    </Hint>}
+    {saved && <Button size="xs" variant="outline" data-view-opinion={entry} aria-haspopup="dialog"
+      aria-label={`${savedLabel} · Private · Comment ${chain}, reply ${entry}`} onClick={e => open(e.currentTarget, true)}>
+      <LockKeyhole aria-hidden />{savedLabel}{savedOnly && " · Reply " + entry}
     </Button>}
     {!!selected && <Dialog open onOpenChange={next => { if (!next && !sending) close(); }}>
       <DialogContent size="form" data-no-dive data-reply-question initialFocus={result ? dismiss : field} finalFocus={trigger}>
@@ -112,8 +120,8 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
                   : <p className="text-base/relaxed whitespace-pre-wrap"><Prose text={result.text} /></p>}
               </div>
             </section>
-            <DialogDescription className="text-xs text-fg-muted">Private in this window. {result.state === "ready"
-              ? <>Asking {reader} shares both replies and your question in the original conversation. A later change request shares them with the writer.</>
+            <DialogDescription className="text-xs text-fg-muted">Private in this window. {result.state === "ready" && !readOnly
+              ? <>Ask in original conversation shares this opinion, your question and the quote with {reader}. A later change request shares them with the writer.</>
               : "The original conversation stays unchanged."}</DialogDescription>
           </> : <div className={composerSurface}>
             <Textarea ref={field} className={cn(composerField, "max-h-path")} value={question} aria-label="Question" maxLength={2500} readOnly={sending}
@@ -134,13 +142,13 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
         </DialogBody>
         <DialogFooter>
           <Button ref={dismiss} variant="ghost" onClick={close} disabled={sending}>Close</Button>
-          {result?.state === "failed" ? <Button variant="outline" onClick={() => {
+          {!readOnly && (result?.state === "failed" ? <Button variant="outline" onClick={() => {
             compare(false); choose(result.agent); write(result.question); select(result.quote);
             requestAnimationFrame(() => field.current?.focus());
           }}>Edit question</Button> :
             <Button variant="accent" disabled={disabled} aria-keyshortcuts={result ? undefined : "Control+Enter Meta+Enter"} onClick={() => void submit()}>
               {result ? "Ask in original conversation" : agent ? "Get opinion" : "Ask " + reader}
-            </Button>}
+            </Button>)}
         </DialogFooter>
       </DialogContent>
     </Dialog>}

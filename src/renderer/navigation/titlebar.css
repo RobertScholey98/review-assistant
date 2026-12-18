@@ -12,11 +12,25 @@
 /* Fit the space left by the resizable guide and the native window controls. */
 [data-topbar] { container: review-bar / inline-size; }
 [data-breadcrumb] { container: breadcrumb / inline-size; position: relative; height: 2.125rem; }
+/* Keep the same two landmarks when the guide closes or a tool opens.
+   The switcher has its own column, clear of both lines at large sizes. */
+[data-breadcrumb][data-has-page] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-content: center;
+  row-gap: 0;
+}
 [data-breadcrumb][data-has-page] [data-review-title] {
-  max-width: 34%;
+  max-width: 100%;
+  justify-self: start;
   color: var(--fg-muted);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
   font-weight: var(--font-weight-normal);
 }
+[data-breadcrumb][data-has-page] [data-review-switcher] { grid-column: 2; grid-row: 1 / 3; }
+[data-breadcrumb][data-has-page] span[aria-current=page] { grid-column: 1; justify-self: start; max-width: 100%; }
 [data-breadcrumb]:not([data-has-page]) [data-review-title] { max-width: calc(100% - 36px); }
 /* Keep the location separate from the comparison, even at maximum truncation. */
 [data-breadcrumb] { margin-inline-end: var(--spacing-3); }
@@ -47,8 +61,12 @@
   opacity: 1;
 }
 [data-send-changes]:disabled [data-send-count] { color: inherit; }
+[data-page-back] { max-width: min(19cqi, 15rem); }
+[data-page-back] [data-back-target] { display: none; }
+@container review-bar (min-width: 68rem) {
+  [data-page-back][data-return] [data-back-target] { display: block; }
+}
 [data-page-back][data-return] {
-  max-width: min(19cqi, 15rem);
   color: var(--accent);
   font-weight: var(--font-weight-medium);
 }
@@ -81,7 +99,7 @@
   [data-send-changes] > svg { display: none; }
 }
 @container review-bar (max-width: 37rem) {
-  [data-window-start] [data-mark], [data-page-back]:not([data-return]) > span { display: none; }
+  [data-window-start] [data-mark], [data-page-back] > span { display: none; }
   [data-rounds-menu] > span { display: none; }
   [data-header-actions] [data-rounds-menu] { width: var(--spacing-7); }
 }
@@ -93,21 +111,6 @@
    window controls all change this budget independently of the window width. */
 @container breadcrumb (max-width: 37rem) {
   [data-breadcrumb] > svg, [data-breadcrumb] [data-project-name] { display: none; }
-  [data-breadcrumb][data-has-page] [data-review-title] {
-    position: absolute;
-    top: 0;
-    left: 0;
-    max-width: calc(100% - 32px);
-    font-size: var(--text-xs);
-    line-height: var(--text-xs--line-height);
-  }
-  [data-breadcrumb][data-has-page] [data-review-switcher] { margin-left: auto; }
-  [data-breadcrumb][data-has-page] span[aria-current=page] {
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    max-width: calc(100% - 32px);
-  }
 }
 
 /* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
@@ -169,6 +172,7 @@
   flex-wrap: wrap;
   row-gap: 0;
 }
+[data-review-panel-head] [data-sync] [data-sync-scope] { white-space: normal; text-wrap: balance; }
 @container guide-head (max-width: 17rem) {
   [data-review-panel-head]:has([data-guide-find]) [data-back] span { display: none; }
 }
@@ -265,15 +269,19 @@
 [data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) {
   height: auto;
   min-height: var(--spacing-8);
-  gap: var(--spacing-1);
+  align-items: flex-start;
+  gap: var(--spacing-1\.5);
   padding-block: var(--spacing-1\.5);
 }
+[data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) > svg,
+[data-sidebar-panel=review] [data-group-number] { margin-top: var(--spacing-0\.5); }
+[data-sidebar-panel=review] [data-group-count] { flex-shrink: 0; }
+[data-sidebar-panel=review] [data-item-row] > [data-item-marks] { margin-top: var(--spacing-0\.5); }
 [data-sidebar-panel=review] :is([data-chapters], [data-path-groups]) { container: guide-list / inline-size; }
 [data-group-number] { min-width: 2ch; margin-inline-end: var(--spacing-1); }
 [data-sidebar-panel=review] [data-group-cautions] svg { width: var(--spacing-3); height: var(--spacing-3); }
 @container guide-list (max-width: 11rem) {
   [data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) { padding-inline: var(--spacing-1); }
-  [data-sidebar-panel=review] [data-group-cautions] { margin-inline-start: 0; }
 }
 [data-sidebar-panel=review] [data-current-group] [data-group-title] { font-weight: var(--font-weight-semibold); }
 [data-sidebar-panel=review] [data-item-row][aria-current] [data-item-row-title] { -webkit-line-clamp: 3; }

@@ -9,7 +9,7 @@ import { requestKey, type AssignmentView, type CoordinatedRequest, type Coordina
 import type { ReviewSession } from "../../core/types";
 import { Effects, type Progress } from "./Changes";
 import { FileList, FilteredList } from "./FileList";
-import { pendingNow } from "./session";
+import { interruption, pendingNow } from "./session";
 import { progressLabel, sessionStatus } from "./labels";
 import { forThread, leaseText } from "./model";
 import { commentLabel, conflictChoices, conflictImpact, conflictLabel, conflictOrder, matchesRequest, recoveredResponse, replyCount, requestOutcome, requestReply, retryAction, retryDescription, retryPlan, retryStep, workTitle } from "./work";
@@ -232,6 +232,7 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
   const latest = a.attempts.at(-1);
   const active = forThread(sessions, latest?.thread);
   const linked = active?.kind === "session" ? sessions.find(s => s.key === active.key) : undefined;
+  const stopped = interruption(linked, latest?.run);
   const problem = a.hold?.detail.pairs?.length ? null : a.hold?.message ?? a.problem;
   const description = problem && progressLabel(p.review, problem);
   const reason = description && p.review.privateRuntime ? description
@@ -262,17 +263,20 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
           <h3 className="min-w-0 grow basis-picker text-lg font-semibold tracking-tight">{title}</h3>
           {active && <Button variant={linked && pendingNow(linked) ? "accent" : "outline"} onClick={() => p.activity(active)}>{linked && pendingNow(linked) ? "Respond in session" : "View session"}</Button>}
         </div>
+        {stopped && <p className="text-fg-muted" data-attempt-interruption>{stopped} · Attempt {latest?.n}</p>}
         {reason && !(inPlan?.retry === "reply" && reason === "Committed with no reply for the request.") && <p className="font-medium text-warning">{reason}</p>}
         {a.state === "queued" && <p>The next attempt will start automatically when the checkout is free.</p>}
         {a.state === "working" && writer !== "blocked" && <p>The checkout stays reserved until Review Assistant confirms the writer stopped and checks commits, replies and uncommitted edits.</p>}
-        <details className="min-w-0 text-xs text-fg-muted">
-          <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
-            Round {a.round} · <code>{a.branch}</code> · Checkout details
-          </summary>
-          <p className="mt-1"><code>{a.checkout}</code> · <code>{a.head}</code> · {localTimestamp(a.createdAt, "second")}</p>
-        </details>
-        {lease && !(lease.holder.kind === "assignment" && lease.holder.id === a.id) && a.state !== "done" && a.state !== "cancelled" &&
-          <p className="text-fg-muted">{leaseText(lease, p.review)}</p>}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+          <details className="min-w-0 text-xs text-fg-muted open:w-full">
+            <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
+              Round {a.round} · <code>{a.branch}</code> · Checkout details
+            </summary>
+            <p className="mt-1"><code>{a.checkout}</code> · <code>{a.head}</code> · {localTimestamp(a.createdAt, "second")}</p>
+          </details>
+          {lease && !(lease.holder.kind === "assignment" && lease.holder.id === a.id) && a.state !== "done" && a.state !== "cancelled" &&
+            <p className="text-xs text-fg-muted">{leaseText(lease, p.review)}</p>}
+        </div>
         {a.guidance && <details className="min-w-0 text-xs text-fg-muted">
           <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">Guidance for the writer</summary>
           <p className="whitespace-pre-wrap">{a.guidance}</p>
@@ -284,18 +288,18 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
         {fixes(visible)}
       </section>}
       {p.journal.error && <p role="alert" className="text-danger">{p.journal.error}</p>}
-      <div className="min-w-0 divide-y divide-border border-t border-border empty:hidden">
+      <div className="flex min-w-0 flex-wrap gap-x-4 border-t border-border empty:hidden *:min-w-0 *:open:w-full">
         {visible.length < a.requests.length && <details>
-          <summary className="cursor-pointer py-2 font-medium">Requested fixes · {a.requests.length}</summary>
+          <summary className="cursor-pointer py-1 text-xs font-medium text-fg-muted">Requested fixes · {a.requests.length}</summary>
           {fixes(a.requests)}
         </details>}
         {effects.length > 0 && <details>
-          <summary className="cursor-pointer py-2 font-medium">Recorded changes · {effects.length}</summary>
+          <summary className="cursor-pointer py-1 text-xs font-medium text-fg-muted">Recorded changes · {effects.length}</summary>
           <Effects progress={p} effects={effects} inWork />
           <Button size="xs" variant="ghost" onClick={() => p.activity({ kind: "journal" })}>Change journal <ArrowRight aria-hidden /></Button>
         </details>}
         {a.attempts.length > 0 && <details>
-          <summary className="cursor-pointer py-2 font-medium">Attempts · {a.attempts.length}</summary>
+          <summary className="cursor-pointer py-1 text-xs font-medium text-fg-muted">Attempts · {a.attempts.length}</summary>
           {a.attempts.toReversed().map((attempt) => {
             const session = forThread(sessions, attempt.thread);
             return <div className="flex flex-wrap items-start gap-2" key={attempt.n}>

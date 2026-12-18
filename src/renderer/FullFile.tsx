@@ -6,6 +6,7 @@ import type { FileChange, ItemView, ReviewId } from "../core/types";
 import { DIFF_CAP, type DiffRow } from "./diff";
 import { Split, Unified } from "./DiffView";
 import { FileDetails } from "./inspection/FileDetails";
+import { FileName } from "./inspection/FileName";
 import { modifier } from "./inspection/identity";
 import { Block, type ItemActions } from "./inspection/Block";
 import { comparison, coverage, editLine, initialLocation, inspectionWindow, metadataFor, purposes, type InspectionDiff, type Layout } from "./inspection/model";
@@ -190,6 +191,7 @@ export function FullFile({
           )}
           {stale && (
             <div className="flex flex-wrap items-center gap-x-2 px-1" role="status" data-file-stale>
+              <FileName path={path} />
               <span className="text-warning">This file changed. Review it again.</span>
               {!metadata.length && marks.approved > 0 && <span>{marks.approved} of {blocks.length} text blocks approved.</span>}
               {onCompare && <Button size="xs" variant="outline" onClick={onCompare} data-changes-since>Changes since approval</Button>}

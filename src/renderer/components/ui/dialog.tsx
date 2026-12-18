@@ -4,8 +4,11 @@ import { cn } from "cn"
 import { XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { ResizeHandle } from "@/components/ui/resize-handle"
 import { Hint } from "@/components/ui/tooltip"
 import { overlaySurface } from "@/components/ui/overlay"
+import { useWindowWidth } from "@/hooks/use-mobile"
+import { writingTrack } from "@/hooks/use-pane-width"
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
@@ -23,13 +26,45 @@ const SIZE = {
   confirm: "h-auto max-h-[calc(100svh-96px)] w-[min(440px,calc(100vw-64px))]",
 } as const
 
+// Only the outermost tool borrows space. A sharing preview uses its parent's
+// edge, including a note opened from Status, without another layer of tint.
+type MountPanel = (trigger: Element | null) => () => void
+const WritingPanel = React.createContext<MountPanel | null>(null)
+const ParentDialog = React.createContext<"sheet" | "centre" | null>(null)
+
+function WritingTrack({ mount, learn }: { mount: MountPanel; learn: boolean }) {
+  // Capture the opener before a field's autoFocus runs in this commit.
+  const [trigger] = React.useState(() => document.activeElement)
+  const windowWidth = useWindowWidth()
+  const [dragged, resize] = React.useState<number>()
+  const { width, limits } = writingTrack(windowWidth, learn, dragged)
+
+  // A controlled dialog (e.g. Reminder) can exist while closed. Only the
+  // mounted portal owns a track. Its two sides share one measured width.
+  React.useLayoutEffect(() => mount(trigger), [mount, trigger])
+  React.useLayoutEffect(() => {
+    document.body.style.setProperty("--writing-width", width + "px")
+    return () => { document.body.style.removeProperty("--writing-width") }
+  }, [width])
+  if (!limits) return null
+  return <ResizeHandle edge="left" aria-label="Writing panel width" value={width}
+    {...limits} onValueChange={resize} />
+}
+
 function DialogContent({ className, children, size = "page", ...props }: DialogPrimitive.Popup.Props & { size?: keyof typeof SIZE }) {
-  const sheet = "data-review-status" in props || "data-verify" in props
+  const mount = React.useContext(WritingPanel)
+  const parent = React.useContext(ParentDialog)
+  const writing = !!mount && parent !== "centre" && (
+    "data-learn-dialog" in props || "data-private-note" in props || "data-reminder-form" in props ||
+    "data-feedback-preview" in props || "data-proposal" in props || "data-reading-feedback" in props
+  )
+  const sheet = writing || "data-review-status" in props || "data-verify" in props
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Backdrop
         data-slot="dialog-overlay"
         data-sheet={sheet || undefined}
+        data-inherit-sheet={writing && parent === "sheet" || undefined}
         className={cn(
           "fixed inset-0 z-popover motion-safe:transition-opacity motion-safe:duration-150 motion-safe:data-ending-style:opacity-0 motion-safe:data-starting-style:opacity-0",
           sheet ? "bg-shade" : "bg-app/80"
@@ -37,6 +72,10 @@ function DialogContent({ className, children, size = "page", ...props }: DialogP
       />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
+        data-writing-sheet={writing ? parent ? "nested" : "root" : undefined}
+        // Selection actions never take focus. Let the workspace restore the
+        // actual origin instead of a previously focused, unrelated command.
+        finalFocus={writing && !parent ? false : undefined}
         className={cn(
           overlaySurface({ tone: "dialog" }),
           "fixed z-popover flex flex-col overflow-hidden",
@@ -47,7 +86,8 @@ function DialogContent({ className, children, size = "page", ...props }: DialogP
         )}
         {...props}
       >
-        {children}
+        <ParentDialog.Provider value={sheet ? "sheet" : "centre"}>{children}</ParentDialog.Provider>
+        {writing && !parent && <WritingTrack mount={mount} learn={"data-learn-dialog" in props} />}
       </DialogPrimitive.Popup>
     </DialogPrimitive.Portal>
   )
@@ -88,4 +128,4 @@ function DialogFooter({ children }: { children: React.ReactNode }) {
   )
 }
 
-export { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader }
+export { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, WritingPanel }

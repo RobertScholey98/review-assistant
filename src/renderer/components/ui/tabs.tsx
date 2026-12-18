@@ -6,6 +6,7 @@ import { cn } from "cn"
 type Tab<T extends string> = {
   readonly value: T
   readonly label: ReactNode
+  readonly name?: string
   /** The close button's name, such as `Close src/app.ts`. Needed when the row has `onClose`. */
   readonly closeLabel?: string
 }
@@ -52,7 +53,9 @@ function Tabs<T extends string>({
       if (closable) {
         const style = getComputedStyle(viewport)
         const gap = parseFloat(style.columnGap)
-        const slots = Math.max(1, Math.floor((bounds.width + gap) / (parseFloat(style.fontSize) * 10 + gap)))
+        // Reserve room for a filename, pin and close target before admitting
+        // another tab. The chooser still reaches every offscreen tab.
+        const slots = Math.max(1, Math.floor((bounds.width + gap) / (parseFloat(style.fontSize) * 14 + gap)))
         viewport.toggleAttribute("data-paged", slots < tabs.length)
         viewport.style.setProperty("--tab-slots", String(slots))
       }
@@ -82,6 +85,7 @@ function Tabs<T extends string>({
           <span key={t.value} className="relative flex max-w-picker min-w-0 shrink-0 items-center" data-slot="tab">
             <TabsPrimitive.Tab
               value={t.value}
+              aria-label={t.name}
               {...(itemData === undefined ? {} : { [`data-${itemData}`]: t.value })}
               onKeyDown={onClose === undefined ? undefined : (e) => {
                 if (e.key !== "Delete" || e.repeat || e.nativeEvent.isComposing) return

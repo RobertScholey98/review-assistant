@@ -10,6 +10,8 @@
     flex-wrap: wrap;
   }
   & [data-item-place] > span:first-child { max-width: max(4rem, calc(100cqi - 12rem)); }
+  & [data-changed-files] { max-width: 100%; }
+  & [data-return-place] { flex: 1 1 9rem; }
 }
 
 /* Keep a reserved home for actions without repeating a toolbar at every
@@ -170,10 +172,11 @@
     gap: 0;
     height: 100%;
     flex-shrink: 0;
-    width: 12.5rem;
+    width: 13.25rem;
     min-width: 0;
     max-width: 100%;
     padding-block: var(--spacing-1);
+    padding-inline: var(--spacing-1);
   }
   & [data-approval-scope] { max-width: 100%; text-wrap: pretty; }
   & [data-next] { flex: none; width: 7.75rem; }
@@ -186,7 +189,21 @@
     & [data-previous] + [data-reading-action] { min-width: 3.5rem; }
   }
 }
-@container verdict (max-width: calc(29rem + 132px)) {
+/* Leave the actions in one row beside code whenever all five touch
+   targets fit. Each keeps its keyboard label and hover hint. */
+@container verdict (min-width: 30rem) and (max-width: calc(32rem + 76px)) {
+  [data-verdict-bar] [data-verdict-controls] {
+    & [data-reading-action], & [data-previous] + [data-reading-action] { min-width: var(--spacing-7); }
+    & [data-reading-action] svg { display: block; }
+    & [data-reading-action] > span { display: none; }
+    & [data-next] { width: 6.5rem; }
+    & [data-next] svg { display: none; }
+  }
+}
+@container verdict (min-width: 32.5rem) and (max-width: calc(32rem + 76px)) {
+  [data-verdict-bar] [data-verdict-controls] [data-learn-new] > span { display: inline; }
+}
+@container verdict (width < 30rem) {
   [data-verdict-bar] [data-verdict-controls] {
     flex-direction: column;
     gap: var(--spacing-1);
@@ -194,7 +211,7 @@
     & [data-reading-actions] { justify-content: space-between; max-width: none; }
     & [data-reading-action] svg { display: block; }
     & [data-verdict-decisions] { flex: none; }
-    & :is([data-approve], [data-approved], [data-verdict-settled]) { flex: 1.5; min-width: 12rem; max-width: none; }
+    & :is([data-approve], [data-approved], [data-verdict-settled]) { flex: 1.5; min-width: 13.25rem; max-width: none; }
     & [data-verdict-settled] button { width: 100%; }
     & [data-next] { flex: 1; width: auto; }
   }

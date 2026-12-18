@@ -502,7 +502,7 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 }
 
 /* The header anchors both a centred dialog and a docked panel. */
-[data-slot="dialog-header"] {
+[data-slot="dialog-header"], .review-sheet > [data-slot="dialog-footer"] {
   background-color: color-mix(in oklab, var(--canvas) 60%, var(--card));
 }
 
@@ -539,10 +539,16 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     background-color: color-mix(in srgb, var(--shade) 45%, transparent);
   }
 }
-[data-sheet-context][inert] button[data-variant="accent"] {
+[data-sheet-context][inert] button:is([data-variant="accent"], [data-variant="destructive"]) {
   color: var(--fg-muted);
   background-color: var(--muted);
   border-color: var(--border-strong);
+}
+
+/* The source stays readable beside a writing panel. Keep the active
+   surface's commands distinct from the inactive review's controls. */
+[data-sheet-context][inert] :is([data-variant="ghost"], [data-slot="select-trigger"]):not([aria-pressed="true"]) {
+  color: var(--fg-muted);
 }
 
 /* Keep the backing solid from the very first frame. A small movement from
@@ -577,6 +583,14 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
   }
 }
 
+/* Let the reply's focus surface occupy the surrounding gutter, preserving
+   the text width and baseline before, during and after keyboard jumps. */
+[data-chain-entry="reply"], [data-message-entry] {
+  padding: var(--spacing-1) var(--spacing-2);
+  margin: calc(-1 * var(--spacing-1)) calc(-1 * var(--spacing-2));
+}
+[data-message-entry] { max-width: calc(100% + 2 * var(--spacing-2)); }
+
 /* A keyboard jump to a document marks the gutter. The viewer draws to its
    edges, so put its mark under the filename, clear of the code. */
 @media (forced-colors: none) {
@@ -602,6 +616,9 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
     outline: none;
     box-shadow: -3px 0 var(--ring);
     background-color: color-mix(in oklab, var(--accent) 6%, transparent);
+  }
+  :is([data-chain-entry="reply"], [data-message-entry]):focus {
+    box-shadow: inset 2px 0 var(--ring);
   }
   [data-reference-results][data-long-list] button:focus-visible {
     outline: none;
@@ -690,7 +707,8 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
    a selected item, or a tinted reply. Leave ordinary prose unchanged. */
 :is([data-slot="popover-content"], [data-slot="select-content"], [data-slot="overlay-panel"],
     [data-slot="dialog-content"], [data-sheet-context], [data-slot="kbd"], .bg-muted,
-    [data-slot="field-label"], [data-slot="segmented"], .mine-wash,
+    [data-slot="field-label"], [data-slot="segmented"], [data-slot="toast"], .mine-wash,
+    [data-message-entry]:focus, [data-chain-entry]:focus,
     [data-sidebar="menu-button"][data-active], button[aria-pressed="true"]) {
   --fg-muted: var(--secondary-ink);
 }

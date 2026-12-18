@@ -9,7 +9,7 @@ import { Unified } from "../DiffView";
 import { SourceTokens } from "../SourceTokens";
 import { CommitDetails } from "./CommitDetails";
 import { CodeInput, largeInput } from "./CodeInput";
-import { SUBJECT_LIMIT, cleanSubject, defaultSubject, draftsOf, readSource, sameBase, type SourceApi, type SourceDraft } from "./draft";
+import { SUBJECT_LIMIT, cleanSubject, defaultSubject, draftsOf, readSource, reconciledDraft, sameBase, type SourceApi, type SourceDraft } from "./draft";
 import { RecoverDraft } from "./RecoverDraft";
 import { previewRows } from "./preview";
 import { useWriting, writeOnce } from "./writes";
@@ -54,6 +54,8 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
   const rows = useMemo(() => buffer && base && preview ? previewRows(base.original, buffer.value) : [], [buffer?.value, base?.original, preview]);
   const large = useMemo(() => !!buffer && largeInput(buffer.value), [buffer?.value]);
   const subject = buffer?.subject?.trim() || defaultSubject(path);
+  const previousSubject = buffer?.prior?.subject;
+  const subjectField = useRef<HTMLInputElement>(null);
   const capped = rows.length > DIFF_CAP && !showAll;
   const shown = useMemo(() => capped ? rows.slice(0, DIFF_CAP) : rows, [rows, capped]);
 
@@ -111,6 +113,13 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
     setCopyStatus("");
     setShowAll(false);
     setMode(display);
+  };
+
+  const editSubject = (value: string) => {
+    if (!buffer || busy) return;
+    const next = { ...buffer, subject: cleanSubject(value) };
+    drafts.set(path, next);
+    setBuffer(next);
   };
 
   const copy = async () => {
@@ -174,7 +183,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
               {changed && <Hint label="Copy draft" side="bottom">
                 <Button size="xs" aria-label="Copy draft" variant="ghost" onClick={() => void copy()} data-copy-draft><Copy aria-hidden /><span>Copy draft</span></Button>
               </Hint>}
-              {changed && mode === "edit" && <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmDiscard(true)}>Discard…</Button>}
+              {(changed || buffer?.prior) && mode === "edit" && <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmDiscard(true)}>Discard…</Button>}
               {buffer?.prior && mode !== "recover" && <Button size="xs" variant="ghost" disabled={busy || loading}
                 onClick={() => buffer.prior && newDraft(buffer.prior, "compare")} data-undo-recovery>Restore original draft</Button>}
               {latest && mode === "compare" && !current && !loading && !error && <Button size="xs" onClick={() => setMode("recover")} data-start-recovery>Resolve edits</Button>}
@@ -206,8 +215,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
       </div>
       {mode === "recover" && latest && buffer && !loading && (
         <RecoverDraft key={latest.revision} path={path} draft={buffer} latest={latest} onPreview={(value) => {
-          const { prior, ...original } = buffer;
-          newDraft({ ...latest, value, subject: buffer.subject, prior: original }, "preview");
+          newDraft(reconciledDraft(buffer, latest, value), "preview");
         }} />
       )}
       {preview && (
@@ -229,14 +237,23 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2" data-commit-footer>
           <label className="grid min-w-0 basis-full gap-1 text-xs">
             Commit subject (optional)
-            <Input data-commit-subject maxLength={SUBJECT_LIMIT} placeholder={defaultSubject(path)}
+            <Input ref={subjectField} data-commit-subject maxLength={SUBJECT_LIMIT} placeholder={defaultSubject(path)}
               value={buffer.subject ?? defaultSubject(path)} disabled={busy}
-              onChange={event => {
-                const next = { ...buffer, subject: cleanSubject(event.currentTarget.value) };
-                drafts.set(path, next);
-                setBuffer(next);
-              }} />
+              onChange={event => editSubject(event.currentTarget.value)} />
           </label>
+          {previousSubject?.trim() && previousSubject !== defaultSubject(path) && (
+            <div className="flex min-w-0 basis-full flex-wrap items-center gap-1 text-xs text-fg-muted" data-prior-subject>
+              <p className="min-w-0 flex-1 basis-picker wrap-anywhere">
+                Previous subject · <bdi className="select-all">{previousSubject}</bdi>
+              </p>
+              {buffer.subject !== previousSubject && <Button size="xs" variant="outline" disabled={busy} data-restore-subject
+                onClick={() => {
+                  editSubject(previousSubject);
+                  subjectField.current?.focus();
+                  subjectField.current?.select();
+                }}>Use previous subject</Button>}
+            </div>
+          )}
           <div className="flex min-w-0 flex-1 basis-menu flex-wrap items-center gap-1 text-xs text-fg-muted">
             {inFooter ? status : <p>Only this file. Nothing will be pushed.</p>}
           </div>
@@ -251,7 +268,8 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
           onChange={(value) => {
             setCopyStatus("");
             const next = { ...buffer, value };
-            if (next.value === next.original) drafts.delete(path);
+            // Typing back to the current commit must not erase Undo on reload.
+            if (next.value === next.original && !next.prior) drafts.delete(path);
             else drafts.set(path, next);
             setBuffer(next);
           }}

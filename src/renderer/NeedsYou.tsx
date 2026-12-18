@@ -36,7 +36,7 @@ function blockLabel(el: Element, item: ItemView): string {
   if (el.matches("[data-on-file]")) return "Also on file";
   if (el.matches("[data-comments]")) return "Comments";
   const id = parseSectionId(el.getAttribute("data-section") ?? "");
-  return id === null ? "Threads" : plainHeading(id, item.content.sections);
+  return id === null ? "Threads" : plainHeading(id, item.content.sections, item.content.story);
 }
 
 /** The step an element of the page is, without its place: its selector, its name, and whether it scales. Null for one Back reads through. */
@@ -286,12 +286,14 @@ export function NeedsYou({
         {changes}
       </p>
       {back !== null && (
-        <Hint label="Back to where you were reading" side="bottom" align="end">
-          <Button variant="ghost" onClick={goBack} className="ml-auto min-w-0 shrink" data-item-back={back.steps[0]?.sel ?? ""}>
-            <CornerUpLeft data-icon="inline-start" aria-hidden />
-            <Truncate>{`Back to ${back.label}`}</Truncate>
-          </Button>
-        </Hint>
+        <span className="ml-auto flex min-w-0 justify-end" data-return-place>
+          <Hint label={`Back to ${back.label}`} side="top" align="end">
+            <Button variant="ghost" onClick={goBack} className="min-w-0 shrink" data-item-back={back.steps[0]?.sel ?? ""}>
+              <CornerUpLeft data-icon="inline-start" aria-hidden />
+              <Truncate>{`Back to ${back.label}`}</Truncate>
+            </Button>
+          </Hint>
+        </span>
       )}
       {chip !== null && (
         <Hint label={questions.length === 1 ? "Go to the question" : "Go to the questions"} shortcut="Q" side="bottom" align="end">

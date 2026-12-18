@@ -1,18 +1,18 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, CircleAlert, FileClock, SlidersHorizontal } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, CircleAlert, FileClock, Search, SlidersHorizontal } from "lucide-react";
 import { Hint } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import type { AssignmentView, CoordinationAction } from "../../core/coordination/types";
+import type { CoordinationAction } from "../../core/coordination/types";
 import type { ReviewSession, ReviewView } from "../../core/types";
 import { SessionPanel } from "../SessionActivity";
 import { JournalView, type Progress } from "./Changes";
 import { Assignment } from "./Assignment";
 import { CheckoutStatus } from "./Checkout";
-import { activityGroups, mayRelease, needsInput, sessionsOf, type Target } from "./model";
-import { agentLabel, progressLabel, roles, matchesSession, sessionHeading, sessionTitle } from "./labels";
+import { activityGroups, activityWaiting, mayRelease, needsInput, sessionsOf, type Target } from "./model";
+import { agentLabel, progressLabel, roles, matchesSession, sessionHeading, sessionTitle, sessionWork } from "./labels";
 import { pendingNow, sessionSummary } from "./session";
-import { commentLabel, matchesWork, workSummary, workTitle } from "./work";
+import { matchesWork, requestTargets, workFocus, workSummary, workTitle } from "./work";
 
 function firstTarget(review: ReviewView): Target {
   const first = sessionsOf(review)[0];
@@ -27,8 +27,8 @@ function firstTarget(review: ReviewView): Target {
   return last ? { kind: "assignment", id: last.id } : { kind: "journal" };
 }
 
-function requestTargets({ requests }: AssignmentView) {
-  return requests.length > 2 ? requests.length + " requests" : requests.map(commentLabel).join(" and ");
+function RowMark({ current }: { current: boolean }) {
+  return current ? <ArrowUp className="size-3.5 text-accent" aria-hidden /> : <ArrowRight className="size-3.5 text-fg-muted" aria-hidden />;
 }
 
 function Origin({ progress: p, session }: { progress: Progress; session: ReviewSession }) {
@@ -36,7 +36,7 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
   const anchor = doc?.source.about;
   const scope = p.review.threads.find((t) => t.n === session.thread)?.scope;
   const item = anchor && anchor.kind !== "review" ? anchor.item : scope?.kind === "item" ? scope.item : undefined;
-  const assignment = session.thread == null ? undefined : p.review.coordination?.assignments.findLast((a) => a.attempts.some((t) => t.thread === session.thread));
+  const assignment = sessionWork(p.review, session);
   const lease = p.review.attention?.find(e => e.target?.kind === "release" && e.target.sessionKey === session.key)?.target;
   return <div className="flex min-w-0 flex-wrap gap-1 empty:hidden">
     {session.status === "unknown" && session.last?.state !== "finished" && <p className="w-full text-warning">{session.role === "question"
@@ -96,14 +96,27 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   const [unavailable, setUnavailable] = useState<string>();
   const [query, setQuery] = useState("");
   const [workOnly, setWorkOnly] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
-  const filter = query.trim().toLowerCase();
-  const visibleSessions = workOnly ? [] : sessions.filter(s => matchesSession(review, s, filter));
-  const visibleWork = assignments.filter(a => matchesWork(review, a, filter));
-  const groups = activityGroups(review, visibleSessions, visibleWork);
+  const [browsing, setBrowsing] = useState<"search" | "decisions" | null>(null);
+  const all = activityGroups(review, sessions, assignments);
+  const waiting = activityWaiting(review, all);
+  // Keep the query when returning from search, but never leave a decision hidden
+  // by that search once the filter is out of sight.
+  const compact = waiting > 0 && browsing !== "search";
+  const filter = compact ? "" : query.trim().toLowerCase();
+  const onlyWork = !compact && workOnly;
+  const groups = filter || onlyWork ? activityGroups(review,
+    onlyWork ? [] : sessions.filter(s => {
+      const work = sessionWork(review, s);
+      return matchesSession(review, s, filter) || (work && matchesWork(review, work, filter));
+    }),
+    assignments.filter(a => matchesWork(review, a, filter))) : all;
   const urgent = groups.waiting.length + releases.length + groups.urgent.length;
-  const all = filter || workOnly ? activityGroups(review, sessions, assignments) : groups;
-  const waiting = all.waiting.length + all.urgent.length + releases.length;
+  // A writer waiting for input already has a row. Keep other live work in view,
+  // with a single way to browse completed sessions and the underlying assignments.
+  const otherSessions = groups.sessions.filter(s => !compact || session === s || s.last?.state !== "finished");
+  const otherWork = groups.work.filter(a => !compact || assignment === a || (
+    a.state !== "done" && a.state !== "cancelled" && !groups.waiting.some(s =>
+      s.thread != null && a.attempts.at(-1)?.thread === s.thread)));
   const viewport = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLElement>(null);
   const details = useRef<HTMLDivElement>(null);
@@ -115,7 +128,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   const activeKey = useRef(key);
 
   function showDetails() {
-    setBrowsing(false);
+    setBrowsing(null);
     viewport.current?.scrollTo(0, 0);
     details.current?.focus({ preventScroll: true });
   }
@@ -124,13 +137,19 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   // then leaves the input in place, even with only one matching session.
   useLayoutEffect(() => {
     if (!browsing) return;
-    nav.current?.querySelector<HTMLInputElement>("[data-activity-filter]")?.focus({ preventScroll: true });
-    nav.current?.scrollIntoView({ block: "start" });
+    const first = browsing === "search" ? nav.current?.querySelector<HTMLInputElement>("[data-activity-filter]") :
+      nav.current?.querySelector<HTMLButtonElement>('[data-activity-decision][aria-pressed="false"]') ??
+      nav.current?.querySelector<HTMLButtonElement>("[data-activity-decision]");
+    // Focusing an already visible search field should leave it under the pointer.
+    if (first === document.activeElement) return;
+    first?.focus({ preventScroll: true });
+    if (browsing === "search") nav.current?.scrollIntoView({ block: "start" });
+    first?.scrollIntoView({ block: "nearest" });
   }, [browsing]);
 
   useLayoutEffect(() => {
     activeKey.current = key;
-    setBrowsing(false);
+    setBrowsing(null);
     const current = nav.current?.querySelector('[data-activity-list] [aria-pressed="true"]');
     if (!current) {
       setQuery("");
@@ -170,26 +189,52 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   }
 
   function sessionRow(s: ReviewSession) {
+    const work = sessionWork(review, s);
+    const pending = pendingNow(s) > 0;
+    const showOrigins = !compact || !pending || groups.waiting.length > 1 || work?.requests.some(r => r.seq > 1);
     const warning = s.last ? s.last.state === "unconfirmed" : s.error || s.status === "unknown" || s.status === "unreachable";
     return <Button key={s.key} variant="ghost" size="choice" aria-pressed={session?.key === s.key}
-      onClick={() => choose({ kind: "session", key: s.key })} data-activity-session={s.key}>
-      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{s.chain && "Comment " + s.chain + " · "}{sessionTitle(review, s)}</span>
-      <span className={warning ? "max-w-1/2 text-right text-xs text-warning" : "max-w-1/2 text-right text-xs font-normal text-fg-muted"}>
-        {roles[s.role]} · {unavailable === s.key && pendingNow(s) ? "Input unconfirmed" : sessionSummary(s)}
+      onClick={() => choose({ kind: "session", key: s.key })} data-activity-session={s.key} data-activity-decision={pending || undefined}>
+      <span className="min-w-0 flex-1 wrap-anywhere">
+        <span className="line-clamp-2">{s.chain && "Comment " + s.chain + " · "}{sessionTitle(review, s)}</span>
+        {work && showOrigins && <span className="block text-xs font-normal text-fg-muted">Round {work.round} · {requestTargets(work)}</span>}
       </span>
+      <span className={warning ? "max-w-1/2 text-right text-xs text-warning" : "max-w-1/2 text-right text-xs font-normal text-fg-muted"}>
+        {roles[s.role]} · {unavailable === s.key && pending ? "Input unconfirmed" : sessionSummary(s)}
+      </span>
+      {pending && <RowMark current={session === s} />}
     </Button>;
   }
 
-  function workRow(a: typeof assignments[number]) {
+  function workRow(a: typeof assignments[number], decision: boolean) {
     const conflict = a.hold?.kind === "conflict";
+    const focus = workFocus(review, a);
+    const refs = "Round " + a.round + " · " + requestTargets(a, focus);
     return <Button key={a.id} variant="ghost" size="choice" aria-pressed={assignment?.id === a.id}
-      onClick={() => choose({ kind: "assignment", id: a.id })} data-activity-assignment={a.id}>
-      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{conflict ? workTitle(review, a) : workSummary(review, a)}</span>
-      <span className="max-w-1/2 text-right text-xs font-normal text-fg-muted">
-        Round {a.round} · {conflict ? requestTargets(a) : workTitle(review, a)}
+      onClick={() => choose({ kind: "assignment", id: a.id })} data-activity-assignment={a.id} data-activity-decision={decision || undefined}>
+      <span className="min-w-0 flex-1 wrap-anywhere">
+        <span className="line-clamp-2">{conflict ? "Resolve conflicting requests" : workSummary(review, a, focus)}</span>
+        {!conflict && <span className="block text-xs font-normal text-fg-muted">{refs}</span>}
       </span>
+      <span className="max-w-1/2 text-right text-xs font-normal text-fg-muted">{conflict ? refs : workTitle(review, a)}</span>
+      {decision && <RowMark current={assignment === a} />}
     </Button>;
   }
+
+  const tools = (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-fg-muted last:border-t last:border-border last:pt-2">
+      {compact ? <Button variant="ghost" className="mr-auto" onClick={() => setBrowsing("search")}>
+        <Search aria-hidden />All sessions &amp; work
+      </Button> : <>
+        <Input className="min-w-0 grow basis-path text-fg" type="search" placeholder={workOnly ? "Filter work" : "Filter activity or model"}
+          aria-label="Filter sessions and work" value={query} onFocus={() => setBrowsing("search")} onChange={e => setQuery(e.target.value)} data-activity-filter />
+        {!!assignments.length && <Button aria-label="Show requested work only" aria-pressed={workOnly} onClick={() => setWorkOnly(!workOnly)}>Work</Button>}
+      </>}
+      <Button variant="ghost" data-open-journal aria-pressed={target.kind === "journal"}
+        onClick={() => choose({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>
+      <AgentSettings progress={p} />
+    </div>
+  );
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col text-sm" data-review-activity>
@@ -217,7 +262,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
                 onRefresh={p.refresh} origin={<Origin progress={p} session={session} />} />
             </> : <p role="status">This activity is unavailable. Refresh to check again.</p>}
         </div>
-        {!journalOnly && <nav ref={nav} data-browsing={browsing || undefined} aria-label="Review activity" onKeyDown={(e) => {
+        {!journalOnly && <nav ref={nav} data-browsing={browsing ? true : undefined} aria-label="Review activity" onKeyDown={(e) => {
           const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-activity-list] button"));
           const target = e.target as HTMLElement;
           if (target.matches("[data-activity-filter], [data-open-journal]") && e.key === "ArrowDown" && rows[0]) {
@@ -242,41 +287,37 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
             showDetails();
           }
         }} className="flex min-w-0 flex-col gap-2 border-t border-border p-4 focus-within:min-h-full data-browsing:min-h-full">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-fg-muted">
-            <Input className="min-w-0 grow basis-path text-fg" type="search" placeholder={workOnly ? "Filter work" : "Filter activity or model"}
-              aria-label="Filter sessions and work" value={query} onChange={e => setQuery(e.target.value)} data-activity-filter />
-            {!!assignments.length && <Button aria-label="Show requested work only" aria-pressed={workOnly} onClick={() => setWorkOnly(!workOnly)}>Work</Button>}
-            <Button variant="ghost" data-open-journal aria-pressed={target.kind === "journal"}
-              onClick={() => choose({ kind: "journal" })}><FileClock aria-hidden />Change journal</Button>
-            <AgentSettings progress={p} />
-          </div>
+          {!compact && tools}
           <div className="flex min-w-0 flex-col gap-0.5" data-activity-list>
-            {urgent > 0 && <h3 className="flex items-center gap-1 px-1.5 pb-1 text-xs font-semibold text-warning">
+            {waiting > 0 && <h3 className="flex items-center gap-1.5 px-2 pb-1 font-semibold text-warning">
               <CircleAlert aria-hidden className="size-3.5 shrink-0" />
-              <span className="min-w-0">Needs your attention</span><span className="ml-auto tabular-nums">{urgent}</span>
+              <span className="min-w-0">Needs your attention · {waiting}</span>
+              {urgent !== waiting && <span className="text-xs font-normal text-fg-muted">{urgent} shown</span>}
             </h3>}
             {groups.waiting.map(sessionRow)}
             {releases.map((lease) => <Button key={lease.holder.id} variant="ghost" size="choice" aria-pressed={release === lease}
-              data-activity-release={lease.holder.id} onClick={() => choose({ kind: "release", operation: lease.holder.id })}>
-              <span className="min-w-0 wrap-anywhere">Check session
+              data-activity-release={lease.holder.id} data-activity-decision onClick={() => choose({ kind: "release", operation: lease.holder.id })}>
+              <span className="min-w-0 flex-1 wrap-anywhere">Check session
                 <code className="line-clamp-2 text-xs text-fg-muted group-aria-pressed/button:text-fg">{lease.checkout}</code>
               </span>
+              <RowMark current={release === lease} />
             </Button>)}
-            {groups.urgent.map(workRow)}
-            {!visibleSessions.length && !visibleWork.length && filter && <p role="status" className="px-2 text-xs text-fg-muted">No matches</p>}
-            {!!groups.sessions.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Sessions · {groups.sessions.length}</h3>}
-            {groups.sessions.map(sessionRow)}
-            {!sessions.length && !workOnly && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
-            {!!groups.work.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Requested work · {groups.work.length}</h3>}
-            {groups.work.map(workRow)}
+            {groups.urgent.map(a => workRow(a, true))}
+            {!groups.waiting.length && !groups.urgent.length && !otherSessions.length && !otherWork.length && filter && <p role="status" className="px-2 text-xs text-fg-muted">No matches</p>}
+            {!!otherSessions.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Sessions · {otherSessions.length}</h3>}
+            {otherSessions.map(sessionRow)}
+            {!sessions.length && !onlyWork && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
+            {!!otherWork.length && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Requested work · {otherWork.length}</h3>}
+            {otherWork.map(a => workRow(a, false))}
           </div>
+          {compact && tools}
         </nav>}
       </div>
       {journalOnly && <div className="px-4 pb-3"><AgentSettings progress={p} standalone /></div>}
       <div data-slot="dialog-footer" className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border px-3 py-1.5 text-fg-muted">
-        {!journalOnly && <Button variant="ghost" onClick={browsing ? showDetails : () => setBrowsing(true)}>
+        {!journalOnly && <Button variant="ghost" onClick={browsing ? showDetails : () => setBrowsing(waiting ? "decisions" : "search")}>
           {browsing ? <><ArrowUp aria-hidden />Back to details</> : <>
-            Sessions &amp; work {waiting > 0 && <span className="text-warning">· {waiting} waiting</span>} <ArrowDown aria-hidden />
+            {waiting ? "Jump to decisions" : "Sessions & work"} <ArrowDown aria-hidden />
           </>}
         </Button>}
         <div className="ml-auto min-w-0">{children}</div>

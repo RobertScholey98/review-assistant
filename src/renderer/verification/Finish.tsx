@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
-import type { PrDescription, ReviewId } from "../../core/types";
+import type { PrDescription, ReviewId, ReviewView } from "../../core/types";
 import type { Blocker, Completion, VerificationView } from "../../core/verification/types";
 import type { Api } from "../api";
 import { localTimestamp } from "../time";
@@ -14,6 +14,7 @@ import { onDesktopClose } from "../closing";
 import type { ReviewMemory } from "../navigation/storage";
 import { canCopy, destination, groupOf, readyDraft, testLabel, type DraftSource } from "./status";
 import { Commit } from "./Revision";
+import { ReviewedFiles } from "./ReviewedFiles";
 import { failureLine } from "./diagnostic";
 import { decisionDraft, draftBuffer, draftPatch, restoreDraft, sameText } from "./drafts";
 
@@ -74,6 +75,8 @@ type FinishProps = {
   api: Api; review: ReviewId; state: Completion; busy: boolean;
   finish: () => void; suggest: () => void; recheck: () => Promise<Completion | undefined>; refresh: () => void; home?: () => void;
   visit: (blocker: Blocker) => void;
+  comparison?: Pick<ReviewView, "items" | "files" | "review" | "project">;
+  openFile?: (path: string) => void;
 };
 
 function EarlierDecision({ api, review, state, editing }: Pick<FinishProps, "api" | "review" | "state"> & { editing?: boolean }) {
@@ -142,7 +145,7 @@ function Preview({ text, label, disabled, use, suggestion }: {
   );
 }
 
-function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, home, source, blocked, visit }: FinishProps & {
+function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, home, source, blocked, visit, comparison, openFile }: FinishProps & {
   source: DraftSource; blocked: boolean;
 }) {
   const [saved, restore] = useState<ReturnType<typeof restoreDraft>>();
@@ -194,11 +197,11 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
   }, [api, review, head, state.ownership, attempt]);
 
   const draft = edit ?? saved?.current ?? source.draft;
-  const update = (value: PrDescription, replace = false) => {
+  const update = (value: PrDescription, replace?: "restore" | "replace") => {
     setCopyError("");
     setCopied("");
     set(value);
-    announce(replace ? "Draft replaced." : "");
+    announce(replace === "restore" ? "Previous text restored." : replace ? "Draft replaced." : "");
     if (replace) {
       remember(draft);
       body.current?.focus();
@@ -218,6 +221,7 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
   };
   const copy = async (text: string, label: string) => {
     if (busy || checking) return;
+    announce("");
     setCopyError("");
     setCopied("");
     check(true);
@@ -246,34 +250,26 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
   const blockers = state.readiness.blockers;
   const reason = blockers.length && blockers.every(b => b.code === "tests_stale") ? "Tests are out of date" : "Checks need attention";
   const preview = (text: PrDescription, label: string, generated = false) =>
-    <Preview text={text} label={label} disabled={disabled || sameText(text, draft)} use={() => update(text, true)} suggestion={generated} />;
+    <Preview text={text} label={label} disabled={disabled || sameText(text, draft)} use={() => update(text, "replace")} suggestion={generated} />;
   return (
     <section className="grid min-w-0 gap-3" data-completion={completedAt ? "finished" : blocked ? undefined : "ready"}>
-      <div className="flex min-w-0 flex-wrap items-start gap-3">
-        <div className="grid min-w-0 flex-1 basis-menu gap-1">
+      <div className="grid min-w-0 gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <h3 className="flex items-center gap-2 text-lg font-semibold" aria-live="polite">
             {blocked ? <CircleAlert aria-hidden className="size-5 text-warning" /> :
               busy ? <Spinner /> : <Check aria-hidden className="size-5 text-success" />}
             {blocked ? reason : completedAt ? "Review finished locally" : busy ? "Checking review…" : "Ready to finish"}
           </h3>
-          {blocked ? <p className="text-fg-muted">Keep editing privately. All checks must pass again before you can copy.</p> :
-            completedAt ? <p className="text-fg-muted">
-              Decision saved <time className="tabular-nums" dateTime={completedAt}>{localTimestamp(completedAt, "second")}</time>.{" "}
-              {peer ? "No reply or vote was submitted." : "No pull request was created."}
-            </p> : <>
-              <p className="text-fg-muted">{busy ? "Checking approvals, feedback and required tests…" : "Items and files approved · Feedback resolved · Required tests passed"}</p>
-              <p>{peer ? "Finish saves your decision locally. No reply or vote is sent." : "Finish saves your decision locally. No pull request is created."}</p>
-            </>}
-          {state.earlierDecision ?
-            <EarlierDecision key={state.earlierDecision.head} api={api} review={review} state={state} editing /> :
-            blocked && completedAt && <p className="text-fg-muted">
-              Earlier decision · <time dateTime={completedAt}>{localTimestamp(completedAt, "second")}</time>
-            </p>}
-        </div>
-        <div className="grid justify-items-end gap-2">
+          {!blocked && <Commit head={head} label="Reviewed commit" project={comparison?.project.name} branch={comparison?.review.tip}
+            passed={state.verification?.tests.filter(test => test.required).map(test => test.plan)} />}
           {blocked && <Button disabled={disabled} focusableWhenDisabled onClick={refresh}>
             <RefreshCw aria-hidden />Check again
           </Button>}
+        </div>
+        {blocked ? <p className="text-fg-muted">Keep editing privately. All checks must pass again before you can copy.</p> :
+          <p className="text-fg-muted">{busy ? "Checking approvals, feedback and required tests…" :
+            "Items and files approved · Feedback resolved · Required tests passed"}</p>}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {completedAt ? home &&
             <Button variant={blocked ? "ghost" : "outline"} onClick={() => void afterSave(home)} disabled={checking} focusableWhenDisabled data-finish-home>
               <House aria-hidden />Back to all reviews
@@ -281,7 +277,18 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
             <Button variant="accent" onClick={() => void afterSave(finish, true)} disabled={blocked || disabled} focusableWhenDisabled data-finish-review>
               <Check aria-hidden />Finish review
             </Button>}
+          {!blocked && <p className="min-w-0 flex-1 basis-menu">{completedAt ? <>
+            Decision saved <time className="tabular-nums" dateTime={completedAt}>{localTimestamp(completedAt, "second")}</time>.{" "}
+            {peer ? "No reply or vote was submitted." : "No pull request was created."}
+          </> : peer ? "Finish saves your decision locally. No reply or vote is sent." : "Finish saves your decision locally. No pull request is created."}</p>}
         </div>
+        {!blocked && comparison && openFile && <ReviewedFiles comparison={comparison} disabled={disabled}
+          visit={path => void afterSave(() => openFile(path), true)} />}
+        {state.earlierDecision ?
+          <EarlierDecision key={state.earlierDecision.head} api={api} review={review} state={state} editing /> :
+          blocked && completedAt && <p className="text-fg-muted">
+            Earlier decision · <time dateTime={completedAt}>{localTimestamp(completedAt, "second")}</time>
+          </p>}
       </div>
       <div className="grid gap-1 border-t border-border pt-3">
         <h4 className="flex flex-wrap items-center gap-1.5 font-semibold">
@@ -318,17 +325,14 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
             onClick={() => void copy(draft.body, peer ? "Reply" : "Description")} data-copy-draft>
             <Copy aria-hidden />{blocked ? peer ? "Recheck and copy reply" : "Recheck and copy description" : peer ? "Copy reply" : "Copy description"}
           </Button>
-          {copied && !blocked && <span className="text-xs text-success" role="status">{copied}</span>}
+          {undo && <Button size="xs" variant="ghost" data-undo-draft disabled={disabled || sameText(undo, draft)}
+            focusableWhenDisabled onClick={() => update(undo, "restore")}>
+            <RotateCcw aria-hidden />Restore previous text
+          </Button>}
+          {copied && !blocked ? <span className="text-xs text-success" role="status">{copied}</span> :
+            message && <span className="text-xs text-fg-muted" role="status">{message}</span>}
         </div>
         {copyError && <p role="alert" className="text-danger">{copyError}</p>}
-        {blocked && !!blockers.length &&
-          <Remaining interrupted blockers={blockers} verification={state.verification} visit={visit} />}
-        {undo && <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-          <Button size="xs" variant="ghost" data-undo-draft disabled={disabled || sameText(undo, draft)} onClick={() => update(undo, true)}>
-            <RotateCcw aria-hidden />Restore previous text
-          </Button>
-          <span role="status">{message}</span>
-        </div>}
         {!blocked && !sameText(draft, source.draft) && <details className="text-sm">
           <summary className="cursor-pointer py-1 text-fg-muted focus-visible:outline-2 focus-visible:outline-ring">Preview original draft</summary>
           {preview(source.draft, "Use original draft")}
@@ -341,6 +345,8 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
           {preview(earlier, "Use earlier text")}
         </details>}
       </div>
+      {blocked && !!blockers.length &&
+        <Remaining interrupted blockers={blockers} verification={state.verification} visit={visit} />}
       {!blocked && state.textAgent && <div className="grid min-w-0 gap-2 border-t border-border pt-3" data-suggestion={suggestion?.kind ?? "none"}>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="xs" data-suggest-text focusableWhenDisabled disabled={disabled || suggestion?.kind === "writing"} onClick={() => void afterSave(suggest, true)}>

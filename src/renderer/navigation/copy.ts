@@ -1,3 +1,5 @@
+import type { ItemListing } from "../../core/types";
+import type { Page } from "../ReviewWorkspace";
 import { parseMarkdown, type Inline } from "../markdownSubset";
 
 function words(parts: readonly Inline[]): string {
@@ -28,4 +30,13 @@ export function privateLabel(source: string): string {
     .replace(/\br_[0-9a-z]{6,16}\b/g, "this review")
     .replace(/\bp_[0-9a-f]{12}\b/g, "this project")
     .replace(/\b(?:[a-z]+:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, "this session");
+}
+
+/** Use the history entry itself, including checkpoints that share an item ID. */
+export function backDestination(page?: Page, items?: readonly ItemListing[], privateRuntime?: boolean) {
+  if (!page) return;
+  if (page.kind === "overview") return "Overview";
+  if (page.kind === "comments") return privateRuntime ? "Messages" : "Comments";
+  if (page.checkpoint) return "Checkpoint";
+  return items?.find(item => item.id === page.item)?.title;
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  acceptedCommits, chainCommits, commitRange, fixToken, isAncestor, restoreDecision,
+  acceptedCommits, chainCommits, commitRange, fixToken, isAncestor, laterFixChanges, restoreDecision,
   type ChainStand, type RangeCommit, type RestoreFacts,
 } from "../src/core/decisions/fixes";
 import type { ItemDecision, Recorded } from "../src/core/decisions/history";
@@ -106,6 +106,30 @@ describe("the fix token", () => {
   });
 });
 
+describe("later changes in a fix preview", () => {
+  const first = commit(F1, ["a.ts", "b.ts"]);
+  const middle = { ...commit(X, ["a.ts", "b.ts", "unrelated.ts"], [F1]), subject: "Update both" };
+  const again = commit(F2, ["b.ts"], [X]);
+  const latest = { ...commit(C, ["b.ts"], [F2]), subject: "Shorten interval" };
+  const branch = [first, middle, again, latest];
+
+  it("shows only changes after the last fix of each file, including edits between two fixes", () => {
+    expect(laterFixChanges(branch, [first, again], C)).toEqual([
+      { sha: X, subject: "Update both", files: ["a.ts"] },
+      { sha: C, subject: "Shorten interval", files: ["b.ts"] },
+    ]);
+    expect(laterFixChanges(branch, [latest], C)).toEqual([]);
+  });
+
+  it("makes no claim for a missing commit, gap, merge or tip mismatch", () => {
+    expect(laterFixChanges(branch, [], C)).toBeUndefined();
+    expect(laterFixChanges(branch, [commit(B, ["a.ts"])], C)).toBeUndefined();
+    expect(laterFixChanges([first, again, latest], [first], C)).toBeUndefined();
+    expect(laterFixChanges([first, commit(C, ["a.ts"], [F1, B])], [first], C)).toBeUndefined();
+    expect(laterFixChanges(branch, [first], X)).toBeUndefined();
+  });
+});
+
 describe("reading commits from Git", () => {
   let repo: string;
   const run = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" } }).trim();
@@ -139,6 +163,9 @@ describe("reading commits from Git", () => {
     expect([...commits[2]!.files].sort()).toEqual(["b.ts", "c.ts"]);
     expect(chainCommits(commits, "r1" as ReviewId, 1 as ChainN).map((c) => c.sha)).toEqual([fix]);
     expect(chainCommits(commits, "r9" as ReviewId, 2 as ChainN)).toEqual([]);
+    expect(laterFixChanges(commits, chainCommits(commits, review, 2 as ChainN), renamed))
+      .toEqual([{ sha: renamed, subject: "rename", files: ["b.ts"] }]);
+    expect(laterFixChanges(commits, chainCommits(commits, review, 1 as ChainN), renamed)).toEqual([]);
     expect(await commitRange(repo, renamed, renamed)).toEqual([]);
   });
 

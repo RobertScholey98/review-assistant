@@ -9,6 +9,7 @@ import type { ChainAnchor, ItemAnchor, ReviewView } from "../../core/types";
 import type { Seen } from "../../core/learning/types";
 import { cn } from "cn";
 import { composerField, composerSurface } from "./Composer";
+import { useCardDialog } from "./MarginDialogs";
 import { ReadingContext } from "../readingState";
 import { sendOnChord } from "../sendOnChord";
 import { converse, seenIn, targetName, type Context } from "./conversation";
@@ -20,7 +21,7 @@ export type NoteHost = Context;
 function PreviewButton({ copy, open, disabled, note }: { copy: boolean; open: () => void; disabled?: boolean; note?: boolean }) {
   const hint = copy ? "Edit a copy for the clipboard. Nothing is posted."
     : "Review what to share before asking a question or adding a pending change.";
-  return <Hint label={hint} side="top">
+  return <Hint label={hint} side="top" hoverOnly={note}>
     <Button variant="ghost" size={note ? "default" : "xs"} aria-description={hint} aria-haspopup="dialog" disabled={disabled}
       onClick={open} data-promote={note ? undefined : true} data-promote-note={note || undefined}>
       {copy ? <Copy aria-hidden /> : <MessageSquare aria-hidden />}Preview feedback
@@ -28,22 +29,34 @@ function PreviewButton({ copy, open, disabled, note }: { copy: boolean; open: ()
   </Hint>;
 }
 
-export function FeedbackButton({ about, text, tip, review }: { about: ChainAnchor; text: string; tip?: string | null; review: ReviewView }) {
-  const [open, setOpen] = useState(false);
+export function FeedbackButton(props: { about: ChainAnchor; text: string; tip?: string | null; review: ReviewView }) {
+  const { show, dialog } = useCardDialog(close => <Preview {...props} close={close} />);
   return (
     <>
-      <PreviewButton copy open={() => setOpen(true)} />
-      {open && <Preview about={about} review={review} tip={tip} text={text} close={() => setOpen(false)} />}
+      <PreviewButton copy open={show} />
+      {dialog}
     </>
   );
 }
 
 function Source({ about, review, seen }: { about: ChainAnchor; review: ReviewView; seen?: Seen }) {
-  return <div className="grid min-w-0 gap-1 text-xs text-fg-muted wrap-anywhere">
-    <span className="font-medium text-fg">{targetName(about, review)}</span>
-    {seen && <span>Revision <span className="font-mono">{seen.tip.slice(0, 8)}</span>
-      {seen.base && <> · Base <span className="font-mono">{seen.base.slice(0, 8)}</span></>} · {comparisonLabel(seen, review.git)}</span>}
-    {"quote" in about && <blockquote className="max-h-shot overflow-auto border-l-2 border-border-strong pl-3 whitespace-pre-wrap">{about.quote}</blockquote>}
+  const git = review.git;
+  const latest = git.kind === "ok" && seen && (seen.tip !== git.tipSha || (seen.base !== null && seen.base !== git.mergeBase));
+  return <div className="grid min-w-0 gap-1.5 text-sm wrap-anywhere">
+    <span className="font-medium">{targetName(about, review)}</span>
+    {"quote" in about && <blockquote className="max-h-path overflow-auto border-l-2 border-border-strong pl-3 whitespace-pre-wrap">{about.quote}</blockquote>}
+    {seen && <details className="min-w-0 text-xs text-fg-muted">
+      <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        {comparisonLabel(seen, git)} · Revision <span className="font-mono">{seen.tip.slice(0, 8)}</span>
+        {seen.base && <> · Base <span className="font-mono">{seen.base.slice(0, 8)}</span></>}
+      </summary>
+      <div className="grid gap-1 pt-1.5">
+        <span>Revision <span className="font-mono">{seen.tip}</span></span>
+        {seen.base && <span>Base <span className="font-mono">{seen.base}</span></span>}
+        {latest && <><span>Latest <span className="font-mono">{git.tipSha}</span></span>
+          <span>Latest base <span className="font-mono">{git.mergeBase}</span></span></>}
+      </div>
+    </details>}
   </div>;
 }
 
@@ -59,6 +72,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
   const [error, fail] = useState("");
   const promote = async (access: "read-only" | "change") => {
     if (busy || !value.trim()) return;
+    field.current?.focus({ preventScroll: true });
     setBusy(true);
     fail("");
     try {
@@ -79,21 +93,25 @@ function Preview({ about, text, tip, review, host, seen, close }: {
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }}>
       <DialogContent size="form" initialFocus={field} data-feedback-preview data-no-dive>
-        <DialogHeader heading={copy ? "Preview feedback" : "Share as a comment"} />
-        <DialogBody>
-          <DialogDescription>{copy ? "Copy feedback puts only the edited text on your clipboard. Nothing is posted." :
-            "Only this source and the edited text become a new comment. Your private notes stay unchanged."}</DialogDescription>
+        <DialogHeader heading="Preview feedback" />
+        <DialogBody className="min-w-0 content-start gap-4">
+          <DialogDescription className="text-fg-muted">{copy ? "Copy feedback puts only the edited text on your clipboard. Nothing is posted." :
+            "Only the source below and your edited message go into the comment. Your private note stays unchanged."}</DialogDescription>
           {!copy && <div data-feedback-source><Source about={about} review={review} seen={seen} /></div>}
           <label className={composerSurface}>
             <span className="px-1 text-xs font-medium text-fg-muted">{copy ? "Text to copy" : "Message to share"}</span>
-            <Textarea ref={field} aria-label="Feedback text" rows={5} className={cn(composerField, "max-h-thumb")} readOnly={busy} value={value}
+            <Textarea ref={field} aria-label="Feedback text" rows={5} className={cn(composerField, "max-h-thumb min-h-shot")} readOnly={busy} value={value}
               onChange={(e) => { edit(e.target.value); setCopied(false); }} data-feedback-text />
           </label>
-          {!copy && <p className="text-xs text-fg-muted">Ask read-only starts a private question. Add to pending saves a request to share with the writer when you send the batch.</p>}
+          {!copy && <div className="grid gap-1.5 text-sm text-fg-muted">
+            <p><strong className="font-medium text-fg">Ask read-only</strong> starts a private question now. Sending a change request here later shares the conversation with the writer.</p>
+            <p><strong className="font-medium text-fg">Add to pending</strong> saves a change request. The writer receives it when you send the batch.</p>
+          </div>}
           {error && <p role="alert" className="text-danger wrap-anywhere">{error}</p>}
         </DialogBody>
         <DialogFooter>
-          <div className="flex min-w-0 flex-wrap justify-end gap-2">
+          <div className="flex w-full min-w-0 flex-wrap justify-end gap-2">
+            <Button variant="ghost" className="mr-auto" disabled={busy} onClick={close}>{copied ? "Done" : "Cancel"}</Button>
             {!copy && <Button disabled={busy || !value.trim()} onClick={() => void promote("change")} data-add-pending>Add to pending</Button>}
             <Button variant="accent" disabled={busy || !value.trim()} onClick={() => void promote("read-only")} data-promote-confirm>
               {copy ? <><Copy />{copied ? "Copied" : "Copy feedback"}</> : "Ask read-only"}
@@ -150,8 +168,8 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
     <Dialog open onOpenChange={(open) => { if (!open && !busy) dirty ? confirmDiscard(true) : close(); }}>
       <DialogContent size="form" initialFocus={field} data-private-note data-no-dive>
         <DialogHeader heading="Private note" />
-        <DialogBody>
-          <DialogDescription>Only you can see saved notes.</DialogDescription>
+        <DialogBody className="min-w-0 content-start gap-4">
+          <DialogDescription className="text-fg-muted">Only you can see saved notes.{!review.review.settledAt && !legacy && " Preview feedback lets you edit a copy."}</DialogDescription>
           {!!notes.length && <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Select disabled={dirty || busy} items={Object.fromEntries([...labels, "New note"].map((label, i) => [i, label]))}
               value={index} onValueChange={(i) => { if (i !== null) select(i); }}>
@@ -161,13 +179,13 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
                 <SelectItem value={notes.length}>New note</SelectItem>
               </SelectContent>
             </Select>
-            {notes[index] && <Button size="xs" variant="ghost" disabled={busy || dirty} onClick={() => select(notes.length)} data-note-new><Plus />New note</Button>}
+            {notes[index] && <Button size="xs" variant="ghost" disabled={busy || dirty} onClick={() => { select(notes.length); field.current?.focus(); }} data-note-new><Plus />New note</Button>}
           </div>}
           <div data-note-source><Source about={note.about} seen={note.seen} review={review} /></div>
           {legacy && <p className="text-xs text-warning">This note has no recorded revision and may include several selections. The preview starts blank so you can choose what to share.</p>}
           <div className={composerSurface}>
             <Textarea autoFocus ref={field} aria-label="Note" placeholder="What do you want to remember?" value={value} onChange={(e) => { edit(e.target.value); fail(""); confirmDiscard(false); }}
-              readOnly={busy} className={cn(composerField, "max-h-thumb")} maxLength={16000} onKeyDown={(e) => { if (!remove && !e.nativeEvent.isComposing) sendOnChord(e, () => void save()); }} />
+              readOnly={busy} className={cn(composerField, "max-h-thumb min-h-shot")} maxLength={16000} onKeyDown={(e) => { if (!remove && !e.nativeEvent.isComposing) sendOnChord(e, () => void save()); }} />
           </div>
           {error && <p role="alert" className="text-danger">{error}</p>}
           {discard && <p role="alert" className="text-sm text-warning">Discard your unsaved edits?</p>}
@@ -175,12 +193,12 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
         <DialogFooter>
           <div className="flex min-w-0 flex-wrap justify-end gap-2">
             {discard ? <>
-              <Button variant="ghost" onClick={() => confirmDiscard(false)}>Keep editing</Button>
+              <Button autoFocus variant="ghost" onClick={() => { confirmDiscard(false); field.current?.focus(); }}>Keep editing</Button>
               <Button variant="destructive" onClick={close}>Discard edits</Button>
             </> : <>
               {!review.review.settledAt && <PreviewButton note copy={review.ownership === "peer" || !review.privateRuntime}
                 disabled={busy || !value.trim()} open={() => show(true)} />}
-              <Button variant={remove ? "destructive" : "accent"} disabled={!canSave} onClick={() => void save()} data-save-note>{remove ? "Remove note" : "Save note"}</Button>
+              <Button variant={remove ? "destructive" : "accent"} aria-keyshortcuts={remove ? undefined : "Control+Enter Meta+Enter"} disabled={!canSave} onClick={() => void save()} data-save-note>{remove ? "Remove note" : "Save note"}</Button>
             </>}
           </div>
         </DialogFooter>

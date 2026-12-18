@@ -26,6 +26,30 @@ export function clearOfControls(
   return fallback
 }
 
+/** With no blank line nearby, keep a short, wrapped paragraph together.
+ * Skip any links directly underneath it, but don't strand the actions
+ * several paragraphs away from a selection in a long passage. */
+export function besideParagraph(
+  bounds: Box, words: Box, paragraph: Box, width: number, height: number,
+  gap: number, line: number, controls: readonly Box[],
+) {
+  const left = Math.max(bounds.left, Math.min((words.left + words.right - width) / 2, bounds.right - width))
+  const nearby = controls.filter(row => row.left < left + width && row.right > left)
+  for (const below of [true, false]) {
+    const edge = below ? words.bottom : words.top
+    let start = below ? Math.max(edge, paragraph.bottom) : Math.min(edge, paragraph.top)
+    // Allow two wrapped lines and the pair of saved explanation links.
+    for (let attempt = 0; attempt < 4 && Math.abs(start - edge) <= 5 * line; attempt++) {
+      const top = below ? start + gap : start - gap - height
+      if (top < bounds.top || top + height > bounds.bottom) break
+      const row = nearby.find(r => r.bottom > top && r.top < top + height)
+      if (!row) return { left, top }
+      start = below ? row.bottom : row.top
+    }
+  }
+  return null
+}
+
 /** When neither adjacent line is empty, keep the selected passage in view.
  * A tall selection can still leave space beside it in a split diff. */
 export function besideSelection(bounds: Box, words: Box, width: number, height: number, gap: number) {

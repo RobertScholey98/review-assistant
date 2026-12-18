@@ -1,7 +1,22 @@
 /* Make room for three lines on focus, before the first keystroke. The
    chapter's empty, unfocused field stays a single line. */
-[data-comments="item"] [data-comments-new]:is(:has(textarea:focus), [data-writing]):has([data-private-comment]) textarea {
+[data-comments="item"] [data-comments-new]:is(:has(textarea:focus), [data-writing]) textarea,
+[data-comments="item"] [data-comments-new] textarea:not(:placeholder-shown) {
   min-height: calc(3lh + var(--spacing-2));
+}
+
+/* Keep the same inset for the reply target in either delivery mode. */
+[data-comments-replying] {
+  border-bottom: 1px solid var(--border);
+  padding-inline: var(--spacing-1);
+  padding-bottom: var(--spacing-1);
+}
+
+/* Paired requests and replies can arrive out of order. Leave a visible
+   boundary after each completed exchange without indenting the transcript. */
+[data-comments-list]:has(+ [data-comments-new] [data-private-comment]) [data-chain-card]:has([data-chain-reply]) + [data-entry-chain] {
+  border-top: 1px solid var(--border);
+  padding-top: var(--spacing-3);
 }
 
 :is([data-comments-new], [data-comment-composer]):not(:has(textarea:focus), [data-writing]) [data-comment-hint][data-idle] {
