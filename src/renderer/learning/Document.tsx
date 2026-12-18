@@ -17,6 +17,7 @@ type Props = {
   api: Api;
   review: ReviewView;
   refresh: () => void;
+  initialQuestion?: string;
   target: LearnN | LearnStart;
   start?: ReturnType<Api["openLearn"]>;
   item?: ItemId;
@@ -25,7 +26,7 @@ type Props = {
   close: () => void;
 };
 
-export function Document({ api, review, refresh, target, start, item, onItem, onDiff, close }: Props) {
+export function Document({ api, review, refresh, target, initialQuestion, start, item, onItem, onDiff, close }: Props) {
   const { memory, onSource, onFile } = useContext(LearnIntegration);
   const id = review.review.id;
   const [n, setN] = useState(typeof target === "number" ? target : undefined);
@@ -39,7 +40,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
   const [selection, select] = useState<LearnQuote[]>([]);
   const { load, save } = learnMemory(id, memory);
   const [draft, setDraft] = useState(() => readDraft(n ? load("draft", n) : null));
-  const earlyDraft = useRef<Draft | undefined>(undefined);
+  const earlyDraft = useRef<Draft | undefined>(initialQuestion ? { text: initialQuestion, quotes: [] } : undefined);
   const box = useRef<HTMLTextAreaElement>(null);
   const page = useRef<HTMLDivElement>(null);
   const pending = useRef(false);
@@ -65,7 +66,7 @@ export function Document({ api, review, refresh, target, start, item, onItem, on
         const num = r.data.learn;
         const saved = readDraft(load("draft", num));
         const early = earlyDraft.current;
-        const next = early?.text ? withSuggestion(saved, early.text) : saved;
+        const next = early ? (early.text ? withSuggestion(saved, early.text) : saved) : saved;
         if (early?.text) save("draft", num, next);
         if (!live) return;
         setDraft(next);

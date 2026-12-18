@@ -4,14 +4,14 @@ The user reads an item from the top and stops as soon as they can decide. Write 
 
 ## What the user reads first
 
-The item page reads from the top in this order. The rest of the item waits in Also on file, as rows that stay shut until the user opens them.
+Lead with a short summary and give a reason where it adds something. You can [compose the explanation](writing-a-review.md#compose-the-explanation) with story blocks in the order the reader needs them. Keep optional detail folded. The page also uses these fields.
 
 1. What it does, which is the `summary`.
 2. Why it is done this way, which is the `why`.
 3. Evidence, which leads with the kind `evidenceLead` names: the first screenshot pair or the `noShots` reason, the steps, or the file whose code or test shows the change.
 4. Needs you, which lists every question in `open` with a box under each for the user's answer. The bar over the page counts the questions, and a reply never lowers the count.
 
-Order the item for that page:
+Choose the evidence that makes the decision easiest.
 
 - Name in `evidenceLead` the kind that shows the change best.
 - Put the most telling screenshot pair first.

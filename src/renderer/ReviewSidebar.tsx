@@ -1,4 +1,4 @@
-import { Bookmark, Eye, StickyNote, Folders, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
+import { ArrowRight, Bookmark, Eye, StickyNote, Folders, ChevronRight, LayoutDashboard, MessagesSquare, RefreshCw } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -22,6 +22,8 @@ import { Truncate } from "@/components/ui/truncate";
 import { followedPath, STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { plainLabel } from "./navigation/copy";
+import { changeVisits, nextVisit } from "./navigation/handback";
+import { statusFacts, type Target } from "./navigation/notifications";
 import { guideProgress } from "./navigation/progress";
 import { reasons } from "./feedback/reminders";
 import { syncRow } from "./chainPage";
@@ -209,6 +211,7 @@ export function ReviewPanel({
   onOverview,
   onComments,
   onRevisit,
+  onChangeVisit,
   onItem,
   onSync,
 }: {
@@ -235,6 +238,7 @@ export function ReviewPanel({
   onOverview: () => void;
   onComments: () => void;
   onRevisit: () => void;
+  onChangeVisit?: (target: Target) => void;
   onItem: (item: ItemId) => void;
   /** Sends the author a sync. True when the server took it. */
   onSync: () => Promise<boolean>;
@@ -243,6 +247,9 @@ export function ReviewPanel({
   const uncovered = useMemo(() => (review?.files ?? []).filter(fileHasGaps).length, [review]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
+  const changes = useMemo(() => review?.privateRuntime ? changeVisits(statusFacts(review), order) : [], [review, order]);
+  const [visited, setVisited] = useState<string>();
+  const next = nextVisit(changes, order, current, visited);
   const progress = guideProgress(order, read, parked, current);
   const noteCount = ready ? order.reduce((n, item) => n + (notes.has(item.id) ? noteSources.get(item.id)?.length || 1 : 0), 0) : 0;
   const marks = useRef<HTMLDivElement>(null);
@@ -456,6 +463,12 @@ export function ReviewPanel({
       </SidebarContent>
       {review && progress.total > 0 && (
         <div className="grid shrink-0 gap-1.5 px-4 py-2 text-xs tabular-nums" data-guide-progress>
+          {next && onChangeVisit && <Hint label={next.title} side="right">
+            <button type="button" className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md py-1 font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+              data-next-change onClick={() => { setVisited(next.key); onChangeVisit(next.target); }}>
+              Next change <Count>{changes.length}</Count><ArrowRight aria-hidden className="ml-auto size-3.5" />
+            </button>
+          </Hint>}
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
             <span className="font-medium">{progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`}</span>
             {ready && <span className="text-fg-muted">{progress.seen} seen</span>}

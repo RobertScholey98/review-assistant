@@ -378,6 +378,8 @@ async function readReview(ui, id) {
   await click(`[data-guide-start="${slug(TEST)}"]`);
   await item(TEST);
   await wait('[data-current=true][data-progress-state=read]');
+  if (await find("[data-suite-evidence]").isVisible()) throw new Error("Test coverage should begin collapsed");
+  await click("[data-reading-coverage] summary");
   await contains("[data-suite-evidence]", "Suite results unknown");
   await click("[data-evidence-tests]");
   await wait('[data-verify-page="tests"]');
@@ -407,14 +409,56 @@ async function readReview(ui, id) {
   stage = "Open a checkpoint at the chapter boundary";
   await click("[data-next]");
   await contains("[data-review-status]", "Reading checkpoint");
+  check("The checkpoint is part of the reading pane", await find("[data-page-scroll] [data-chapter-checkpoint]").count(), 1);
+  check("The checkpoint keeps the review unobscured", await find("[role=dialog] [data-chapter-checkpoint]").count(), 0);
   await contains("[data-review-status]", "1 of 3 approved · 0 unread · 1 parked");
   check("Checkpoint shows one approval, zero unread and one parked before Alerts",
     (await find("[data-review-status]").innerText()).includes("Alerts"));
   await shot("checkpoint", "One approved, one read and one parked before the Alerts chapter");
+  await page.keyboard.press("a");
+  check("The checkpoint cannot approve the last item", (await ui.view(id)).tally.approved, 1);
+  await click(`[data-checkpoint-item="${slug(TEST)}"]`);
+  await item(TEST);
+  await click("[data-chapter-layout]");
+  await click('[data-chapter-mode="flow"]');
+  await wait(`[data-verdict-item="${slug(TEST)}"]`);
+  await wait(`[data-item-page="${slug(LAYOUT)}"] h1`);
+  check("Continuous reading has one decision bar for three items", await find("[data-verdict-bar]").count(), 1);
+  await find(`[data-chapter-item="${slug(FORM)}"]`).evaluate(el => el.scrollIntoView({ block: "start" }));
+  await wait(`[data-verdict-item="${slug(FORM)}"]`);
+  await wait("[data-approve]");
+  check("Scrolling moves the decision target without approving anything", (await ui.view(id)).tally.approved, 1);
+  await shot("continuous", "Continuous reading follows the visible item and names the target of approval.");
+  const ownDraft = "Unsaved words for the shared form";
+  await find(`[data-chapter-item="${slug(FORM)}"] [data-chain-words]`).fill(ownDraft);
+  await click("[data-chapter-layout]");
+  await click('[data-chapter-mode="single"]');
+  await wait('[data-chapter-layout="single"]');
+  check("One-at-a-time reading keeps the current item's comment draft", await find("[data-chain-words]").inputValue(), ownDraft);
+  await click("[data-chapter-layout]");
+  await click('[data-chapter-mode="flow"]');
+  await wait(`[data-verdict-item="${slug(FORM)}"]`);
+  await click("[data-next]");
+  await wait(`[data-verdict-item="${slug(LAYOUT)}"]`);
+  check("Next never moves a comment to the neighbouring item",
+    await find('[data-chapter-active="true"] [data-chain-words]').inputValue(), "");
+  await find(`[data-chapter-item="${slug(FORM)}"] [data-chain-words]`).fill("");
+  await wait(`[data-verdict-item="${slug(FORM)}"]`);
+  await click("[data-next]");
+  await wait(`[data-verdict-item="${slug(LAYOUT)}"]`);
+  await click("[data-next]");
+  await wait("[data-chapter-checkpoint]");
   await page.getByRole("button", { name: "Begin chapter" }).click();
   const first = "src/screens/alerts/AlertsScreen00.tsx";
   const second = "src/screens/alerts/AlertsScreen01.tsx";
   await item(first);
+  check("The next chapter keeps its own layout", await find("[data-chapter-layout]").getAttribute("data-chapter-layout"), "single");
+  const storedLayout = async () => {
+    const navigation = await ui.call("GET", "/v1/ui/reviews/" + id + "/navigation");
+    return Object.values(navigation.chapterLayouts ?? {}).includes("flow");
+  };
+  await reads(storedLayout, true, "Saving the chapter layout");
+  check("The first chapter layout was saved with the review", await storedLayout());
 
   stage = "Open shared context from a simple screen and follow its source reference";
   await click("[data-guide-pin]");

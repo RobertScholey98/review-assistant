@@ -6,6 +6,7 @@
  * `readArtifact` is pure. It names each image by where the guide keeps it, and the CLI reads the bytes and uploads them.
  */
 import { z } from "zod";
+import { storySchema, type Story } from "./reading";
 import {
   IMAGE_TYPES,
   ITEM_ID_PATTERN,
@@ -84,6 +85,8 @@ const detailShape = z.looseObject({
   noShots: maybeText,
   /** `[path, added, removed, set]`. Only the path is kept: git gives the rest. */
   files: list(z.tuple([z.string().min(1)], z.unknown())),
+  /** Read with `storySchema` per item, so one bad story is dropped with a warning instead of failing the import. */
+  story: z.unknown().optional(),
 });
 
 const chapterShape = z.looseObject({ items: z.record(z.string(), detailShape) });
@@ -96,7 +99,7 @@ const KNOWN = {
   index: ["base", "tip", "m1", "chapters", "items", "files"],
   chapter: ["n", "title", "blurb", "ready", "files"],
   listing: ["id", "ch", "title", "visible", "ruling", "partly", "rev"],
-  item: ["summary", "history", "quotes", "notRuled", "pros", "cons", "open", "excerpts", "tests", "arch", "shots", "noShots", "files"],
+  item: ["summary", "story", "history", "quotes", "notRuled", "pros", "cons", "open", "excerpts", "tests", "arch", "shots", "noShots", "files"],
   quote: ["question", "answer", "date", "source"],
   excerpt: ["file", "caption", "before", "after"],
   test: ["file", "name", "kind", "proves", "mutation"],
@@ -322,7 +325,22 @@ export function readArtifact(html: string): ArtifactReview {
       return { file: t.file, name: t.name, kind: said(t.kind), proves: t.proves, mutation: said(t.mutation) };
     });
 
+    let story: Story | undefined;
+    if (detail.story !== undefined && detail.story !== null) {
+      const read = storySchema.safeParse(detail.story);
+      if (!read.success) {
+        const first = read.error.issues[0];
+        warnings.push(`Item ${id}: its story has another shape (${first === undefined ? "unreadable" : `${first.path.join(".") || "it"}: ${first.message}`}). It is left out.`);
+      } else {
+        // An excerpt block points into the item's own excerpts; one that points past them has nothing to show.
+        const blocks = read.data.blocks?.filter((block) => block.kind !== "excerpt" || block.index < excerpts.length);
+        if (blocks !== undefined && blocks.length < (read.data.blocks?.length ?? 0)) warnings.push(`Item ${id}: a story block points at an excerpt the item lacks. It is left out.`);
+        story = { ...read.data, ...(blocks === undefined ? {} : { blocks }) };
+      }
+    }
+
     const content: ItemContent<string> = {
+      ...(story === undefined ? {} : { story }),
       chapter: it.ch as ChapterN,
       title: it.title,
       visible: it.visible,

@@ -6,6 +6,7 @@
 import { sectionWords } from "./addedSections";
 import { repeatedExamples } from "./decisions/repeated";
 import { toPointer } from "./parse";
+import type { Story } from "./reading";
 import { issue, type Chapter, type DiveContent, type Issue, type ItemContent, type PrDescription, type PrStanding } from "./types";
 
 /** The words `style` warns about. `skills/use-review/references/voice.md` must list the same words. */
@@ -178,8 +179,40 @@ function proseFields(c: ItemContent<unknown>): { readonly pointer: string; reado
     ["/noEvidence", c.noEvidence],
     ...Object.entries(c.fileNotes).map(([path, text]) => [toPointer(["fileNotes", path]), text] as const),
     ...c.sections.flatMap((section, i) => sectionWords(section).map(({ pointer, text }) => [`/sections/${i}${pointer}`, text] as const)),
+    ...storyWords(c.story).map(({ pointer, text }) => [pointer, text] as const),
   ];
   return fields.flatMap(([pointer, text]) => (text === null ? [] : [{ pointer, text }]));
+}
+
+/**
+ * The prose of an item's story, each with its pointer under `/story`. Example inputs and states are illustrated values,
+ * like code, so only their labels and explanations are read; documentation links are names and URLs, and are left out.
+ */
+function storyWords(story: Story | undefined): { readonly pointer: string; readonly text: string; readonly said: boolean }[] {
+  const blocks = (story?.blocks ?? []).flatMap((block, i) => {
+    const at = `/story/blocks/${i}`;
+    switch (block.kind) {
+      case "paragraph":
+      case "inference":
+        return [{ pointer: `${at}/text`, text: block.text, said: true }];
+      case "detail":
+        return [{ pointer: `${at}/title`, text: block.title, said: false }, { pointer: `${at}/text`, text: block.text, said: true }];
+      case "concern":
+        return [{ pointer: `${at}/text`, text: block.text, said: true }, ...(block.fix === undefined ? [] : [{ pointer: `${at}/fix`, text: block.fix, said: false }])];
+      case "example":
+        return [
+          { pointer: `${at}/title`, text: block.title, said: false },
+          ...block.cases.flatMap((c, j) => [
+            { pointer: `${at}/cases/${j}/label`, text: c.label, said: false },
+            ...(c.explanation === undefined ? [] : [{ pointer: `${at}/cases/${j}/explanation`, text: c.explanation, said: true }]),
+          ]),
+        ];
+      case "excerpt":
+        return [];
+    }
+  });
+  const lists = (["learn", "cases", "knowledge"] as const).flatMap((field) => (story?.[field] ?? []).map((text, i) => ({ pointer: `/story/${field}/${i}`, text, said: false })));
+  return [...blocks, ...lists];
 }
 
 /** A sentence as it is compared with another: its words in lower case, without the mark that ends it. */
@@ -207,6 +240,8 @@ function repeatIssues(c: ItemContent<unknown>, warn: (message: string, pointer: 
       // A title names the section, and a table cell is a value, so neither is a sentence that could repeat one.
       said: sectionWords(section).flatMap(({ pointer, text }) => (/^\/(?:title|columns|rows)\b/.test(pointer) ? [] : sentences(text))),
     })),
+    // A story block's running prose; a title, label, fix or question names or asks rather than says.
+    ...storyWords(c.story).flatMap(({ pointer, text, said }) => (said ? [{ pointer, name: `the story block at ${pointer.replace(/\/[^/]+$/, "")}`, said: sentences(text) }] : [])),
   ];
   const issues: Issue[] = [];
   places.forEach((place, i) => {

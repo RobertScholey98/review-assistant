@@ -1,3 +1,4 @@
+import { MODEL as adviceModel } from "../core/bridge/models";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -227,9 +228,9 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   remove_dive: z.strictObject({ kind: z.literal("remove_dive"), dive: diveN }),
   restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
-  approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN }),
+  approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, fix: sourceVersion.optional() }),
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
-  send_round: z.strictObject({ kind: z.literal("send_round"), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
+  send_round: z.strictObject({ kind: z.literal("send_round"), plan: z.string().trim().min(1).max(8000).optional(), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
   send_sync: z.strictObject({ kind: z.literal("send_sync") }),
   send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
@@ -540,6 +541,25 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       }),
     },
     {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/fix-preview$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({chain:chainN}), body);
+        return parsed.ok ? service.fixPreview(id,parsed.data.chain) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/advice$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.union([
+          z.strictObject({key:z.string().regex(/^[a-f0-9]{32}$/)}),
+          z.strictObject({kind:z.literal("plan"),batch:sourceVersion}),
+          z.strictObject({kind:z.literal("feedback"),item:itemId,text:z.string().trim().min(1).max(1800),vote:z.enum(["up","down"])}),
+          z.strictObject({kind:z.literal("opinion"),text:z.string().trim().min(1).max(6000),provider:z.enum(["codex","claudeAgent"]).optional(),model:z.string().regex(adviceModel).optional(),file:z.string().max(500).optional()}),
+        ]),body);
+        return parsed.ok ? service.advice(id,parsed.data) : parsed;
+      }),
+    },
+    {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/draft$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
@@ -663,7 +683,25 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       auth: "ui",
       handle: withReview(async (id, { params }) => {
         const item = parseItemId(decodeSegment(params[1] ?? "") ?? "");
-        return item === null ? usage(`"${params[1]}" is not an item id`) : service.item(id, item);
+        if (item === null) return usage(`"${params[1]}" is not an item id`);
+        const view = await service.item(id, item);
+        // An item the window opened is never reworded in this session.
+        if (view.ok) service.adaptSeen(id, item);
+        return view;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/adapt$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ insight: z.int().nonnegative(), open: itemId.nullable() }), body);
+        return parsed.ok ? service.adaptWriting(id, parsed.data.insight, parsed.data.open) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/adapt\/dismiss$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ item: itemId }), body);
+        return parsed.ok ? service.adaptDismiss(id, parsed.data.item) : parsed;
       }),
     },
     {

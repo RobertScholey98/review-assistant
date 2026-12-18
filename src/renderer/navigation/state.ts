@@ -25,7 +25,7 @@ function readPage(value: unknown): Page | null {
   const p = record(value);
   if (p.kind === "overview") return overview;
   const item = itemId(p.item);
-  if (p.kind === "item" && item) return { kind: "item", item };
+  if (p.kind === "item" && item) return p.checkpoint === true ? { kind: "item", item, checkpoint: true } : { kind: "item", item };
   if (p.kind !== "comments") return null;
   const filter = CHAIN_FILTERS.find((f) => p.filter === f) ?? "all";
   const at = typeof p.at === "number" && parseChainN(p.at);

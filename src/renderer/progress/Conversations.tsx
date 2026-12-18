@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { roundWords } from "../../core/machines";
 import { progressLabel } from "./labels";
 import { chainCounts, FILTER_LABEL, type ChainFilter } from "../commentsPage";
+import { returnedWork } from "../navigation/handback";
 import { roundGroups } from "../chainPage";
 import type { Progress } from "./Changes";
 import { pendingEntries } from "./model";
@@ -77,6 +78,7 @@ export function Conversations({ progress: p, comments, compact }: {
   if (!counts.all) return null;
   const titles = new Map(review.items.map((i) => [i.id, progressLabel(review, i.title)]));
   const pending = new Set(review.rounds.open.map((r) => r.chain));
+  const work = returnedWork(review);
   const outstanding = [...review.chains, ...review.itemChains].filter((c) => !pending.has(c.n));
   return (
     <section className="grid min-w-0 gap-2 border-t border-border pt-3">
@@ -86,21 +88,22 @@ export function Conversations({ progress: p, comments, compact }: {
           <Button key={filter} size="xs" variant="outline" onClick={() => comments(filter)}>{FILTER_LABEL[filter]} · {counts[filter]}</Button>
         ))}
       </div>
-      {!compact && (["waiting", "working", "open"] as const).map((state) => {
-        const chains = outstanding.filter((c) => c.state === state);
-        const label = { waiting: "Replies to review", working: "In progress", open: "Open conversations" }[state];
-        return chains.length > 0 && <details key={state} open={state === "waiting" && chains.length <= 4}>
+      {!compact && (["question", "fix", "waiting", "working", "open"] as const).map((state) => {
+        const chains = outstanding.filter((c) => (c.ask?.clarification ? "question" : work.get(c.n)?.kind ?? c.state) === state);
+        const label = { question: "Needs your reply", fix: "Fixes to check", waiting: "Replies to review", working: "In progress", open: "Open conversations" }[state];
+        return chains.length > 0 && <details key={state} open={state !== "working" && state !== "open" && chains.length <= 4}>
           <summary className="cursor-pointer rounded-sm py-1 font-medium focus-visible:outline-2 focus-visible:outline-ring">{label} · {chains.length}</summary>
-          {chains.map(({ n, anchor, entries }) => {
-            const latest = entries.at(-1);
+          {chains.map(({ n, anchor, entries, ask }) => {
+            const seq = ask?.clarification?.reply ?? work.get(n)?.request.replySeq;
+            const latest = seq ? entries.find(e => e.seq === seq) : entries.at(-1);
             const title = anchor.kind === "review" ? "Whole review" : titles.get(anchor.item) ?? "Removed item";
             const recovered = latest?.kind === "reply" && review.coordination?.assignments.some((a) =>
               a.requests.some((r) => r.recovered && r.chain === n && r.replySeq === latest.seq));
-            const kind = recovered ? "Recovered reply" : latest?.kind === "ask" ? "Question" : latest?.kind === "request" ? "Request" : latest?.kind === "reply" ? "Reply" : "Comment";
-            return <Button variant="ghost" size="choice" key={n} onClick={() => p.chain(n)} data-status-chain={n}>
+            const kind = recovered ? "Recovered reply" : state === "fix" ? "Fix" : latest?.kind === "ask" ? "Question" : latest?.kind === "request" ? "Request" : latest?.kind === "reply" ? "Reply" : "Comment";
+            return <Button variant="ghost" size="choice" key={n} onClick={() => p.chain(n, latest?.seq)} data-status-chain={n}>
               <span className="min-w-0 flex-1 wrap-anywhere">
                 <span className="block text-xs font-normal text-fg-muted">{kind} · {title}</span>
-                {roundWords(progressLabel(review, latest?.text ?? ""))}
+                {roundWords(progressLabel(review, (state === "fix" ? work.get(n)?.request.text : latest?.text) ?? ""))}
               </span>
               <ArrowRight aria-hidden />
             </Button>;

@@ -43,6 +43,11 @@ export function usePrivatePreview(env: NodeJS.ProcessEnv = process.env, marker =
   if (id === "private") return;
   if (!/^hc-[0-9a-f]{12}$/.test(id)) throw new Error("Unrecognised Review Assistant preview. Check the installed package.");
   if (!env.REVIEW_HOME) env.REVIEW_HOME = reviewHome(env) + "-" + id;
+  // Let Apple's Git shim use standalone tools on a Mac where Xcode isn't configured.
+  // Keep the launchd PATH so gh and az still go through the trusted installer checks.
+  if (process.platform === "darwin" && existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) {
+    env.DEVELOPER_DIR ??= "/Library/Developer/CommandLineTools";
+  }
   env.REVIEW_EFFORT ??= "low";
   env.REVIEW_MODEL ??= env.REVIEW_PROVIDER === "claudeAgent" ? "claude-sonnet-5-5" : "gpt-6.1-terra";
 }

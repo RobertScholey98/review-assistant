@@ -23,7 +23,10 @@ export function targetName(about: ChainAnchor, review?: ReviewView) {
   const title = review?.items.find((i) => i.id === about.item)?.title;
   const item = title ? privateLabel(title) : "Review item";
   if (about.kind === "item") return item;
-  if (about.kind === "section") return item + " · " + sectionHeading(about.section, null);
+  if (about.kind === "section") {
+    const target = review?.itemChains?.find(c => c.anchor.kind === "section" && c.anchor.item === about.item && c.anchor.section === about.section);
+    return item + " · " + (target?.sectionHeading ? privateLabel(target.sectionHeading) : sectionHeading(about.section, null));
+  }
   const { file, lines } = about.diff;
   if (!lines) return file;
   const range = lines.from === lines.to ? "line " + lines.from : "lines " + lines.from + "–" + lines.to;
@@ -94,8 +97,14 @@ export function outcome(chain: Summary) {
   return "Investigating · Read-only";
 }
 
-/** send_round takes every request. Check even the individual entries, since multiple
- * requests on one chain occupy a single row in rounds.open. */
+/** Only a follow-up to an answered request can be sent separately from unrelated pending work. */
+export function directFollowUp(conversation?: Pick<ChainView,"entries"> | null) {
+  const entries = conversation?.entries ?? [];
+  const last = entries.findLast(e => e.kind === "request");
+  return !!last && last.kind === "request" && last.round !== null &&
+    entries.some(e => e.kind === "reply" && e.by.kind === "author" && e.seq > last.seq);
+}
+
 export function onlyRequest(view: ReviewView, n: ChainN, text: string) {
   const open = view.rounds.open;
   if (view.ownership === "peer" || view.review.settledAt !== null || open.length !== 1 || open[0]?.chain !== n) return false;
@@ -139,10 +148,16 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
   if (!intent.now) return report("Added to pending review", "Use Send changes when you're ready.");
   // Once converse succeeded, never invite a second submission even if delivery fails.
-  if (review.rounds.open.length) return report("Added to pending review", "Other requests are pending. Nothing was sent.", true);
+  const previous = [...review.chains, ...review.itemChains].find(c=>c.n===chain);
+  const follow = typeof target === "number" && directFollowUp(previous);
+  if (!follow && review.rounds.open.length) return report("Added to pending review", "Other requests are pending. Nothing was sent.", true);
   const fresh = await api.view(id);
   if (!fresh.ok) return report("Couldn't check pending requests", fresh.error.message, true);
-  if (fresh.data.review.id !== id || !onlyRequest(fresh.data, chain, text)) return report("Check pending requests", "The batch changed. No round was sent from here.", true);
+  const updated = [...fresh.data.chains, ...fresh.data.itemChains].find(c=>c.n===chain);
+  const pending = updated?.entries.filter(e => e.kind === "request" && e.round === null);
+  const isolated = follow && pending?.length === 1 && pending[0]?.text === text &&
+    pending[0].seq === (previous?.entries.at(-1)?.seq ?? 0) + 1;
+  if (fresh.data.review.id !== id || (!isolated && !onlyRequest(fresh.data, chain, text))) return report("Check pending requests", "The batch changed. No round was sent from here.", true);
   const entry = [...fresh.data.chains, ...fresh.data.itemChains].find(c => c.n === chain)?.entries.find(e => e.kind === "request" && e.round === null);
   if (!entry) return report("Check pending requests", "This request has already been handled.", true);
   const error = await host.tell({ kind: "send_round", ...(fresh.data.batchToken && { batchToken: fresh.data.batchToken }), only: { chain, seq: entry.seq } });

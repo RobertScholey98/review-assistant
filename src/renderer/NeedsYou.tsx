@@ -179,7 +179,7 @@ export function NeedsYou({
    */
   const keepPlace = (scroller: HTMLElement) => {
     const still = back !== null && landed.current !== null && Math.abs(scroller.scrollTop - landed.current) < 2;
-    const page = still ? null : scroller.querySelector("[data-item-page]");
+    const page = still ? null : scroller.querySelector(`[data-item-page="${CSS.escape(item.id)}"]`);
     const found = page == null ? null : placeFrom(scroller, page);
     const next = placeOnJump(back, found);
     if (next !== back) setRet(next);
@@ -214,7 +214,7 @@ export function NeedsYou({
     const scroller = back.scroller;
     landed.current = null;
     setRet(null);
-    const page = scroller.isConnected ? scroller.querySelector("[data-item-page]") : null;
+    const page = scroller.isConnected ? scroller.querySelector(`[data-item-page="${CSS.escape(item.id)}"]`) : null;
     if (page === null) return;
     const restore = () => {
       const now = findSteps(page, back).map((el) => el.getBoundingClientRect());

@@ -72,6 +72,7 @@ import {
   type UnaskedThread,
 } from "./types";
 import { plainProse } from "./voice";
+import { storyBlockAt, storyHeading, storyText, type Story } from "./reading";
 
 // ---- a thread's phase ----
 
@@ -751,13 +752,27 @@ function addedText(added: AddedSection | undefined): readonly string[] {
   }
 }
 
+/**
+ * What a section is called, story blocks included: an added section by its title, a story block by `storyHeading`, and
+ * `ADDED_HEADING` when the item is not at hand or no longer has either.
+ */
+export function itemSectionHeading(id: SectionId, item: Pick<ItemContent<unknown>, "sections" | "story"> | null): string {
+  const block = isFixedSectionId(id) || item?.sections.some((added) => addedSectionId(added.key) === id) ? undefined : storyBlockAt(item?.story, id);
+  return block === undefined ? sectionHeading(id, item?.sections ?? null) : storyHeading(block);
+}
+
 /** The heading of the section a chain's selection was made in, from its item as it is now, or null for any other chain. */
-export const anchorHeading = (about: ChainAnchor, item: Pick<ItemContent<unknown>, "sections"> | null): string | null =>
-  about.kind === "section" ? sectionHeading(about.section, item?.sections ?? null) : null;
+export const anchorHeading = (about: ChainAnchor, item: Pick<ItemContent<unknown>, "sections" | "story"> | null): string | null =>
+  about.kind === "section" ? itemSectionHeading(about.section, item) : null;
 
 /** A section's words as plain lines, for `review context`. A section the item has nothing in gives none. */
 export function sectionText(content: ItemContent<unknown>, section: SectionId): readonly string[] {
-  if (!isFixedSectionId(section)) return addedText(content.sections.find((added) => addedSectionId(added.key) === section));
+  if (!isFixedSectionId(section)) {
+    const added = content.sections.find((s) => addedSectionId(s.key) === section);
+    if (added !== undefined) return addedText(added);
+    const block = storyBlockAt(content.story, section);
+    return block === undefined ? [] : linesOf(...storyText(block, content.excerpts));
+  }
   switch (section) {
     case "summary":
       return linesOf(content.summary);
@@ -1061,8 +1076,8 @@ function chainThreadTitle(head: string, words: string): string {
 export const askTitle = (words: string): string => chainThreadTitle("COMM - ", words);
 
 /** A selection as a chain's own thread is told of it: where the user made it, then their words, quoted. */
-const selectionLines = (about: Extract<ChainAnchor, { kind: "section" | "diff" }>, sections: readonly AddedSection[] | null): string[] => [
-  about.kind === "section" ? `The user selected this under "${sectionHeading(about.section, sections)}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
+const selectionLines = (about: Extract<ChainAnchor, { kind: "section" | "diff" }>, sections: readonly AddedSection[] | null, story: Story | undefined): string[] => [
+  about.kind === "section" ? `The user selected this under "${itemSectionHeading(about.section, sections === null ? null : { sections, story })}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
   "",
   ...quoted(about.quote),
 ];
@@ -1078,6 +1093,8 @@ export function formatAskMessage(input: {
   readonly about: ChainAnchor;
   /** The added sections of the chain's item, which name a section the item's agent added. Null when the item is gone. */
   readonly sections: readonly AddedSection[] | null;
+  /** The chain's item's story, which names a story block selected in. */
+  readonly story?: Story;
   readonly question: string;
   readonly cli: string | null;
   readonly home: string | null;
@@ -1088,7 +1105,7 @@ export function formatAskMessage(input: {
       ? ["The user asks about the review as a whole:"]
       : about.kind === "item"
         ? [`The user asks about item ${about.item} as a whole:`]
-        : [...selectionLines(about, input.sections), "", "They ask:"];
+        : [...selectionLines(about, input.sections, input.story), "", "They ask:"];
   return [
     `[review] review ${input.review} · chain ${input.chain} · ask`,
     ...where,
@@ -1168,6 +1185,8 @@ export function formatDiscussMessage(input: {
   readonly itemTitle: string | null;
   /** The added sections of the chain's item, which name a section the item's agent added. Null as `itemTitle` is. */
   readonly sections: readonly AddedSection[] | null;
+  /** The chain's item's story, which names a story block selected in. */
+  readonly story?: Story;
   readonly entries: readonly ChainEntry[];
   readonly readIn: string;
   readonly cli: string | null;
@@ -1180,7 +1199,7 @@ export function formatDiscussMessage(input: {
       ? ["The chain is about the review as a whole."]
       : about.kind === "item"
         ? [`The chain is about ${item} as a whole.`]
-        : [`The chain is about ${item}.`, ...selectionLines(about, input.sections)];
+        : [`The chain is about ${item}.`, ...selectionLines(about, input.sections, input.story)];
   let room = DISCUSS_QUOTE_MAX;
   let from = entries.length;
   // The newest entry is always quoted. No entry is longer than a chain's words may be, which is half the room.

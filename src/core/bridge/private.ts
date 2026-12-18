@@ -51,6 +51,10 @@ function environment(source: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv
   for (const [key, value] of Object.entries(source)) {
     if (!/^(T3CODE_|OTEL_|REVIEW_T3_|VITE_DEV_SERVER_URL$|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$|REVIEW_PARENT_IPC$|CLAUDECODE$|CODEX_THREAD_ID$)/i.test(key)) env[key] = value;
   }
+  // Only the provider subprocess needs installer paths for node and the local CLIs.
+  if (process.platform === "darwin" && env.PATH?.split(":").every(d => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].includes(d))) {
+    env.PATH += ":/opt/homebrew/bin:/usr/local/bin" + (env.HOME?.startsWith("/") ? ":" + join(env.HOME, ".local/bin") : "");
+  }
   return {
     ...env,
     REVIEW_HOME: home,

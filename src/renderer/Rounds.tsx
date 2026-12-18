@@ -1,3 +1,4 @@
+import { BatchPlan } from "./document/BatchPlan";
 import { CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
@@ -82,6 +83,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   onActivity?: (target?: Target) => void;
   onChain: (item: ItemId | null, chain: ChainN) => void;
 }) {
+  const [planning, plan] = useState<string>();
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState("");
   const { busy: sending, blocked, send: run } = useBatch(review);
@@ -111,7 +113,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
       onChain(item?.id ?? null, row.chain);
     };
   };
-  const send = () =>
+  const send = (guidance?:string) =>
     run(async (key) => {
       setProblem("");
       if (api) {
@@ -123,7 +125,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           return false;
         }
       }
-      const accepted = await act({ kind: "send_round", batchToken: review.batchToken });
+      const accepted = await act({ kind: "send_round", batchToken: review.batchToken, ...(guidance ? {plan:guidance} : {}) });
       if (accepted) say(review.privateRuntime ? "Requests submitted. Follow the work in Activity." : "Your requests were sent to the author.");
       return accepted;
     });
@@ -138,6 +140,8 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   );
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-rounds>
+      {api && planning && <BatchPlan api={api} review={review} batch={planning} close={()=>plan(undefined)} busy={sending}
+        send={async words => {plan(undefined); await send(words);}} />}
       <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(""); }}>
         <Hint label="Requested changes, and the rounds underway" side="left">
           <PopoverTrigger
@@ -153,6 +157,9 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
             ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
               : "Send these requests together. The writer can commit fixes locally. Later requests stay pending."
             : "Send changes sends these to the review's author as one round."} />
+          {review.privateRuntime && api?.advice && requests > 0 && !blocked && review.batchToken && <Button variant="ghost" size="choice" data-plan-first onClick={() => {setOpen(false);plan(review.batchToken);}}>
+            <ListChecks aria-hidden />Plan first
+          </Button>}
           {activity && <Button variant="ghost" size="choice" onClick={() => activity()} data-rounds-activity>
             <History aria-hidden />Open Activity
           </Button>}

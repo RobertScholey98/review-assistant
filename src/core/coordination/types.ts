@@ -98,6 +98,8 @@ export type Assignment = {
   readonly problem: string | null;
   /** What the user said when they settled a conflict, which the writer is told. */
   readonly guidance: string | null;
+  /** The plan the user reviewed for the batch this came in, which its writer is told as guidance. Null or absent for none. */
+  readonly plan?: string | null;
   /** Retry in a new session, whatever the last one was. */
   readonly fresh: boolean;
   readonly createdAt: string;
@@ -238,6 +240,12 @@ export type JournalEntry = {
   readonly operation: number | null;
   readonly detail: Readonly<Record<string, unknown>>;
 };
+
+/**
+ * A request of the same review that another assignment has in hand, which a writer is told of so that it knows what
+ * else is under way near its own work. `writing` is true while that assignment's writer may be at work.
+ */
+export type RelatedRequest = RequestRef & { readonly anchor: ChainAnchor; readonly files: readonly string[] | null; readonly text: string; readonly assignment: number; readonly writing: boolean };
 
 /** A commit made between a request and its dispatch, with the reason the journal has for it. */
 export type Intervening = { readonly sha: string; readonly subject: string; readonly files: readonly string[]; readonly who: string; readonly why: string | null };

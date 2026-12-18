@@ -1,3 +1,4 @@
+import { storySections, storyHeading } from "../core/reading";
 import { sectionIdOf } from "../core/addedSections";
 import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_IDS, sectionHeading, type AddedSection, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FixedSectionId, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
@@ -118,7 +119,10 @@ export type ItemPageView = {
 export const sectionAttr = (id: SectionId): { readonly "data-section": SectionId } => ({ "data-section": id });
 
 /** What a section is called where it shows as plain text, as a sentence or a notice does: an added section's title without its backticks. */
-export const plainHeading = (id: SectionId, sections: readonly AddedSection[] | null): string => plainProse(sectionHeading(id, sections));
+export const plainHeading = (id: SectionId, sections: readonly AddedSection[] | null, story?: ItemView["content"]["story"]): string => {
+  const found = storySections(story).find(block => block.id === id);
+  return plainProse(found ? storyHeading(found.block) : sectionHeading(id, sections));
+};
 
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const parts = (...all: readonly (string | null)[]): string | null => all.filter((part) => part !== null).join(" · ") || null;
@@ -236,7 +240,8 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
     return preview === null ? [] : [{ id, heading: sectionHeading(id, c.sections), preview, empty: own === null, asking: dives.asking > 0, dives: true }];
   });
   const evidence = evidenceOf(item, has);
-  const drawn = drawnOf(evidence, needs, added, onFile);
+  const story = storySections(c.story);
+  const drawn = new Set([...drawnOf(evidence, needs, added, onFile), ...story.map(s => s.id)]);
   const gone = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || drawn.has(chainSection(chain.anchor)) ? [] : [chain.n]));
   const goneDives = [...diving].filter((id) => !drawn.has(id));
   const comments = !settled || gone.length > 0 || goneDives.length > 0 || item.chains.some((chain) => aboutWhole(chain.anchor));
@@ -255,6 +260,7 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
     outline: [
       block("summary"),
       block("why", "Why"),
+      ...story.filter(s => s.block.kind === "detail" || s.block.kind === "example").map(s => block(s.id,storyHeading(s.block))),
       block("evidence"),
       ...(needs === null ? [] : [block("needs")]),
       ...added.map((view) => block(view.id, view.heading)),

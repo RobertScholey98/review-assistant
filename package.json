@@ -26,6 +26,7 @@
     "verify:2": "node scripts/verify/2-window.mjs",
     "verify:overlap": "node scripts/verify/overlap.mjs",
     "verify:migration": "node scripts/verify/migration.mjs",
+    "verify:editorial": "node scripts/verify/editorial.mjs --strict",
     "verify:learning": "node scripts/verify/learning.mjs",
     "verify:restore": "node scripts/verify/restore.mjs",
     "verify:orchestration": "node scripts/verify/orchestration.mjs",

@@ -1,3 +1,4 @@
+import { insightSchema, type Insight } from "./reading";
 import { MODEL } from "./bridge/models";
 import { z } from "zod";
 import { themeColorToHex } from "../renderer/appearance/t3/themeColors";
@@ -37,6 +38,9 @@ export type NotifyChoice = "off" | "silent" | "sound";
  * palette too, and acts on the rest.
  */
 export type AppSettings = {
+  readonly coverageSection?: boolean;
+  readonly furtherLearning?: boolean;
+  readonly insights?: readonly Insight[];
   readonly theme: ThemeChoice;
   readonly textSize?: "standard" | "medium" | "large";
   readonly favoriteModels?: readonly { provider: "codex" | "claudeAgent"; model: string }[];
@@ -55,6 +59,8 @@ export type AppSettings = {
 export const DEFAULT_SETTINGS: AppSettings = { theme: "system", palette: "review", customTheme: null, notifications: "sound", autoUpdate: true, skillUpdate: true };
 
 export type UiPrefsPatch = {
+  /** Compare against what the editor saw so an old window cannot resurrect a forgotten entry. */
+  readonly previousInsights?: readonly Insight[];
   readonly panes?: { readonly sidebar?: number; readonly viewer?: number };
   readonly diff?: DiffPrefs;
   /** Replaces the list of open folds. */
@@ -89,6 +95,9 @@ const customTheme: z.ZodType<ThemeDefinition> = z.strictObject({
 
 /** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
 const SETTING = {
+  coverageSection: z.boolean(),
+  furtherLearning: z.boolean(),
+  insights: z.array(insightSchema).max(200),
   theme: z.enum(["system", "light", "dark"]),
   textSize: z.enum(["standard", "medium", "large"]),
   favoriteModels: z.array(z.strictObject({ provider: z.enum(["codex", "claudeAgent"]), model: z.string().regex(MODEL) })).max(100),
@@ -107,6 +116,7 @@ export const uiPrefsPatch: z.ZodType<UiPrefsPatch> = z.strictObject({
   folds: z.array(z.enum(FOLD_SECTIONS)).optional(),
   inOrder: z.boolean().optional(),
   settings: z.strictObject(SETTING).partial().optional(),
+  previousInsights: SETTING.insights.optional(),
 });
 
 /** The settings `patch` names, without the ones it leaves out. */
@@ -151,6 +161,14 @@ export function readPrefs(rows: readonly { readonly key: string; readonly json: 
       if (typeof value === "boolean") prefs = { ...prefs, inOrder: value };
     } else if (key.startsWith("setting.")) {
       const name = key.slice(8);
+      if (name === "insights" && Array.isArray(value)) {
+        const insights = value.slice(0, 200).flatMap(row => {
+          const parsed = insightSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        });
+        prefs = { ...prefs, settings: { ...prefs.settings, insights } };
+        continue;
+      }
       const s = isSetting(name) ? SETTING[name].safeParse(value) : null;
       if (s?.success) prefs = { ...prefs, settings: { ...prefs.settings, [name]: s.data } };
     }

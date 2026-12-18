@@ -1,3 +1,4 @@
+import { withSuggestion } from "../core/adaptation/overlay";
 import { ArrowUpRight, ChevronRight, FileDiff, GitCommitHorizontal, List } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
@@ -17,7 +18,7 @@ import { ChainLayer, CommentsFoot, type ChainHandle } from "./Chains";
 import { DiveLayer, SectionDives, type DiveHandle } from "./Dives";
 import { LibraryButton, SourceLinks } from "./learning/Learning";
 import { Evidence } from "./Evidence";
-import { suiteEvidence } from "./document/verification";
+import { Passage, StoryBlocks, ReadingExtras } from "./document/Story";
 import { rationale } from "./document/content";
 import type { Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
@@ -99,7 +100,7 @@ function CommitReason({ item }: { item: ItemView }) {
   </p>;
   return <details className="mt-1 max-w-measure text-sm text-fg-muted" data-no-dive data-reason-commit={sha}>
     <summary className="w-fit cursor-pointer rounded-sm py-1 hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-      Commit message · <bdi className="font-mono">{sha.slice(0, 12)}</bdi>
+      Commit message
     </summary>
     <blockquote className="my-1 grid gap-2 border-l-2 border-border pl-3">
       <p className="text-fg whitespace-pre-wrap wrap-anywhere">{source.message || "Empty commit message"}</p>
@@ -345,6 +346,13 @@ export function ItemPage({
   needs: Ref<NeedsHandle>;
 }) {
   const c = item.content;
+  const suggestion = review.adaptation?.suggestions.find(x => x.item === item.id);
+  const alternative = suggestion ? withSuggestion(c, item.revision.n, suggestion) : null;
+  const [showing, showWording] = useState<string | null>(null);
+  const version = suggestion && item.id + ":" + suggestion.at;
+  const adjusted = !!alternative && showing === version;
+  const wording = adjusted ? alternative : c;
+  const host = { api, item, review, showNotice, tell, refresh };
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
   const page = useMemo(() => pageOf(item, settled), [item, settled]);
@@ -475,15 +483,20 @@ export function ItemPage({
               <h2 className={summarySource ? "mb-1 text-sm font-medium text-fg-muted" : "sr-only"} tabIndex={-1} data-section-heading>
                 {summarySource ? why.label : sectionHeading("summary", c.sections)}
               </h2>
+              {alternative && version && <div data-no-dive data-suggested-wording className="flex items-center gap-2 text-sm text-fg-muted">
+                <Button size="xs" variant="ghost" aria-pressed={adjusted} onClick={() => showWording(adjusted ? null : version)}>
+                  {adjusted ? "Show original" : "Try suggested wording"}
+                </Button>
+                <Button size="xs" variant="ghost" onClick={async () => {
+                  const result = await api.dismissAdaptation?.(review.review.id, item.id);
+                  if (result?.ok) { showWording(null); refresh(); }
+                }}>Dismiss</Button>
+              </div>}
               <p className="max-w-measure text-what wrap-anywhere" data-item-summary>
-                <Prose text={c.summary} />
+                <Passage text={wording.summary} story={c.story} />
               </p>
               {summarySource === "commit" && <CommitReason item={item} />}
-              {review.privateRuntime && page.why && !hasWhy && !summarySource && (
-                <p className="mt-1 text-xs text-fg-muted" data-no-dive data-no-why>
-                  Source of the explanation unknown
-                </p>
-              )}
+
               <SectionDives section="summary" />
               <SourceLinks />
             </section>
@@ -492,8 +505,7 @@ export function ItemPage({
               <Callout
                 tone="warning"
                 heading={scope && affected ? <span data-since-approval={scope.since}>
-                  {scope.files.length === 1 ? "1 file changed" : scope.files.length + " files changed"} since your approval at{" "}
-                  <span className="font-mono">{scope.since.slice(0, 9)}</span>
+                  {scope.files.length === 1 ? "1 file changed" : scope.files.length + " files changed"} since your approval
                 </span> : stale ? "Changed since your approval" : "The code has changed"}
                 data-banner={stale ? "stale" : "behind"}
                 actions={
@@ -560,15 +572,16 @@ export function ItemPage({
                 <h2 tabIndex={-1} data-section-heading className="flex items-center gap-1.5 rounded-sm text-sm font-semibold text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   {why.source === "commit" && <GitCommitHorizontal className="size-4" aria-hidden />}
                   {why.label}
-                  {review.privateRuntime && !why.source && page.why && <span data-no-dive className="font-normal">· Source unknown</span>}
+
                 </h2>
-                {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Prose text={page.why} /></p>}
+                {page.why && <p className="max-w-measure text-lg/relaxed wrap-anywhere" data-item-why><Passage text={page.why} story={c.story} /></p>}
                 {why.source === "commit" && <CommitReason item={item} />}
                 {!page.why && <p data-no-dive data-no-why className="text-sm text-fg-muted">No rationale in this version.</p>}
                 <SectionDives section="why" />
               </section>
             )}
 
+            <StoryBlocks wording={wording.story} key={item.revision.n} host={host} open={path => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
             {questionFirst && questions}
             <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 empty:hidden">
               <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}
@@ -583,20 +596,12 @@ export function ItemPage({
                   review={review}
                   memory={memory}
                   item={item.id}
+                  inlineExcerpts={c.story?.blocks?.some(block => block.kind === 'excerpt')}
                   introductoryText={anchored("excerpts") ? [] : [c.title, c.summary]}
                   decisionToken={item.decisionToken}
                   revision={<>
                     {review.privateRuntime && item.freshness === "unknown" && <span>Item revision unknown</span>}
                     <Revision review={review} />
-                    {review.privateRuntime && c.tests.length > 0 && (
-                      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 wrap-anywhere">
-                        <span data-suite-evidence>{suiteEvidence(review)}</span>
-                        {!settled && onTests && <button type="button" data-evidence-tests onClick={onTests}
-                          className="inline-flex items-center gap-1 rounded-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-                          Tests <ArrowUpRight aria-hidden className="size-3" />
-                        </button>}
-                      </span>
-                    )}
                   </>}
                   links={locations ? {
                     available: locations.available,
@@ -656,6 +661,7 @@ export function ItemPage({
               </div>
             </section>
 
+            <ReadingExtras key={item.id} host={host} onTests={onTests} open={path => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
             {chatControls}
             <CommentsFoot item={item} shown={page.comments} goneDives={page.goneDives} />
 

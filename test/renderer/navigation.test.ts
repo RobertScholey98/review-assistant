@@ -138,7 +138,7 @@ describe("notification destinations", () => {
     expect(statusFacts({ ...view, attention: [] })[0]).toMatchObject({ kind: "question", target: { page, chain: 3 } });
     expect(statusFacts({ ...view, items: [] })[0]?.target).toEqual({ page: { kind: "comments", filter: "waiting", at: 3 } });
     const whole = { ...view, chains: [{ ...chain, anchor: { kind: "review" } }], itemChains: [] } as unknown as ReviewView;
-    expect(statusFacts(whole)[0]?.target).toEqual({ page: overview, chain: 3 });
+    expect(statusFacts(whole)[0]?.target).toEqual({ page: overview, chain: 3, seq: 2 });
   });
 
   it("groups related fixes without discarding the item or merging different work destinations", () => {

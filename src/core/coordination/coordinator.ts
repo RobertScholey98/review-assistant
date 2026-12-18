@@ -37,6 +37,7 @@ import {
   type Operation,
   type Outcome,
   type PlannedRequest,
+  type RelatedRequest,
   type ReplyOutcome,
   type RequestBasis,
   type RequestRef,
@@ -90,6 +91,8 @@ export type Enrolment = {
   /** Every file the requests cover, at `head`. */
   readonly versions: Versions;
   readonly requests: readonly (PlannedRequest & { readonly requestedAt: string; readonly basis: RequestBasis })[];
+  /** The plan the user reviewed for this batch, which each of its writers is given as guidance. */
+  readonly plan?: string | null;
 };
 
 export type Dispatch = Pick<Attempt, "thread" | "threadId" | "head" | "versions" | "sinceRequest" | "sinceAssignment" | "prompt" | "knownRun">;
@@ -332,8 +335,10 @@ export class Coordinator {
           );
         }
         const requests = group.requests.map(refOf);
+        // The plan is kept with the batch's own assignments, so a later batch is never given it.
         this.#event("assigned", { checkout: input.checkout, review: input.review, assignment: id }, {
           requests, grouping: group.grouping, head: input.head, versions, duplicates: group.requests.flatMap((r) => duplicates.get(requestKey(r)) ?? []),
+          ...(input.plan ? { plan: input.plan } : {}),
         });
         if (held) this.#hold(id, "conflict", conflictMessage(group.conflicts), conflictDetail(group.conflicts));
       }
@@ -719,6 +724,7 @@ export class Coordinator {
       for (const { id, state } of this.assignments(review)) {
         if (state === "preparing" || state === "dispatching" || state === "working" || state === "unknown") {
           this.#run("UPDATE coordination_assignment SET purge = 1, guidance = NULL WHERE id = ?", id);
+          this.#run("UPDATE coordination_event SET detail_json = json_remove(detail_json, '$.plan') WHERE assignment_id = ? AND kind = 'assigned'", id);
           this.#run("UPDATE coordination_request SET text = '', anchor_json = '{\"kind\":\"review\"}' WHERE assignment_id = ?", id);
           this.#run("UPDATE coordination_attempt SET prompt = '' WHERE assignment_id = ?", id);
         } else this.#forget(id);
@@ -757,6 +763,15 @@ export class Coordinator {
     }));
   }
 
+  /** A bounded handover from earlier writers. Never give the next one prior messages or unsent drafts. */
+  recentFixes(review: ReviewId, assignment: number) {
+    return this.#all(
+      `SELECT chain_n, commits_json FROM coordination_request
+       WHERE review_id = ? AND assignment_id <> ? AND passed_over = 0 AND outcome = 'changed'
+       ORDER BY assignment_id DESC, seq DESC LIMIT 8`, review, assignment,
+    ).map(row => ({ chain: Number(row.chain_n), commits: json<string[]>(row.commits_json).slice(-3) }));
+  }
+
   requestsIn(assignment: number): CoordinatedRequest[] {
     return this.#requests("assignment_id = ?", assignment);
   }
@@ -783,6 +798,28 @@ export class Coordinator {
   /** The requests of a review that are not `assignment`'s to do: the user set them aside, or they wait for their own turn. */
   withheld(review: ReviewId, assignment: number): RequestRef[] {
     return this.#requests("review_id = ? AND assignment_id IS NOT NULL AND (outcome = 'superseded' OR passed_over = 1 OR (assignment_id <> ? AND outcome IS NULL))", review, assignment).map(refOf);
+  }
+
+  /**
+   * The open requests of the same review that other assignments hold and that bear on `assignment`'s: they share a file
+   * or an item with it, or one of the two is about the whole review. A writer is told of them so it knows what else is
+   * under way, and does none of them. What the user set aside, what is accounted for, and what was never sent are left
+   * out. Those being written come first.
+   */
+  related(assignment: number): RelatedRequest[] {
+    const own = this.assignment(assignment);
+    if (own === null) return [];
+    const mine = this.requestsIn(assignment);
+    const files = new Set(mine.flatMap((r) => r.files ?? []));
+    const items = new Set(mine.flatMap((r) => (r.anchor.kind === "review" ? [] : [r.anchor.item])));
+    const wide = mine.some((r) => r.files === null);
+    const states = new Map(this.#assignments(`review_id = ? AND id <> ? AND state IN ${OPEN}`, own.review, assignment).map((a) => [a.id, a.state]));
+    const bears = (r: CoordinatedRequest): boolean =>
+      wide || r.files === null || r.files.some((file) => files.has(file)) || (r.anchor.kind !== "review" && items.has(r.anchor.item));
+    const found = this.#requests("review_id = ? AND assignment_id IS NOT NULL AND assignment_id <> ? AND passed_over = 0 AND text <> ''", own.review, assignment)
+      .filter((r) => r.assignment !== null && states.has(r.assignment) && !accountedFor(r.outcome) && !closedByUser(r.outcome) && bears(r))
+      .map((r): RelatedRequest => ({ ...refOf(r), anchor: r.anchor, files: r.files, text: r.text, assignment: r.assignment ?? 0, writing: WRITING.has(states.get(r.assignment ?? 0) ?? "queued") }));
+    return [...found.filter((r) => r.writing), ...found.filter((r) => !r.writing)];
   }
 
   /** The last session that worked on one of the chains in this checkout and finished, for a follow-up to go back to. */
@@ -945,10 +982,11 @@ export class Coordinator {
   }
 
   #assignments(where: string, ...args: Value[]): Assignment[] {
-    return this.#all(`SELECT * FROM coordination_assignment WHERE ${where}`, ...args).map((r) => ({
+    const plan = "(SELECT json_extract(e.detail_json, '$.plan') FROM coordination_event e WHERE e.assignment_id = coordination_assignment.id AND e.kind = 'assigned' ORDER BY e.seq DESC LIMIT 1) AS plan_text";
+    return this.#all(`SELECT *, ${plan} FROM coordination_assignment WHERE ${where}`, ...args).map((r) => ({
       id: Number(r.id), review: str(r.review_id) as ReviewId, round: Number(r.round_n) as RoundN, checkout: str(r.checkout), branch: str(r.branch), state: str(r.state) as AssignmentState,
       grouping: str(r.grouping), head: str(r.head), versions: json(r.versions_json), sentHead: strOrNull(r.sent_head), problem: strOrNull(r.problem), guidance: strOrNull(r.guidance),
-      fresh: Number(r.fresh) === 1, createdAt: str(r.created_at), endedAt: strOrNull(r.ended_at),
+      plan: strOrNull(r.plan_text), fresh: Number(r.fresh) === 1, createdAt: str(r.created_at), endedAt: strOrNull(r.ended_at),
     }));
   }
 

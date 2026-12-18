@@ -2,11 +2,13 @@
  * A review's working copy in both directions: what `review pull` writes for an agent, and what `review commit` reads
  * back. This is the only file that knows the layout, `item.json`'s shape and how an item's content is hashed.
  */
+import { storySchema, authorGuide, storySections } from "./reading";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { addedSection, sectionProblems } from "./addedSections";
 import { parseWith, zBranded } from "./parse";
 import {
+  addedSectionId,
   EVIDENCE_KINDS,
   HAS_EVIDENCE,
   IMAGE_NAME_PATTERN,
@@ -154,6 +156,7 @@ const itemShape = z
     ruling: z.enum(["ruled", "attributed", "not-ruled"]).default("not-ruled"),
     partly: z.boolean().default(false),
     summary: text,
+    story: storySchema.optional(),
     why: optionalText,
     whySource: z.enum(["commit", "reviewer", "handoff", "pull-request", "linked-work", "inference", "unknown"]).optional(),
     whyCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, "Use the full commit id from the comparison.").optional(),
@@ -177,6 +180,14 @@ const itemShape = z
     route: route.nullable().optional().transform(value => value ?? undefined),
   })
   .superRefine((item, ctx) => {
+    for (const [i, block] of (item.story?.blocks ?? []).entries()) {
+      if (block.kind === "excerpt" && !item.excerpts[block.index]) ctx.addIssue({ code:"custom", path:["story","blocks",i,"index"], message:"Reference a real zero-based entry of excerpts." });
+    }
+    // A story block and an added section share the page:<key> ids a comment or dive is anchored by.
+    const addedKeys = new Set(item.sections.map((section) => addedSectionId(section.key)));
+    storySections(item.story).forEach(({ block, id }, i) => {
+      if (addedKeys.has(id)) ctx.addIssue({ code: "custom", path: ["story", "blocks", i, ...(block.key === undefined ? [] : ["key"])], message: `the block's section id ${id} is already an added section's; give the block a key of its own` });
+    });
     if (item.whySource && !item.why) ctx.addIssue({ code: "custom", path: ["whySource"], message: "Give the reason in why before labelling its source." });
     if (item.whyCommit && item.whySource !== "commit") ctx.addIssue({ code: "custom", path: ["whyCommit"], message: "Only cite a commit for a reason stated in its message. Set whySource to commit or remove whyCommit." });
     for (const path of Object.keys(item.fileNotes)) {
@@ -639,6 +650,8 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
 - \`title\`, \`base\` and \`tip\` are for you to read. A commit never changes them.
 
 ## item.json
+
+${authorGuide}
 
 An item is one behaviour or decision the user can say yes or no to. \`chapter\`, \`title\`, \`summary\` and \`files\` are
 required. Include evidence or a specific gap. Use \`why\` only for a decision or rationale the summary leaves open.

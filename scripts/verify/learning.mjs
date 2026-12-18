@@ -243,7 +243,11 @@ async function questionEvidence(label, scope, source, latest, citations) {
 async function answerEvidence(label, scope, source, latest = review.tip, citations) {
   const evidence = scope.locator("[data-answer-on]");
   await evidence.waitFor();
+  const revision = evidence.locator("[data-answer-revision]");
+  const collapsed = await revision.evaluate(el => !el.open);
+  if (collapsed) await revision.locator("summary").click();
   const text = await evidence.innerText();
+  if (collapsed) await revision.locator("summary").click();
   check(label + " identifies the delivered comparison and context", [
     source, await evidence.getAttribute("data-answer-on"), text.includes("Answered on " + review.tip.slice(0, 8)),
     text.includes("Base " + review.base.slice(0, 8)), await evidence.locator("[data-answer-partial]").count(),
@@ -531,7 +535,7 @@ async function learn() {
   await checkDraft("Reload recovers the question, exact quote and unsent comment");
   await click("[data-learn-history]");
   await wait(`[data-learn-restore="${second.current.n}"]`);
-  await click("[data-learn-scroll] details summary");
+  await dialog.locator("summary").filter({ hasText: "Quoted passages" }).click();
   check("History shows both quote and comment pairs alongside the revision evidence",
     [await dialog.locator("details blockquote").allInnerTexts(), await dialog.locator("details p").allInnerTexts(),
       await dialog.locator("[data-answer-on]").evaluateAll(nodes => nodes.map(node => node.dataset.answerOn))],

@@ -1,3 +1,5 @@
+import { Remembered } from "./document/Preferences";
+import { BookOpen } from "lucide-react";
 import { ArrowUpRight, Bell, Bot, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Upload, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -16,7 +18,7 @@ import { askShortcut, backShortcut, confirmShortcut, importShortcut, noteShortcu
 import { useNow } from "./time";
 import { updateMove, updateStatus } from "./Update";
 
-type PageId = "general" | "appearance" | "agent" | "files" | "updates" | "shortcuts";
+type PageId = "reading" | "general" | "appearance" | "agent" | "files" | "updates" | "shortcuts";
 
 const RELEASES = "https://github.com/RobertScholey98/review-assistant/releases";
 
@@ -245,6 +247,17 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
             />
           ),
         },
+      ],
+    },
+    {
+      id: "reading", label: "Reading", icon: BookOpen, heading: "Reading",
+      rows: [
+        { id: "coverageSection", title: "Tests and coverage", description: "Show a collapsed section for cited tests and suggested cases in review items. Verification still runs independently.",
+          control: <Switch aria-label="Show tests and coverage" checked={s.coverageSection !== false} onCheckedChange={on => setting("coverageSection", on)} data-setting-control="coverageSection" /> },
+        { id: "furtherLearning", title: "Further learning", description: "Offer optional questions at the end of an item. Learn is always available on selected text.",
+          control: <Switch aria-label="Show further learning" checked={s.furtherLearning !== false} onCheckedChange={on => setting("furtherLearning", on)} data-setting-control="furtherLearning" /> },
+        { id: "insights", title: "What Review Assistant remembers", description: "Writing preferences apply across projects. Project knowledge stays with the original project. Only entries you save are included.",
+          detail: <Remembered entries={s.insights ?? []} update={entries => setting("insights", entries)} /> },
       ],
     },
     {

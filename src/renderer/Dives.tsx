@@ -1,3 +1,5 @@
+import { ThumbsUp, ThumbsDown } from "lucide-react";
+import { Feedback, type Reaction } from "./document/Preferences";
 import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, MessagesSquare, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -118,7 +120,7 @@ function readSelection(page: HTMLElement, exact: boolean): Picked | null {
   const range = selection.getRangeAt(0).cloneRange();
   const start = elementOf(range.startContainer);
   if (start === null) return null;
-  if (!page.contains(start)) return readDiffSelection(range, start, exact);
+  if (!page.contains(start)) return page.closest('[data-chapter-active="false"]') ? null : readDiffSelection(range, start, exact);
   const section = start.closest<HTMLElement>("[data-section]");
   const body = start.closest<HTMLElement>("[data-dive-body]");
   const scope = body ?? section;
@@ -258,7 +260,7 @@ const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.prev
  * Selection actions use the tooltip surface. Private reviews also offer a note.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ at, target, selected, onStart, onComment, onNote }: { selected: Range | null; onNote?: () => void; at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
+function SelectionPill({ at, target, selected, onStart, onComment, onNote, onRate }: { onRate?: (vote: "up" | "down") => void; selected: Range | null; onNote?: () => void; at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
   const { ref, left, maxWidth } = useLeft(at.x, EDGE);
   const [clear, setClear] = useState<{ left: number; top: number } | null>(null);
   useLayoutEffect(() => {
@@ -280,6 +282,10 @@ function SelectionPill({ at, target, selected, onStart, onComment, onNote }: { s
           <TooltipAction first tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>Comment <Kbd tone="inverse">C</Kbd></TooltipAction>
           <TooltipAction tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>Learn <Kbd tone="inverse">D</Kbd></TooltipAction>
           <TooltipAction tabIndex={-1} aria-keyshortcuts="Alt+N" {...keepSelection} onClick={onNote} data-pill-note>Note <Kbd tone="inverse">{noteShortcut}</Kbd></TooltipAction>
+          {onRate && <>
+            <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp className="size-3.5" /></TooltipAction>
+            <TooltipAction aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown className="size-3.5" /></TooltipAction>
+          </>}
         </TooltipLabel>
       ) : <TooltipLabel>
         <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
@@ -956,6 +962,7 @@ export function DiveLayer({
   const page = useRef<HTMLDivElement>(null);
   const dives = item.dives;
   const { tools, dialog } = useLearning({ api, review, refresh, item: item.id, onDiff });
+  const [reaction, react] = useState<Reaction>();
   const [note, setNote] = useState<SelectionAnchor>();
   const reviewId = review.review.id;
   const settled = review.review.settledAt !== null;
@@ -1027,7 +1034,7 @@ export function DiveLayer({
   /** Where a dive sits, as a sentence names it. */
   const placeOf = (dive: DiveView): string => {
     const parent = dive.parent === null ? undefined : state.current.dives.find((other) => other.n === dive.parent);
-    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : plainHeading(dive.section, item.content.sections);
+    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : plainHeading(dive.section, item.content.sections, item.content.story);
   };
 
   // ---- the chat ----
@@ -1333,9 +1340,9 @@ export function DiveLayer({
           say(`The agent asks: ${words}${/[.?!]$/.test(words) ? "" : "."}${question.options.length > 0 ? ` Options: ${question.options.join(", ")}.` : ""}`);
           continue;
         }
-        say(`A dive in ${plainHeading(dive.section, item.content.sections)} has a question.`);
+        say(`A dive in ${plainHeading(dive.section, item.content.sections, item.content.story)} has a question.`);
         if (inView(page.current?.querySelector(`[data-dive-row="${dive.n}"]`))) continue;
-        showNotice({ title: `A dive in ${plainHeading(dive.section, item.content.sections)} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
+        showNotice({ title: `A dive in ${plainHeading(dive.section, item.content.sections, item.content.story)} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
       }
     }
     tellLeft();
@@ -1473,8 +1480,14 @@ export function DiveLayer({
     >
       <LayerContext.Provider value={layer}><LearnContext.Provider value={tools}>{children}</LearnContext.Provider></LayerContext.Provider>
       {dialog}
+      {reaction && !settled && <Feedback api={api} review={review} item={item} reaction={reaction} close={() => react(undefined)}
+        onSave={() => showNotice({title:"Saved in Reading settings", detail:"", tone:"info", ms:2500})} />}
       {note && !settled && <NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} />}
-      {picked !== null && !settled && where(<SelectionPill selected={tools && !picked.surface ? picked.range : null} at={picked.at} target={picked.target} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
+      {picked !== null && !settled && where(<SelectionPill onRate={review.privateRuntime && !picked.surface ? vote => {
+        react({ vote, quote:picked.quote });
+        document.getSelection()?.removeAllRanges();
+        setPicked(null);
+      } : undefined} selected={tools && !picked.surface ? picked.range : null} at={picked.at} target={picked.target} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
       {chat !== null &&
         where(
         <DiveChat

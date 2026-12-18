@@ -2,6 +2,7 @@
  * The `Reviews` service: everything the CLI and the window can ask, over the store, git and the T3 bridge. It holds the
  * rules that need more than one of those, and leaves the pure ones to `machines.ts`.
  */
+import { authorGuide, guidance, advicePrompt, type Advice, type AdviceResult } from "./reading";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -13,12 +14,16 @@ import { Asks } from "./asks";
 import { Conversations, type Said } from "./learning/conversation";
 import { Learn } from "./learning/learn";
 import type { Starter } from "./learning/session";
+import { Adaptations } from "./adaptation/adaptations";
+import { emptyFolder, privateRuns } from "./adaptation/runs";
+import type { AdaptStand, ItemFacts } from "./adaptation/types";
 import { SourceCache } from "./learning/source";
 import type { LearnAction, LearnN, LearnStart, LearnView, PrivateSessions, Words } from "./learning/types";
 import { Chains } from "./chains";
 import { locateEvidence } from "./evidence";
 import { Coverage, decisionToken } from "./coverage";
 import { beforeApproval, type ApprovalUndo } from "./decisions/undo";
+import { chainCommits, commitRange, FIX_NAMESPACE, fixToken, isAncestor, restoreDecision, type AcceptedFix, type ChainStand, type FixAccepted, type FixPreview } from "./decisions/fixes";
 import { changesSinceApproval, inspectHistory, reverseChange } from "./history/inspection";
 import { scanImpacts } from "./history/impacts";
 import { importIndex } from "./history/definitions";
@@ -281,6 +286,7 @@ export class Reviews {
   readonly #agentHome: string | null;
   /** The committed files private questions and Learn read, in a folder beside the database that may be deleted. */
   readonly #source: SourceCache;
+  #feedbackFolder?: ReturnType<typeof emptyFolder>;
   readonly #now: () => Date;
   readonly #log: (line: string) => void;
   readonly #listeners = new Set<(event: ReviewsEvent) => void>();
@@ -312,6 +318,8 @@ export class Reviews {
   readonly #asks: Asks;
   readonly #conversations: Conversations;
   readonly #learn: Learn;
+  /** Suggested wording after a saved writing preference. Private runtime only. */
+  readonly #adapt: Adaptations | null;
   /** The disposable threads Discuss in T3 starts on a chain, for the user to talk it through. */
   readonly #disposables: Disposables;
   /**
@@ -375,6 +383,10 @@ export class Reviews {
       item: (review, item) => this.#itemContent(review, item),
     });
     this.#rounds = new Rounds({
+      guidance: id => {
+        const review = this.#store.review(id);
+        return review ? guidance(this.#prefs().settings, review.projectId) : "";
+      },
       managed: this.privateRuntime ? this.#sessions : undefined,
       store: this.#store,
       bridge: this.#bridge,
@@ -417,6 +429,23 @@ export class Reviews {
     });
     this.#conversations = new Conversations({ chains: this.#chains, asks: this.#asks, chain: (id, n) => this.#store.chain(id, n) });
     this.#learn = new Learn({ ...threads, git: this.#git, sessions, item: (id, item) => this.#itemContent(id, item), tip: privateHost.tip });
+    // Read-only, light text model, in an empty folder: rewording needs no code. It never writes an item, a mark or an approval.
+    this.#adapt = this.privateRuntime ? new Adaptations({
+      runs: privateRuns({ ...threads, sessions, found: (id) => this.#found(id), changed: (id) => this.#emit({ kind: "review", review: id }) }),
+      facts: (id) => this.#adaptFacts(id),
+      tip: async (id) => {
+        const found = this.#found(id);
+        if (found === null || found.review.settledAt !== null) return null;
+        const live = await this.#liveOf(found.review, found.project, true);
+        return live.git.kind === "ok" ? live.git.tipSha : null;
+      },
+      folder: emptyFolder,
+      changed: (id) => this.#emit({ kind: "review", review: id }),
+      track: (work) => this.#track(work),
+      closed: () => this.#closed,
+      now: () => this.#at(),
+      log: (line) => this.#log(line),
+    }) : null;
     this.#disposables = new Disposables({
       ...threads,
       tip: (review, project) => this.#liveUnlessSettled(review, project),
@@ -455,7 +484,7 @@ export class Reviews {
     this.#tells.close();
     this.#dives.close();
     this.#listeners.clear();
-    const ended = Promise.all([this.#verification.close(), this.#source.close()]).then(() => {});
+    const ended = Promise.all([this.#verification.close(), this.#source.close(), this.#feedbackFolder?.then(folder => folder.remove()).catch(() => {})]).then(() => {});
     this.#store.close();
     return ended;
   }
@@ -769,6 +798,7 @@ export class Reviews {
           freshness,
           commented.has(row.id),
         ),
+        ...(this.privateRuntime ? { readingLength: JSON.stringify({...content, files:undefined}).length } : {}),
         files: content.files.length,
         updatedAt: row.createdAt,
         dive: dives?.get(row.id) ?? null,
@@ -999,6 +1029,7 @@ export class Reviews {
       ...(this.privateRuntime ? {
         privateRuntime: true, sessions, agentSetup: setup, batchToken: pendingToken(id, live, chains), ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live),
       } : {}),
+      ...(this.#adapt ? { adaptation: { stand: this.#adapt.stand(id), suggestions: this.#adapt.suggestions(id).filter(s => this.#prefs().settings.insights?.some(entry => entry.at === s.insight)) } } : {}),
       ownership: this.#store.local<"mine" | "peer">(id, "settings", "ownership") ?? "mine",
       ...(runState?.service ? { service: runState.service } : {}),
       ...(runState?.tests.length ? { tests: runState.tests } : {}),
@@ -1036,6 +1067,63 @@ export class Reviews {
 
   item(id: ReviewId, itemId: ItemId): Promise<Result<ItemView>> {
     return this.#consistent(id, () => this.#item(id, itemId));
+  }
+
+  /**
+   * Suggests wording for a few unread items after the reviewer saved a writing preference. Only a preference already
+   * stored in settings is used, found by when it was saved; the window can't send words of its own.
+   */
+  async adaptWriting(id: ReviewId, at: number, open: ItemId | null): Promise<Result<AdaptStand>> {
+    if (this.#adapt === null) return fail("unavailable", "Suggested wording needs the private runtime.");
+    const found = this.#found(id);
+    if (found === null) return this.#missing(id);
+    if (found.review.settledAt !== null) return fail("invalid_action", "This review is settled.");
+    const insight = (this.#prefs().settings.insights ?? []).findLast((one) => one.at === at && one.scope === "writing");
+    if (insight === undefined) return fail("not_found", "No saved writing preference matches.");
+    return ok(await this.#adapt.request({ review: id, insight, open }));
+  }
+
+  /** The window opened an item: it is never reworded in this session. Held in memory for that guard only. */
+  adaptSeen(id: ReviewId, item: ItemId): void {
+    this.#adapt?.seen(id, item);
+  }
+
+  adaptDismiss(id: ReviewId, item: ItemId): Result<null> {
+    if (this.#found(id) === null) return this.#missing(id);
+    this.#adapt?.dismiss(id, item);
+    return ok(null);
+  }
+
+  /**
+   * What adaptation may know of each item. Anything of the reviewer's on an item counts as an anchor: a chain, a thread,
+   * a dive, a private note or a Learn document. An item without a listing is treated as taken.
+   */
+  async #adaptFacts(id: ReviewId): Promise<ItemFacts[] | null> {
+    const found = this.#found(id);
+    if (found === null || found.review.settledAt !== null) return null;
+    const { review, project } = found;
+    const live = await this.#liveOf(review, project, true);
+    const items = this.#items(id);
+    const threads = await this.#threads(id, project.repoPath, live);
+    const chains = this.#store.reviewChains(id);
+    const listings = new Map((await this.#listings(id, project.repoPath, live, items, threads, commentedItems(chains.flatMap(standOf)), this.#dives.marks(review))).map((one) => [one.id, one]));
+    const marks = this.#store.workspace(id);
+    const read = new Set(marks.flatMap((m) => (m.kind === "read" && m.value ? [m.item] : [])));
+    const anchored = new Set<ItemId>([
+      ...marks.flatMap((m) => (m.kind === "note" && (m.value.trim() !== "" || (m.notes?.length ?? 0) > 0) ? [m.item] : [])),
+      ...chains.flatMap((chain) => (chain.anchor.kind === "review" ? [] : [chain.anchor.item])),
+      ...this.#learn.list(review, null).flatMap((doc) => (doc.source.about.kind === "review" ? [] : [doc.source.about.item])),
+    ]);
+    return items.map(({ row, content }) => {
+      const listing = listings.get(row.id);
+      return {
+        id: row.id, revision: row.revision, summary: content.summary, ...(content.story ? { story: content.story } : {}),
+        read: read.has(row.id),
+        approved: listing === undefined || listing.approval.state !== "none",
+        anchored: listing === undefined || anchored.has(row.id) || listing.commented || listing.threads.length > 0 || listing.dive !== null,
+        current: listing?.freshness === "current",
+      };
+    });
   }
 
   async #item(id: ReviewId, itemId: ItemId): Promise<Result<ItemView>> {
@@ -1270,6 +1358,72 @@ export class Reviews {
       this.#changed(id);
       return ok(null);
     });
+  }
+
+  async advice(id: ReviewId, job: Advice | { key: string }): Promise<Result<AdviceResult>> {
+    const found = this.#found(id);
+    if (!found) return this.#missing(id);
+    if (!this.privateRuntime || found.review.settledAt) return fail("invalid_action", "This review is not active in the private runtime.");
+    if ("key" in job) {
+      const row = this.#store.local<{thread:ThreadId; model:string}>(id, "advice", job.key);
+      if (!row) return fail("not_found", "No such suggestion in this review.");
+      const answer = await this.#sessions.result(id, row.thread);
+      if (answer?.kind === "failed") return fail("unavailable", answer.error);
+      return ok({key:job.key, model:row.model, text:answer?.text.slice(0, 6000)});
+    }
+    const {review, project} = found;
+    const live = await this.#liveOf(review, project, true);
+    if (live.git.kind !== "ok") return fail("git_unavailable", "Check the current comparison before asking.");
+    let context: unknown;
+    let wanted: string[] = [];
+    let agent = this.#textAgent(id);
+    let title = "Suggest writing preferences";
+    if (job.kind === "plan") {
+      const v = await this.view(id);
+      if (!v.ok) return v;
+      if (v.data.ownership === "peer" || !v.data.rounds.open.length || job.batch !== v.data.batchToken)
+        return fail("invalid_action", "The pending changes have moved. Check the batch again.");
+      const requests = [...v.data.chains,...v.data.itemChains].flatMap(c => c.entries.flatMap(e => e.kind === "request" && e.round === null
+        ? [{chain:c.n, anchor:c.anchor, text:e.text}] : []));
+      if (JSON.stringify(requests).length > 48000) return fail("invalid_action", "Too much text for one plan. Send a smaller batch.");
+      for (const r of v.data.rounds.open) if (r.item) wanted.push(...(this.#itemContent(id,r.item.id)?.files ?? []));
+      context = {review: review.title, requests, files:[...new Set(wanted)].slice(0,100)};
+      title = "Plan requested changes";
+      const configured = this.#agent(id);
+      if (configured.ok) agent = {...configured.data, access:"read-only"};
+    } else if (job.kind === "feedback") {
+      const item = this.#itemContent(id, job.item);
+      if (!item) return fail("not_found", "This item was removed.");
+      context = {title:item.title, summary:item.summary, passage:job.text};
+    } else {
+      const current = this.#agent(id);
+      const provider = job.provider ?? (current.ok && current.data.provider === "codex" ? "claudeAgent" : "codex");
+      agent = textAgent(provider);
+      if (job.model) agent = {...agent, model:job.model};
+      title = "Independent second opinion";
+      context = {question:job.text, file:job.file};
+      if (job.file) wanted = [job.file];
+    }
+    let cwd: string;
+    if (job.kind === "feedback") {
+      // The small model only needs the selected words and their immediate context.
+      const folder = await (this.#feedbackFolder ??= emptyFolder()).catch(() => null);
+      if (!folder) return fail("unavailable", "Couldn’t prepare a private folder for the suggestion.");
+      cwd = folder.path;
+    } else {
+      const snapshot = await this.#source.prepare({ repo: project.repoPath, base: live.git.mergeBase, tip: live.git.tipSha, wanted, earlier: [] });
+      if (!snapshot.ok) return snapshot;
+      cwd = snapshot.data.cwd;
+    }
+    if (this.#closed || this.#store.review(id)?.settledAt !== null) return fail("invalid_action","This review is no longer open.");
+    const started = await this.#sessions.start(id, {
+      agent, source: { role: "suggest" }, cwd, worktree: null, title,
+      message:advicePrompt(job, context, job.kind === "plan" ? guidance(this.#prefs().settings, project.id) : ""),
+    });
+    if (started.kind === "failed") return fail("unavailable", started.error);
+    const key = randomBytes(16).toString("hex");
+    this.#store.setLocal(id, "advice", key, {thread:started.thread,model:agent.model});
+    return ok({key,model:agent.model});
   }
 
   #textAgent(id: ReviewId) {
@@ -1664,11 +1818,14 @@ export class Reviews {
     return ok(this.#prefs());
   }
   setPrefs(patch: UiPrefsPatch): Result<UiPrefs> {
-    const next = applyPrefs(this.#prefs(), patch);
-    this.#store.transaction(() => {
+    return this.#store.transaction(() => {
+      const current = this.#prefs();
+      if (patch.settings?.insights && JSON.stringify(patch.previousInsights) !== JSON.stringify(current.settings.insights ?? [])) {
+        return fail("invalid_action", "Your saved preferences have changed. Review the latest entries and try again.");
+      }
       for (const [key, value] of prefRows(patch)) this.#store.setPref(key, value);
+      return ok(applyPrefs(current, patch));
     });
-    return ok(next);
   }
 
   // ---- making a review ----
@@ -1871,7 +2028,9 @@ export class Reviews {
         ? { kind: "failed", error: "The comparison changed before the writer started. Check a fresh preview." }
         : cwd === null
         ? { kind: "failed", error: "The review branch is no longer checked out. Restore its checkout and retry." }
-        : await this.#sessions.start(id, { ...input, cwd, source: { role: row.purpose === "generate" ? "writer" : "other" } });
+        : await this.#sessions.start(id, { ...input, cwd,
+          message: row.purpose === "generate" ? [input.message, authorGuide, guidance(this.#prefs().settings, String(project.id))].filter(Boolean).join("\n\n") : input.message,
+          source: { role: row.purpose === "generate" ? "writer" : "other" } });
     } else {
       result = await this.#startFromFolders(project, await this.#startFolders(review, project), input);
     }
@@ -2031,7 +2190,7 @@ export class Reviews {
 
   /** The Asks' poller, which reads each chain's Ask thread while it owes an answer. It reads T3 alone. */
   async pollAsks(): Promise<void> {
-    await Promise.all([this.#asks.poll(), ...(this.privateRuntime ? [this.#learn.poll(), this.#sessions.poll()] : [])]);
+    await Promise.all([this.#asks.poll(), ...(this.privateRuntime ? [this.#learn.poll(), this.#sessions.poll()] : []), ...(this.#adapt ? [this.#adapt.poll()] : [])]);
   }
 
   async #watchGit(id: ReviewId, now: number): Promise<void> {
@@ -2069,6 +2228,122 @@ export class Reviews {
    * that overtook another there would write over what the other was about to decide. A `check` writes nothing, so it
    * runs at once and waits in no queue, and a slow git never keeps a write waiting behind it.
    */
+  // ---- accepting a fix ----
+
+  /** What accepting a chain's fix shows and would do. It writes nothing. */
+  async fixPreview(id: ReviewId, chain: ChainN): Promise<Result<FixPreview>> {
+    const found = this.#found(id);
+    if (!found) return this.#missing(id);
+    if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+    const read = await this.#fixRead(found.review, found.project, chain);
+    return read.ok ? ok(read.data.preview) : read;
+  }
+
+  /** Why a chain still needs the user. The chain being accepted is resolved by accepting, so only a missing reply or an open question holds it. */
+  #chainOpen(review: ReviewSummary, chain: ChainRow, accepting: boolean): string | null {
+    if (this.#asks.clarification(chain)) return "it has a clarification to answer.";
+    const entries = chain.facts.entries;
+    const last = entries.at(-1);
+    if (entries.some((e) => e.kind === "ask")) {
+      if (this.#asks.status(review, chain)?.kind !== "answered" || last?.kind !== "reply" || last.by.kind !== "ask") return "a question on it is waiting for an answer.";
+      if (!accepting) return "it has an answered question to resolve.";
+    }
+    let request = -1;
+    entries.forEach((e, i) => { if (e.kind === "request") request = i; });
+    if (request < 0) return null;
+    if (!accepting) return "its change request is unresolved.";
+    return entries.slice(request + 1).some((e) => e.kind === "reply" && e.by.kind === "author") ? null : "its latest request has no reply yet.";
+  }
+
+  async #fixRead(review: ReviewSummary, project: ProjectRow, n: ChainN) {
+    const id = review.id;
+    const chain = this.#store.chain(id, n);
+    if (chain === null) return fail("not_found", `review ${id} has no chain ${n}`);
+    if (chain.anchor.kind === "review" || chain.goneAt !== null) return fail("invalid_action", "Only a fix on an item can restore its approval. Resolve this comment instead.");
+    if (!chain.facts.entries.some((e) => e.kind === "request")) return fail("invalid_action", "This comment asked for no change. Resolve it instead.");
+    const item = chain.anchor.item;
+    const row = this.#store.item(id, item);
+    if (row === null) return fail("not_found", `review ${id} has no item ${item}`);
+    const live = await this.#liveOf(review, project, true);
+    const git = live.git;
+    const tipBlobs = live.tipBlobs;
+    if (git.kind !== "ok" || !tipBlobs) return fail("git_unavailable", "Reopen the comparison before accepting this fix.");
+    const repo = project.repoPath;
+    const branch = await commitRange(repo, git.mergeBase, git.tipSha).catch(() => null);
+    if (branch === null) return fail("git_unavailable", "Couldn't read the commits for this fix.");
+    const shown = chainCommits(branch, id, n);
+    const seq = chain.facts.entries.at(-1)?.seq ?? null;
+    const accepted: AcceptedFix = { item, seq, commits: shown.map((c) => c.sha), tip: git.tipSha, at: this.#at() };
+    const content = this.#content(id, row);
+    const prior = this.#store.decisions.item(id, item);
+    const chains = this.#store.reviewChains(id)
+      .filter((c) => c.anchor.kind !== "review" && c.anchor.item === item && c.goneAt === null)
+      .map((c): ChainStand => {
+        const own = c.n === n;
+        return {
+          n: c.n,
+          seq: c.facts.entries.at(-1)?.seq ?? null,
+          approved: own || c.facts.approvedAt !== null,
+          open: this.#chainOpen(review, c, own),
+          accepted: own ? accepted : this.#store.local<AcceptedFix>(id, FIX_NAMESPACE, String(c.n)),
+        };
+      });
+    const threads = await this.#threads(id, repo, live, true);
+    const busy = this.#rounds.coordination(id)?.assignments.some((a) => ["preparing", "dispatching", "working", "unknown"].includes(a.state)) ?? false;
+    const range = prior?.comparison.tipSha === undefined ? null : await Promise.all([
+      isAncestor(repo, prior.comparison.tipSha, git.tipSha),
+      commitRange(repo, prior.comparison.tipSha, git.tipSha),
+    ]).then(([ancestor, commits]) => ({ ancestor, commits }), () => null);
+    const restore = restoreDecision({
+      item, revision: row.revision, prior,
+      verdict: this.#store.verdicts(id).has(item),
+      openQuestions: content.open.length,
+      chains,
+      activeWork: busy || threads.some((t) => t.row.item === item && isOpen(t.phase.kind)),
+      live: git,
+      paths: new Set([...content.files, ...(prior?.bindings.map((b) => b.path) ?? [])]),
+      range,
+    });
+    const sequence = this.#store.decisions.sequence(id, "item", item);
+    const token = fixToken({ review: id, item, revision: row.revision, chain: n, seq, commits: shown.map((c) => c.sha), git, restore: restore.kind, sequence });
+    const preview: FixPreview = { token, item, seq, tip: git.tipSha, commits: shown.map(({ sha, subject, files }) => ({ sha, subject, files })), restore };
+    return ok({ preview, chain, row, content, live, git, tipBlobs, accepted, seq, sequence, prior, open: chains.find((c) => c.n === n)?.open ?? null });
+  }
+
+  /** Accept exactly the commits the preview showed. Restore the approval only when the preview proves it, or leave the item stale. */
+  async #acceptFix(review: ReviewSummary, project: ProjectRow, n: ChainN, token: string): Promise<Result<FixAccepted>> {
+    const id = review.id;
+    const read = await this.#fixRead(review, project, n);
+    if (!read.ok) return read;
+    const { preview, chain, row, content, live, git, tipBlobs, accepted, seq, sequence, prior, open } = read.data;
+    if (preview.token !== token) {
+      this.#changed(id);
+      return fail("invalid_action", "This fix changed. Check the latest commits before accepting.");
+    }
+    if (open !== null) return fail("invalid_action", `This fix can't be accepted yet: ${open}`);
+    let reason = preview.restore.kind === "manual" ? preview.restore.reason : null;
+    const evidence = reason === null ? await this.#coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null) : null;
+    if (reason === null && !evidence) reason = "Couldn't verify the code for this item. Approve it yourself.";
+    const now = this.#store.chain(id, n);
+    if (!await this.#stillCurrent(review, project, live) || this.#store.item(id, row.id)?.revision !== row.revision ||
+      this.#store.decisions.sequence(id, "item", row.id) !== sequence || !now || (now.facts.entries.at(-1)?.seq ?? null) !== seq || now.goneAt !== null)
+      return fail("invalid_action", "The review changed while you were accepting this fix. Check the latest version.");
+    const at = this.#at();
+    this.#store.transaction(() => {
+      if (chain.facts.approvedAt === null) this.#store.setChainApproved(id, n, at);
+      this.#store.setLocal(id, FIX_NAMESPACE, String(n), { ...accepted, at });
+      if (reason !== null || !evidence) return;
+      this.#store.setVerdict(id, row.id, fingerprint(content.files, tipBlobs), at);
+      this.#store.decisions.record(id, git, at, { ...evidence.decision, ...(prior?.confirmed && { confirmed: prior.confirmed }) });
+      for (const file of evidence.files) this.#store.decisions.record(id, git, at, file);
+      for (const t of this.#store.threads(id)) {
+        if (t.item === row.id && t.state !== "closed") this.#store.updateThread(id, t.n, { state: "closed", closedAt: at });
+      }
+    });
+    this.#changed(id);
+    return ok({ chain: n, item: row.id, restored: reason === null, ...(reason !== null && { reason }) });
+  }
+
   async act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>> {
     const run = async () => {
       const found = this.#found(id);
@@ -2078,12 +2353,13 @@ export class Reviews {
     if (!done.ok) return done;
     const view = await this.view(id);
     if (!view.ok || !done.data) return view;
+    if ("restored" in done.data) return ok({ ...view.data, fixAccepted: done.data });
     const { item, expected } = done.data;
     return view.data.items.some(i => i.id === item && i.decisionToken === expected && i.approval.state === "approved")
       ? ok({ ...view.data, justApproved: { item, expected } }) : view;
   }
 
-  async #act(review: ReviewSummary, project: ProjectRow, action: UserAction): Promise<Result<null | ApprovalUndo>> {
+  async #act(review: ReviewSummary, project: ProjectRow, action: UserAction): Promise<Result<null | ApprovalUndo | FixAccepted>> {
     const id = review.id;
     const threadRow = (n: ThreadN): ThreadRow | null => this.#store.thread(id, n);
     const noThread = (n: ThreadN) => fail("not_found", `review ${id} has no thread ${n}`);
@@ -2286,7 +2562,13 @@ export class Reviews {
         if (result.ok) await this.#rounds.noteRequests(review, project);
         return result;
       }
-      case "approve_chain":
+      case "approve_chain": {
+        // An explicit fix token accepts the shown commits and may restore the item's approval. Without one it only resolves.
+        const fix = action.fix;
+        if (fix === undefined) return this.#chains.act(review, action);
+        if (typeof fix !== "string" || fix === "") return fail("usage", "a fix is accepted with the token its preview gave");
+        return this.#acceptFix(review, project, action.chain, fix);
+      }
       case "withdraw_chain":
         return this.#chains.act(review, action);
       case "send_round":
@@ -2395,6 +2677,7 @@ export class Reviews {
         const mine = named(this.#store.revisionContents(id));
         this.#store.deleteReview(id);
         this.#recentApprovals.delete(id);
+        this.#adapt?.forget(id);
         const kept = named(this.#store.revisionContents(null));
         const gone = [...mine].filter((hash) => !kept.has(hash));
         for (const hash of gone) this.#store.deleteBlob(hash);

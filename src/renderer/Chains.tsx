@@ -14,7 +14,11 @@ import { plainProse } from "../core/voice";
 import { CommentActions, useAccess } from "./feedback/Composer";
 import { DismissClarification } from "./feedback/Clarification";
 import { entryDetails } from "./feedback/evidence";
-import { clarificationPair, converse, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
+import type { FixPreview } from "../core/decisions/fixTypes";
+import { fixForReply, matchesPreview, returnedWork } from "./navigation/handback";
+import { HistoryButton } from "./history/History";
+import { ReplyQuestion } from "./document/ReplyQuestion";
+import { clarificationPair, converse, directFollowUp, outcome, privateProblem, seenIn, type CommentIntent } from "./feedback/conversation";
 import { FeedbackButton } from "./feedback/Promotion";
 import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
@@ -96,6 +100,7 @@ ${text}` });
 /** What the page's parts ask of the chain layer. */
 type Submission = Press | CommentIntent;
 type Chains = {
+  readonly returned: ReturnType<typeof returnedWork>;
   readonly host: ChainHost;
   /** True on a settled review, whose chains are read and take nothing. */
   readonly settled: boolean;
@@ -148,6 +153,7 @@ type ChainHost = {
   readonly openItem: (item: ItemId) => void;
   /** The added sections of the item the page shows, which name a section its agent added. Null on the overview. */
   readonly sections: readonly AddedSection[] | null;
+  readonly story?: ItemView["content"]["story"];
 };
 
 /** Starts a chain with a comment, an Ask or a discussion, and answers why the server refused it, or the chain's number. */
@@ -155,7 +161,7 @@ async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as:
   if (typeof as !== "string") return converse(host, about, text, as);
   const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
   if (!result.ok) return { refused: { title: failedTitle(pressWords(as).start), why: result.error.message } };
-  host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? plainHeading(chainSection(about), host.sections) : null, host.layout()));
+  host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? plainHeading(chainSection(about), host.sections, host.story) : null, host.layout()));
   host.refresh();
   return { chain: result.data.chain };
 }
@@ -169,6 +175,7 @@ function chainActions(host: ChainHost): Chains {
   return {
     host,
     settled: review.review.settledAt !== null,
+    returned: returnedWork(review),
     drafts: commentDraftsOf(review.review.id),
     ...host.sends,
     showNotice: host.showNotice,
@@ -435,7 +442,7 @@ function WordsBox({
             const as = chordOf(e);
             if (as === null || e.nativeEvent.isComposing) return;
             e.preventDefault();
-            if (privateMode) void send({ access: as === "ask" ? "read-only" : access, now: false });
+            if (privateMode) void send({ access: as === "ask" ? "read-only" : access, now: as !== "ask" && directFollowUp(existing) });
             else void send(as);
           }}
           placeholder={pending ? "What should happen?" : placeholder}
@@ -566,6 +573,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
   if (chains === null) return null;
   const privateMode = chains.host.review.privateRuntime || chains.host.review.ownership === "peer";
   const pending = privateMode && clarificationPair(chain);
+  const canAccept = fixForReply(chains.host.review, chain, chains.returned.get(chain.n));
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {privateMode ? <PrivateStatus chain={chain} /> : <ChainStateTag state={chain.state} />}
@@ -587,7 +595,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
         <Button
           size="xs"
           disabled={approving}
-          aria-label={`${privateMode ? "Resolve" : "Approve"} ${chainName(chain)}`}
+          aria-label={canAccept ? "Resolve only this conversation without accepting the fix" : `${privateMode ? "Resolve" : "Approve"} ${chainName(chain)}`}
           onClick={(e) => {
             focusChainBox(e.currentTarget);
             setApproving(true);
@@ -596,7 +604,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
           data-chain-approve
         >
           <Check aria-hidden />
-          {privateMode ? "Resolve" : "Approve"}
+          {canAccept ? "Resolve only" : privateMode ? "Resolve" : "Approve"}
         </Button>
       )}
       {children}
@@ -744,6 +752,67 @@ function Face({ by, flush = false }: { by: "author" | "ask" | "recovered"; flush
   );
 }
 
+/** Reviewing a fix is separate from resolving the conversation. The preview
+ * covers the whole chain, including any earlier attempts on this branch. */
+function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
+  const { api, review, refresh, tell, say } = chains.host;
+  const [preview, setPreview] = useState<FixPreview | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const work = chains.returned.get(chain.n);
+  if (!work || !fixForReply(review, chain, work)) return null;
+  const current = preview && matchesPreview(review, chain, preview, work);
+  const inspect = async () => {
+    setBusy(true);
+    setError("");
+    const result = await api.fixPreview(review.review.id, chain.n);
+    if (result.ok) setPreview(result.data);
+    else setError(result.error.message);
+    setBusy(false);
+  };
+  const accept = async () => {
+    if (!current || busy) return;
+    setBusy(true);
+    const problem = await tell({ kind: "approve_chain", chain: chain.n, fix: preview.token });
+    if (problem) {
+      setError(problem);
+      refresh();
+    } else say("Fix accepted. Conversation resolved.");
+    setPreview(null);
+    setBusy(false);
+  };
+  return <div className="grid min-w-0 gap-1.5 text-sm wrap-anywhere" data-fix-decision={chain.n}>
+    {!current && <Button type="button" size="xs" variant="outline" data-preview-fix disabled={busy}
+      className="justify-self-start" onClick={() => void inspect()}>{busy ? "Checking…" : "Review fix"}</Button>}
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    {preview && !current && <p role="status" className="text-warning">The comparison changed. Check the latest fix before accepting.</p>}
+    {current && <>
+      <p className="font-medium">Changes for this conversation</p>
+      <ul className="grid min-w-0 gap-1">
+        {preview.commits.map(commit => {
+          const path = commit.files.find(p => review.files.some(file => file.path === p)) ?? commit.files[0];
+          return <li key={commit.sha} className="min-w-0" data-fix-commit={commit.sha}>
+            {commit.subject}
+            {path && <HistoryButton label="View patch" path={path} commit={commit.sha} api={api} review={review.review.id} onSaved={refresh} />}
+            <p className="font-mono text-xs text-fg-muted">{commit.files.join(", ")}</p>
+          </li>;
+        })}
+      </ul>
+      <p data-fix-restore={preview.restore.kind} className="text-xs text-fg-muted">
+        {preview.restore.kind === "restore"
+          ? "Accepting resolves this conversation and restores your previous item approval if the checks still pass."
+          : "Accepting resolves this conversation only. " + preview.restore.reason}
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        <Button type="button" size="xs" variant="accent" disabled={busy} data-accept-fix onClick={() => void accept()}>
+          <Check aria-hidden />Accept fix
+        </Button>
+        <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => setPreview(null)}>Cancel</Button>
+      </div>
+    </>}
+  </div>;
+}
+
 /**
  * One entry of a chain, as the conversation under Comments and a chain's card both draw it. The user's words sit on the
  * right in a bubble washed with the accent, and an agent's reply on the left beside its face. A head over the bubble
@@ -794,7 +863,6 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
                 target?.scrollIntoView({ block: "center" });
               }}>
               <Reply aria-hidden className="size-3 shrink-0" /><Truncate>{question.text}</Truncate>
-              {"basis" in question && question.basis && <span className="font-mono">{question.basis.head.slice(0, 8)}</span>}
             </button>
           ))}
           {answers !== null && !(entry.kind === "reply" && privateMode) && (
@@ -816,6 +884,11 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
           )}
         </div>
         {chains && <ReplyEvidence review={chains.host.review} chain={chain} entry={entry} api={chains.host.api} refresh={chains.host.refresh} />}
+        {chains && entry.kind === "reply" && entry.by.kind === "author" && chains.returned.get(chain.n)?.request.replySeq === entry.seq &&
+          <FixDecision chains={chains} chain={chain} />}
+        {chains && chains.host.review.privateRuntime && !chains.settled && entry.kind === "reply" && (
+          <ReplyQuestion api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq} quote={entry.text} refresh={chains.host.refresh} />
+        )}
         {peer && mine && <FeedbackButton review={chains.host.review} about={chain.anchor} tip={chain.origin?.tip} text={entry.text} />}
       </div>
     </div>
@@ -1574,7 +1647,7 @@ export function ChainLayer({
     setBox(null);
     if (inside) open.back?.focus({ preventScroll: true });
   };
-  const host: ChainHost = { api, review, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem, sections: item.content.sections, sends, showNotice };
+  const host: ChainHost = { api, review, act, tell, refresh, say, layout: () => state.current.layout, openItem: onItem, sections: item.content.sections, story: item.content.story, sends, showNotice };
   /** The comment box's start: the box goes once its chain starts, and the focus to the chain or back to the diff. */
   const startFrom = async (open: Box, text: string, as: Submission): Promise<Refusal | null> => {
     const done = await beginChain(host, open.about, text, as);

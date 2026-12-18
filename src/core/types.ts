@@ -245,6 +245,7 @@ export type AddedSection =
 
 /** Everything an item says. `I` is how its images are named: file names in a working copy, stored blobs in the window. */
 export type ItemContent<I> = {
+  readonly story?: import("./reading").Story;
   readonly route?: string;
   readonly chapter: ChapterN;
   readonly title: string;
@@ -1085,6 +1086,7 @@ export type ItemCheck = {
 };
 
 export type ItemListing = {
+  readonly readingLength?: number;
   readonly decisionToken?: string;
   /** Accepting a changed implementation or open design choice needs a separate, revision-bound decision. */
   readonly reviewCheck?: ItemCheck;
@@ -1166,6 +1168,7 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly fixAccepted?: import("./decisions/fixTypes").FixAccepted;
   /** Returned to the window that approved and advanced. Never restored into a different workspace. */
   readonly justApproved?: { readonly item: ItemId; readonly expected: string };
   readonly guide?: import("./planning/types").ReviewGuide;
@@ -1174,6 +1177,8 @@ export type ReviewView = {
   /** Snapshot of the pending requests and comparison the reviewer can send. */
   readonly batchToken?: string;
   readonly learning?: readonly import("./learning/types").LearnView[];
+  /** Suggested wording for unread items, private runtime only. Show one only where `withSuggestion` still fits it. */
+  readonly adaptation?: { readonly stand: import("./adaptation/types").AdaptStand; readonly suggestions: readonly import("./adaptation/types").Adaptation[] };
   readonly impacts?: readonly import("./history/types").Impact[];
   readonly impactNotes?: readonly string[];
   /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
@@ -1295,7 +1300,7 @@ export type UserAction =
   /** The user's next words in a chain, as a request in the open round. Words in an approved chain clear the approval. */
   | { readonly kind: "request_chain"; readonly chain: ChainN; readonly text: string }
   /** Resolves a chain. Nothing else does. */
-  | { readonly kind: "approve_chain"; readonly chain: ChainN }
+  | { readonly kind: "approve_chain"; readonly chain: ChainN; readonly fix?: string }
   /** Takes a chain out of the open round. Its requests there become plain comments, and the chain stays. */
   | { readonly kind: "withdraw_chain"; readonly chain: ChainN }
   /** The user's question in a chain, which the chain's Ask thread answers. Words in an approved chain clear the approval. */
@@ -1308,7 +1313,7 @@ export type UserAction =
    */
   | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
-  | { readonly kind: "send_round"; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
+  | { readonly kind: "send_round"; readonly plan?: string; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
   | { readonly kind: "retry_round"; readonly round: RoundN }
   /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */

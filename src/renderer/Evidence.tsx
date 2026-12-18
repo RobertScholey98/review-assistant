@@ -91,7 +91,7 @@ function LineLink({ excerpt: x, rows, links }: { excerpt: Excerpt; rows: ReturnT
     aria-label={"Open " + x.file + " at line " + line} data-excerpt-location={line}>Line {line}<ArrowUpRight aria-hidden /></Button> : null;
 }
 
-function ExcerptBlock({ excerpt: x, links, compact, rows }: {
+export function ExcerptBlock({ excerpt: x, links, compact, rows }: {
   excerpt: Excerpt; links?: Sources; compact: boolean; rows: ReturnType<typeof excerptRows>;
 }) {
   return (
@@ -109,7 +109,7 @@ function ExcerptBlock({ excerpt: x, links, compact, rows }: {
   );
 }
 
-function TestBlock({ test: t, index }: { test: TestRef; index: number }) {
+export function TestBlock({ test: t, index }: { test: TestRef; index: number }) {
   return (
     <div className="grid min-w-0 gap-1" data-test={index}>
       <span className="flex min-w-0 items-start gap-2 text-base">
@@ -174,7 +174,7 @@ function StepsList({ steps }: { steps: Steps }) {
  * the excerpts and tests that show it when the row is open. A row that nothing shows has nothing to open.
  */
 function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links, preview }: { links?: Sources; row: FileRow; compact: boolean; gitLine: boolean; open: boolean; onOpen: (open: boolean) => void; viewing: boolean; onDiff: (path: string, from: HTMLElement) => void; preview?: CoveragePreview | null }) {
-  const opens = row.excerpts.length + row.tests.length > 0;
+  const opens = row.excerpts.length > 0;
   const examples = useMemo(() => open ? row.excerpts.map(excerptRows) : [], [open, row.excerpts]);
   const single = compact ? row.excerpts[0] : undefined;
   const mapped = preview?.rows.get(row.path);
@@ -233,13 +233,6 @@ function FileLine({ row, compact, gitLine, open, onOpen, viewing, onDiff, links,
               ))}
             </div>
           )}
-          {row.tests.length > 0 && (
-            <div className="grid min-w-0 gap-3" {...sectionAttr("tests")}>
-              {row.tests.map((t, i) => (
-                <TestBlock key={i} test={t} index={i} />
-              ))}
-            </div>
-          )}
         </div>
       )}
     </li>
@@ -257,9 +250,10 @@ export function Evidence({
   item,
   memory,
   introductoryText,
+  inlineExcerpts,
   decisionToken,
   revision,
-  evidence: e,
+  evidence: original,
   links,
   shotViewing,
   onShot,
@@ -271,6 +265,7 @@ export function Evidence({
   item: ItemId;
   memory?: ReviewMemory;
   introductoryText: readonly string[];
+  inlineExcerpts?: boolean;
   decisionToken?: string;
   revision: ReactNode;
   evidence: EvidenceView;
@@ -282,6 +277,15 @@ export function Evidence({
   onDiff: (path: string, from: HTMLElement) => void;
 }) {
   const { base, tip } = review.review;
+  // The test catalogue lives only inside the opt-in disclosure, even if
+  // the author selected a test as the lead evidence. Keep actual changed files.
+  const e = useMemo(() => {
+    const files = original.files.filter(f => f.listed || f.excerpts.length || f.change).map(f => ({
+      ...f, tests: [], shownBy: f.excerpts.length ? (f.excerpts.length === 1 ? "an excerpt" : f.excerpts.length+" excerpts") : null
+    }));
+    return { ...original, files, meta: files.length > 1 ? files.length + " files" : "",
+      open: files.find(f => f.path === original.open && f.excerpts.length)?.path ?? null };
+  }, [original]);
   const list = useRef<HTMLUListElement>(null);
   const preview = useMemo(() => {
     if (!review.privateRuntime || !decisionToken) return null;
@@ -289,13 +293,14 @@ export function Evidence({
     if (current?.decisionToken !== decisionToken || current.freshness !== "current") return null;
     return coveragePreview(item, review.files, e.files);
   }, [review, item, decisionToken, e.files]);
-  const expandable = e.files.filter(row => row.excerpts.length || row.tests.length);
+  const expandable = e.files.filter(row => row.excerpts.length);
   const field = "evidence:" + item;
   const jumpField = "fileIndex:" + item;
   const [finding, setFinding] = useState(() => memory?.fields[jumpField] === true);
   const [open, setOpen] = useState(() => {
     const saved = memory?.fields[field];
     if (Array.isArray(saved)) return new Set(strings(saved));
+    if (inlineExcerpts) return new Set<string>();
     // A pair of short, related edits can be read together without opening a second row.
     if (review.privateRuntime && e.files.length === 2 && e.files.every(shortExample)) {
       return new Set(e.files.map(row => row.path));
@@ -373,7 +378,7 @@ export function Evidence({
                 open: () => {
                   const el = list.current?.children[i];
                   if (!(el instanceof HTMLElement)) return;
-                  if (row.excerpts.length || row.tests.length) expand(row.path, true);
+                  if (row.excerpts.length) expand(row.path, true);
                   el.focus({ preventScroll: true });
                   el.scrollIntoView({ block: "start" });
                 },
@@ -407,7 +412,7 @@ export function Evidence({
   };
   return (
     <PageSection heading="Evidence" meta={<span className="flex flex-wrap items-baseline gap-x-3 gap-y-1" data-no-dive>
-      {(e.parts.length > 1 || e.files.length > 1) && <span>{e.meta}</span>}
+      {!!e.meta && <span>{e.meta}</span>}
       {revision}
     </span>} {...sectionAttr("evidence")}>
       {e.none !== null && (

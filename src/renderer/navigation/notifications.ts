@@ -3,6 +3,7 @@ import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { WorkTarget } from "../../core/verification/types";
 import type { Page } from "../ReviewWorkspace";
 import { plainLabel, privateLabel } from "./copy";
+import { returnedWork } from "./handback";
 import { overview, record, strings } from "./state";
 
 type Attention = NonNullable<ReviewView["attention"]>[number];
@@ -10,6 +11,7 @@ type Kind = Attention["kind"] | "reply" | "failure";
 export type Target = {
   page: Page;
   chain?: ChainN;
+  seq?: number;
   status?: boolean;
   learn?: LearnN;
   work?: WorkTarget;
@@ -32,21 +34,22 @@ export function statusFacts(review: ReviewView): Fact[] {
   const items = new Map(review.items.map((item) => [item.id, item]));
   const chains = new Map([...review.chains, ...review.itemChains].map(chain => [chain.n, chain]));
   const files = new Set(review.files?.map(file => file.path));
+  const work = returnedWork(review);
   const changed = new Set<ItemId>();
   const questions = new Set<ChainN>();
   const destination = (id?: ItemId): Target => id && items.has(id)
     ? { page: { kind: "item", item: id } } : { page: overview, status: true };
-  const conversation = (n: ChainN): Target => {
+  const conversation = (n: ChainN, seq?: number): Target => {
     const chain = chains.get(n);
     if (!chain) return { page: { kind: "comments", filter: "all" } };
-    if (chain.anchor.kind === "review") return { page: overview, chain: n };
+    if (chain.anchor.kind === "review") return { page: overview, chain: n, ...(seq && { seq }) };
     if (("gone" in chain && chain.gone) || !items.has(chain.anchor.item)) {
       return { page: { kind: "comments", filter: chain.state === "waiting" ? "waiting" : "all", at: n } };
     }
-    return { page: { kind: "item", item: chain.anchor.item }, chain: n };
+    return { page: { kind: "item", item: chain.anchor.item }, chain: n, ...(seq && { seq }) };
   };
   const resolve = (event: Attention): Target => {
-    if (event.chain) return conversation(event.chain);
+    if (event.chain) return conversation(event.chain, chains.get(event.chain)?.ask?.clarification?.reply);
     if (event.target) return { page: overview, work: event.target };
     if (event.kind === "test") return { page: overview, verify: event.id.startsWith("service/") ? "application" : "tests" };
     if (event.kind === "changed" && (!event.item || !items.has(event.item)) && files.has(event.detail)) {
@@ -54,7 +57,21 @@ export function statusFacts(review: ReviewView): Fact[] {
     }
     return destination(event.item);
   };
+  // Suppress only the stale-file notice proven to belong to this very fix.
+  // If the branch moved again we must still surface those later edits.
+  const covered = new Map<ItemId, Set<string>>();
+  if (review.git?.kind === "ok") {
+    const tip = review.git.tipSha;
+    for (const [n, result] of work) {
+      const anchor = chains.get(n)?.anchor;
+      if (result.kind !== "fix" || !anchor || anchor.kind === "review" || !result.request.commits.includes(tip)) continue;
+      const paths = covered.get(anchor.item) ?? new Set<string>();
+      for (const path of result.request.commitFiles?.[tip] ?? []) paths.add(path);
+      covered.set(anchor.item, paths);
+    }
+  }
   for (const event of review.attention ?? []) {
+    if (event.kind === "changed" && event.item && covered.get(event.item)?.has(event.detail)) continue;
     if (event.kind === "changed" && event.item) changed.add(event.item);
     if (event.kind === "question" && event.chain) questions.add(event.chain);
     const target = resolve(event);
@@ -73,12 +90,29 @@ export function statusFacts(review: ReviewView): Fact[] {
     const latest = chain.entries.at(-1);
     const id = chain.anchor.kind === "review" ? null : chain.anchor.item;
     const item = id && items.get(id);
-    const kind = clarification ? "question" : "reply";
+    const returned = work.get(chain.n);
+    if (returned?.kind === "working" && latest?.seq === returned.request.replySeq) continue;
+    const kind = clarification ? "question" : returned?.kind === "working" ? "reply" : returned?.kind ?? "reply";
+    const context = item ? label(item.title) : id ? "Comment on a removed item" : "Review discussion";
+    const subject = returned?.kind === "fix" ? returned.request.text
+      : returned?.kind === "question" ? chain.entries.find(e => e.seq === returned.request.replySeq)?.text : latest?.text;
+    const preview = review.privateRuntime && subject ? label(subject.slice(0, 200)).replace(/\s+/g, " ").trim() : "";
+    if (kind === "fix" && id) changed.add(id);
+    const returnedSeq = returned?.kind !== "working" ? returned?.request.replySeq : undefined;
+    const seq = review.privateRuntime && latest?.kind === "reply" ? clarification?.reply ?? returnedSeq ?? latest.seq : undefined;
+    const entry = seq ? chain.entries.find(e => e.seq === seq) : latest;
+    if (returnedSeq && latest?.kind === "reply" && latest.seq > returnedSeq) {
+      facts.push({
+        key: JSON.stringify(["reply", chain.n, latest.seq, latest.at]), kind: "reply", title: "Reply waiting",
+        origin: context, detail: label(latest.text.slice(0, 200)), target: conversation(chain.n, latest.seq),
+      });
+    }
     facts.push({
-      key: JSON.stringify([kind, chain.n, clarification?.reply ?? latest?.seq, latest?.at]), kind,
-      title: clarification ? "A clarification needs your reply" : "Reply waiting",
-      detail: item ? label(item.title) : id ? "Comment on a removed item" : "Review discussion",
-      target: conversation(chain.n),
+      key: JSON.stringify([kind, chain.n, clarification?.reply ?? entry?.seq, entry?.at]), kind,
+      title: clarification ? "A clarification needs your reply" : kind === "question" ? "The writer has a question"
+        : kind === "fix" ? (returned?.request.recovered ? "Recovered fix to check" : "Fix ready to review") : "Reply waiting",
+      ...(preview && { origin: context }), detail: preview || context,
+      target: conversation(chain.n, seq),
     });
   }
   for (const item of review.items) {
@@ -106,7 +140,16 @@ export function statusFacts(review: ReviewView): Fact[] {
   return facts;
 }
 
-const priority: Kind[] = ["question", "request", "assignment", "failure", "reply", "fix", "test", "changed"];
+/** Sections shared by the global inbox and "While you were away". */
+export const inboxSections = [
+  { name: "Needs your attention", kinds: ["question", "request", "assignment", "failure"] },
+  { name: "Fixes", kinds: ["fix"] },
+  { name: "Replies", kinds: ["reply"] },
+  { name: "Other changes", kinds: ["changed"] },
+  { name: "Verification", kinds: ["test"] },
+] satisfies { name: string; kinds: Kind[] }[];
+
+const priority = inboxSections.flatMap(section => section.kinds);
 
 export function groupedFacts(facts: Fact[], dismissed: unknown): Group[] {
   const hidden = new Set(strings(dismissed));
@@ -124,8 +167,8 @@ export function groupedFacts(facts: Fact[], dismissed: unknown): Group[] {
     if (!rows || !first) return [];
     const keys = rows.map(row => row.key);
     if (rows.length === 1) return [{ ...first, keys }];
-    const title = rows.length + " " + labels[kind];
-    if (kind === "reply") {
+    const title = rows.length + " " + (kind === "fix" && rows.every(r => r.target.chain) ? "fixes to review" : labels[kind]);
+    if (kind === "reply" && !facts.some(f => f.kind === "fix" || f.kind === "question")) {
       return [{ kind, title, keys, detail: "Open waiting conversations", target: { page: { kind: "comments", filter: "waiting" } } }];
     }
     // One batch, one notification. A shared destination opens directly. Otherwise

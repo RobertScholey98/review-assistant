@@ -1,0 +1,25 @@
+import type { ItemId, ItemListing } from "../../core/types";
+import type { ContentsGroup } from "../contents";
+
+export type Layout = "flow" | "single";
+export type Choice = Layout | "auto";
+
+export function choiceOf(value: unknown): Choice {
+  return value === "flow" || value === "single" ? value : "auto";
+}
+
+// The list's size estimate includes the evidence and diagrams. A newly published
+// long item should not be buried in an otherwise short chapter.
+export function automaticLayout(rows: readonly Pick<ItemListing, "files" | "readingLength">[]): Layout {
+  return rows.length > 1 && rows.length <= 8 &&
+    rows.every(row => row.files <= 2 && row.readingLength !== undefined && row.readingLength <= 900)
+    ? "flow" : "single";
+}
+
+// A manual choice must work for chapters with hundreds of items too. Load a
+// small neighbourhood around the current item, never the entire migration.
+export function neighbours(group: ContentsGroup | undefined, active: ItemId | null) {
+  if (!group || !active) return [];
+  const index = group.items.findIndex(row => row.id === active);
+  return index < 0 ? [] : group.items.slice(Math.max(index - 2, 0), index + 3);
+}

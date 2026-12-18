@@ -43,6 +43,10 @@ export type Api = {
   agentDefaults(): Promise<Result<import("../core/types").AgentChoice>>;
   models?(start?: boolean): Promise<Result<import("../core/bridge/models").ModelCatalog>>;
   verify(id: ReviewId, action?: import("../core/verification/types").VerificationAction): Promise<Result<import("../core/verification/types").Completion>>;
+  adaptWriting?(id: ReviewId, insight: number, open: ItemId | null): Promise<Result<import("../core/adaptation/types").AdaptStand>>;
+  dismissAdaptation?(id: ReviewId, item: ItemId): Promise<Result<null>>;
+  fixPreview(id: ReviewId, chain: ChainN): Promise<Result<import("../core/decisions/fixTypes").FixPreview>>;
+  advice?(id: ReviewId, job: import("../core/reading").Advice | {key:string}): Promise<Result<import("../core/reading").AdviceResult>>;
   suggestDraft(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
   finish(id: ReviewId, token: string): Promise<Result<import("../core/verification/types").Completion>>;
   inspectPlan(input: import("../core/planning/types").PlanInput): Promise<Result<import("../core/planning/types").Plan>>;
@@ -185,6 +189,10 @@ export function createApi(token: string): Api {
     agentDefaults: () => call("GET", "/v1/ui/agent-defaults"),
     models: (start) => start ? call("POST", "/v1/ui/models", { start: true }) : call("GET", "/v1/ui/models"),
     verify: (id, action) => call("POST", `/v1/ui/reviews/${id}/verify`, action ?? { kind: "check" }),
+    adaptWriting: (id, insight, open) => call("POST", `/v1/ui/reviews/${id}/adapt`, { insight, open }),
+    dismissAdaptation: (id, item) => call("POST", `/v1/ui/reviews/${id}/adapt/dismiss`, { item }),
+    fixPreview: (id, chain) => call("POST", `/v1/ui/reviews/${id}/fix-preview`, {chain}),
+    advice: (id, job) => call("POST", `/v1/ui/reviews/${id}/advice`, job),
     suggestDraft: (id, token) => call("POST", `/v1/ui/reviews/${id}/draft`, { token }),
     finish: (id, token) => call("POST", `/v1/ui/reviews/${id}/finish`, { token }),
     inspectPlan: (input) => call("POST", "/v1/ui/plans", input),

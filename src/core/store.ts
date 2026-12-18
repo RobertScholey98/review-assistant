@@ -1304,10 +1304,14 @@ export class Store {
     this.#run("INSERT INTO round(review_id, n, kind, created_at) VALUES (?, ?, ?, ?)", review, n, kind, at);
     return n;
   }
-  /** Writes the next changes round, waiting to be sent, and stamps every request in the open round with it. Answers its number. */
-  takeOpenRound(review: ReviewId, at: string): RoundN {
+  /**
+   * Writes the next changes round, waiting to be sent, and stamps every request in the open round with it, or only the
+   * one `only` names, which the caller has checked may go alone. Answers its number.
+   */
+  takeOpenRound(review: ReviewId, at: string, only?: { readonly chain: ChainN; readonly seq: number }): RoundN {
     const n = this.addRound(review, "changes", at);
-    this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", n, review);
+    if (only === undefined) this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", n, review);
+    else this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'request' AND round_n IS NULL", n, review, only.chain, only.seq);
     return n;
   }
   /** The rounds waiting to be sent, oldest first. */

@@ -18,8 +18,9 @@ export function useNotePassage(scroller: RefObject<HTMLElement | null>, item: It
     const frame = requestAnimationFrame(() => {
       const pane = scroller.current;
       if (!pane) return;
+      const root = pane.querySelector(`[data-item-page="${CSS.escape(jump.item)}"]`) ?? pane;
       const id = CSS.escape(jump.section);
-      const nodes = [...pane.querySelectorAll(`[data-section="${id}"]`)].filter(el => el.getClientRects().length);
+      const nodes = [...root.querySelectorAll(`[data-section="${id}"]`)].filter(el => el.getClientRects().length);
       const texts = nodes.flatMap(textsIn);
       const hit = findQuote(indexWords(texts.map(t => t.data)), jump.quote, true);
       const from = hit && texts[hit.start.text], to = hit && texts[hit.end.text];
@@ -35,7 +36,7 @@ export function useNotePassage(scroller: RefObject<HTMLElement | null>, item: It
           return;
         }
       }
-      (nodes[0] ?? pane.querySelector(`[data-section-holds~="${id}"]`))?.scrollIntoView({ block: "center" });
+      (nodes[0] ?? root.querySelector(`[data-section-holds~="${id}"]`))?.scrollIntoView({ block: "center" });
       notify({ title: "Couldn’t locate a single match", detail: "The passage may have changed or appear more than once. The original quotation is in your note.", tone: "info", ms: 8000 });
     });
     const timer = setTimeout(() => request(null), 6000);

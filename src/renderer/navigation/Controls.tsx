@@ -8,7 +8,7 @@ import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../../core/types";
 import { arrowFocus } from "../arrowFocus";
-import type { Group, Target } from "./notifications";
+import { inboxSections, type Group, type Target } from "./notifications";
 import type { Notifications } from "./useNotifications";
 import { plainLabel, privateLabel } from "./copy";
 import { backShortcut, settingsShortcut } from "./keys";
@@ -160,12 +160,22 @@ export function GlobalActions() {
         <PopoverContent size="md" align="end" data-notification-list
           onKeyDown={(event) => arrowFocus(event, updates)}>
           <PopoverHeader heading="Notifications" description={`Return with ${backShortcut}. Dismissal leaves work open.`} />
-          {news.inbox.map(({ review, groups }) => (
-            <section key={review.id} className="grid min-w-0 shrink-0 gap-1 border-t border-border pt-3" data-notification-review={review.id}>
-              <h3 className="min-w-0 px-2 text-xs font-semibold text-fg-muted"><Truncate>{review.projectName + " · " + (review.activity ? privateLabel(review.title) : plainLabel(review.title))}</Truncate></h3>
-              <Updates groups={groups} onVisit={(target) => { news.show(false); onReview(review.id, target); }} onDismiss={(group) => news.dismiss(review.id, group)} />
-            </section>
-          ))}
+          {inboxSections.map(({ name, kinds }) => {
+            const rows = news.inbox.flatMap(({ review, groups }) => {
+              const matching = groups.filter(group => kinds.some(kind => kind === group.kind));
+              return matching.length ? [{ review, groups: matching }] : [];
+            });
+            if (!rows.length) return null;
+            return <section key={name} aria-label={name} data-notification-section={name} className="grid min-w-0 shrink-0 gap-2 border-t border-border pt-3">
+              <h3 className="px-2 text-sm font-semibold">{name}</h3>
+              {rows.map(({ review, groups }) => (
+                <div key={review.id} className="grid min-w-0 gap-0.5" data-notification-review={review.id}>
+                  <h4 className="min-w-0 px-2 text-xs text-fg-muted"><Truncate>{review.projectName + " · " + (review.activity ? privateLabel(review.title) : plainLabel(review.title))}</Truncate></h4>
+                  <Updates groups={groups} onVisit={(target) => { news.show(false); onReview(review.id, target); }} onDismiss={(group) => news.dismiss(review.id, group)} />
+                </div>
+              ))}
+            </section>;
+          })}
           {news.failed && <p role="alert" className="text-xs text-warning">Some reviews couldn’t be checked. Reopen notifications to retry.</p>}
           {(news.pending || !count && !news.failed) && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "You’re all caught up."}</p>}
         </PopoverContent>
@@ -189,8 +199,14 @@ export function CatchUp({ groups, title, onClose, onDismiss }: { groups: Group[]
         <DialogHeader heading="While you were away" />
         <DialogBody>
           <DialogDescription className="text-fg-muted wrap-anywhere">{label(title)}</DialogDescription>
-          <Updates groups={groups} onVisit={(target) => { onClose(); onReview(current, target); }}
-            onDismiss={(group) => { news.dismiss(current, group); onDismiss(group); }} />
+          {inboxSections.map(({ name, kinds }) => {
+            const rows = groups.filter(group => kinds.some(kind => kind === group.kind));
+            return rows.length > 0 && <section key={name} aria-label={name}>
+              <h3 className="px-2 text-sm font-semibold">{name}</h3>
+              <Updates groups={rows} onVisit={(target) => { onClose(); onReview(current, target); }}
+                onDismiss={(group) => { news.dismiss(current, group); onDismiss(group); }} />
+            </section>;
+          })}
         </DialogBody>
         <DialogFooter><Button variant="outline" onClick={onClose}>Resume reading</Button></DialogFooter>
       </DialogContent>

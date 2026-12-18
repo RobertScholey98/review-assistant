@@ -6,7 +6,7 @@ import { providerName } from "../progress/labels";
 import { routeWords } from "../../core/learning/intent";
 import type { Access } from "../../core/learning/types";
 import type { ChainView, ReviewView } from "../../core/types";
-import type { CommentIntent } from "./conversation";
+import { directFollowUp, type CommentIntent } from "./conversation";
 
 const choices = [
   { value: "auto", label: "Auto", hint: "Ask for clarification before making uncertain changes" },
@@ -28,7 +28,8 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const followsReply = conversation?.entries.some((e) => e.kind === "reply");
   const route = routeWords(text, peer ? "read-only" : access, followsReply);
   const change = route.kind === "change";
-  const pending = review.rounds.open.length > 0;
+  const direct = directFollowUp(conversation);
+  const pending = !direct && review.rounds.open.length > 0;
   const disabled = sending || !text.trim();
   const writer = review.agent?.access === "write" ? "Full access" : review.agent?.access === "read-only" ? "Read-only" : review.agent ? "Ask first" : "Access unknown";
   const provider = review.agent ? providerName(review.agent.provider) : "";
@@ -47,8 +48,8 @@ export function CommentActions({ review, access, select, text, conversation, sen
           <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
         </div>}
         <div className="ml-auto flex flex-wrap justify-end gap-1">
-          {change && <Button size="xs" variant={pending ? "accent" : "outline"} aria-describedby={id} aria-keyshortcuts="Control+Enter Meta+Enter" disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>}
-          <Button size="xs" variant={change && pending ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={change ? undefined : "Control+Enter Meta+Enter"} disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
+          {change && <Button size="xs" variant={direct ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={direct ? undefined : "Control+Enter Meta+Enter"} disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>}
+          <Button size="xs" variant={change && !direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={change && !direct ? undefined : "Control+Enter Meta+Enter"} disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
             {sending ? "Sending…" : route.kind === "clarify" && text.trim() ? "Clarify" : "Send now"}
           </Button>
         </div>

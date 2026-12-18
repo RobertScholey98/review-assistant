@@ -41,6 +41,35 @@ export function pendingToken(id: ReviewId, tip: TipReading, chains: readonly Cha
   return digest([id, tip.git, tip.tipCheckout, pending]);
 }
 
+/** The longest plan a batch takes. It goes into every writer's message, so it stays short enough to read. */
+export const PLAN_LIMIT = 8000;
+
+const CHANGED = "The pending requests changed. Review the batch before sending.";
+export const SEND_ALONE = {
+  gone: "The pending requests changed: that request is no longer waiting to be sent. Review the batch before sending.",
+  sameChain: "The pending requests changed: another request waits on the same conversation. Send them together so none is skipped.",
+  notAnswered: "Send now sends one request alone only when it is the only one waiting, or when it follows up a conversation the author already answered. Send the batch instead.",
+} as const;
+
+/**
+ * Why `only` can't be sent by itself, or null when it can. It can when it is the one request waiting in the review, as
+ * before. While others wait, it can only when it follows up a conversation that was sent and that the author answered
+ * since, and it is the only request waiting on that conversation. A new conversation, or a second word waiting on the
+ * same one, goes with the batch.
+ */
+export function sendAloneRefusal(chains: readonly ChainRow[], only: { readonly chain: ChainN; readonly seq: number }): string | null {
+  const waiting = (c: ChainRow) => c.facts.entries.filter((e) => e.kind === "request" && e.round === null);
+  const chain = chains.find((c) => c.n === only.chain);
+  const mine = chain === undefined ? [] : waiting(chain);
+  if (chain === undefined || !mine.some((e) => e.seq === only.seq)) return SEND_ALONE.gone;
+  if (chains.reduce((n, c) => n + waiting(c).length, 0) === 1) return null;
+  if (mine.length > 1) return SEND_ALONE.sameChain;
+  const { entries } = chain.facts;
+  const sent = entries.findLast((e) => e.kind === "request" && e.round !== null && e.seq < only.seq);
+  const answered = sent !== undefined && entries.some((e) => e.kind === "reply" && e.by.kind === "author" && e.seq > sent.seq && e.seq < only.seq);
+  return answered ? null : SEND_ALONE.notAnswered;
+}
+
 export type DeliveryHost = {
   readonly managed?: import("../bridge/registry").ReviewSessions;
   readonly store: Store;
@@ -133,9 +162,23 @@ export class Delivery {
     for (const request of open) this.#book.noteRequest(request, { head: git.tipSha, versions: pick(versions, request.files ?? []), exact: true });
   }
 
-  /** Takes a round's requests into the queue. `take` writes the round, or names one whose requests were never queued. */
-  async enrol(review: ReviewSummary, project: ProjectRow, from: RoundN | null, take: () => RoundN, only?: { chain: ChainN; seq: number }, batchToken?: string): Promise<Result<null>> {
+  /**
+   * Takes a round's requests into the queue. `take` writes the round, or names one whose requests were never queued, and
+   * with `only` takes that request alone, once `sendAloneRefusal` lets it go alone. `batchToken` is what the user saw,
+   * and `plan` the user's reviewed plan for this batch, which each of its writers is given as guidance and no later one.
+   */
+  async enrol(
+    review: ReviewSummary,
+    project: ProjectRow,
+    from: RoundN | null,
+    take: () => RoundN,
+    only?: { readonly chain: ChainN; readonly seq: number },
+    batchToken?: string,
+    plan?: string,
+  ): Promise<Result<null>> {
     const { id } = review;
+    const guidance = plan?.trim() || null;
+    if (guidance !== null && guidance.length > PLAN_LIMIT) return fail("invalid_action", `The plan is longer than ${PLAN_LIMIT} characters. Shorten it, then send again.`);
     const tip = await this.#host.tip(review, project);
     if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
     if (tip.tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then send the round again.`);
@@ -146,7 +189,7 @@ export class Delivery {
     const key = (r: PlannedRequest): string => `${r.chain}#${r.seq}`;
     try {
       checkout = await checkoutOf(tip.tipCheckout);
-      const requests = this.#requests(id, from, this.#store.reviewChains(id));
+      const requests = this.#requests(id, from, this.#store.reviewChains(id)).filter((r) => only === undefined || (r.chain === only.chain && r.seq === only.seq));
       versions = await versionsAt(checkout, head, requests.flatMap((r) => r.files ?? []));
       for (const r of requests) {
         if (this.#book.basis(r) !== null) continue;
@@ -157,24 +200,25 @@ export class Delivery {
       return fail("git_unavailable", `Git can't read the checkout: ${reason(e)}`);
     }
     if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
-    const accepted = this.#store.transaction(() => {
-      if (batchToken && batchToken !== pendingToken(id, tip, this.#store.reviewChains(id))) return false;
+    const refused = this.#store.transaction((): string | null => {
+      const chains = this.#store.reviewChains(id);
+      if (batchToken && batchToken !== pendingToken(id, tip, chains)) return CHANGED;
       // Git reads above can yield to another window. Compare the actual request identities where
       // we assign the round, including any extra request subsequently made on the same chain.
-      if (only) {
-        const entries = this.#store.chain(id, only.chain)?.facts.entries;
-        if (this.#store.openRequests(id) !== 1 || !entries?.some(e => e.kind === "request" && e.seq === only.seq && e.round === null)) return false;
-      }
+      const alone = only === undefined ? null : sendAloneRefusal(chains, only);
+      if (alone !== null) return alone;
       const round = take();
       const requests = this.#requests(id, round, this.#store.reviewChains(id)).map((r) => ({
         ...r,
         // One written while git answered was written against the commit it answered with.
         basis: this.#book.basis(r) ?? bases.get(key(r)) ?? { head, versions: pick(versions, r.files ?? []), exact: false },
       }));
-      this.#book.enrol({ review: id, round, checkout, branch: review.tip, head, versions, requests });
-      return true;
+      // Send now never carries another request along. The transaction undoes the round if `take` took more.
+      if (only !== undefined && requests.some((r) => r.chain !== only.chain || r.seq !== only.seq)) throw new Error("Send now took more than the one request it was given.");
+      this.#book.enrol({ review: id, round, checkout, branch: review.tip, head, versions, requests, plan: guidance });
+      return null;
     });
-    if (!accepted) return fail("invalid_action", "The pending requests changed. Review the batch before sending.");
+    if (refused !== null) return fail("invalid_action", refused);
     this.#pump(checkout);
     this.#host.changed(id);
     return ok(null);
@@ -258,7 +302,11 @@ export class Delivery {
       const prompt = [
         this.#host.opening(a.review, a.round, new Set(requests.map((r) => r.chain)).size),
         "",
-        writerPrompt({ assignment: a, attempt: this.#book.attempts(a.id).length + 1, head: state.head, requests, sinceRequest, intervening, untraced, accounted: this.#book.accounted(a.id, state.dirty) }),
+        writerPrompt({
+          assignment: a, attempt: this.#book.attempts(a.id).length + 1, head: state.head, requests, sinceRequest, intervening, untraced,
+          recentFixes: this.#book.recentFixes(a.review, a.id),
+          accounted: this.#book.accounted(a.id, state.dirty), related: this.#book.related(a.id),
+        }),
       ].join("\n");
       // The user may have settled the review while git and T3 answered. Nothing waits from here to the send.
       if (this.#store.review(a.review)?.settledAt !== null) return this.#book.hold(a.id, "settled", "The review was settled before this was sent.");

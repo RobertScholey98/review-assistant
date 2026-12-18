@@ -1,3 +1,4 @@
+import { ReadingPreferences } from "./document/Preferences";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Toast, ToastStack } from "@/components/ui/toast";
@@ -72,11 +73,22 @@ export function App({ api }: { api: Api }) {
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savePrefs = useCallback(
     (patch: UiPrefsPatch) => {
-      setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
-      // Not keeping a layout is no reason to interrupt the user, so a failed save says nothing.
-      saving.current = saving.current.then(() => api.setPrefs(patch));
+      const apply = () => setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
+      const remember = patch.settings?.insights !== undefined;
+      if (!remember) apply();
+      const submitted = remember ? { ...patch, previousInsights: prefs?.settings.insights ?? [] } : patch;
+      const saved = saving.current.then(() => api.setPrefs(submitted)).then(async result => {
+        if (remember && !result.ok) {
+          const latest = await api.prefs();
+          if (latest.ok) setPrefs(p => applyPrefs(p ?? NO_PREFS, { settings: { insights: latest.data.settings.insights ?? [] } }));
+        }
+        if (remember && result.ok) setPrefs(p => applyPrefs(p ?? NO_PREFS, { settings: { insights: result.data.settings.insights ?? [] } }));
+        return result.ok;
+      }, () => false);
+      saving.current = saved;
+      return saved;
     },
-    [api],
+    [api, prefs?.settings.insights],
   );
   const theme = prefs === null ? null : chosenTheme(prefs.settings);
   // Before the paint, so the window never shows one frame in the colours it is leaving.
@@ -87,7 +99,9 @@ export function App({ api }: { api: Api }) {
   }, [textSize]);
   return prefs === null ? null : (
     <ModelFavorites.Provider value={{ favorites: prefs.settings.favoriteModels ?? [], save: (favoriteModels) => savePrefs({ settings: { favoriteModels } }) }}>
-      <Window api={api} prefs={prefs} savePrefs={savePrefs} />
+      <ReadingPreferences.Provider value={{ settings: prefs.settings, save: settings => savePrefs({ settings }) }}>
+        <Window api={api} prefs={prefs} savePrefs={savePrefs} />
+      </ReadingPreferences.Provider>
     </ModelFavorites.Provider>
   );
 }

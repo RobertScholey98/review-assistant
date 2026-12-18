@@ -102,6 +102,40 @@ The overview ends with a PR description the user copies into the pull request: a
 - A review with items and no `pr` draws a `no_pr_description` warning, and the app's Tighten asks for one. A warning never refuses a commit, so commit chapters before the description exists.
 - A commit that leaves `pr` out keeps the description the review has. When a round changes what the branch does, rewrite `pr` so it still says what the branch does.
 
+## Compose the explanation
+
+Start with a concrete consequence. Give the reader just enough context to recognise the part of the product. A one-line change can deserve a worked example. A mechanical rename might only need a sentence and the changed line.
+
+Use the optional `story` object when order matters. Ask what the reader needs to decide, then place evidence beside the claim it supports. Show a surprising interaction as soon as it matters, even when the other half lives in another chapter. Keep each fact in one place. Omit `why` if its entire point already appears in the story.
+
+For example, an item with a summary of “A payment can fail without triggering the alert configured for it” might continue like this, given one matching entry in `excerpts`.
+
+```json
+{
+  "story": {
+    "blocks": [
+      { "kind": "paragraph", "key": "limit", "text": "A rule fires when the failure count exceeds its threshold. The payment rule sets that threshold to 0." },
+      { "kind": "excerpt", "index": 0 },
+      { "kind": "example", "title": "When the first alert fires", "cases": [
+        { "label": "Omitted", "input": "No threshold", "after": "The default is 5. Failure 6 triggers an alert." },
+        { "label": "Zero", "input": "Threshold 0", "after": "The loader replaces 0 with 5. Failure 6 triggers an alert here too." }
+      ] },
+      { "kind": "inference", "text": "The example uses zero explicitly. That suggests the first failed payment should trigger an alert." },
+      { "kind": "concern", "text": "Up to five failures in a sample go unreported.", "fix": "Keep explicit zero thresholds and test the payment rule." }
+    ],
+    "learn": ["Which other inputs can trigger this fallback?"],
+    "cases": ["Does the payment rule fire on one failure?"]
+  }
+}
+```
+
+- Use up to 16 blocks. Preserve a block's unique `key` as you revise its wording. Recheck zero-based excerpt indices whenever you reorder the source examples.
+- Put secondary explanations in `detail` blocks with a short `title` and `text`. Label uncertain rationale with `inference`. A `concern` needs a concrete consequence. Its optional `fix` opens an editable comment.
+- Give an `example` 2 to 8 cases, each grounded in the code. You may include `before` and `explanation`. These illustrations never run code. Report actual checks separately in `tests`.
+- `story.cases` suggests up to six useful checks. `story.learn` offers up to four questions for further exploration. Leave basic language lessons out of the main explanation unless the decision turns on them.
+- For an inline code term, `story.docs` takes up to eight objects containing the exact `term` and a known public HTTPS `url` for official documentation. Omit guesses. Put up to three project conventions worth remembering in `story.knowledge` for the reader to confirm.
+- A change request is an opportunity to check the idea against the implementation. If it would break working behaviour, explain the problem in that conversation, offer an alternative and ask for a decision. Continue unrelated requests separately.
+
 ## Write each field
 
 `GUIDE.md` in the working copy gives each field's type. This is what to put in it. [The worked example](example/items/order-save-banner/item.json) shows one item written this way.

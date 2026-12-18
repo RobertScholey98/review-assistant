@@ -356,6 +356,27 @@ try {
     (await recoveredEntry.locator("[data-reply-impact]").innerText()).includes("Recovered commit") &&
     await recoveredEntry.locator('[data-changed-in="' + firstSha + '"]').count() === 1);
   await shot("05b", "Revisit the exact recovered reply, even for a repeated request");
+  const decision = '[data-fix-decision="' + duplicate + '"]';
+  check("Fixes can be revisited in this review", await page.locator("[data-next-change]").isVisible());
+  await click(decision + " [data-preview-fix]");
+  await wait(decision + " [data-accept-fix]");
+  check("The preview names the exact commit and preserves manual review of subsequent work",
+    await page.locator(decision + ' [data-fix-commit="' + firstSha + '"]').count() === 1 &&
+    await page.locator(decision + ' [data-fix-restore="manual"]').isVisible());
+  await shot("05c", "Review a recovered fix from its original conversation before accepting");
+  await click(decision + " [data-accept-fix]");
+  await find(decision).waitFor({ state: "hidden" });
+  const accepted = await view();
+  check("Accept fix resolves only its conversation",
+    accepted.itemChains.find(c => c.n === duplicate)?.state === "approved" &&
+    accepted.itemChains.find(c => c.n === one)?.state === "waiting");
+  check("Other changes keep the item stale", accepted.items.find(i => i.id === "frequency").approval.state === "stale");
+  await click("[data-next-change]");
+  await wait("[data-chain-seq]:focus");
+  check("Next change returns to an outstanding reply in context",
+    await find("[data-chain-seq]:focus").getAttribute("data-chain-entry") === "reply" &&
+    await find("[data-chain-seq]:focus").getAttribute("data-chain-seq") !== duplicate + "-2");
+
   await wait("[data-chapter-label]");
   if (await find("[data-chapter-label]").getAttribute("aria-expanded") !== "true") await click("[data-chapter-label]");
   await click('[data-item-row="frequency"]');

@@ -1,6 +1,7 @@
 import { CloudOff, FileX } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
+import { Truncate } from "@/components/ui/truncate";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { SidebarInset } from "@/components/ui/sidebar";
@@ -32,6 +33,8 @@ import { approvalDetail, failedTitle, type Notice } from "./notice";
 import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
+import { ChapterCheckpoint, ChapterLayout } from "./chapter/Chapter";
+import { activeArticle, canApprove, useChapter, useFlowPosition, useItemWindow } from "./chapter/useChapter";
 import { contentsGroups } from "./contents";
 import { ReviewStatus } from "./ReviewStatus";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
@@ -58,7 +61,7 @@ const VIEWER: PaneLimits = { fallback: 640, min: 360, max: 1600 };
 const PAGE_MIN = 400;
 
 /** A page of the review. The Comments page keeps the chain it last opened, whose row takes the focus when Back returns to it. */
-export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId } | { readonly kind: "comments"; readonly filter: ChainFilter; readonly at?: ChainN };
+export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId; readonly checkpoint?: true } | { readonly kind: "comments"; readonly filter: ChainFilter; readonly at?: ChainN };
 
 /** Whether a mouse's back button was pressed, which goes Back as Alt+Left does. */
 const BACK_BUTTON = 3;
@@ -170,12 +173,21 @@ export function ReviewWorkspace({
   }, [presentNotice, reviewId]);
   const [view, setView] = useState<ReviewView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [item, setItem] = useState<ItemView | null>(null);
-  const [itemError, setItemError] = useState<string | null>(null);
   const { page } = route;
   const itemId = page.kind === "item" ? page.item : null;
   const listing = view?.items.find(row => row.id === itemId);
   const known = !!listing;
+  const [prefs, setPrefs] = useState(() => reviewPrefs(memory.fields, defaults));
+  const [itemTurn, setItemTurn] = useState(0);
+  const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
+  const atGroup = groups.findIndex((group) => group.items.some((i) => i.id === itemId));
+  const current = groups[atGroup];
+  const boundary = current?.items.at(-1)?.id === itemId;
+  const checkpoint = !!(view?.privateRuntime && current && page.kind === "item" && page.checkpoint);
+  const chapter = view?.privateRuntime && current && current.items.length > 1 ? current : undefined;
+  const mode = useChapter(memory, chapter);
+  const continuous = !checkpoint && mode.layout === "flow" ? chapter : undefined;
+  const { rows, loaded: details, item, itemError } = useItemWindow(api, reviewId, listing, continuous, revision, itemTurn);
   const shown = useMemo(() => {
     if (!listing || item?.id !== listing.id) return null;
     // While the detailed read catches up, revoke a stale badge immediately. Keep the old
@@ -187,7 +199,6 @@ export function ReviewWorkspace({
   }, [item, listing]);
   const tabs = useMemo(() => view ? availableTabs(route.tabs, view, shown) : route.tabs, [route.tabs, view, shown]);
   const catchUp = useCatchUp(memory, view, !!jump, receive);
-  const [prefs, setPrefs] = useState(() => reviewPrefs(memory.fields, defaults));
   const savePrefs = useCallback((patch: UiPrefsPatch) => {
     setPrefs((old) => applyPrefs(old, patch));
     memory.patch(patch);
@@ -224,8 +235,15 @@ export function ReviewWorkspace({
   };
   const [attempt, setAttempt] = useState(0);
   const [viewTurn, setViewTurn] = useState(0);
-  const [itemTurn, setItemTurn] = useState(0);
   const [shift, setShift] = useState<PageShift>({ px: 0, glide: false });
+  // All visible pages share a margin. A page without comments must not
+  // reclaim the space occupied by the next page's open conversation.
+  const shifts = useRef(new Map<ItemId, number>());
+  const move = useCallback((id: ItemId, shift: PageShift) => {
+    if (shift.px) shifts.current.set(id, shift.px);
+    else shifts.current.delete(id);
+    setShift({ ...shift, px: Math.max(0, ...shifts.current.values()) });
+  }, []);
   const moved = movedBy(shift);
   const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view);
   const settled = view !== null && view.review.settledAt !== null;
@@ -236,6 +254,9 @@ export function ReviewWorkspace({
     const top = scroller.current?.scrollTop;
     onRoute((at) => visit(at, page, replace, top), true);
   }, [onRoute, sourceOnly, maximise]);
+  const followArticle = useCallback((item: ItemId) => onPage({ kind: "item", item }, true), [onPage]);
+  const selectArticle = useFlowPosition(memory, scroller, continuous && shown && !maximised ? shown.id : null, followArticle);
+  const readingRoot = () => activeArticle(scroller.current) ?? scroller.current;
   const dives = useRef<DiveHandle>(null);
   const needs = useRef<NeedsHandle>(null);
   /** The element over the page scroller that holds an item's bar, while an item is on the page. */
@@ -274,27 +295,6 @@ export function ReviewWorkspace({
       live = false;
     };
   }, [api, reviewId, revision, attempt, viewTurn, showNotice, accept]);
-
-  // A focus check can consume a changed Git result before the server's watcher broadcasts
-  // a revision. The open item must also observe the comparison and decision in that response.
-  useEffect(() => {
-    setItemError(null);
-    if (itemId === null || !known) {
-      setItem(null);
-      return;
-    }
-    let live = true;
-    void api.item(reviewId, itemId).then((r) => {
-      if (!live) return;
-      if (r.ok) {
-        setItem(r.data);
-        setItemError(null);
-      } else setItemError(r.error.message);
-    });
-    return () => {
-      live = false;
-    };
-  }, [api, reviewId, itemId, revision, itemTurn, known, listing?.decisionToken, listing?.status, listing?.freshness, listing?.approval.state]);
 
   const displayed = useRef<ItemView | null>(null);
   useLayoutEffect(() => {
@@ -374,7 +374,7 @@ export function ReviewWorkspace({
   }, [api, reviewId, accept]);
 
   // Wait for the actual content, not the loading skeleton, before restoring either pane.
-  usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && (!itemId || !!shown), route.restored);
+  usePassages(memory, scroller, page, shown?.revision.n ?? 0, !!viewer, !!view && !continuous && !checkpoint && (!itemId || !!shown), route.restored);
   const keepAnswer = useAnswerPosition(scroller, !!viewer, chainAsked !== null);
   const openPassage = useNotePassage(scroller, itemId, shown?.id, showNotice);
 
@@ -403,18 +403,20 @@ export function ReviewWorkspace({
   const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
-  const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
-  const atGroup = groups.findIndex((group) => group.items.some((i) => i.id === itemId));
-  const current = groups[atGroup];
-  const boundary = current?.items.at(-1)?.id === itemId;
   const position = itemId === null ? -1 : items.findIndex((i) => i.id === itemId);
   const go = useCallback((target: ItemId) => onPage({ kind: "item", item: target }), [onPage]);
   const advance = useCallback(() => {
     if (itemId !== null && !shown) return;
     const after = items[position + 1];
-    if (shown && (boundary || !after)) setStatus("checkpoint");
-    else if (after) go(after.id);
-  }, [itemId, shown, boundary, items, position, go]);
+    if (checkpoint) {
+      if (after) go(after.id);
+      else if (!settled) setVerifying("finish");
+      else onPage({ kind: "overview" });
+    } else if (shown && (boundary || !after)) {
+      if (view?.privateRuntime && current) onPage({ kind: "item", item: shown.id, checkpoint: true });
+      else setStatus("checkpoint");
+    } else if (after) go(after.id);
+  }, [itemId, shown, boundary, items, position, go, onPage, checkpoint, settled, view, current]);
   const nextOpen = useMemo(() => nextUnreviewed(items, itemId), [items, itemId]);
   const goNext = nextOpen === null ? null : () => go(nextOpen.id);
   // A step to the page already shown would only put the review's panel back in the sidebar's place.
@@ -423,10 +425,10 @@ export function ReviewWorkspace({
     (target: ItemId | null, n: ChainN, seq?: number) => {
       entryToShow.current = seq === undefined ? null : n + "-" + seq;
       if (target === null && page.kind !== "overview") onPage({ kind: "overview" });
-      else if (target !== null && itemId !== target) go(target);
+      else if (target !== null && (checkpoint || itemId !== target)) go(target);
       setChainAsked({ item: target, n });
     },
-    [go, itemId, onPage, page.kind],
+    [go, itemId, onPage, page.kind, checkpoint],
   );
   const chainAskedDone = useCallback(() => setChainAsked(null), []);
   // A journal link addresses one specific request or reply. The relevant card
@@ -454,7 +456,7 @@ export function ReviewWorkspace({
       const chain = [...view.chains, ...view.itemChains].find(c => c.n === jump.chain);
       if (!chain) setStatus("review");
       else if ("gone" in chain && chain.gone) onPage({ kind: "comments", filter: "all", at: jump.chain }, true);
-      else openChain(chain.anchor.kind === "review" ? null : chain.anchor.item, chain.n);
+      else openChain(chain.anchor.kind === "review" ? null : chain.anchor.item, chain.n, jump.seq);
     } else if (jump.work?.kind === "agent") {
       if (view.agentSetup) setWriterSettings(true);
       else setStatus("activity");
@@ -555,6 +557,11 @@ export function ReviewWorkspace({
       }
       // The document's decision shortcuts must not approve an item that is hidden behind code.
       if (maximised) return;
+      if (checkpoint) {
+        if (key === "j") advance();
+        else if ((key === "k" || key === "escape") && shown) go(shown.id);
+        return;
+      }
       const before = items[position - 1];
       if (key === "j") advance();
       else if (key === "k" && position > 0 && before !== undefined) go(before.id);
@@ -566,6 +573,7 @@ export function ReviewWorkspace({
         const target = e.target;
         const inDocument = target === document.body || (target instanceof HTMLElement &&
           (scroller.current?.contains(target) || target.closest("[data-verdict-bar]")));
+        if (continuous && (!canApprove(scroller.current, shown.id) || (target instanceof Element && target.closest('[data-chapter-active="false"]')))) return;
         if (!inDocument || e.shiftKey || window.getSelection()?.isCollapsed === false) return;
         e.preventDefault();
         void approveNext();
@@ -576,7 +584,7 @@ export function ReviewWorkspace({
         // overview the whole review, with the caret in it. A page with no such box, as an overview with no items, leaves
         // the key alone.
         if (shown !== null && dives.current?.comment() === true) return e.preventDefault();
-        if (commentOnWhole(scroller.current)) e.preventDefault();
+        if (commentOnWhole(readingRoot())) e.preventDefault();
       }
     };
     // Unpinning moves focus to the visible guide toggle. Its hint can consume
@@ -590,7 +598,7 @@ export function ReviewWorkspace({
       window.removeEventListener("keydown", fromGuide, true);
       document.removeEventListener("keydown", onKey);
     };
-  }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise]);
+  }, [viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise, checkpoint, continuous]);
 
   // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
   const row = useRef<HTMLDivElement>(null);
@@ -633,6 +641,11 @@ export function ReviewWorkspace({
       onHome={onHome}
       onOverview={() => onPage({ kind: "overview" })}
       onComments={() => onPage({ kind: "comments", filter: "all" })}
+      onChangeVisit={(target) => {
+        if (maximised) maximise(false);
+        if (target.page.kind === "item" && target.chain) openChain(target.page.item, target.chain, target.seq);
+        else onPage(target.page);
+      }}
       onRevisit={() => setStatus("revisit")}
       onItem={go}
       onSync={() => act({ kind: "send_sync" })}
@@ -641,7 +654,7 @@ export function ReviewWorkspace({
 
   // An item's bar stands over the scroller, level with the page's column, so it never covers the page and the page
   // scrolls out of sight under it.
-  const pageTitle = page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
+  const pageTitle = checkpoint ? current?.title ?? "Reading checkpoint" : page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   const scroll = (children: ReactNode, head?: boolean) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollPane
@@ -650,13 +663,17 @@ export function ReviewWorkspace({
         head={
           head === true ? (
             <div className="px-6">
-              <div ref={setBar} className={cn("mx-auto w-full max-w-sheet", moved.className)} style={moved.style} data-item-bar-slot />
+              {chapter ? <div className={cn("@container mx-auto flex w-full max-w-sheet items-center gap-2", moved.className)} style={moved.style}>
+                <div ref={setBar} className="min-w-0 flex-1" data-item-bar-slot />
+                <ChapterLayout {...mode} />
+              </div> : <div ref={setBar} className={cn("mx-auto w-full max-w-sheet", moved.className)} style={moved.style} data-item-bar-slot />}
             </div>
           ) : undefined
         }
         tabIndex={-1}
         aria-label={plainProse(pageTitle ?? view?.review.title ?? title)}
         data-page-scroll
+        style={continuous ? { overflowAnchor: "none" } : undefined}
       >
         <div className={cn("@container mx-auto w-full pb-8", head ? "max-w-sheet pt-3" : "max-w-page pt-6", moved.className)} style={moved.style}>
           {children}
@@ -774,22 +791,54 @@ export function ReviewWorkspace({
         <VerdictBarSkeleton />
       </>
     );
+  } else if (checkpoint && current) {
+    content = scroll(<ChapterCheckpoint review={view} current={current} next={groups[atGroup + 1]}
+      onItem={go} onChain={openChain} onFinish={() => setVerifying("finish")} onOverview={() => onPage({ kind: "overview" })} />);
   } else {
     const before = items[position - 1];
     const after = items[position + 1];
+    const renderItem = (entry: ItemView, active: boolean) => (
+      <ItemPage api={api} memory={memory} onTests={() => setVerifying("tests")} demo={entry.content.route
+        ? <RouteLink key={entry.id} service={view.service} head={view.git.kind === "ok" ? view.git.tipSha : null} route={entry.content.route} onRun={() => setVerifying("application")} />
+        : undefined} review={view} item={entry} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice}
+        dives={active ? dives : null} viewer={active ? viewer : null} onViewer={showView}
+        onAllDiffs={() => setTabs({ open: itemDiffs(entry), active: 0 })}
+        chainAsked={active && chainAsked?.item === entry.id ? chainAsked.n : null} onChainAsked={chainAskedDone}
+        onChain={openChain} onItem={go} onShift={shift => move(entry.id, shift)} openFolds={prefs.folds} onFold={setFold}
+        position={active ? position : items.findIndex(i => i.id === entry.id)} bar={active ? bar : null} needs={active ? needs : null} />
+    );
     content = (
       <>
-        {scroll(
-          <ItemPage api={api} memory={memory} onTests={() => setVerifying("tests")} demo={shown.content.route
-            ? <RouteLink key={shown.id} service={view.service} head={view.git.kind === "ok" ? view.git.tipSha : null} route={shown.content.route} onRun={() => setVerifying("application")} />
-            : undefined} review={view} item={shown} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice} dives={dives} viewer={viewer} onViewer={showView} onAllDiffs={() => setTabs({ open: itemDiffs(shown), active: 0 })} chainAsked={chainAsked?.item === shown.id ? chainAsked.n : null} onChainAsked={chainAskedDone} onChain={openChain} onItem={go} onShift={setShift} openFolds={prefs.folds} onFold={setFold} position={position} bar={bar} needs={needs} />,
-          true,
-        )}
+        {scroll(continuous ? rows.map(row => {
+          const active = row.id === shown.id;
+          const data = details.get(row.id);
+          const entry = active ? shown : data?.item;
+          return <article key={row.id} data-chapter-item={row.id} data-chapter-active={active}
+            className="flow-root border-b border-border py-6 first:pt-0 last:border-0"
+            onPointerDownCapture={e => { if (!active && entry && e.currentTarget.contains(e.target as Node)) selectArticle(e.currentTarget, row.id); }}
+            onFocusCapture={e => { if (!active && entry && e.currentTarget.contains(e.target)) selectArticle(e.currentTarget, row.id); }}>
+            {entry ? renderItem(entry, active) : data?.error ?
+              <Button variant="outline" onClick={() => { refreshItem(); go(row.id); }}>Retry · {plainProse(row.title)}</Button> : <PageSkeleton />}
+          </article>;
+        }) : renderItem(shown, true), true)}
+        {continuous && <Truncate className="mx-auto w-full max-w-sheet px-3 py-1 text-xs font-medium text-fg-muted" data-verdict-item={shown.id}>
+          {position + 1 + " · " + plainProse(shown.content.title)}
+        </Truncate>}
         <VerdictBar
           noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
           item={shown}
-          act={act}
+          act={async action => {
+            if (continuous && (action.kind === "approve" || action.kind === "unapprove") && !canApprove(scroller.current, action.item)) {
+              // A rapid scroll can leave the previous controls on screen for a
+              // frame. Bring their item into view and require a deliberate click.
+              const article = activeArticle(scroller.current);
+              if (article?.dataset.chapterItem === action.item) article.scrollIntoView({ block: "center" });
+              showNotice({ title: "Check the item before deciding", detail: "The reading position moved. No approval changed.", tone: "info" });
+              return false;
+            }
+            return act(action);
+          }}
           onPrevious={before === undefined ? null : () => go(before.id)}
           key={shown.id}
           onConversation={(n) => {
@@ -800,10 +849,10 @@ export function ReviewWorkspace({
           onNext={advance}
           checkpoint={boundary}
           nextTitle={after === undefined ? null : plainProse(after.title)}
-          onComment={() => { if (!dives.current?.comment()) commentOnWhole(scroller.current); }}
+          onComment={() => { if (!dives.current?.comment()) commentOnWhole(readingRoot()); }}
           onLearn={() => {
             if (dives.current?.start(true)) return;
-            const summary = scroller.current?.querySelector("[data-item-summary]");
+            const summary = readingRoot()?.querySelector("[data-item-summary]");
             if (summary) {
               summary.scrollIntoView({ block: "nearest" });
               const range = document.createRange();

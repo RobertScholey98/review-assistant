@@ -98,6 +98,7 @@ export const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. 
 
 /** What the rounds need of the service they are part of. */
 export type RoundsHost = {
+  readonly guidance?: (review: ReviewId) => string;
   readonly managed?: import("./bridge/registry").ReviewSessions;
   readonly store: Store;
   readonly bridge: AgentBridge;
@@ -170,7 +171,10 @@ export class Rounds {
             track: host.track,
             changed: host.changed,
             tip: host.tip,
-            opening: (review, round, chains) => formatRoundMessage({ review, round, cli: host.cli, home: host.agentHome, kind: "changes", chains }),
+            opening: (review, round, chains) => [
+              formatRoundMessage({ review, round, cli: host.cli, home: host.agentHome, kind: "changes", chains }),
+              host.guidance?.(review),
+            ].filter(Boolean).join("\n\n"),
             started: (review, round, title, thread) => this.#writerStarted(review, round, title, thread),
             reached: (review, round, thread) => this.#handTo(review, round, thread),
             recovered: (review, chain, thread, text) => this.#recovered(review, chain, thread, text),
@@ -390,7 +394,10 @@ export class Rounds {
     const id = review.id;
     if (action.kind === "send_round" && this.#store.openRequests(id) === 0) return fail("invalid_action", EMPTY);
     if (action.kind === "send_round" && this.#host.bridge.registersCheckout === true) {
-      return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at()), action.only, action.batchToken);
+      // Send now takes its one request alone, which `enrol` checks may go alone before anything is written.
+      const { only, batchToken } = action;
+      const plan = action.plan;
+      return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan);
     }
     if (action.kind === "retry_round" && this.#delivery?.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
     if (action.kind === "retry_round") {

@@ -21,7 +21,7 @@ export function Revision({ review }: { review: ReviewView }) {
     <Popover>
       <PopoverTrigger type="button" data-comparison-revision={tipSha}
         className="rounded-sm text-left text-xs text-fg-muted underline decoration-dotted underline-offset-4 outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring">
-        Current diff <span className="font-mono">{mergeBase.slice(0, 8)}..{tipSha.slice(0, 8)}</span>
+        Revision details
       </PopoverTrigger>
       <PopoverContent size="lg" align="start" data-no-dive>
         <PopoverHeader heading="Current Git comparison" description="The diff runs from the merge base to the tip." />

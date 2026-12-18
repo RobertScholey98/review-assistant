@@ -43,15 +43,24 @@ export function DirectQuestion({ question, chain }: { question: ChainEntry; chai
 }
 
 export function OriginLabel({ origin }: { origin?: Origin }) {
-  return origin?.tip && <span data-origin={origin.tip}>
-    {origin.exact ? "Started on" : "Recorded on"} <span className="font-mono">{origin.tip.slice(0, 8)}</span>
-  </span>;
+  if (!origin?.tip) return null;
+  const label = (origin.exact ? "Started on " : "Recorded on ") + origin.tip.slice(0, 8);
+  return <details data-origin={origin.tip}>
+    <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">Origin</summary>
+    {label}
+  </details>;
 }
 
 export function AnswerSource({ source, git }: { source: Delivered; git: ReviewView["git"] }) {
+  const comparison = comparisonLabel(source, git);
   return <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-fg-muted wrap-anywhere" data-answer-on={source.tip}>
-    <span>Answered on <span className="font-mono text-fg">{source.tip.slice(0, 8)}</span> · Base <span className="font-mono">{source.base.slice(0, 8)}</span></span>
-    <span>{comparisonLabel(source, git)}</span>
+    <details data-answer-revision>
+      <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        {comparison.split(" · ")[0]}
+      </summary>
+      <span>Answered on <span className="font-mono text-fg">{source.tip.slice(0, 8)}</span> · Base <span className="font-mono">{source.base.slice(0, 8)}</span></span>
+      {comparison.includes(" · ") && <span className="block">{comparison}</span>}
+    </details>
     {source.partial && <span className="text-warning" data-answer-partial>Partial context · Some code was unavailable</span>}
   </div>;
 }
@@ -76,7 +85,7 @@ export function ReplyEvidence({ review, chain, entry, api, refresh }: {
       // History opens on a path in the comparison and offers every file of this commit.
       const path = [...paths].find((p) => review.files.some((file) => file.path === p)) ?? [...paths][0];
       return <div key={sha} data-changed-in={sha} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-        <span>Changed in <span className="font-mono text-fg">{sha.slice(0, 8)}</span></span>
+        {path && <span className="min-w-0 font-mono wrap-anywhere">{path}{paths.size > 1 && " +" + (paths.size - 1)}</span>}
         {path && api?.history ? <HistoryButton label={"View patch · " + paths.size + (paths.size === 1 ? " file" : " files")}
           path={path} commit={sha} api={api} review={review.review.id} onSaved={refresh} /> : <span>Patch unavailable</span>}
       </div>;

@@ -283,8 +283,8 @@ export class Asks {
         this.#host.changed(id);
         return;
       }
-      const sections = row.anchor.kind === "review" ? null : (this.#host.item(id, row.anchor.item)?.sections ?? null);
-      const message = formatAskMessage({ review: id, chain: n, about: row.anchor, sections, question: ask.text, cli: this.#host.cli, home: this.#host.agentHome });
+      const item = row.anchor.kind === "review" ? null : this.#host.item(id, row.anchor.item);
+      const message = formatAskMessage({ review: id, chain: n, about: row.anchor, sections: item?.sections ?? null, story: item?.story, question: ask.text, cli: this.#host.cli, home: this.#host.agentHome });
       const thread = threadOf(row);
       if (thread === null) {
         if (row.ask.kind === "none" && row.ask.error !== null) return;

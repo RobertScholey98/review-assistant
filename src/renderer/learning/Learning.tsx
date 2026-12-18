@@ -24,18 +24,18 @@ type Props = {
   onDiff?: (path: string) => void;
 };
 type Target = LearnN | LearnStart | "library";
-type Tools = { review: ReviewView; item?: ItemId; open: (target: Target) => void };
+type Tools = { review: ReviewView; item?: ItemId; open: (target: Target, question?: string) => void };
 export const LearnContext = createContext<Tools | null>(null);
 
 export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void) {
   const { review, item, api, refresh } = props;
-  const [active, setActive] = useState<{ target: Target; serial: number; start?: ReturnType<Api["openLearn"]> } | undefined>(initial ? { target: initial, serial: 0 } : undefined);
+  const [active, setActive] = useState<{ target: Target; question?: string; serial: number; start?: ReturnType<Api["openLearn"]> } | undefined>(initial ? { target: initial, serial: 0 } : undefined);
   const [query, search] = useState("");
   const serial = useRef(0);
-  const open = (target: Target) => {
+  const open = (target: Target, question?: string) => {
     const start = typeof target === "object" ? api.openLearn(review.review.id, target) : undefined;
     if (start) void start.then((r) => { if (r.ok) refresh(); });
-    setActive({ target, serial: ++serial.current, start });
+    setActive({ target, question, serial: ++serial.current, start });
   };
   const tools = review.privateRuntime || review.ownership === "peer" ? { review, item, open } : null;
   const close = () => { setActive(undefined); search(""); dismiss?.(); };
@@ -50,7 +50,7 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
         </DialogHeader>
         <DialogDescription className="sr-only">Private explanations for this review. You can close this window while an answer is being written.</DialogDescription>
         {active.target === "library" ? <LibraryList {...props} query={query} search={search} open={open} close={close} /> :
-          <Document key={active.serial} {...props} target={active.target} start={active.start} close={close} />}
+          <Document key={active.serial} {...props} initialQuestion={active.question} target={active.target} start={active.start} close={close} />}
       </DialogContent>
     </Dialog>
   );
