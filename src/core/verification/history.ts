@@ -6,38 +6,6 @@ import type { PlanStep, Revision, TestOutcome, TestRun } from "./types";
 /** How many runs of a review are kept, beside the latest of each command and outcome. Pruning must not clear a failure. */
 const KEEP = 100;
 
-export const VERIFICATION_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS verification_run (
-    seq INTEGER PRIMARY KEY,
-    id TEXT NOT NULL UNIQUE,
-    review_id TEXT NOT NULL REFERENCES review(id) ON DELETE CASCADE,
-    plan TEXT NOT NULL,
-    command TEXT NOT NULL,
-    steps_json TEXT NOT NULL,
-    folder TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    head TEXT NOT NULL,
-    inputs TEXT NOT NULL,
-    uncommitted INTEGER NOT NULL,
-    outcome TEXT NOT NULL CHECK(outcome IN ('running','passed','failed','empty','timed_out','stopped','interrupted')),
-    exit_code INTEGER,
-    detail TEXT,
-    changed_during_run INTEGER NOT NULL DEFAULT 0,
-    started_at TEXT NOT NULL,
-    finished_at TEXT,
-    log TEXT NOT NULL DEFAULT '',
-    CHECK((outcome = 'running') = (finished_at IS NULL))
-  );
-  CREATE INDEX IF NOT EXISTS verification_run_by_review ON verification_run(review_id, seq DESC);
-  CREATE TABLE IF NOT EXISTS verification_choice (
-    review_id TEXT NOT NULL REFERENCES review(id) ON DELETE CASCADE,
-    plan TEXT NOT NULL,
-    required INTEGER NOT NULL CHECK(required IN (0, 1)),
-    set_aside TEXT,
-    PRIMARY KEY(review_id, plan)
-  );
-`;
-
 /** `command` is the digest of what ran, to tell a result of an earlier version of the script. Its log is read on its own. */
 export type StoredRun = Omit<TestRun, "log"> & { readonly command: string };
 export type Finish = { readonly outcome: TestOutcome; readonly exitCode: number | null; readonly detail: string | null; readonly changedDuringRun: boolean; readonly log: string };
@@ -62,11 +30,13 @@ const read = (row: Record<string, SQLOutputValue>): StoredRun => ({
 export class RunHistory {
   readonly #db: DatabaseSync;
 
-  /** Runs a closed app left unfinished have no result. Their processes are not looked for: an old pid may be anyone's now. */
   constructor(db: DatabaseSync) {
     this.#db = db;
-    db.exec(VERIFICATION_SCHEMA);
-    db.prepare("UPDATE verification_run SET outcome = 'interrupted', detail = ?, finished_at = ? WHERE outcome = 'running'").run(
+  }
+
+  /** Runs a closed app left unfinished have no result. Their processes are not looked for: an old pid may be anyone's now. */
+  recoverInterrupted(): void {
+    this.#db.prepare("UPDATE verification_run SET outcome = 'interrupted', detail = ?, finished_at = ? WHERE outcome = 'running'").run(
       "Review Assistant closed before the tests finished.",
       new Date().toISOString(),
     );

@@ -1,0 +1,156 @@
+import { mkdirSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, describe, expect, it } from "vitest";
+import { Reviews } from "../src/core/reviews";
+import { Store } from "../src/core/store";
+import type { ProjectId, ReviewId } from "../src/core/types";
+import { FakeRuntime } from "./fakeRuntime";
+import { disposeTemps, tempDir } from "./helpers";
+
+afterAll(disposeTemps);
+const id = "r_example1" as ReviewId;
+
+function prepare(sql: string): string {
+  const path = join(tempDir("review-storage-"), "review.db");
+  new Store(path).close();
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
+  return path;
+}
+
+function state(path: string) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return {
+      review: db.prepare("PRAGMA user_version").get()?.user_version,
+      journal: db.prepare("SELECT version FROM coordination_version").get()?.version,
+      resolutions: !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'v1_resolution'").get(),
+      passedOver: !!db.prepare("SELECT 1 FROM pragma_table_info('coordination_request') WHERE name = 'passed_over'").get(),
+      verification: !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'verification_run_by_review'").get(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+const oldReview = "DROP TABLE v1_resolution; PRAGMA user_version = 16;";
+const oldJournal = "ALTER TABLE coordination_request DROP COLUMN passed_over; UPDATE coordination_version SET version = 3;";
+const noIndex = "DROP INDEX verification_run_by_review;";
+const copies = (path: string) => readdirSync(dirname(path)).filter(file => file.startsWith("review.v"));
+const current = { review: 17, journal: 4, resolutions: true, passedOver: true, verification: true };
+
+describe("one migration transaction for the review database", () => {
+  it.each([
+    ["coordination only", oldJournal],
+    ["incomplete verification", noIndex],
+    ["all three", oldReview + oldJournal + noIndex],
+  ])("saves one original copy and reopens without another upgrade (%s)", (_, sql) => {
+    const path = prepare(sql);
+    const before = state(path);
+    new Store(path).close();
+    expect(state(path)).toEqual(current);
+    new Store(path).close();
+    const copy = `review.v${before.review}.db`;
+    expect(copies(path)).toEqual([copy]);
+    expect(state(join(dirname(path), copy))).toEqual(before);
+  });
+
+  it("refuses a newer journal before updating an older review schema", () => {
+    const path = prepare(oldReview + "UPDATE coordination_version SET version = 99;");
+    const before = state(path);
+    expect(() => new Store(path)).toThrow(/coordination journal is at version 99/);
+    expect(state(path)).toEqual(before);
+    expect(copies(path)).toEqual([]);
+  });
+
+  it("rolls back both earlier schemas if the verification step fails", () => {
+    const path = prepare(oldReview + oldJournal + noIndex + "CREATE TABLE verification_run_by_review(id INTEGER);");
+    const before = state(path);
+    expect(() => new Store(path)).toThrow(/verification_run_by_review/);
+    expect(state(path)).toEqual(before);
+    expect(state(join(dirname(path), "review.v16.db"))).toEqual(before);
+  });
+
+  it("leaves an old journal alone when its backup cannot be made", () => {
+    const path = prepare(oldJournal);
+    const before = state(path);
+    mkdirSync(join(dirname(path), "review.v17.db.tmp"));
+    expect(() => new Store(path)).toThrow(/couldn't save a copy/);
+    expect(state(path)).toEqual(before);
+  });
+});
+
+function seeded(path: string) {
+  const projectId = "p" as ProjectId;
+  const store = new Store(path);
+  store.upsertProject({ id: projectId, repoGit: ".git", repoPath: ".", name: "p" }, "start");
+  store.insertReview({ id, projectId, title: "Review", base: "main", tip: "topic", createdAt: "start", settledAt: null });
+  return store;
+}
+
+it("recovers unfinished runs at app startup without interrupting a run when a second reader opens", async () => {
+  const home = tempDir("review-recovery-");
+  const dbPath = join(home, "review.db");
+  const writer = seeded(dbPath);
+  try {
+    writer.runHistory.start("run", id, "test", "command", [], { folder: home, branch: "topic", head: "abc", inputs: "", uncommitted: 0 });
+    const reader = new Store(dbPath);
+    try {
+      expect(reader.runHistory.runs(id)[0]?.outcome).toBe("running");
+    } finally {
+      reader.close();
+    }
+  } finally {
+    writer.close();
+  }
+  const app = Reviews.open({ dbPath, blobsDir: join(home, "images"), bridge: new FakeRuntime(), log: () => undefined });
+  await app.close();
+  const reopened = new Store(dbPath);
+  try {
+    expect(reopened.runHistory.runs(id)[0]?.outcome).toBe("interrupted");
+  } finally {
+    reopened.close();
+  }
+  expect(copies(dbPath)).toEqual([]);
+});
+
+it("keeps private JSON keys and values across transactions, reopen and review deletion", () => {
+  const path = join(tempDir("review-records-"), "review.db");
+  const store = seeded(path);
+  try {
+    store.records.set(id, "settings", "ownership", "peer");
+    store.records.set(id, "impact", "change/page", { reopen: false });
+    expect(() => store.transaction(() => {
+      store.records.set(id, "settings", "ownership", "mine");
+      store.records.set(id, "impact", "change/page", null);
+      throw new Error("undo");
+    })).toThrow("undo");
+  } finally {
+    store.close();
+  }
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    expect(db.prepare("SELECT namespace, name, value_json FROM review_private WHERE review_id = ? ORDER BY namespace").all(id)).toEqual([
+      { namespace: "impact", name: "change/page", value_json: '{"reopen":false}' },
+      { namespace: "settings", name: "ownership", value_json: '"peer"' },
+    ]);
+  } finally {
+    db.close();
+  }
+  const reopened = new Store(path);
+  try {
+    expect(reopened.records.get(id, "settings", "ownership")).toBe("peer");
+    expect(reopened.records.all(id, "impact").get("change/page")).toEqual({ reopen: false });
+    reopened.records.set(id, "impact", "change/page", null);
+    expect(reopened.records.all(id, "impact").size).toBe(0);
+    reopened.deleteReview(id);
+    expect(reopened.records.get(id, "settings", "ownership")).toBeNull();
+  } finally {
+    reopened.close();
+  }
+});

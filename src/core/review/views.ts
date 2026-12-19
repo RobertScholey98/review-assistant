@@ -1,4 +1,3 @@
-import type { ReviewGuide } from "../planning";
 import {
   fail,
   ok,
@@ -32,7 +31,7 @@ import type { Rounds } from "../rounds";
 import { voiceIssues } from "../voice";
 import type { ReviewContext } from "./context";
 import { syncOf, standOf, titlesOf, contentsOf, type ReviewReadings, type Live, type Loaded } from "./readings";
-import { type SavedDecision, verificationTarget, decisionState } from "./readiness";
+import { verificationTarget, decisionState } from "./readiness";
 import type { ReviewSettings } from "./settings";
 import type { ChangePlanning } from "./planning";
 import { reviewAttention } from "./attention";
@@ -137,7 +136,7 @@ export class ReviewViews {
         stand: this.#host.adapt.stand(id),
         suggestions: this.#host.adapt.suggestions(id).filter(s => this.#host.settings.current().settings.insights?.some(entry => entry.at === s.insight)),
       },
-      ownership: this.#ctx.store.local<"mine" | "peer">(id, "settings", "ownership") ?? "mine",
+      ownership: this.#ctx.store.records.get(id, "settings", "ownership") ?? "mine",
       ...(runState?.service ? { service: runState.service } : {}),
       ...(runState?.tests.length ? { tests: runState.tests } : {}),
       ...(impacts.length ? { impacts } : {}),
@@ -153,7 +152,7 @@ export class ReviewViews {
       ),
       needsTightening: items.filter(({ row, content }) => voiceIssues(content, `items/${row.id}/item.json`).length > 0).length,
       pr: this.#ctx.store.pr(id),
-      guide: this.#ctx.store.local<ReviewGuide>(id, "settings", "guide") ?? undefined,
+      guide: this.#ctx.store.records.get(id, "settings", "guide") ?? undefined,
       files,
       threads: this.#reads.threadViews(review, threads),
       tally: tally(listings),
@@ -173,7 +172,7 @@ export class ReviewViews {
     // Reuse the snapshot already read for the overview. Only the dedicated
     // Finish path rechecks Git and issues a token or returns private text.
     if (runState && live.git.kind === "ok") {
-      const saved = this.#ctx.store.local<SavedDecision>(id, "settings", "completed");
+      const saved = this.#ctx.store.records.get(id, "settings", "completed");
       if (saved?.token && saved.token === decisionState(this.#ctx, this.#host.sessions, view, runState, live.git).token)
         return ok({ ...view, completedAt: saved.at });
     }

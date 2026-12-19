@@ -92,7 +92,7 @@ export class ReviewActions {
     const { id } = review;
     if (!Object.hasOwn(this.#handlers, action.kind)) return fail("invalid_action", "Unknown review action.");
     if (review.settledAt !== null && !ALLOWED_WHEN_SETTLED[action.kind]) return fail("invalid_action", SETTLED_REFUSAL);
-    if (this.#ctx.store.local(id, "settings", "ownership") === "peer") {
+    if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") {
       if (action.kind === "request_chain") return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
       if (action.kind === "send_round" || action.kind === "retry_round")
         return fail("invalid_action", "This review is read-only. Copy your proposed feedback for the author.");

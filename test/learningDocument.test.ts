@@ -469,7 +469,7 @@ describe("across a restart and a settle", () => {
     await act(r, n, { kind: "ask", text: "More?" });
     r.store.deleteReview(r.id);
     await r.polls(2);
-    expect([r.store.locals(r.id as ReviewId, "learn").size, r.store.locals(r.id as ReviewId, "learn-revision").size, r.logs]).toEqual([0, 0, []]);
+    expect([r.store.records.all(r.id as ReviewId, "learn").size, r.store.records.all(r.id as ReviewId, "learn-revision").size, r.logs]).toEqual([0, 0, []]);
   });
 });
 

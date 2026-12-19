@@ -38,7 +38,7 @@ export class ReviewHistory {
       const { review, project } = found;
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       const live = await this.#reads.liveOf(review, project, true);
-      if (this.#ctx.store.local(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can revert a change on this branch.");
+      if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can revert a change on this branch.");
       if (!live.tipCheckout) return fail("invalid_action", "Check out the reviewed branch before reverting.");
       try {
         return ok(await this.#ctx.store.coordination.withCheckout(live.tipCheckout, "Revert " + input.commit.slice(0, 9), () =>
@@ -71,7 +71,7 @@ export class ReviewHistory {
       const at = this.#ctx.at();
       this.#ctx.store.transaction(() => {
         for (const item of consumers) {
-          this.#ctx.store.setLocal(id, "impact", impact.key + "/" + item, { at, reopen: reopen.includes(item) });
+          this.#ctx.store.records.set(id, "impact", impact.key + "/" + item, { at, reopen: reopen.includes(item) });
           const previous = approved.get(item);
           if (!previous || !reopen.includes(item)) continue;
           this.#ctx.store.clearVerdict(id, item);
@@ -91,7 +91,7 @@ export class ReviewHistory {
     const { review, project } = found;
     if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
     const live = await this.#reads.liveOf(review, project, true);
-    if (this.#ctx.store.local(id, "settings", "ownership") === "peer") return fail("invalid_action", "This is someone else’s review. Leave a comment to suggest an edit.");
+    if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") return fail("invalid_action", "This is someone else’s review. Leave a comment to suggest an edit.");
     if (!live.tipCheckout) return fail("invalid_action", "Check out the reviewed branch before editing here.");
     try {
       return ok(await openSource({ folder: live.tipCheckout, review: id, branch: review.tip, path, live }, expected));
@@ -108,13 +108,13 @@ export class ReviewHistory {
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       const live = await this.#reads.liveOf(review, project, true);
       const folder = live.tipCheckout;
-      if (this.#ctx.store.local(id, "settings", "ownership") === "peer") return fail("invalid_action", "This is someone else’s review. Leave a comment to suggest an edit.");
+      if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") return fail("invalid_action", "This is someone else’s review. Leave a comment to suggest an edit.");
       if (!folder) return fail("invalid_action", "Check out the reviewed branch before saving here.");
       try {
         const result = await this.#ctx.store.coordination.withCheckout(folder, `Edit ${path} in ${id}`, () =>
           commitSource({ folder, review: id, branch: review.tip, path, live }, revision, text,
             () => this.#reads.stillCurrent(review, project, live), subject));
-        this.#ctx.store.setLocal(id, "edits", result.sha, { kind: "editor", paths: [path], parent: live.git.kind === "ok" ? live.git.tipSha : null });
+        this.#ctx.store.records.set(id, "edits", result.sha, { kind: "editor", paths: [path], parent: live.git.kind === "ok" ? live.git.tipSha : null });
         return ok(result);
       } catch (e) {
         return fail("invalid_action", reason(e));

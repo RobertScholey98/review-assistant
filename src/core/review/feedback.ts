@@ -37,7 +37,7 @@ export class ReviewFeedback {
       const { review, project } = found;
 
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
-      const peer = this.#ctx.store.local(id, "settings", "ownership") === "peer";
+      const peer = this.#ctx.store.records.get(id, "settings", "ownership") === "peer";
       if (peer && from.access === "change") return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
       const words = peer ? { ...from, access: "read-only" as const } : from;
       const result = "chain" in words ? this.#host.conversations.say(review, words) : await this.#host.conversations.start(review, project, words);
@@ -47,7 +47,7 @@ export class ReviewFeedback {
   }
 
   chatFile(id: ReviewId, key: string): Result<string> {
-    const data = this.#ctx.store.local<string>(id, "chat-bytes", key);
+    const data = this.#ctx.store.records.get(id, "chat-bytes", key);
     return data ? ok(data) : fail("not_found", "This attachment is unavailable.");
   }
 
@@ -60,7 +60,7 @@ export class ReviewFeedback {
 
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       if (action.kind !== "comment") return this.#host.learn.chat(review, action);
-      if (this.#ctx.store.local(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can request changes here.");
+      if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can request changes here.");
       const { item, target, text } = action;
       const last = this.#host.learn.chats(review).find(thread => thread.item === item)?.turns.at(-1);
       if (!last?.answer || last.n !== action.turn || (item !== null && item !== target)) return fail("invalid_action", "Check the latest answer before adding a comment.");
@@ -115,7 +115,7 @@ export class ReviewFeedback {
     return this.#ctx.inTurn(id, async () => {
       const found = this.#ctx.found(id);
       if (found === null) return this.#ctx.missing(id);
-      if (kind === "request" && this.#ctx.store.local(id, "settings", "ownership") === "peer")
+      if (kind === "request" && this.#ctx.store.records.get(id, "settings", "ownership") === "peer")
         return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
       const started = await this.#host.chains.start(found.review, found.project, from, kind);
       if (started.ok && kind === "request") await this.#host.rounds.noteRequests(found.review, found.project);

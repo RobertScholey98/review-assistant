@@ -181,8 +181,8 @@ describe("what a session last did", () => {
     await app.sessions.send(R, thread, "More");
     expect(app.row.last).toMatchObject({ state: "working", run: { id: "run-2", outcome: "open" }, error: null, events: [] });
     // A version that knows no records sends again, and leaves the old one behind.
-    const saved = app.store.local<object>(R, "sessions", app.row.key)!;
-    app.store.setLocal(R, "sessions", app.row.key, { ...saved, run: "run-3" });
+    const saved = app.store.records.get(R, "sessions", app.row.key)!;
+    app.store.records.set(R, "sessions", app.row.key, { ...saved, run: "run-3" });
     expect(app.row.last).toBeUndefined();
   });
 
@@ -356,7 +356,7 @@ describe("session decisions", () => {
       { action: "approve_once", kind: "command", run: "run-1", outcome: "recorded" },
     ]);
     expect(JSON.stringify(app.row.controls)).not.toContain("private");
-    expect(JSON.stringify(app.store.local(R, "session_controls", app.row.key))).not.toContain("private");
+    expect(JSON.stringify(app.store.records.get(R, "session_controls", app.row.key))).not.toContain("private");
     expect(app.runtime.controls).toHaveLength(4);
     // A second review can't read the record, and other sessions in the same review start empty.
     expect(app.sessions.list("other" as ReviewId)).toEqual([]);

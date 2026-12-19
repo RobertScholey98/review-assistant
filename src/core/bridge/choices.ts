@@ -30,7 +30,7 @@ export function withCurrentWriters(view: CoordinationView | null, sessions: read
 }
 
 export function retryProblem(store: Store, id: ReviewId, writer: ThreadRow, git: GitState) {
-  const previous = store.local<string>(id, "settings", "generationComparison");
+  const previous = store.records.get(id, "settings", "generationComparison");
   if (git.kind !== "ok") return git.reason;
   if ((previous && previous !== comparisonKey(git)) || (!previous && writer.startSha !== git.tipSha))
     return "The comparison changed. Start a new review from an updated preview.";
@@ -52,7 +52,7 @@ export function agentSetup(store: Store, id: ReviewId, git: GitState, agent: Age
     ? { thread: writer.n, blocked: retryProblem(store, id, writer, git),
       reason: safeText(writer.error || run?.error || "The writer stopped without publishing any review items.", 600) }
     : undefined;
-  const token = digest([id, store.local<string>(id, "settings", "agentVersion"), agent, comparisonKey(git),
+  const token = digest([id, store.records.get(id, "settings", "agentVersion"), agent, comparisonKey(git),
     writer?.n, writer?.state, writer?.activeAt, retry]);
   return { token, blocked, retry };
 }

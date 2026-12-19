@@ -68,7 +68,7 @@ export class ReviewIndex {
       ...(busy && { activity: { active: busy.length, waiting: busy.filter((s) => s.pending || s.status === "unreachable").length } }),
       projectName: project.name,
       ...(includeCheckout && {
-        checkoutPath: this.#ctx.store.local<{ checkout?: string }>(review.id, "settings", "plan")?.checkout ?? project.repoPath,
+        checkoutPath: this.#ctx.store.records.get(review.id, "settings", "plan")?.checkout ?? project.repoPath,
       }),
       tally: counts,
       threads: { open: threads.filter(underWay).length, failed: threads.filter((t) => t.phase.kind === "start_failed").length },

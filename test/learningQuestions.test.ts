@@ -477,8 +477,8 @@ describe("a private question", () => {
       const r = await rig();
       await start(r, BOTH);
       await replies(r, "Do you want it changed?");
-      const { explained: _explained, dismissed: _dismissed, ...before } = r.store.local<Record<string, unknown>>(r.id, "question", "1")!;
-      r.store.setLocal(r.id, "question", "1", before);
+      const { explained: _explained, dismissed: _dismissed, ...before } = r.store.records.get(r.id, "question", "1")!;
+      r.store.records.set(r.id, "question", "1", before);
       expect(pending(r)[0]).toEqual({ question: 1, reply: 2 });
     });
 

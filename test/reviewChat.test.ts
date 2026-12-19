@@ -44,7 +44,7 @@ describe("private review chat", () => {
     expect(r.learn.chat(r.review(), { ...action, file: { ...file, sizeBytes: 4 } }).ok).toBe(false);
     expect(r.learn.chat(r.review(), action).ok).toBe(true);
     expect(r.learn.chat(r.review(), { kind: "detach", item: ITEM, id }).ok).toBe(true);
-    expect(r.store.local(r.id, "chat-bytes", id)).toBeNull();
+    expect(r.store.records.get(r.id, "chat-bytes", id)).toBeNull();
     expect(r.learn.chat(r.review(), { ...question, parts: [], files: [id] }).ok).toBe(false);
     expect(r.bridge.started).toHaveLength(0);
   });

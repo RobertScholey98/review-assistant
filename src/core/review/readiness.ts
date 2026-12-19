@@ -7,7 +7,7 @@ import { checkoutHold, outstandingWork } from "../verification/work";
 import type { ReviewContext } from "./context";
 import type { Live } from "./readings";
 
-export type SavedDecision = { at: string; token: string; head?: string; ownership?: Completion["ownership"] };
+export type SavedDecision = { at: string; token: string; head?: string | null; ownership?: Completion["ownership"] };
 
 export function verificationTarget(review: ReviewSummary, live: Live, project: ProjectRow): VerificationTarget {
   // A missing tip checkout cannot start a command. Its saved process may still need stopping.

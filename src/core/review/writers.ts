@@ -63,7 +63,7 @@ export class ReviewWriters {
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       const choice = agentOptionsShape.safeParse(change.agent);
       if (!choice.success) return fail("invalid_action", "Check the provider, model and effort.");
-      if (choice.data.access === "read-only" || (choice.data.access === "write" && this.#ctx.store.local(id, "settings", "ownership") === "peer"))
+      if (choice.data.access === "read-only" || (choice.data.access === "write" && this.#ctx.store.records.get(id, "settings", "ownership") === "peer"))
         return fail("invalid_action", "Choose Ask first for the review writer.");
       const live = await this.#reads.liveOf(review, project, true);
       const agent = this.#host.settings.agent(id);
@@ -74,8 +74,8 @@ export class ReviewWriters {
       if (change.retry && (!retry || setup.retry?.blocked)) return fail("invalid_action", setup.retry?.blocked ?? "This writer can no longer be retried.");
       if (retry && live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
       const queued = this.#ctx.store.transaction(() => {
-        this.#ctx.store.setLocal(id, "settings", "agent", { access: "ask", ...choice.data });
-        this.#ctx.store.setLocal(id, "settings", "agentVersion", randomBytes(16).toString("hex"));
+        this.#ctx.store.records.set(id, "settings", "agent", { access: "ask", ...choice.data });
+        this.#ctx.store.records.set(id, "settings", "agentVersion", randomBytes(16).toString("hex"));
         if (!retry || live.git.kind !== "ok") return null;
         this.#ctx.store.updateThread(id, retry.n, { state: "closed", closedAt: this.#ctx.at() });
         return this.#queueWriter(review, live.git.tipSha, retry.message ?? "", retry.mode);
@@ -141,12 +141,12 @@ export class ReviewWriters {
       this.#ctx.store.insertReview(review);
       if (source) this.#ctx.store.resolveV1(source, review.createdAt, review.id);
       if (agent.ok) {
-        this.#ctx.store.setLocal(review.id, "settings", "agent", { access: "ask", ...agent.data });
-        this.#ctx.store.setLocal(review.id, "settings", "generationComparison", comparisonKey(live.git));
+        this.#ctx.store.records.set(review.id, "settings", "agent", { access: "ask", ...agent.data });
+        this.#ctx.store.records.set(review.id, "settings", "generationComparison", comparisonKey(live.git));
       }
       if (settings) {
-        this.#ctx.store.setLocal(review.id, "settings", "ownership", settings.ownership);
-        this.#ctx.store.setLocal(review.id, "settings", "plan", {
+        this.#ctx.store.records.set(review.id, "settings", "ownership", settings.ownership);
+        this.#ctx.store.records.set(review.id, "settings", "plan", {
           ...(source && { instructionsHash: createHash("sha256").update(input.instructions).digest("hex") }),
           token: settings.plan.token, checkout: settings.plan.checkout.path, source: settings.plan.source, base: settings.plan.base, tip: settings.plan.tip, mergeBase: settings.plan.mergeBase,
         });
@@ -215,8 +215,8 @@ export class ReviewWriters {
       // A linked checkout can have its dependencies and dev server ready. Re-check the branch at dispatch.
       const pinned = row.purpose === "generate" && row.mode === "tip" ? await this.#reads.pinnedCheckout(review, project) : undefined;
       const cwd = row.mode === "tip" ? pinned?.path ?? await this.#ctx.git.checkoutOf(project.repoPath, review.tip) : project.repoPath;
-      const plan = row.purpose === "generate" ? this.#ctx.store.local<Pick<Plan, "base" | "tip" | "mergeBase">>(id, "settings", "plan") : null;
-      const pinnedComparison = row.purpose === "generate" && this.#ctx.store.local<string>(id, "settings", "generationComparison");
+      const plan = row.purpose === "generate" ? this.#ctx.store.records.get(id, "settings", "plan") : null;
+      const pinnedComparison = row.purpose === "generate" && this.#ctx.store.records.get(id, "settings", "generationComparison");
       const compared = plan || pinnedComparison ? await this.#ctx.git.state(project.repoPath, review.base, review.tip) : null;
       result = this.#ctx.closed || !this.#ctx.store.review(id) || (pinnedComparison && (!compared || comparisonKey(compared) !== pinnedComparison)) || (plan && (compared?.kind !== "ok" || compared.baseSha !== plan.base.sha || compared.tipSha !== plan.tip.sha || compared.mergeBase !== plan.mergeBase))
         ? { kind: "failed", error: "The comparison changed before the writer started. Check a fresh preview." }

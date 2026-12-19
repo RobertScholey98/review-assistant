@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readiness, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
+import { readiness, VERIFICATION_SCHEMA, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
+import { RunHistory } from "../src/core/verification/history";
 import { previewTarget } from "../src/core/verification/projects";
 import type { ReviewId } from "../src/core/types";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
@@ -36,13 +37,14 @@ const servers: Server[] = [];
 function database(path = ":memory:"): DatabaseSync {
   const made = new DatabaseSync(path);
   made.exec("PRAGMA foreign_keys = ON; CREATE TABLE IF NOT EXISTS review(id TEXT PRIMARY KEY)");
+  made.exec(VERIFICATION_SCHEMA);
   for (const id of [ID, OTHER]) made.prepare("INSERT OR IGNORE INTO review(id) VALUES (?)").run(id);
   return made;
 }
 
 /** `TMPDIR` is the one variable a script may use to leave the tests a sign of what it did. */
 function service(options: VerificationOptions = {}, on = db): Verification {
-  const made = new Verification(on, (id) => told.push(id), { graceMs: 1500, startupMs: 15_000, ...options, env: { ...process.env, TMPDIR: scratch, ...options.env } });
+  const made = new Verification(new RunHistory(on), (id) => told.push(id), { graceMs: 1500, startupMs: 15_000, ...options, env: { ...process.env, TMPDIR: scratch, ...options.env } });
   open.push(made);
   return made;
 }
@@ -458,6 +460,7 @@ describe("the suites a review requires", () => {
     expect((await runTests(v, "test:none")).run?.outcome).toBe("empty");
     expect(await against(v)).toEqual(["tests_failed test:slow", "tests_failed test:none"]);
     db.exec("UPDATE verification_run SET outcome = 'running', finished_at = NULL WHERE plan = 'test:none'");
+    new RunHistory(db).recoverInterrupted();
     expect(standing(await service().view(target()), "test:none").run?.outcome).toBe("interrupted");
     expect(await against(v)).toEqual(["tests_failed test:slow", "tests_failed test:none"]);
   });
@@ -1035,7 +1038,10 @@ describe("closing", () => {
       const v = service();
       const done = (await runTests(v)).run!;
       db.exec("UPDATE verification_run SET outcome = 'running', finished_at = NULL");
-      expect(standing(await service().view(target())).run).toMatchObject({ id: done.id, outcome: "interrupted", detail: expect.stringContaining("closed before") });
+      const other = service();
+      expect(standing(await other.view(target())).run).toMatchObject({ id: done.id, outcome: "running" });
+      new RunHistory(db).recoverInterrupted();
+      expect(standing(await other.view(target())).run).toMatchObject({ id: done.id, outcome: "interrupted", detail: expect.stringContaining("closed before") });
       expect(running(bystander.pid!)).toBe(true);
       const columns = db.prepare("SELECT name FROM pragma_table_info('verification_run')").all().map((c) => c.name);
       expect(columns.filter((c) => /pid|port/.test(String(c)))).toEqual([]);

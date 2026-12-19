@@ -51,7 +51,7 @@ async function reviewed(start: Files = {}) {
     /** A commit the app recorded as its own, which is the only kind it may undo. */
     fix(files: Files = FIX) {
       const sha = commit("Raise the limit", files);
-      store.setLocal(id, "edits", sha, { kind: "editor", paths: Object.keys(files), parent: git(repo.root, "rev-parse", sha + "^") });
+      store.records.set(id, "edits", sha, { kind: "editor", paths: Object.keys(files), parent: git(repo.root, "rev-parse", sha + "^") });
       return sha;
     },
     preview: async (sha: string, path = "src/hook.ts") => inspectHistory(await context(), { path, commit: sha, reverse: true }),

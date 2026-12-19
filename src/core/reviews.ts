@@ -59,7 +59,7 @@ import type { CoordinationAction, ReplyOutcome } from "./coordination/types";
 import type { Source } from "./decisions/editor";
 import type { Project, ProjectInput } from "./verification/projects";
 import type { SetupModel, SetupRun } from "./verification/suggest";
-import type { Completion, Verification, VerificationAction } from "./verification";
+import { type Completion, Verification, type VerificationAction } from "./verification";
 import { CLOSED_BEFORE_START } from "./lanes";
 import { commentedItems } from "./machines";
 import type { UiPrefs, UiPrefsPatch } from "./prefs";
@@ -120,7 +120,14 @@ export class Reviews {
   private constructor(options: ReviewsOptions) {
     this.#ctx = new ReviewContext(options);
     const coverage = new Coverage(this.#ctx.git, this.#ctx.store.decisions);
-    this.#verification = this.#ctx.store.openVerification((id) => this.#ctx.changed(id));
+    const { store } = this.#ctx;
+    this.#verification = new Verification(store.runHistory, id => this.#ctx.changed(id), {
+      claim: folder => store.coordination.claimTests(folder),
+      project: id => {
+        const review = store.review(id);
+        return review ? store.environment(review.projectId) ?? undefined : undefined;
+      },
+    });
     this.#reads = new ReviewReadings(this.#ctx, coverage);
     this.#settings = new ReviewSettings(this.#ctx, options.bridge);
     this.#projects = new ReviewProjects(this.#ctx, this.#settings, options.bridge);
@@ -303,6 +310,7 @@ export class Reviews {
   static open(options: ReviewsOptions): Reviews {
     mkdirSync(options.blobsDir, { recursive: true });
     const service = new Reviews(options);
+    service.#ctx.store.runHistory.recoverInterrupted();
     for (const row of service.#ctx.store.threadsInState("starting")) service.#ctx.store.updateThread(row.review, row.n, { state: "start_failed", error: CLOSED_BEFORE_START });
     // A thread closed while it was starting is such a start too. Every answer T3 gives is written down as an id or an
     // error, so a closed row with neither never had one. It stays closed, and the note shows once the user reopens it.

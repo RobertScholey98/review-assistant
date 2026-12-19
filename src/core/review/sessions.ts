@@ -61,7 +61,7 @@ export class SessionActions {
           return fail("invalid_action", "Confirm the session stopped before freeing this checkout.");
         return this.#sessions.release(held.id);
       }
-      if (this.#ctx.store.local(id, "settings", "ownership") === "peer" && !["cancel", "check"].includes(action.kind))
+      if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer" && !["cancel", "check"].includes(action.kind))
         return fail("invalid_action", "This review cannot dispatch changes on the author’s branch.");
       const result = await this.#rounds.coordinate(found.review, found.project, action);
       this.#ctx.changed(id);

@@ -95,7 +95,7 @@ export class ReviewFixes {
           seq: c.facts.entries.at(-1)?.seq ?? null,
           approved: own || c.facts.approvedAt !== null,
           open: this.#chainOpen(review, c, own),
-          accepted: own ? accepted : this.#ctx.store.local<AcceptedFix>(id, FIX_NAMESPACE, String(c.n)),
+          accepted: own ? accepted : this.#ctx.store.records.get(id, FIX_NAMESPACE, String(c.n)),
         };
       });
     const threads = await this.#reads.threads(id, repo, live, true);
@@ -146,7 +146,7 @@ export class ReviewFixes {
     const at = this.#ctx.at();
     this.#ctx.store.transaction(() => {
       if (chain.facts.approvedAt === null) this.#ctx.store.setChainApproved(id, n, at);
-      this.#ctx.store.setLocal(id, FIX_NAMESPACE, String(n), { ...accepted, at });
+      this.#ctx.store.records.set(id, FIX_NAMESPACE, String(n), { ...accepted, at });
       if (reason !== null || !evidence) return;
       this.#ctx.store.setVerdict(id, row.id, fingerprint(content.files, tipBlobs), at);
       this.#ctx.store.decisions.record(id, git, at, { ...evidence.decision, ...(prior?.confirmed && { confirmed: prior.confirmed }) });

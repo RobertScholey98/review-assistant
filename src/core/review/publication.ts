@@ -1,4 +1,3 @@
-import type { ReviewGuide } from "../planning";
 import type { Asks } from "../asks";
 import type { Chains } from "../chains";
 import type { ReplyOutcome } from "../coordination/types";
@@ -226,7 +225,7 @@ export class ReviewPublication {
         // unchanged leaves the stored order alone.
         path: readingPath(this.#ctx.store.path(id), order)?.groups ?? null,
         pr: this.#ctx.store.pr(id),
-        guide: this.#ctx.store.local<ReviewGuide>(id, "settings", "guide"),
+        guide: this.#ctx.store.records.get(id, "settings", "guide"),
         items: picked.map((i) => ({ id: i.row.id, content: i.content })),
       }),
       items: picked.map((i) => i.row.id),
@@ -332,7 +331,7 @@ export class ReviewPublication {
     const changed: ItemId[] = [];
     const restamped: { item: ItemId; n: number; rev: string }[] = [];
     let unchanged = 0;
-    const lastGuide = this.#ctx.store.local<ReviewGuide>(id, "settings", "guide");
+    const lastGuide = this.#ctx.store.records.get(id, "settings", "guide");
     const guide = copy.guide ?? lastGuide;
     const guideChanged = copy.guide !== null && JSON.stringify(lastGuide) !== JSON.stringify(copy.guide);
     const guideChecks = guide ? guideIssues(guide, new Set([...byId.keys(), ...inCopy]), new Set([
@@ -409,9 +408,9 @@ export class ReviewPublication {
       if (path) this.#ctx.store.setPath(id, nextPath);
       if (pr && copy.pr !== null) {
         this.#ctx.store.setPr(id, copy.pr);
-        this.#ctx.store.setLocal(id, "settings", "prComparison", digest(live.git));
+        this.#ctx.store.records.set(id, "settings", "prComparison", digest(live.git));
       }
-      if (copy.guide !== null) this.#ctx.store.setLocal(id, "settings", "guide", copy.guide);
+      if (copy.guide !== null) this.#ctx.store.records.set(id, "settings", "guide", copy.guide);
       for (const item of copy.items) {
         if (!created.includes(item.id) && !changed.includes(item.id)) continue;
         this.#ctx.store.writeRevision({
@@ -449,8 +448,8 @@ export class ReviewPublication {
     const at = this.#ctx.at();
     this.#ctx.store.transaction(() => {
       for (const item of input.items) this.#ctx.store.deleteItem(id, item);
-      const guide = this.#ctx.store.local<ReviewGuide>(id, "settings", "guide");
-      if (guide?.explainers || guide?.attentionItems) this.#ctx.store.setLocal(id, "settings", "guide", { ...guide,
+      const guide = this.#ctx.store.records.get(id, "settings", "guide");
+      if (guide?.explainers || guide?.attentionItems) this.#ctx.store.records.set(id, "settings", "guide", { ...guide,
         attentionItems: guide.attentionItems?.filter(item => !input.items.includes(item)),
         explainers: guide.explainers?.map(e => ({ ...e, items: e.items.filter(item => !input.items.includes(item)) })),
       });
@@ -521,7 +520,7 @@ export class ReviewPublication {
       this.#ctx.store.replaceChapters(review.id, copy.chapters);
       this.#ctx.store.setPath(review.id, path);
       if (copy.pr !== null) this.#ctx.store.setPr(review.id, copy.pr);
-      if (copy.guide != null) this.#ctx.store.setLocal(review.id, "settings", "guide", copy.guide);
+      if (copy.guide != null) this.#ctx.store.records.set(review.id, "settings", "guide", copy.guide);
       for (const item of copy.items) {
         this.#ctx.store.writeRevision({
           review: review.id,

@@ -113,7 +113,7 @@ export class ReviewReadings {
 
   async pinnedCheckout(review: ReviewSummary, project: ProjectRow, requested?: string) {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(review.tip)) return undefined;
-    const preferred = requested ?? this.#ctx.store.local<{ checkout?: string }>(review.id, "settings", "plan")?.checkout ?? project.repoPath;
+    const preferred = requested ?? this.#ctx.store.records.get(review.id, "settings", "plan")?.checkout ?? project.repoPath;
     const matches = (await this.#ctx.git.worktrees(project.repoPath)).filter((tree) => tree.head === review.tip);
     const target = matches.find((tree) => samePath(tree.path, preferred)) ?? (matches.length === 1 ? matches[0] : undefined);
     return target && { path: target.path, branch: target.branch ?? "(detached)" };

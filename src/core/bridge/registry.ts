@@ -29,7 +29,7 @@ const records = "session_records";
  * message, whose end says nothing of it. It is null for an answer, which may well have gone to that run.
  * `unsure` is set once a message may have arrived without the app knowing, so a run that shows up can't be put down to the next one.
  */
-type Saved = { thread: ThreadId; run: string | null; view: ReviewSession; watching: boolean; checkout?: string | null; unnamed?: { known: string | null }; unsure?: true };
+export type Saved = { thread: ThreadId; run: string | null; view: ReviewSession; watching: boolean; checkout?: string | null; unnamed?: { known: string | null }; unsure?: true };
 /** The assignment a fix is sent for, whose lease covers it. */
 type Covered = { readonly checkout: string; readonly writerModel?: WriterModel };
 type Host = {
@@ -77,7 +77,7 @@ export class ReviewSessions {
     this.#host = host;
     this.#book.recoverSessions();
     for (const review of host.store.reviews()) {
-      for (const [key, row] of host.store.locals<Saved>(review.id, space)) {
+      for (const [key, row] of host.store.records.all(review.id, space)) {
         if (row.watching) this.#watching.set(key, review.id);
       }
     }
@@ -93,14 +93,14 @@ export class ReviewSessions {
   }
 
   #read(id: ReviewId, key: string) {
-    return this.#host.closed() ? null : this.#host.store.local<Saved>(id, space, key);
+    return this.#host.closed() ? null : this.#host.store.records.get(id, space, key);
   }
 
   #save(id: ReviewId, saved: Saved) {
     const host = this.#host;
     if (host.closed() || !host.store.review(id)) return;
     const key = saved.view.key;
-    host.store.setLocal(id, space, key, saved);
+    host.store.records.set(id, space, key, saved);
     if (saved.watching) this.#watching.set(key, id);
     else this.#watching.delete(key);
     host.changed(id);
@@ -110,9 +110,9 @@ export class ReviewSessions {
   list(id: ReviewId): (ReviewSession & { readonly last?: SessionLast })[] {
     const unknown = new Map(this.#book.sessions().flatMap((s) => (s.state === "unknown" && s.thread !== null ? [[s.thread, s] as const] : [])));
     const numbers = new Map(this.#host.store.threads(id).flatMap(r => r.threadId ? [[r.threadId, r.n] as const] : []));
-    const kept = this.#host.store.locals(id, records);
+    const kept = this.#host.store.records.all(id, records);
     const controls = this.#controls.list(this.#host.store, id);
-    return Array.from(this.#host.store.locals<Saved>(id, space).values(), ({ thread, view, run }) => {
+    return Array.from(this.#host.store.records.all(id, space).values(), ({ thread, view, run }) => {
       const record = this.#recorded(kept.get(view.key), run);
       const last: SessionLast | null = record && { ...record, connection: this.#connection.get(thread) ?? "unread" };
       // A request from before the app opened may be gone, so it asks for nothing until a reading finds it.
@@ -134,12 +134,12 @@ export class ReviewSessions {
   #note(id: ReviewId, row: Saved, at: string, say: (previous: SessionRecord) => SessionRecord) {
     const latest = this.#read(id, row.view.key);
     if (!latest || latest.run !== row.run || latest.unnamed) return;
-    const stored = this.#recorded(this.#host.store.local(id, records, row.view.key), row.run);
+    const stored = this.#recorded(this.#host.store.records.get(id, records, row.view.key), row.run);
     if (stored && stored.at > at) return;
     const record = say(stored ?? { ...accepted(row.run, at, "unread"), state: "unconfirmed" });
     const repeats = stored !== null && same(stored, record);
     if (repeats && Date.parse(record.at) - Date.parse(stored.at) < CONFIRM_MS) return;
-    this.#host.store.setLocal(id, records, row.view.key, { for: row.run, record });
+    this.#host.store.records.set(id, records, row.view.key, { for: row.run, record });
     if (!repeats) this.#host.changed(id);
   }
 
@@ -147,8 +147,8 @@ export class ReviewSessions {
   #begin(id: ReviewId, saved: Saved) {
     const { store } = this.#host;
     if (this.#host.closed() || !store.review(id)) return;
-    const before = readStored(store.local(id, records, saved.view.key))?.record.activity;
-    store.setLocal(id, records, saved.view.key, { for: saved.run, record: accepted(saved.run, saved.view.at, before ?? "unread") });
+    const before = readStored(store.records.get(id, records, saved.view.key))?.record.activity;
+    store.records.set(id, records, saved.view.key, { for: saved.run, record: accepted(saved.run, saved.view.at, before ?? "unread") });
     this.#save(id, saved);
   }
 

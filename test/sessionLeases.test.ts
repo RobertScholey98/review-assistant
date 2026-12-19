@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { WriterModel } from "../src/core/bridge/models";
 import { ReviewSessions } from "../src/core/bridge/registry";
-import { createTables } from "../src/core/coordination/schema";
+import { migrate } from "../src/core/storage/migrate";
 import { Reviews } from "../src/core/reviews";
 import { Store } from "../src/core/store";
 import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type StatusResult, type ThreadId } from "../src/core/types";
@@ -583,8 +583,8 @@ describe("a session with no known checkout", () => {
     const thread = await app.started();
     const key = app.sessions.key(R, thread);
     app.book.endSession(app.book.sessions()[0]!.id);
-    const { checkout: _, ...old } = app.store.local<{ checkout?: string }>(R, "sessions", key)!;
-    app.store.setLocal(R, "sessions", key, old);
+    const { checkout: _, ...old } = app.store.records.get(R, "sessions", key)!;
+    app.store.records.set(R, "sessions", key, old);
     app = app.restart();
     expect(failure(await app.send(thread))).toContain("still at work");
     await app.sessions.poll();
@@ -614,13 +614,14 @@ describe("a session with no known checkout", () => {
 });
 
 it("adds sessions to a journal an earlier version wrote, and keeps its leases", () => {
-  const db = new DatabaseSync(join(tempDir("review-journal-"), "reviews.db"));
-  createTables(db);
+  const path = join(tempDir("review-journal-"), "reviews.db");
+  const db = new DatabaseSync(path);
+  migrate(db, path);
   for (const column of ["session_state", "review_id", "thread_id", "run_id", "known_run"]) db.exec(`ALTER TABLE coordination_operation DROP COLUMN ${column}`);
   db.exec("UPDATE coordination_version SET version = 1");
   db.exec("INSERT INTO coordination_operation(checkout, reason, token, pid, state, started_at) VALUES ('/x', 'Edit', 't', 1, 'running', 'now')");
   db.exec("INSERT INTO coordination_lease(checkout, operation_id, reason, since) VALUES ('/x', 1, 'Edit', 'now')");
-  createTables(db);
+  migrate(db, path);
   expect(db.prepare("SELECT l.checkout, o.session_state FROM coordination_lease l JOIN coordination_operation o ON o.id = l.operation_id").get()).toEqual({ checkout: "/x", session_state: null });
   db.close();
 });

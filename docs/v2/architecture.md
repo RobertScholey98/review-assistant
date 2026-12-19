@@ -29,6 +29,14 @@ Register a handler under the same name in `src/server/http.ts`. TypeScript check
 
 Keep the agent wire format stable for existing writers. The compatibility test compares every method, access group, transport and path pattern against the pre-refactor server in `test/fixtures/httpRoutes.txt`. The reviews-only UI listing remains available to the verification harness while the window uses Home. Run `npx vitest run test/http test/renderer/httpClient.test.ts` to exercise the routes and clients.
 
+## Review storage
+
+`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and backs up an existing database once before an upgrade. Review steps 1–17, coordination steps 1–4 and any missing verification tables or index are brought up to date in one transaction. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
+
+Keep the historical sequences fixed. For the next schema change, define the SQL or migration function with its feature and append it to `updates` in the runner. All features share SQLite’s `user_version` from 18 onwards. Test upgrades and rollback in `test/storage.test.ts` and `test/migration.test.ts`.
+
+`store.records` reads and writes private JSON on the same connection and transaction as the review. Declare fixed keys or named collections in `src/core/storage/records.ts`. Names are part of the stored format. A null write deletes the value. Types constrain callers at compile time. Keep defaults for older rows and any runtime validation in the owning feature.
+
 ## Review service
 
 `Reviews.open` creates one set of services for a store. HTTP and CLI callers continue to use `Reviews`. It wires the feature services, owns startup and shutdown, and collects the item facts used for writing suggestions. The review page types and user actions live in `src/core/review/contracts.ts` and remain available from `src/core/types.ts`.

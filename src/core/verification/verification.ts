@@ -3,13 +3,12 @@
  * shown. Test results are stored with the exact code they ran on. The application is not: its process ends with the app.
  */
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail, ok, reason, type Result, type ReviewId } from "../types";
 import { readCheckout, realFolder, type Checkout } from "./checkout";
 import { Group, type Ended } from "./group";
 import { problemsOf, routeCheck } from "./health";
-import { RunHistory, type Choice, type Finish, type StoredRun } from "./history";
+import type { RunHistory, Choice, Finish, StoredRun } from "./history";
 import { chooseAddress, findPage, freePort, isPage, listenersOf, NO_ANSWER, ownAddress, portTaken, probe, saysPortInUse, usable, type Address, type Found, type Listener } from "./listen";
 import { Log, secretsOf } from "./log";
 import { commandDigest, environment, inherited, plansOf, settings, type Plan } from "./plans";
@@ -191,8 +190,8 @@ export class Verification {
   readonly #tells = new Map<ReviewId, NodeJS.Timeout>();
   #closing: Promise<void> | null = null;
 
-  constructor(db: DatabaseSync, changed: (id: ReviewId) => void, options: VerificationOptions = {}) {
-    this.#history = new RunHistory(db);
+  constructor(history: RunHistory, changed: (id: ReviewId) => void, options: VerificationOptions = {}) {
+    this.#history = history;
     this.#project = options.project;
     this.#tell = changed;
     this.#env = options.env ?? process.env;

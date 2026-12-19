@@ -108,7 +108,7 @@ describe("where an import leads at each revision", () => {
     const r = await approved({ "package/index.ts": "export const load = 1;\n", "page.ts": page }, { page: ["page.ts"] });
     const impacts = await r.after({ "package.ts": "export const load = 2;\n" });
     expect(impacts).toMatchObject([{ path: "package.ts", previousPath: "package/index.ts", groups: [{ reason: "Imports load, now from package.ts instead of package/index.ts" }] }]);
-    r.store.setLocal(review, "impact", impacts[0]!.key + "/page", { reopen: false });
+    r.store.records.set(review, "impact", impacts[0]!.key + "/page", { reopen: false });
     expect(await r.impacts()).toEqual([]);
   });
 

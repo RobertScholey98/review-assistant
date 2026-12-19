@@ -1,4 +1,4 @@
-import { decisionState, verificationTarget, type SavedDecision } from "./readiness";
+import { decisionState, verificationTarget } from "./readiness";
 import type { ReviewViews } from "./views";
 import type { ReviewSessions } from "../bridge/registry";
 import { digest } from "../decisions/ranges";
@@ -23,7 +23,7 @@ import type { ReviewReadings } from "./readings";
 import type { ReviewContext } from "./context";
 import type { ReviewSettings } from "./settings";
 
-type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
+export type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
 
 type Host = {
   readonly settings: Pick<ReviewSettings, "textAgent">;
@@ -83,14 +83,14 @@ export class ReviewCompletion {
         view.git.baseSha !== live.git.baseSha || !await this.#reads.stillCurrent(review, project, live))) {
       return fail("invalid_action", "The comparison moved while checking readiness. Check the latest version.");
     }
-    const record = this.#ctx.store.local<SavedDecision>(id, "settings", "completed");
+    const record = this.#ctx.store.records.get(id, "settings", "completed");
     const completedAt = record?.token === token ? record.at : null;
     // Older receipts only identify the decision by token. Don't guess their
     // owner or revision when the current checks no longer match.
     // A fresh passing run can leave us ready again with a new token.
     const history = record?.head && record.ownership === ownership && record.token !== token
       ? { earlierDecision: { at: record.at, head: record.head } } : {};
-    const writtenFor = this.#ctx.store.local<string>(id, "settings", "prComparison");
+    const writtenFor = this.#ctx.store.records.get(id, "settings", "prComparison");
     const current = writtenFor === digest(view.git) && view.items.every(i => i.freshness === "current");
     const tested = verification?.tests.filter(t => t.required).map(t => t.plan) ?? [];
     const draft = token && head ? localDraft(view, head, tested, current) : null;
@@ -107,7 +107,7 @@ export class ReviewCompletion {
   }
 
   async #suggestion(id: ReviewId, token: string, owner: Completion["ownership"]): Promise<DraftSuggestion | undefined> {
-    const row = this.#ctx.store.local<ShareAttempt>(id, "settings", "share");
+    const row = this.#ctx.store.records.get(id, "settings", "share");
     if (!row || row.token !== token) return;
     if (row.result) return row.result;
     const answer = await this.#host.sessions.result(id, row.thread).catch(() => null);
@@ -115,8 +115,8 @@ export class ReviewCompletion {
     const text = answer.kind === "text" && parseDraft(answer.text, owner);
     const result: DraftSuggestion = text ? { kind: "ready", model: row.model, text }
       : { kind: "failed", error: answer.kind === "failed" ? answer.error : "The writer didn’t return usable text. Your draft is unchanged." };
-    if (!this.#ctx.closed && this.#ctx.store.local<ShareAttempt>(id, "settings", "share")?.thread === row.thread)
-      this.#ctx.store.setLocal(id, "settings", "share", { ...row, result });
+    if (!this.#ctx.closed && this.#ctx.store.records.get(id, "settings", "share")?.thread === row.thread)
+      this.#ctx.store.records.set(id, "settings", "share", { ...row, result });
     return result;
   }
 
@@ -157,7 +157,7 @@ export class ReviewCompletion {
         message: draftMessage(v, head, tests, evidence),
       });
       if (started.kind === "failed") return fail("unavailable", started.error);
-      this.#ctx.store.setLocal(id, "settings", "share", { thread: started.thread, token, model: agent.model, effort: agent.effort } satisfies ShareAttempt);
+      this.#ctx.store.records.set(id, "settings", "share", { thread: started.thread, token, model: agent.model, effort: agent.effort } satisfies ShareAttempt);
       this.#ctx.changed(id);
       return ok({ ...latest.data, suggestion: { kind: "writing", model: agent.model, effort: agent.effort } });
     });
@@ -171,7 +171,7 @@ export class ReviewCompletion {
       if (!state.readiness.ready || !state.token || state.token !== token)
         return fail("invalid_action", state.readiness.blockers[0]?.message ?? "The review changed. Check the latest results before finishing.");
       const completedAt = state.completedAt ?? this.#ctx.at();
-      this.#ctx.store.setLocal(id, "settings", "completed", { token, at: completedAt, head: state.head, ownership: state.ownership });
+      this.#ctx.store.records.set(id, "settings", "completed", { token, at: completedAt, head: state.head, ownership: state.ownership });
       // Finishing records a new decision, even when the reviewer gets here
       // before the last approval's shortcut has disappeared in another window.
       this.#host.forgetApproval(id);

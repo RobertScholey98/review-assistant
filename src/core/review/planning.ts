@@ -55,7 +55,7 @@ export class ChangePlanning {
   }
 
   planningState(id: ReviewId): PlanningState | null {
-    const state = this.#ctx.store.local<PlanningState>(id, "orchestration", "batch");
+    const state = this.#ctx.store.records.get(id, "orchestration", "batch");
     if (state?.state === "planning" && !this.#planning.has(id))
       return { ...state, state: "failed", problem: "Planning was interrupted. Check the pending requests and send again." };
     return state;
@@ -86,7 +86,7 @@ export class ChangePlanning {
     const message = routingPrompt(review.title, input, action.plan);
     if (message.length > 160000) return fail("invalid_action", "Too much open work for one plan. Reduce the pending requests and try again.");
     const job: PendingPlan = { action: { ...action, batchToken }, input, agent: agent.data, writer: JSON.stringify(writer.data), started: Date.now() };
-    this.#ctx.store.setLocal(id, "orchestration", "batch", { state: "planning", agent: job.agent, batch: job.action });
+    this.#ctx.store.records.set(id, "orchestration", "batch", { state: "planning", agent: job.agent, batch: job.action });
     this.#planning.set(id, job);
     this.#ctx.changed(id);
     this.#ctx.track(this.#startPlan(id, job, message).catch(e => this.#endPlan(id, job, reason(e))));
@@ -114,7 +114,7 @@ export class ChangePlanning {
     if (!this.#ctx.store.review(id)) return;
     const state: PlanningState | null = problem === undefined ? null :
       { state: "failed", agent: job.agent, batch: job.action, problem: problem.slice(0, 600) || "No plan was returned." };
-    this.#ctx.store.setLocal(id, "orchestration", "batch", state);
+    this.#ctx.store.records.set(id, "orchestration", "batch", state);
     this.#ctx.changed(id);
   }
 
@@ -135,7 +135,7 @@ export class ChangePlanning {
       await this.#ctx.inTurn(id, async () => {
         if (this.#ctx.closed || this.#planning.get(id) !== job) return;
         const found = this.#ctx.found(id);
-        if (!found || found.review.settledAt || this.#ctx.store.local(id, "settings", "ownership") === "peer")
+        if (!found || found.review.settledAt || this.#ctx.store.records.get(id, "settings", "ownership") === "peer")
           return this.#endPlan(id, job, "This review is no longer open for changes.");
         const writer = this.#host.settings.agent(id);
         if (!writer.ok || JSON.stringify(writer.data) !== job.writer)
@@ -155,7 +155,7 @@ export class ChangePlanning {
     if (!found) return this.#ctx.missing(id);
     if (found.review.settledAt) return fail("invalid_action", "This review is not active in the private runtime.");
     if ("key" in job) {
-      const row = this.#ctx.store.local<{thread:ThreadId; model:string}>(id, "advice", job.key);
+      const row = this.#ctx.store.records.get(id, "advice", job.key);
       if (!row) return fail("not_found", "No such suggestion in this review.");
       const answer = await this.#host.sessions.result(id, row.thread);
       if (answer?.kind === "failed") return fail("unavailable", answer.error);
@@ -212,7 +212,7 @@ export class ChangePlanning {
     });
     if (started.kind === "failed") return fail("unavailable", started.error);
     const key = randomBytes(16).toString("hex");
-    this.#ctx.store.setLocal(id, "advice", key, {thread:started.thread,model:agent.model});
+    this.#ctx.store.records.set(id, "advice", key, {thread:started.thread,model:agent.model});
     return ok({key,model:agent.model});
   }
 

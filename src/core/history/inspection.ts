@@ -19,7 +19,7 @@ export type Inspection = {
   live: Comparison & { tipCheckout: string | null };
 };
 
-type LocalEdit = { kind: "editor" | "revert"; paths: readonly string[]; parent: string };
+export type LocalEdit = { kind: "editor" | "revert"; paths: readonly string[]; parent: string | null };
 const short = (sha: string) => sha.slice(0, 9);
 
 function samePath(change: FileChange, path: string) {
@@ -56,7 +56,7 @@ export async function changesSinceApproval(git: Pick<Git, "changes">, repo: stri
 
 /** Trailers help people navigate. Only a locally recorded operation can confer a right to undo. */
 function describe({ db, review }: Inspection, commits: Awaited<ReturnType<typeof commitsBetween>>): HistoryCommit[] {
-  const operations = db.locals<LocalEdit>(review.id, "edits");
+  const operations = db.records.all(review.id, "edits");
   const fixes = new Map<string, Set<ChainN>>();
   for (const effect of db.coordination.effects({ review: review.id })) {
     if (!effect.commit || effect.source.kind !== "assignment") continue;
@@ -93,7 +93,7 @@ async function eligible(ctx: Inspection, selected: HistoryCommit, parents: strin
 async function blocked(ctx: Inspection, selected: HistoryCommit, parents: string[], affected: readonly FileChange[]): Promise<string | null> {
   const { db, review, live } = ctx;
   const folder = live.tipCheckout;
-  if (db.local(review.id, "settings", "ownership") === "peer") return "Reverts are disabled on someone else’s review.";
+  if (db.records.get(review.id, "settings", "ownership") === "peer") return "Reverts are disabled on someone else’s review.";
   if (selected.origin === "other") return "Only changes recorded by Review Assistant can be reverted here.";
   if (parents.length !== 1) return "Merge commits need a manual revert.";
   if (live.git.kind !== "ok") return live.git.reason;
@@ -200,7 +200,7 @@ export async function reverseChange(ctx: Inspection, input: { path: string; comm
   const sha = await checkoutGit(folder, ["commit-tree", tree, "-p", head, "-m", title, "-m", "Reverts " + input.commit + " in " + review.id + "."]);
   if (!await current()) throw new Error("The comparison moved. Reopen the preview before reverting.");
   await advanceCheckout(folder, review.tip, title, head, sha);
-  db.setLocal(review.id, "edits", sha, { kind: "revert", paths: preview.files.map((f) => f.path), parent: head } satisfies LocalEdit);
+  db.records.set(review.id, "edits", sha, { kind: "revert", paths: preview.files.map((f) => f.path), parent: head } satisfies LocalEdit);
   return { sha };
 }
 

@@ -1,10 +1,10 @@
 /**
- * The coordinator's own tables, beside the store's and versioned apart from them. None refers to the store's tables, so
+ * The coordinator's own tables, with their original four journal versions. None refers to the store's tables, so
  * a review can be deleted while a writer it started is still in its checkout.
  */
 import type { DatabaseSync } from "node:sqlite";
 
-const MIGRATIONS: readonly (string | ((db: DatabaseSync) => void))[] = [
+export const coordinationMigrations: readonly (string | ((db: DatabaseSync) => void))[] = [
   `
   CREATE TABLE coordination_operation(
     id INTEGER PRIMARY KEY AUTOINCREMENT, checkout TEXT NOT NULL, reason TEXT NOT NULL, token TEXT NOT NULL UNIQUE, pid INTEGER NOT NULL,
@@ -67,23 +67,4 @@ const MIGRATIONS: readonly (string | ((db: DatabaseSync) => void))[] = [
 
 function addColumn(db: DatabaseSync, table: string, column: string, type: string): void {
   if (db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) === undefined) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-}
-
-export function createTables(db: DatabaseSync): void {
-  db.exec("CREATE TABLE IF NOT EXISTS coordination_version(only_row INTEGER PRIMARY KEY CHECK(only_row = 1), version INTEGER NOT NULL)");
-  const at = Number(db.prepare("SELECT version FROM coordination_version").get()?.version ?? 0);
-  if (at > MIGRATIONS.length) throw new Error(`The coordination journal is at version ${at}, and this build reads up to version ${MIGRATIONS.length}. Update Review Assistant to open it.`);
-  for (let v = at; v < MIGRATIONS.length; v += 1) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const step = MIGRATIONS[v] ?? "";
-      if (typeof step === "string") db.exec(step);
-      else step(db);
-      db.prepare("INSERT INTO coordination_version VALUES (1, ?) ON CONFLICT DO UPDATE SET version = excluded.version").run(v + 1);
-      db.exec("COMMIT");
-    } catch (e) {
-      db.exec("ROLLBACK");
-      throw e;
-    }
-  }
 }

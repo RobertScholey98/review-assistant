@@ -48,7 +48,7 @@ export class ReviewSettings {
   }
 
   agent(id: ReviewId) {
-    const selected = this.#ctx.store.local<import("../types").AgentChoice>(id, "settings", "agent");
+    const selected = this.#ctx.store.records.get(id, "settings", "agent");
     return selected ? ok(selected) : this.agentDefaults();
   }
 

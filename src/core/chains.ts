@@ -177,7 +177,7 @@ export class Chains {
     const origin = originOf({ about, seen, tip, itemRevision: about.kind === "review" ? null : (this.#store.item(id, about.item)?.revision ?? null), at });
     const n = this.#store.transaction(() => {
       const made = this.#store.insertChain(id, anchor.data, { kind, text }, at);
-      this.#store.setLocal(id, ORIGIN, String(made), origin);
+      this.#store.records.set(id, ORIGIN, String(made), origin);
       onInsert?.(made);
       return made;
     });
@@ -187,7 +187,7 @@ export class Chains {
 
   /** The exact words the user selected and the commit they saw, or null for a chain from before this was kept. */
   origin(id: ReviewId, chain: ChainN): Origin | null {
-    return this.#store.local<Origin>(id, ORIGIN, String(chain));
+    return this.#store.records.get(id, ORIGIN, String(chain));
   }
 
   /** What a chain is about, once the review is found to have it, with the selection trimmed. */
