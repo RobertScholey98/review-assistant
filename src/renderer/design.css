@@ -34,8 +34,8 @@
   --separator: color-mix(in oklab, var(--fg-muted) 40%, transparent);
   --scrollbar-thumb: color-mix(in oklab, var(--fg) 22%, transparent);
   --scrollbar-thumb-hover: color-mix(in oklab, var(--fg) 36%, transparent);
-  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-code: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-code: ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, monospace;
   --scrollbar: 10px;
 }
 :root { color-scheme: light; }

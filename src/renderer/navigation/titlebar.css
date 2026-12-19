@@ -1,0 +1,243 @@
+[data-notifications], [data-window-start], [data-header-actions] { position: relative; }
+[data-header-hints] {
+  position: absolute;
+  pointer-events: none;
+  top: calc(50% + var(--spacing-7));
+  height: var(--spacing-6);
+  width: 1px;
+}
+[data-window-start] > [data-header-hints] { left: 0; }
+[data-header-actions] > [data-header-hints] { right: 0; }
+
+/* Fit the space left by the resizable guide and the native window controls. */
+[data-topbar] { container: review-bar / inline-size; }
+[data-topbar] [data-header-actions] { gap: var(--spacing-2); }
+[data-topbar][data-sidebar-state=expanded] [data-progress] { display: none; }
+
+/* The pending batch appears to the left of Activity and Verify. */
+[data-work-panels] {
+  background: color-mix(in oklab, var(--card) 68%, var(--app));
+  box-shadow: inset 0 0 0 1px var(--border);
+  padding: var(--spacing-0\.5);
+}
+[data-work-panels] [data-rounds] { gap: 0; }
+[data-work-panels] [data-request-controls] { margin-inline-end: var(--spacing-1); }
+[data-work-panels] :is([data-status-open], [data-activity-open], [data-rounds-menu="none"]):not(:hover, :focus-visible, [aria-expanded=true]) {
+  color: var(--fg-muted);
+}
+[data-header-actions] + [data-global-actions] { margin-inline-start: 0; padding-inline-start: var(--spacing-1); }
+[data-topbar] [data-rounds-menu="none"]:not(:hover, [aria-expanded=true]) { background: transparent; border-color: transparent; }
+[data-rounds] [data-send-changes]:disabled {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--fg-muted);
+  opacity: 1;
+}
+[data-send-changes]:disabled [data-send-count] { color: inherit; }
+@container review-bar (max-width: 80rem) {
+  [data-header-actions] [data-progress] { display: none; }
+  [data-send-detail] { display: none; }
+}
+@container review-bar (max-width: 62rem) {
+  [data-work-panels] [data-status-open] span { display: none; }
+  [data-work-panels] [data-status-open] { width: var(--spacing-7); }
+  [data-header-actions] button {
+    padding-inline: var(--spacing-1\.5);
+    gap: var(--spacing-1);
+    font-size: var(--text-xs);
+  }
+}
+@container review-bar (max-width: 52rem) {
+  [data-send-changes] > svg { display: none; }
+}
+/* Icons and window actions have fixed widths even at standard text size.
+   Leave room for the review, Send count and private context at every zoom. */
+@container review-bar (max-width: 736px) or (max-width: 38rem) {
+  [data-window-start] [data-mark] { display: none; }
+  [data-header-actions] [data-activity-count] { display: none; }
+  [data-header-actions] [data-rounds-menu] { width: var(--spacing-7); }
+}
+@container review-bar (max-width: 600px) or (max-width: 31rem) {
+  [data-work-panels] [data-activity-open] span { display: none; }
+  [data-work-panels] [data-activity-open] { width: var(--spacing-7); }
+}
+@container review-bar (max-width: 576px) or (max-width: 32rem) {
+  [data-header-actions] [data-verification] { font-size: 0; gap: 0; }
+}
+
+/* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
+[data-slot="sidebar-header"][data-window-start] { container: sidebar-title / inline-size; }
+@container sidebar-title (max-width: 9rem) {
+  [data-window-start] [data-title-home] span { display: none; }
+}
+
+:is([data-topbar], [data-sidebar=sidebar], [data-verdict-bar], [data-home], [data-slot=toast-stack], [data-notification-list], [data-catch-up])
+  :is(button, [tabindex]):focus-visible,
+[data-review-page] button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* The stretched button's hit area includes the entire review card. */
+[data-review-card] [data-card-open]:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 2px; }
+[data-review-card] [data-card-open]:focus-visible::after {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+[data-slot=dialog-content] > [data-slot=toast-stack] { order: -1; }
+[data-slot=dialog-content]:has(> [data-slot=toast-stack]) > [data-slot=dialog-header] { order: -2; }
+
+/* The outline retains its own scroll area below long lists of evidence. */
+[data-item-detail] { max-height: min(8rem, 18svh); }
+[data-review-panel-head] {
+  container: guide-head / inline-size;
+  max-height: 56svh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+[data-guide-tabs] { border-bottom: 1px solid var(--border); padding-block: var(--spacing-1); }
+[data-item-context] [data-lines] { flex-wrap: wrap; justify-content: flex-end; max-width: 50%; }
+
+/* Keep the switch's extra click area inside the tab row. */
+[data-guide-tabs] [data-in-order]::after { right: 0; }
+[data-review-panel-head] [data-sync] {
+  height: auto;
+  min-height: var(--spacing-8);
+  padding-block: var(--spacing-1);
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+[data-review-panel-head] [data-sync] [data-sync-scope] { white-space: normal; text-wrap: balance; }
+@container guide-head (max-width: 15.5rem) {
+  [data-sync-label] + span { display: none; }
+  [data-review-panel-head] label { font-size: var(--text-xs); gap: var(--spacing-1); }
+}
+@container guide-head (max-width: 12.5rem) {
+  [data-review-panel-head] label > svg { display: none; }
+  [data-sidebar-tab] { padding-inline: var(--spacing-1); }
+}
+@container guide-head (max-width: 10.5rem) {
+  [data-sidebar-tab] { padding-inline: var(--spacing-0\.5); font-size: var(--text-xs); }
+}
+
+/* Leave space for the sticky chapter and Messages when focus scrolls a row into view. */
+[data-sidebar-panel=review] { scroll-padding-block: 4rem var(--spacing-12); }
+[data-sidebar-panel=review][data-more] { scroll-padding-bottom: calc(var(--spacing-12) + var(--spacing-6)); }
+[data-sidebar-panel=review] [data-comments-group] { position: sticky; margin-top: auto; border-top: 1px solid var(--border-strong); }
+[data-sidebar-panel=review][data-more] [data-comments-group]::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 100%;
+  height: var(--spacing-6);
+  background: linear-gradient(transparent, var(--app));
+  pointer-events: none;
+}
+[data-sidebar-panel=review] [data-slot=sidebar-menu-sub] {
+  margin-inline: var(--spacing-1) 0;
+  padding-inline: var(--spacing-1) 0;
+  gap: var(--spacing-0\.5);
+}
+[data-sidebar-panel=review] [data-item-row] { gap: var(--spacing-1\.5); }
+[data-item-row]:not([aria-current]) [data-repeat-tail] {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+/* Consecutive untouched items form a quiet track. Preserve each individual
+   mark and the high contrast fills for reading, approval and parking. */
+[data-guide-progress] .guide-grid {
+  display: flex;
+  gap: var(--spacing-0\.5);
+  padding-inline: 1px;
+}
+[data-guide-track] > [aria-hidden]:not(.guide-grid) {
+  gap: 1px;
+  padding-inline: var(--spacing-0\.5);
+}
+[data-guide-progress] [data-guide-band] {
+  display: grid;
+  gap: 0;
+  background: color-mix(in oklab, var(--fg-muted) 44%, var(--app));
+  border-radius: var(--spacing-0\.5);
+  overflow: hidden;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  min-width: 0;
+  flex-basis: 0;
+}
+[data-guide-progress] .guide-grid .guide-step[data-progress-state=todo] {
+  background: transparent;
+}
+[data-guide-progress] .guide-grid .guide-step { height: auto; min-width: 0; min-height: 3px; }
+[data-guide-progress] [data-guide-band][data-active] {
+  outline: 1px solid var(--accent);
+}
+[data-guide-track] { min-height: var(--spacing-6); cursor: pointer; }
+[data-guide-track]:is(:hover, [aria-expanded=true]) { background: var(--hover); }
+[data-guide-progress] [data-guide-track]:focus-visible { outline-offset: 1px; }
+[data-guide-detail] > [data-progress-list] {
+  max-height: min(52vh, 26rem);
+  scroll-padding-block: 3.5rem var(--spacing-2);
+}
+[data-guide-detail] [data-progress-group] { background: var(--raised); }
+[data-guide-progress] .guide-grid .guide-step[data-current=true] {
+  outline-width: 1px;
+  outline-offset: -1px;
+}
+
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-row-caution] { color: var(--fg); }
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-row-caution] svg { color: var(--warning); }
+[data-sidebar-panel=review] [data-item-row]:has([data-row-caution]) [data-item-row-title] { font-weight: var(--font-weight-medium); }
+[data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) {
+  height: auto;
+  min-height: var(--spacing-8);
+  align-items: flex-start;
+  gap: var(--spacing-1\.5);
+  padding-block: var(--spacing-1\.5);
+}
+[data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) > svg,
+[data-sidebar-panel=review] [data-group-number] { margin-top: var(--spacing-0\.5); }
+[data-sidebar-panel=review] [data-group-count] { flex-shrink: 0; }
+[data-sidebar-panel=review] [data-item-row] > [data-item-marks] { margin-top: var(--spacing-0\.5); }
+[data-sidebar-panel=review] :is([data-chapters], [data-path-groups]) { container: guide-list / inline-size; }
+[data-group-number] { min-width: 2ch; margin-inline-end: var(--spacing-1); }
+[data-sidebar-panel=review] [data-group-cautions] svg { width: var(--spacing-3); height: var(--spacing-3); }
+@container guide-list (max-width: 11rem) {
+  [data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) { padding-inline: var(--spacing-1); }
+}
+[data-sidebar-panel=review] [data-current-group] [data-group-title] { font-weight: var(--font-weight-semibold); }
+[data-sidebar-panel=review] [data-item-row][aria-current] [data-item-row-title] {
+  font-weight: var(--font-weight-semibold);
+  -webkit-line-clamp: 3;
+}
+
+/* Hold the frame still between pages. The longer pages scroll independently. */
+[data-settings] {
+  width: min(54rem, 940px, calc(100vw - 64px));
+  height: min(27rem, calc(100svh - 96px));
+}
+[data-settings] nav { width: clamp(164px, 10rem, 196px); }
+[data-settings] [data-settings-page][aria-current=page] {
+  color: var(--fg);
+  background: var(--selected);
+  font-weight: var(--font-weight-medium);
+}
+[data-settings-body] [data-slot=select-trigger] { max-width: min(100%, 16rem); }
+/* While the picker owns the space below this setting, keep the next row
+   out of the clipped edge without changing the scroll range. */
+[data-setting]:has([data-settings-model][aria-expanded=true]) ~ [data-setting],
+[data-settings-body] section:has([data-settings-model][aria-expanded=true]) ~ section {
+  visibility: hidden;
+}
+
+/* Keep the complete scope readable without reflowing the row under focus. */
+[data-slot=tooltip-content]:has([data-scope-hint]) {
+  height: auto;
+  max-width: min(28rem, 55vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: var(--spacing-1\.5);
+}

@@ -4,11 +4,13 @@ import { cn } from "cn";
 import { Count } from "@/components/ui/count";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
-import type { ItemId, ItemListing, ReviewView } from "../core/types";
+import { STATUS_LABEL } from "../core/machines";
+import type { ItemId, ItemListing } from "../core/types";
 import { plainProse } from "../core/voice";
+import type { fileProgress } from "./navigation/fileProgress";
 import { Lines } from "./page";
-import { FILE_STATE, FileMark, StatusMark } from "./status";
-import { ancestors, buildTree, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
+import { FILE_STATE, FileMark, fileApproval, StatusMark } from "./status";
+import { ancestors, fileHasGaps, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
 
 const ROW = "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
@@ -29,25 +31,40 @@ function FileRow({
   onItem: (item: ItemId) => void;
 }) {
   const { file } = entry;
+  const approval = fileApproval(entry.state, file.coverage?.covered);
+  const decision = file.coverage && entry.state !== "thread" && entry.state !== "commented"
+    ? approval.label : FILE_STATE[entry.state].label;
+  const gap = fileHasGaps(file);
+  const summary = [
+    decision,
+    file.coverage && !file.items.length && "No linked item",
+    gap && "Evidence gaps",
+  ].filter(Boolean).join(" · ");
   return (
     <li>
-      <Hint label={file.from === null ? file.path : `${file.path}, renamed from ${file.from}`} side="right">
-        <button type="button" className={cn(ROW, "aria-pressed:bg-selected aria-pressed:font-medium")} aria-pressed={selected} onClick={() => onFile(selected ? null : file.path)} data-tree-file={file.path} data-state={entry.state}>
-          <FileMark state={entry.state} />
-          <span className="sr-only">{FILE_STATE[entry.state].label}:</span>
-          <Truncate className="flex-1 font-mono text-xs">{entry.name}</Truncate>
+      <Hint side="right" label={<span data-scope-hint>
+        {file.path}{file.from && " · renamed from " + file.from}
+        <span className="block font-medium">{summary}</span>
+      </span>}>
+        <button type="button" className={cn(ROW, "aria-pressed:bg-selected aria-pressed:font-semibold")} aria-pressed={selected} onClick={() => onFile(selected ? null : file.path)} data-tree-file={file.path} data-state={entry.state}>
+          <FileMark state={approval.mark ?? entry.state} />
+          <span className="sr-only">{summary}:</span>
+          <Truncate className="flex-1 font-mono text-xs text-fg-muted">{entry.name}</Truncate>
+          {gap && <span aria-hidden className="shrink-0 text-xs text-fg-muted">{file.items.length ? "Gap" : "No item"}</span>}
           <Lines change={file} />
         </button>
       </Hint>
       {selected && (
-        <ul className="my-1 ml-3 grid gap-0.5 border-l-2 border-accent pl-2" data-file-items>
-          {file.items.length === 0 ? (
-            <li className="py-1 text-xs text-fg-muted">No item covers this file.</li>
-          ) : (
-            file.items.map((id) => {
-              const item = items.get(id);
-              return (
-                <li key={id}>
+        <ul className="my-1 ml-5 grid gap-0.5" data-file-items>
+          {(gap || !file.items.length) && <li className="py-1 text-xs text-fg-muted wrap-anywhere" data-file-gap>
+            {file.coverage && <span className="block font-medium text-fg">{decision}</span>}
+            {file.items.length ? "Some changes lack item evidence." : "No item covers this file."}
+          </li>}
+          {file.items.map((id) => {
+            const item = items.get(id);
+            return (
+              <li key={id}>
+                <Hint side="right" label={<span data-scope-hint>{item ? plainProse(item.title) + " · " + STATUS_LABEL[item.status] : id}</span>}>
                   <button
                     type="button"
                     onClick={() => onItem(id)}
@@ -55,12 +72,12 @@ function FileRow({
                     data-file-item={id}
                   >
                     <StatusMark status={item?.status ?? "none"} className="mt-px" />
-                    <span className="line-clamp-2 min-w-0">{item === undefined ? id : plainProse(item.title)}</span>
+                    <span className="line-clamp-2 min-w-0 wrap-anywhere">{item === undefined ? id : plainProse(item.title)}</span>
                   </button>
-                </li>
-              );
-            })
-          )}
+                </Hint>
+              </li>
+            );
+          })}
         </ul>
       )}
     </li>
@@ -90,12 +107,14 @@ function DirRows({
         const open = isOpen(d.path);
         return (
           <li key={d.path}>
-            <button type="button" className={ROW} aria-expanded={open} onClick={() => onToggle(d.path)} data-tree-dir={d.path} data-state={d.state}>
-              <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} />
-              <Truncate className="flex-1 font-mono text-xs font-medium">{d.name}</Truncate>
-              <FileMark state={d.state} />
-              <Count className="text-xs">{`${d.approved}/${d.total}`}</Count>
-            </button>
+            <Hint side="right" label={<span data-scope-hint>{d.path} · {d.approved} of {d.total} files approved{d.uncovered > 0 && " · " + d.uncovered + " with evidence gaps"}</span>}>
+              <button type="button" className={ROW} aria-expanded={open} onClick={() => onToggle(d.path)} data-tree-dir={d.path} data-state={d.state}>
+                <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-fg-muted transition-transform", open && "rotate-90")} />
+                <Truncate className="flex-1 font-mono text-xs font-medium">{d.name}</Truncate>
+                <FileMark state={d.state} />
+                <Count className="text-xs">{`${d.approved}/${d.total}`}</Count>
+              </button>
+            </Hint>
             {/* Rendered only while open, so a tree of hundreds of files costs what the user has opened. */}
             {open && (
               <ul className="ml-3 grid gap-0.5 border-l border-border pl-1">
@@ -113,24 +132,22 @@ function DirRows({
 }
 
 /**
- * The changed files as a tree, read from git now. Each folder rolls up the files under it, and a file turns green once
- * every item that covers it is approved. Choosing a file opens its diff in the panel and lists the items that cover it.
+ * The changed files as a tree, read from git now. An approved file requires a file decision or
+ * complete change coverage. Its behaviour items may have separate outstanding decisions.
  */
 export function FileTree({
-  review,
+  progress: { tree, items },
   filter,
   selected,
   onFile,
   onItem,
 }: {
-  review: ReviewView;
+  progress: ReturnType<typeof fileProgress>;
   filter: TreeFilter;
   selected: string | null;
   onFile: (path: string | null) => void;
   onItem: (item: ItemId) => void;
 }) {
-  const items = useMemo(() => new Map(review.items.map((i) => [i.id, i])), [review.items]);
-  const tree = useMemo(() => buildTree(review.files, (id) => items.get(id)?.status, filter), [review.files, items, filter]);
   // The user's own opens and shuts, over the default: top folders open in a small tree, and the way to the chosen file.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const onWay = useMemo(() => new Set(selected === null ? [] : ancestors(tree, selected)), [tree, selected]);
@@ -140,7 +157,7 @@ export function FileTree({
   if (tree.total === 0) {
     return (
       <p className="px-2 py-3 text-sm/relaxed text-fg-muted" data-tree-empty>
-        {filter === "uncovered" ? "Every changed file is covered by an item." : filter === "open" ? "Every file's items are approved." : "The diff changes no files."}
+        {filter === "uncovered" ? "Every change has evidence in an item." : filter === "open" ? "Every file is approved." : "The diff changes no files."}
       </p>
     );
   }

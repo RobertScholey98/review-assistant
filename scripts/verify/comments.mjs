@@ -117,12 +117,11 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
     t3.finish(thread);
   };
   const goHome = async () => {
-    await page.locator("[data-review-panel-head] [data-back]").click();
-    await page.locator("[data-home-row]").click();
+    await page.locator("[data-title-home]").click();
     await page.locator("[data-home]").waitFor();
   };
   const goOverview = async () => {
-    await page.locator("[data-review-title]").click();
+    await page.locator("[data-overview-entry]").click();
     await overview.waitFor();
   };
   const goComments = async () => {
@@ -244,7 +243,8 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
   await say(`the overview counts 3 open, 1 working, 2 waiting on you and 0 approved, the last no link, the sidebar marks an item whose chains the user hasn't approved Commented on, and marks the two items with chains ${answeredOn.join(" and ")} that wait, with 2 on Comments`);
 
   at("Next unreviewed while every item has a chain");
-  await reads(() => page.locator("[data-next-unreviewed]").isDisabled(), true, "Next unreviewed with every item commented on");
+  await page.keyboard.press("n");
+  await reads(() => overview.isVisible(), true, "Next unreviewed stays on the overview with every item commented on");
   await say("Next unreviewed is off while every item has a chain the user hasn't approved");
 
   at("an item the agent removes while it is on screen");
@@ -288,7 +288,7 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
   await spinner.waitFor();
   await focusIn(`[data-chain-card="${onDiff.n}"]`, "the chain from the diff, opened from its row");
   await focusedCardInView("the chain from the diff in view");
-  await page.locator("[data-page-back]").click();
+  await page.keyboard.press("Alt+ArrowLeft");
   await comments.waitFor();
   await focusIn(`[data-comment-row="${onDiff.n}"] [data-comment-open]`, "the row the chain was opened from, once Back returned");
   await page.keyboard.press("Shift+Tab");
@@ -322,7 +322,7 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
   await overview.waitFor();
   await focusIn(`[data-comments="review"] [data-chain-card="${onReview}"]`, "the chain about the whole review, opened from its row");
   await focusedCardInView("the chain about the whole review in view");
-  await page.locator("[data-page-back]").click();
+  await page.keyboard.press("Alt+ArrowLeft");
   await comments.waitFor();
   await say("a row's Open opens its chain on its item, or on the overview for the whole review's, in view with the focus on its card, and Back, Alt+Left or the mouse's back button returns to the row, while the chain's box keeps Alt+Left and the back button");
 
@@ -355,7 +355,7 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
   await comments.locator(`[data-comment-row="${onCard.n}"] [data-comment-open]`).click();
   await itemPage(CARD).waitFor();
   await focusIn(`[data-chain-card="${onCard.n}"]`, "the chain about the whole item, opened from the waiting filter");
-  await page.locator("[data-page-back]").click();
+  await page.keyboard.press("Alt+ArrowLeft");
   await reads(async () => [await comments.getAttribute("data-comments-page"), await shownRows()], ["waiting", [onDiff.n, onCard.n]], "the page Back returns to");
   await focusIn(`[data-comment-row="${onCard.n}"] [data-comment-open]`, "the row once Back returned to the waiting filter");
   await say("Back from a chain the waiting filter opened returns to the page filtered to waiting");
@@ -371,13 +371,12 @@ export async function commentSteps({ app, page, t3, seed, env, shot, say, at, sa
   await overview.locator('[data-comment-count="approved"]').click();
   await reads(async () => [await comments.getAttribute("data-comments-page"), await shownRows()], ["approved", [onCard.n]], "the page the approved count opens");
   await focusIn('[data-filter-chip="approved"]', "the approved filter once the count opened the page");
-  await page.locator("[data-page-back]").click();
+  await page.keyboard.press("Alt+ArrowLeft");
   await overview.waitFor();
   await say("once a chain is approved the overview counts it, its count opens the page filtered to approved, and Back returns to the overview");
 
   at("Next unreviewed passes over the items with a chain");
-  await reads(() => page.locator("[data-next-unreviewed]").isDisabled(), false, "Next unreviewed once an item's chains are all approved");
-  await page.locator("[data-next-unreviewed]").click();
+  await page.keyboard.press("n");
   await itemPage(CARD).waitFor();
   await say("Next unreviewed passes over the items with a request or an Ask, and goes to the item whose one chain the user approved");
 

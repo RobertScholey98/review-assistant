@@ -1,5 +1,6 @@
 import { Check, CornerUpLeft, MessageCircleQuestion, TriangleAlert, X } from "lucide-react";
-import { useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
+import { ItemChat } from "./chat/context";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -10,15 +11,18 @@ import { parseSectionId, sectionHeading, type ChainN, type ItemView, type Review
 import { plainProse } from "../core/voice";
 import { draftKey } from "./chainPage";
 import { commentDraftsOf } from "./chainDrafts";
-import { QuestionBox } from "./Chains";
+import { outcome } from "./feedback/conversation";
+import { QuestionBox, useOpenPrompt } from "./Chains";
 import { SectionDives } from "./Dives";
 import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, placeAt, placeOnJump, questionAnchor, questionsOf, questionStatus, scrollBackBy, setDismissed, type ReadingPlace, type Spot } from "./needsPage";
 import { Prose } from "./page";
 import { IN_FILE_ROWS, plainHeading, sectionAttr } from "./sections";
 import { STATUS, Tag } from "./status";
+import { OwnerWindow } from "./hooks/use-owner-window";
+import { focused, windowOfNode } from "./panes/windows";
 
 /** What the `Q` key reaches Needs you through: a jump to the first question no chain answers, true when the item asks one. */
-export type NeedsHandle = { readonly jump: () => boolean };
+export type NeedsHandle = { readonly jump: (question?: string) => boolean };
 
 /** How far below the scroller's top the reading line sits, as the outline's line does, and the room a jump leaves over a question. */
 const LINE = 16;
@@ -35,7 +39,7 @@ function blockLabel(el: Element, item: ItemView): string {
   if (el.matches("[data-on-file]")) return "Also on file";
   if (el.matches("[data-comments]")) return "Comments";
   const id = parseSectionId(el.getAttribute("data-section") ?? "");
-  return id === null ? "Threads" : plainHeading(id, item.content.sections);
+  return id === null ? "Threads" : plainHeading(id, item.content.sections, item.content.story);
 }
 
 /** The step an element of the page is, without its place: its selector, its name, and whether it scales. Null for one Back reads through. */
@@ -103,11 +107,11 @@ function findSteps(page: Element, back: Return): HTMLElement[] {
 }
 
 /** A question the page is about to take the user to once it draws it, and how it brings the question into view. */
-type Going = { readonly i: number; readonly scroll: "top" | "nearest" };
+type Going = { readonly i: number; readonly prompt?: string; readonly scroll: "top" | "nearest" };
 
 /**
  * Needs you on an item's page: the card of the author's questions, with a box under each and the line that says what
- * the user's latest chain on it did, and the item bar over the page, which `bar` holds. The bar says where the item sits
+ * the user's latest chain on it did, and the item controls in `bar`. The bar says where the item sits
  * and its status, and, while the item asks, Needs you with the author's count, which a press or `Q` turns into a jump to
  * the first question no chain answers, with the caret in its box. The jump keeps the place the user was reading, and
  * Back in the bar returns to it, however the panel has moved the page since. The x on the card dismisses it to one line
@@ -120,7 +124,9 @@ export function NeedsYou({
   position,
   bar,
   needs,
+  questionList,
   onChain,
+  changes,
 }: {
   review: ReviewView;
   item: ItemView;
@@ -129,15 +135,21 @@ export function NeedsYou({
   /** The element over the page scroller that holds the item bar, or null before it is drawn. */
   bar: HTMLElement | null;
   needs: Ref<NeedsHandle>;
+  /** In the private workspace the writer opens the thread in Comments. */
+  questionList?: React.RefObject<HTMLDivElement | null>;
   /** Opens a chain of this item, as a row of the dropdown does. */
   onChain: (n: ChainN) => void;
+  /** Keep the comparison reachable when resuming below the evidence warning. */
+  changes?: ReactNode;
 }) {
   const reviewId = review.review.id;
   const settled = review.review.settledAt !== null;
   const c = item.content;
   const questions = questionsOf(item);
+  const chat = useContext(ItemChat);
+  const openPrompt = useOpenPrompt();
   const texts = questions.map((q) => q.text);
-  const dismissed = isDismissed(reviewId, item.id, texts);
+  const dismissed = !questionList && isDismissed(reviewId, item.id, texts);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [ret, setRet] = useState<Return | null>(null);
   // A place kept on another item is never this one's, and leaving the item lets it go, so coming back offers no Back.
@@ -145,7 +157,8 @@ export function NeedsYou({
   const back = ret !== null && ret.item === item.id ? ret : null;
   const going = useRef<(Going & { readonly item: string }) | null>(null);
   const focusShow = useRef(false);
-  const card = useRef<HTMLElement | null>(null);
+  const legacyCard = useRef<HTMLElement | null>(null);
+  const card = questionList ?? legacyCard;
   /** Where the last jump left the scroller, so a second Q with the page still there keeps the place Back holds. */
   const landed = useRef<number | null>(null);
   /** The question ringed now and the timer that takes its ring away, which a jump that comes sooner clears first. */
@@ -159,11 +172,11 @@ export function NeedsYou({
   };
   useEffect(() => unflash, []);
 
-  const goTo = (scroll: Going["scroll"]) => {
-    const target = jumpTarget(questions);
+  const goTo = (scroll: Going["scroll"], text?: string) => {
+    const target = text === undefined ? jumpTarget(questions) : questions.find(q => q.text === text) ?? null;
     if (target === null) return false;
-    setDismissed(reviewId, item.id, null);
-    going.current = { i: target.i, scroll, item: item.id };
+    if (!questionList) setDismissed(reviewId, item.id, null);
+    going.current = { i: target.i, scroll, item: item.id, prompt: text };
     redraw();
     return true;
   };
@@ -175,7 +188,7 @@ export function NeedsYou({
    */
   const keepPlace = (scroller: HTMLElement) => {
     const still = back !== null && landed.current !== null && Math.abs(scroller.scrollTop - landed.current) < 2;
-    const page = still ? null : scroller.querySelector("[data-item-page]");
+    const page = still ? null : scroller.querySelector(`[data-item-page="${CSS.escape(item.id)}"]`);
     const found = page == null ? null : placeFrom(scroller, page);
     const next = placeOnJump(back, found);
     if (next !== back) setRet(next);
@@ -192,16 +205,16 @@ export function NeedsYou({
       found.push(spot === undefined ? null : (els.get(spot) ?? null));
       level = spot?.inner ?? [];
     }
-    const active = document.activeElement;
+    const active = focused(scroller);
     const held = active instanceof HTMLElement && scroller.contains(active) && active.closest('[data-section="needs"]') === null ? active : null;
     return { ...place, els: found, scroller, focus: held };
   };
 
-  const jump = (): boolean => {
+  const jump = (text?: string): boolean => {
     if (questions.length === 0) return false;
     const scroller = scrollerOf();
     if (scroller !== null) keepPlace(scroller);
-    return goTo("top");
+    return goTo("top", text);
   };
   useImperativeHandle(needs, () => ({ jump }));
 
@@ -210,7 +223,7 @@ export function NeedsYou({
     const scroller = back.scroller;
     landed.current = null;
     setRet(null);
-    const page = scroller.isConnected ? scroller.querySelector("[data-item-page]") : null;
+    const page = scroller.isConnected ? scroller.querySelector(`[data-item-page="${CSS.escape(item.id)}"]`) : null;
     if (page === null) return;
     const restore = () => {
       const now = findSteps(page, back).map((el) => el.getBoundingClientRect());
@@ -236,10 +249,11 @@ export function NeedsYou({
       const scroller = scrollerOf();
       if (section != null && li != null && scroller !== null) {
         going.current = null;
-        (li.querySelector<HTMLElement>("[data-chain-words]") ?? section.querySelector<HTMLElement>("[data-section-heading]"))?.focus({ preventScroll: true });
+        (li.querySelector<HTMLElement>("[data-question-reply]") ?? li.querySelector<HTMLElement>("[data-opening-question], [data-chain-words], [data-question-show]") ?? section.querySelector<HTMLElement>("[data-section-heading]"))?.focus({ preventScroll: true });
         // The whole card when it fits in the view, so its heading and the x stay in sight, or else the question.
         const view = scroller.getBoundingClientRect();
-        const into = to.scroll === "top" && section.getBoundingClientRect().height + ROOM * 2 <= view.height ? section : li;
+        const block = questionList ? li.closest("[data-comments]") ?? li : section;
+        const into = to.scroll === "top" && block.getBoundingClientRect().height + ROOM * 2 <= view.height ? block : li;
         const box = into.getBoundingClientRect();
         if (to.scroll === "top") {
           const top = Math.min(Math.max(0, box.top - view.top + scroller.scrollTop - ROOM), scroller.scrollHeight - scroller.clientHeight);
@@ -249,6 +263,7 @@ export function NeedsYou({
         unflash();
         li.classList.add("landed-flash");
         flash.current = { li, timer: window.setTimeout(unflash, FLASH_MS) };
+        if (to.prompt && !questionList) openPrompt?.(to.prompt);
       }
     }
     if (focusShow.current) {
@@ -265,29 +280,40 @@ export function NeedsYou({
   const leaveBox = () => card.current?.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
 
   const status = STATUS[item.status];
+  const olderSummary = review.privateRuntime && item.status === "approved" && item.freshness === "behind";
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
-  const chip = needsChip(questions, dismissed);
+  const chapterName = chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`;
+  const count = questions.length + (questions.length === 1 ? " question" : " questions");
+  const chip = questionList && questions.length
+    ? { text: count, label: "Go to " + count + " in Comments", replied: null }
+    : needsChip(questions, dismissed);
   const itemBar = (
-    <div role="region" aria-label="This item" className="@container flex min-w-0 items-center gap-2 py-2" data-item-bar>
-      {/* The place line's parts sit in the bar's own row. The place and Back give way as the bar narrows, and the status tag
-          and Needs you always show whole. */}
+    <div role="region" aria-label="This item" className="@container flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2" data-item-bar data-reading-place={review.privateRuntime || undefined}>
       <p className="contents" data-item-place>
-        <Truncate className="text-xs text-fg-muted @max-md:sr-only">{`Chapter ${c.chapter}${chapter === undefined ? "" : ` · ${plainProse(chapter.title)}`} · item ${position + 1} of ${review.items.length}`}</Truncate>
-        <Tag tone={item.status === "none" ? "plain" : status.tone} data-status={item.status}>
-          {STATUS_LABEL[item.status]}
-        </Tag>
+        {!chat && <>
+          <Hint label={chapterName} side="bottom" align="start">
+            <Truncate className="text-xs font-semibold text-accent">{chapterName}</Truncate>
+          </Hint>
+          <span className="shrink-0 text-xs text-fg-muted">{`·  Item ${position + 1} of ${review.items.length}`}</span>
+        </>}
+        {item.status !== "none" && !(changes && item.status === "stale") && <Tag tone={olderSummary ? "warning" : status.tone} data-status={item.status}>
+          {olderSummary ? "Approved · Earlier summary" : STATUS_LABEL[item.status]}
+        </Tag>}
+        {changes}
       </p>
       {back !== null && (
-        <Hint label="Back to where you were reading" side="bottom" align="end">
-          <Button variant="ghost" onClick={goBack} className="ml-auto min-w-0 shrink" data-item-back={back.steps[0]?.sel ?? ""}>
-            <CornerUpLeft data-icon="inline-start" aria-hidden />
-            <Truncate>{`Back to ${back.label}`}</Truncate>
-          </Button>
-        </Hint>
+        <span className="ml-auto flex min-w-0 justify-end" data-return-place>
+          <Hint label={`Back to ${back.label}`} side="top" align="end">
+            <Button variant="ghost" onClick={goBack} className="min-w-0 shrink" data-item-back={back.steps[0]?.sel ?? ""}>
+              <CornerUpLeft data-icon="inline-start" aria-hidden />
+              <Truncate>{`Back to ${back.label}`}</Truncate>
+            </Button>
+          </Hint>
+        </span>
       )}
       {chip !== null && (
-        <Hint label={questions.length === 1 ? "Go to the question" : "Go to the questions"} shortcut="Q" side="bottom" align="end">
-          <Button variant="outline" aria-label={chip.label} aria-keyshortcuts="Q" onClick={() => jump()} className={cn(back === null && "ml-auto")} data-edge={dismissed ? undefined : ""} data-needs-chip={dismissed ? "dismissed" : "open"}>
+        <Hint label={questionList ? "Go to the writer’s questions in Comments" : questions.length === 1 ? "Go to the question" : "Go to the questions"} shortcut="Q" side={chat ? "top" : "bottom"} align="end">
+          <Button variant={chat ? "ghost" : "outline"} aria-label={chip.label} aria-keyshortcuts="Q" onClick={() => jump()} className={cn(back === null && "ml-auto")} data-edge={dismissed ? undefined : ""} data-needs-chip={dismissed ? "dismissed" : "open"}>
             <MessageCircleQuestion data-icon="inline-start" aria-hidden />
             {chip.text}
             {chip.replied !== null ? (
@@ -304,12 +330,16 @@ export function NeedsYou({
     </div>
   );
 
+  // The bar can stand in another window than the item's words, so what it opens goes by where the bar is.
+  const placedBar = bar && createPortal(<OwnerWindow value={windowOfNode(bar)}>{itemBar}</OwnerWindow>, bar);
+  if (questionList) return placedBar;
+
   let needsCard: ReactNode = null;
   if (c.open.length > 0 || item.dives.some((dive) => dive.section === "needs")) {
     const heading = sectionHeading("needs", c.sections);
     const icon = <MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />;
+    const drafts = commentDraftsOf(reviewId);
     if (dismissed) {
-      const drafts = commentDraftsOf(reviewId);
       const kept = texts.some((q) => (drafts.get(draftKey(questionAnchor(item.id, q))) ?? "").trim() !== "");
       needsCard = (
         <section ref={card} className="grid min-w-0 gap-3 rounded-lg px-5 py-3 accent-wash ring-1 ring-accent" {...sectionAttr("needs")} data-needs="dismissed">
@@ -351,13 +381,26 @@ export function NeedsYou({
               const asked = `${item.id}-question-${q.i}`;
               const chains = chainsOnQuestion(item, q.text);
               const line = q.latest === null ? null : questionStatus(q.latest, settled);
+              const hasDraft = drafts.get(draftKey(questionAnchor(item.id, q.text)))?.trim();
               return (
                 <li key={q.i} className="grid min-w-0 gap-2 rounded-md outline-offset-4" data-question={q.i} data-replied={q.latest === null ? undefined : chains.length}>
                   <p id={asked} className="max-w-measure min-w-0 text-lg/relaxed font-medium wrap-anywhere">
                     <Prose text={q.text} />
                   </p>
                   <div className="grid min-w-0 gap-2" data-no-dive>
-                    {line !== null && q.latest !== null && (
+                    {openPrompt ? <>
+                      {!q.latest && !settled && <Button variant="outline" size="choice" className="w-fit" aria-haspopup="dialog"
+                        data-question-show="new" aria-describedby={asked} onClick={() => openPrompt(q.text)}>
+                        <MessageCircleQuestion aria-hidden />{hasDraft ? "Continue draft" : "Reply or ask for help"}
+                      </Button>}
+                      {chains.toReversed().map(chain =>
+                        <Button key={chain.n} variant="outline" size="choice" className="max-w-full"
+                          aria-haspopup="dialog" data-question-show={chain.n} onClick={() => onChain(chain.n)}>
+                          <MessageCircleQuestion aria-hidden />{chain === q.latest ? "Open conversation" : "Earlier conversation"}
+                          <Truncate className="text-xs text-fg-muted">{outcome(chain)}</Truncate>
+                        </Button>
+                      )}
+                    </> : line !== null && q.latest !== null && (
                       <p className="flex min-w-0 items-start gap-1.5 text-xs text-fg-muted" data-question-status={q.latest.n} data-question-trouble={line.trouble || undefined}>
                         {line.trouble ? <TriangleAlert aria-hidden className="mt-0.5 size-3 shrink-0 text-warning" /> : <Check aria-hidden className="mt-0.5 size-3 shrink-0 text-accent" />}
                         <span className="min-w-0 wrap-anywhere">
@@ -376,7 +419,7 @@ export function NeedsYou({
                         </span>
                       </p>
                     )}
-                    {!settled && <QuestionBox item={item.id} question={q.text} describedBy={asked} onLeave={leaveBox} />}
+                    {!settled && !openPrompt && <QuestionBox item={item.id} question={q.text} describedBy={asked} onLeave={leaveBox} />}
                   </div>
                 </li>
               );
@@ -390,7 +433,7 @@ export function NeedsYou({
 
   return (
     <>
-      {bar !== null && createPortal(itemBar, bar)}
+      {placedBar}
       {needsCard}
     </>
   );

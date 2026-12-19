@@ -197,6 +197,24 @@ describe("pageOf: the evidence", () => {
 });
 
 describe("pageOf: Needs you and Also on file", () => {
+  it("keeps writer questions in Comments in the pane workspace, including after Finish", () => {
+    const open = ["Keep the old `xls` format?", "Is a notice required?"];
+    const response: ChainView = {
+      ...chain(1, { kind: "section", section: "needs", item: ITEM, quote: "Keep the old xls format?" }),
+      entries: [{ kind: "request", seq: 1, at: T0, text: "Yes, for saved reports.", round: null }],
+    };
+    const item = view({ open }, { chains: [response] });
+    for (const settled of [false, true]) {
+      const page = pageOf(item, settled, true);
+      expect(page.comments).toBe(true);
+      expect(page.gone).toEqual([]);
+      expect(page.outline.filter(row => row.target.includes("needs") || row.target === "[data-comments]"))
+        .toEqual([{ label: "Comments · 3", target: "[data-comments]" }]);
+    }
+    expect(pageOf(view({ open }), true, true).comments).toBe(true);
+    expect(pageOf(view(), true, true).comments).toBe(false);
+  });
+
   it("draws Needs you for the item's questions, or a dive in it", () => {
     expect(pageOf(view({ open: ["Should the banner say to try again?"] }), false).needs).toEqual(["Should the banner say to try again?"]);
     expect(pageOf(view(), false).needs).toBeNull();

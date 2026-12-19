@@ -29,7 +29,16 @@ async function renderer() {
     configFile: false,
     plugins: [react(), tailwindcss()],
     resolve: { alias: { "@": `${root}/src/renderer` } },
-    build: { outDir: `${root}/dist/renderer`, emptyOutDir: true, modulePreload: { polyfill: false }, chunkSizeWarningLimit: 1024 },
+    build: {
+      outDir: `${root}/dist/renderer`,
+      emptyOutDir: true,
+      modulePreload: { polyfill: false },
+      chunkSizeWarningLimit: 1024,
+      // Keep the browser dependencies cacheable as the review workspace changes.
+      rolldownOptions: {
+        output: { codeSplitting: { groups: [{ name: "vendor", test: /[\\/]node_modules[\\/]/ }] } },
+      },
+    },
     logLevel: "warn",
   });
 }
@@ -52,7 +61,15 @@ const electronMain = () =>
 export const targets = {
   server: nodeEntry("src/server/headless.ts", "dist/server/headless.js"),
   cli: nodeEntry("src/cli/main.ts", "dist/cli/main.js"),
-  electron: electronMain,
+  electron: async () => {
+    await electronMain();
+    await nodeEntry("runtime/apps/server/src/speech/native.ts", "dist/electron/speech.mjs")();
+    await build({
+      entryPoints: [root + "/src/electron/preload.ts"],
+      outfile: root + "/dist/electron/preload.cjs",
+      platform: "node", format: "cjs", bundle: true, external: ["electron"],
+    });
+  },
   renderer,
 };
 

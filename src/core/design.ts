@@ -75,9 +75,10 @@ export const SCROLLBAR = 10;
 export const SCROLL_TRACK_INSET = 12;
 
 /** The same in both themes. Segoe UI Variable and Cascadia Mono ship with Windows 11; see ADR 001 for why no font is bundled. */
+export const UI_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 const UNTHEMED = {
-  "font-ui": '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
-  "font-code": '"Cascadia Mono", Consolas, ui-monospace, monospace',
+  "font-ui": UI_FONT,
+  "font-code": 'ui-monospace, "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, monospace',
   scrollbar: `${SCROLLBAR}px`,
 };
 

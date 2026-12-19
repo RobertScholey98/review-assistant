@@ -4,13 +4,14 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { SkillHost } from "../core/about";
+import { createPrivateRuntime } from "../core/bridge/private";
 import { createT3Bridge } from "../core/bridge/t3";
 import type { Git } from "../core/git";
 import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import type { AgentBridge } from "../core/types";
-import { blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
+import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
 import { openInVsCode, type OpenEditor } from "./editor";
 import { createHttpHandler } from "./http";
 
@@ -78,14 +79,16 @@ function logTo(home: string): (line: string) => void {
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const home = options.home ?? reviewHome();
   mkdirSync(blobsDir(home), { recursive: true });
+  checkReviewHome(home, process.env.REVIEW_RUNTIME, true);
   const cli = cliPath();
+  const runtime = !options.bridge && process.env.REVIEW_RUNTIME === "private" ? createPrivateRuntime({ home }) : null;
   const service = Reviews.open({
     dbPath: dbFile(home),
     blobsDir: blobsDir(home),
-    bridge: options.bridge ?? createT3Bridge(),
+    bridge: options.bridge ?? runtime?.bridge ?? createT3Bridge(),
     git: options.git,
     cli,
-    agentHome: agentHomeOf(home),
+    agentHome: runtime ? resolve(home) : agentHomeOf(home),
     log: options.log ?? logTo(home),
   });
   const agentToken = token();
@@ -100,6 +103,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     () => port,
   );
   const server: Server = createServer(http.listener);
+  // The app speaks plain HTTP only. A WebSocket handshake, whoever sent it, is dropped at the door.
+  server.on("upgrade", (_req, socket) => socket.destroy());
   await new Promise<void>((done, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => done());
@@ -129,7 +134,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         // A request still open, such as a thread start waiting on T3, would otherwise hold the server up.
         server.closeAllConnections();
       });
-      service.close();
+      await service.close();
+      await runtime?.close();
     },
   };
 }

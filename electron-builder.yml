@@ -7,10 +7,17 @@ directories:
   output: release
 # Agents run the CLI as `node <install>/resources/app/bin/review.mjs`, and node can't read inside an asar archive.
 asar: false
+icon: assets/owl.png
 files:
   - package.json
+  - assets/owl.png
   - bin/**
-  - dist/**
+  # Only ship the application entry points. Local verification bundles, mock
+  # providers and optional screenshot outputs share this build directory.
+  - dist/cli/**
+  - dist/electron/**
+  - dist/renderer/**
+  - dist/server/**
   - skills/**
 # The update feed, which electron-updater reads as resources/app-update.yml. The build still runs with --publish never:
 # this only makes electron-builder write latest.yml and latest-mac.yml beside the installers, and the release workflow
@@ -31,6 +38,8 @@ nsis:
 
 # The .dmg is the first install. The .zip is the update an installed app downloads (src/electron/macUpdater.ts).
 mac:
+  extendInfo:
+    NSMicrophoneUsageDescription: Dictate text into private chat. Audio is transcribed on this Mac.
   category: public.app-category.developer-tools
   target:
     - target: dmg

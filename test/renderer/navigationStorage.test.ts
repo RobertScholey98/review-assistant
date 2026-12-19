@@ -1,0 +1,199 @@
+import { describe, expect, it, vi } from "vitest";
+import type { DiveN, ItemId, Result, ReviewId } from "../../src/core/types";
+import type { Api } from "../../src/renderer/api";
+import { commentDraftsOf } from "../../src/renderer/chainDrafts";
+import { draftsOf, setOpenDiveDraft } from "../../src/renderer/diveDrafts";
+import { draftsOf as sourceDrafts } from "../../src/renderer/inspection/draft";
+import { resumeDrafts } from "../../src/renderer/navigation/drafts";
+import { navigationStore, ReviewMemory, type Fields } from "../../src/renderer/navigation/storage";
+
+const id = "r_abcdef" as ReviewId;
+const other = "r_ghijkl" as ReviewId;
+const item = "pencil" as ItemId;
+const dive = 2 as DiveN;
+const ok = { ok: true, data: null } as const;
+const fail = { ok: false, error: { code: "unavailable", message: "offline" } } as const;
+function deferred<T>() {
+  let complete!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => { complete = resolve; });
+  return { promise, complete };
+}
+
+describe("navigation writes", () => {
+  it("holds desktop shutdown for writes from every review and the final edit, even mid-save", async () => {
+    const first = deferred<Result<null>>();
+    const last = deferred<Result<null>>();
+    const saveNavigation = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise).mockResolvedValue(ok);
+    const store = navigationStore({ saveNavigation } as unknown as Api, vi.fn());
+    const a = await store.load(id);
+    const b = await store.load(other);
+    a.patch({ body: "pending" });
+    a.flush();
+    a.patch({ body: "final" });
+    b.patch({ body: "other" });
+    const settled = vi.fn();
+    const saving = store.drain().then(settled);
+    expect(saveNavigation).toHaveBeenCalledWith(id, expect.objectContaining({ body: "final" }));
+    expect(saveNavigation).toHaveBeenCalledWith(other, expect.objectContaining({ body: "other" }));
+    last.complete(ok);
+    await last.promise;
+    expect(settled).not.toHaveBeenCalled();
+    first.complete(fail);
+    await saving;
+    expect(settled).toHaveBeenCalledWith(true);
+    expect(saveNavigation).toHaveBeenCalledTimes(3);
+    store.close();
+  });
+
+  it("retries a failed close save once, reports persistent loss, and can still save later", async () => {
+    const saveNavigation = vi.fn().mockResolvedValue(fail);
+    const memory = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+    memory.patch({ body: "save me" });
+    expect(await memory.drain()).toBe(false);
+    expect(saveNavigation).toHaveBeenCalledTimes(2);
+    saveNavigation.mockResolvedValue(ok);
+    expect(await memory.drain()).toBe(true);
+    expect(saveNavigation.mock.calls[2]).toEqual(saveNavigation.mock.calls[0]);
+    memory.close();
+  });
+
+  it("hydrates once before editing, reads other reviews independently, retries failed reads", async () => {
+    const slow = deferred<Result<Fields>>();
+    const navigation = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValueOnce(fail).mockResolvedValueOnce({ ok: true, data: { tab: "files" } });
+    const store = navigationStore({ navigation } as unknown as Api, vi.fn());
+    const first = store.load(id);
+    const again = store.load(id);
+    expect(navigation).toHaveBeenCalledTimes(1);
+    await expect(store.load(other)).rejects.toThrow("offline");
+    const second = await store.load(other);
+    expect(second.fields.tab).toBe("files");
+    slow.complete({ ok: true, data: { tab: "items" } });
+    const memory = await first;
+    memory.patch({ tab: "files" });
+    expect(await again).toBe(memory);
+    expect(await store.load(id)).toBe(memory);
+    expect(navigation).toHaveBeenCalledTimes(3);
+    store.close();
+  });
+
+  it("serializes and coalesces bursts while letting a shutdown send the latest edits immediately", async () => {
+    const slow = deferred<Result<null>>();
+    const saveNavigation = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValue(ok);
+    const memory = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+    memory.patch({ page: 1, tab: "items" });
+    memory.flush();
+    memory.patch({ page: 2 });
+    memory.patch({ page: 3 });
+    memory.flush();
+    expect(saveNavigation).toHaveBeenCalledTimes(1);
+    memory.flush(true);
+    expect(saveNavigation).toHaveBeenCalledTimes(2);
+    const last = saveNavigation.mock.calls[1]![1];
+    expect(last._writtenAt).toBeGreaterThan(saveNavigation.mock.calls[0]![1]._writtenAt);
+    expect(last.page).toBe(3);
+    expect(last.tab).toBeUndefined();
+    slow.complete(fail);
+    await slow.promise;
+    memory.flush();
+    expect(saveNavigation.mock.calls.at(-1)![1].page).toBeUndefined();
+    expect(saveNavigation.mock.calls.at(-1)![1].tab).toBe("items");
+    expect(saveNavigation.mock.calls.at(-1)![1]._writtenAt).toBe(saveNavigation.mock.calls[0]![1]._writtenAt);
+    memory.close();
+  });
+
+  it("does not reinsert a review whose read completes after deletion", async () => {
+    const read = deferred<Result<Fields>>();
+    const api = { navigation: () => read.promise };
+    const store = navigationStore(api as unknown as Api, vi.fn());
+    const pending = store.load(id);
+    store.forget(id);
+    read.complete({ ok: true, data: { tab: "files" } });
+    await expect(pending).rejects.toThrow("removed");
+    store.close();
+  });
+
+  it("ignores a superseded failure after the newer shutdown write succeeded", async () => {
+    const slow = deferred<Result<null>>();
+    const saveNavigation = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValue(ok);
+    const failed = vi.fn();
+    const memory = new ReviewMemory({ saveNavigation }, id, {}, failed);
+    memory.patch({ page: "one" });
+    memory.flush();
+    memory.patch({ page: "two" });
+    memory.flush(true);
+    slow.complete(fail);
+    await slow.promise;
+    memory.flush();
+    expect(failed).not.toHaveBeenCalled();
+    expect(saveNavigation).toHaveBeenCalledTimes(2);
+    memory.close();
+  });
+
+  it("never sends deleted reviews' buffered writes and never shares a buffer between reviews", async () => {
+    const saveNavigation = vi.fn().mockResolvedValue(ok);
+    const a = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+    const b = new ReviewMemory({ saveNavigation }, other, {}, vi.fn());
+    a.patch({ tab: "items" });
+    b.patch({ tab: "files" });
+    a.close();
+    a.flush(true);
+    b.flush(true);
+    expect(saveNavigation).toHaveBeenCalledTimes(1);
+    expect(saveNavigation).toHaveBeenCalledWith(other, expect.objectContaining({ tab: "files" }));
+    b.close();
+  });
+});
+
+describe("private draft recovery", () => {
+  it("hydrates valid entries once, tracks late mutations and clears sent words", () => {
+    const memory = new ReviewMemory({}, id, { comments: [["review", "one"], null], dives: [[dive, { item, text: "two" }], [0, {}]] }, vi.fn());
+    resumeDrafts(memory);
+    expect([...commentDraftsOf(id)]).toEqual([["review", "one"]]);
+    expect([...draftsOf(id)]).toEqual([[dive, { item, text: "two" }]]);
+    commentDraftsOf(id).set("review", "new");
+    resumeDrafts(memory);
+    expect(commentDraftsOf(id).get("review")).toBe("new");
+    commentDraftsOf(id).delete("review");
+    expect(memory.fields.comments).toEqual([]);
+    draftsOf(id).delete(dive);
+    setOpenDiveDraft(id, item, dive, "open");
+    expect(draftsOf(id).size).toBe(0);
+    expect(memory.fields.dives).toEqual([[dive, { item, text: "open" }]]);
+    draftsOf(id).set(dive, { item, text: "open" });
+    setOpenDiveDraft(id, item, dive, "");
+    expect(memory.fields.dives).toEqual([[dive, { item, text: "open" }]]);
+    memory.close();
+  });
+
+  it("recovers a starting composer's words without guessing a dive number", () => {
+    const memory = new ReviewMemory({}, other, {}, vi.fn());
+    resumeDrafts(memory);
+    setOpenDiveDraft(other, item, null, "still starting");
+    const next = new ReviewMemory({}, other, structuredClone(memory.fields), vi.fn());
+    setOpenDiveDraft(other, item, null, "");
+    memory.close();
+    expect(resumeDrafts(next)).toBe("still starting");
+    expect(draftsOf(other).size).toBe(0);
+    next.close();
+  });
+});
+
+it("restores unsent edits privately by path and never revives discarded or invalid drafts", () => {
+  const one = { original: "original", value: "replacement", revision: "a".repeat(64), fingerprint: "b".repeat(64), ending: "\r\n" };
+  const two = { ...one, fingerprint: "c".repeat(64), ending: "\n", value: "" };
+  const initial = new ReviewMemory({}, id, {}, vi.fn());
+  resumeDrafts(initial);
+  sourceDrafts(id).set("a.ts", one);
+  sourceDrafts(id).set("b.ts", two);
+  const written = structuredClone(initial.fields);
+  initial.close();
+  expect(sourceDrafts(id).size).toBe(0);
+  const memory = new ReviewMemory({}, id, { ...written, "sourceDraft/junk": ["other", one] }, vi.fn());
+  resumeDrafts(memory);
+  expect([...sourceDrafts(id)]).toEqual([["a.ts", one], ["b.ts", two]]);
+  expect(sourceDrafts(other).size).toBe(0);
+  sourceDrafts(id).delete("a.ts");
+  expect(memory.fields["sourceDraft/" + one.fingerprint]).toBeNull();
+  expect(memory.fields["sourceDraft/" + two.fingerprint]).toEqual(["b.ts", two]);
+  memory.close();
+});

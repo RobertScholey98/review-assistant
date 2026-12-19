@@ -73,10 +73,11 @@ export function indexWords(texts: readonly string[]): WordIndex {
  * short with an ellipsis matches on the words before it, and one that occurs twice is found where it occurs first. Null
  * when the quote does not occur, which is the case for words a rewrite took away and for words in a fold that is shut.
  */
-export function findQuote(index: WordIndex, quote: string): { readonly start: TextPoint; readonly end: TextPoint } | null {
+export function findQuote(index: WordIndex, quote: string, unique = false): { readonly start: TextPoint; readonly end: TextPoint } | null {
   const wanted = quote.replace(/…$/, "").replace(/\s+/g, "");
   if (wanted === "") return null;
   const from = index.words.indexOf(wanted);
+  if (unique && index.words.indexOf(wanted, from + 1) !== -1) return null;
   const [start, end] = [index.at[from], index.at[from + wanted.length - 1]];
   return from === -1 || start === undefined || end === undefined ? null : { start, end };
 }
@@ -90,15 +91,14 @@ export type ChainPlace = { readonly layout: ChainLayout; readonly shift: number 
 /** How far left of centre the page and the verdict bar sit, and whether they glide there or jump. */
 export type PageShift = { readonly px: number; readonly glide: boolean };
 
-/**
- * The layout a column `column` px wide gives a page `page` px wide. The margin shows when the column holds the page, the
- * `gap` and a card `card` px wide side by side. The page then moves left of centre by what the gutter right of it lacks
- * for the gap and the card, rounded up to a whole pixel, while `chains`: the item has a chain the margin places. Only
- * its place moves, never its width.
- */
-export function chainLayout({ column, page, card, gap, chains }: { readonly column: number; readonly page: number; readonly card: number; readonly gap: number; readonly chains: boolean }): ChainPlace {
-  if (column < page + gap + card) return { layout: "markers", shift: 0 };
-  return { layout: "margin", shift: chains ? Math.max(0, Math.ceil(card + gap - (column - page) / 2)) : 0 };
+/** Use the spare width on the right for comments without narrowing the document. */
+export function chainLayout({ column, page, card, gap, chains, leftInset = 0 }: {
+  column: number; page: number; card: number; gap: number; chains: boolean; leftInset?: number;
+}): ChainPlace {
+  const spare = column - page;
+  const margin = card + gap;
+  if (spare < margin + leftInset) return { layout: "markers", shift: 0 };
+  return { layout: "margin", shift: chains ? Math.max(0, Math.ceil(margin - spare / 2)) : 0 };
 }
 
 /** What changed the shift the layer measured: the column's or the page's width, or whether the item has a chain the margin places. */
@@ -267,8 +267,12 @@ const at = (entry: ChainEntry): number => Date.parse(entry.at);
  * A chain with no entries has nothing here. The store writes a chain with its first entry, so none reaches the page.
  */
 export function conversationOf(chains: readonly Pick<ChainView, "n" | "anchor" | "entries">[]): readonly Said[] {
+  return commentEntries(chains.filter((chain) => aboutWhole(chain.anchor)));
+}
+
+/** A scoped conversation, including entries anchored to a writer's opening question. */
+export function commentEntries(chains: readonly Pick<ChainView, "n" | "entries">[]): readonly Said[] {
   const all = chains
-    .filter((chain) => aboutWhole(chain.anchor))
     .flatMap((chain) => {
       let asked: RoundN | null = null;
       return chain.entries.map((entry, i) => {
@@ -719,11 +723,11 @@ export const WHOLE_REVIEW = "The whole review";
 export const REMOVED_ITEM = "A removed item";
 
 /** A heading of the open round's list and the rows under it: one item's chains, or those about the whole review. */
-export type RoundGroup = { readonly key: string; readonly title: string; readonly chains: readonly RoundChain[] };
+export type RoundGroup<Row extends RoundChain = RoundChain> = { readonly key: string; readonly title: string; readonly chains: readonly Row[] };
 
 /** The open round's rows under their item's title, in the order each item first comes. */
-export function roundGroups(rows: readonly RoundChain[]): readonly RoundGroup[] {
-  const groups = new Map<string, { readonly title: string; readonly chains: RoundChain[] }>();
+export function roundGroups<Row extends RoundChain>(rows: readonly Row[]): readonly RoundGroup<Row>[] {
+  const groups = new Map<string, { readonly title: string; readonly chains: Row[] }>();
   for (const row of rows) {
     const key = row.item === null ? "review" : `item ${row.item.id}`;
     const title = row.item === null ? WHOLE_REVIEW : row.item.title === null ? REMOVED_ITEM : plainProse(row.item.title);

@@ -50,7 +50,7 @@ function Segmented<T extends string>({
             value={o.value}
             {...(itemData === undefined ? {} : { [`data-${itemData}`]: o.value })}
             className={cn(
-              "min-w-0 truncate rounded-sm whitespace-nowrap px-2 text-sm text-fg-muted transition-colors outline-none select-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring data-pressed:bg-card data-pressed:text-fg data-pressed:shadow-xs data-pressed:inset-ring data-pressed:inset-ring-border-strong dark:data-pressed:bg-border-strong in-aria-disabled:data-pressed:bg-transparent in-aria-disabled:data-pressed:shadow-none in-aria-disabled:data-pressed:inset-ring-0 dark:in-aria-disabled:data-pressed:bg-transparent",
+              "min-w-0 truncate rounded-sm whitespace-nowrap px-2 text-sm text-fg-muted motion-safe:transition-colors outline-none select-none hover:text-fg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-ring focus-visible:text-fg data-pressed:bg-card data-pressed:text-fg data-pressed:shadow-xs data-pressed:inset-ring data-pressed:inset-ring-border-strong dark:data-pressed:bg-border-strong in-aria-disabled:data-pressed:bg-transparent in-aria-disabled:data-pressed:shadow-none in-aria-disabled:data-pressed:inset-ring-0 dark:in-aria-disabled:data-pressed:bg-transparent",
               fit === "content" ? "flex-none" : "flex-1 data-pressed:font-medium"
             )}
           >

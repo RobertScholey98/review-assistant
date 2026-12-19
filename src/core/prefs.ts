@@ -1,4 +1,8 @@
+import { insightSchema, type Insight } from "./reading";
+import { EFFORT, MODEL, providerChoice, writerKey, type WriterModel, type ProviderModels } from "./bridge/models";
 import { z } from "zod";
+import { themeColorToHex } from "../renderer/appearance/t3/themeColors";
+import { MOBILE_THEME_IDS, THEME_COLOR_ROLES, type ThemeDefinition } from "../renderer/appearance/t3/themePalettes";
 import { FOLD_SECTIONS, type FoldId } from "./types";
 
 /**
@@ -8,7 +12,7 @@ import { FOLD_SECTIONS, type FoldId } from "./types";
 export type UiPrefs = {
   /** Pane widths in px; null is the pane's own default. */
   readonly panes: { readonly sidebar: number | null; readonly viewer: number | null };
-  /** How a file's diff is laid out, and whether a unified diff wraps. */
+  /** Layout and line wrapping for the code viewer and its editor. */
   readonly diff: DiffPrefs;
   /** The rows of Also on file the user has open, in page order. A row they open on one item is open on every item. */
   readonly folds: readonly FoldId[];
@@ -17,20 +21,63 @@ export type UiPrefs = {
   readonly settings: AppSettings;
 };
 
-export type DiffPrefs = { readonly layout: "split" | "unified"; readonly wrap: boolean };
-export const DEFAULT_DIFF: DiffPrefs = { layout: "split", wrap: false };
+export type DiffPrefs = { readonly layout: "file" | "split" | "unified"; readonly wrap: boolean };
+export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: true };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";
+/** The colours the app is drawn in: Review Assistant's own, one of T3's, or the theme the user imported. */
+export const PALETTES = ["review", ...MOBILE_THEME_IDS, "custom"] as const;
+export type PaletteChoice = (typeof PALETTES)[number];
 /** System alerts for a thread that couldn't start, raised while the window is in the background. */
 export type NotifyChoice = "off" | "silent" | "sound";
 
+const provider = z.enum(["codex", "claudeAgent"]);
+const modelDefault = z.strictObject({ model: z.string().regex(MODEL), effort: z.string().regex(EFFORT) });
+const modelChoice = modelDefault.extend({ provider });
+export const MODEL_GUIDANCE_LIMIT = 4000;
+export const writerSettings = {
+  allowedWriters: z.array(modelChoice).min(1).max(100)
+    .refine(rows => new Set(rows.map(writerKey)).size === rows.length, "Choose each model and reasoning level once.").nullable(),
+  modelGuidance: z.string().max(MODEL_GUIDANCE_LIMIT),
+};
+const savedModel = z.strictObject({ provider, model: modelDefault.shape.model });
+const writingModel = savedModel.extend({ effort: modelDefault.shape.effort.optional() });
+type SavedModel = z.infer<typeof savedModel>;
+export const modelDefaultKey = { codex: "codexDefault", claudeAgent: "claudeDefault" } as const;
+
+/** Pinned choices survive catalogue changes, including a model or level being retired. */
+export function preferredModel(settings: AppSettings | undefined, id: SavedModel["provider"], list?: ProviderModels) {
+  const pinned = settings?.[modelDefaultKey[id]];
+  return pinned ? { provider: id, ...pinned } : providerChoice(id, list);
+}
+
 /**
- * The choices Settings holds. The main process acts on `theme`, `autoUpdate` and `skillUpdate`, since it owns the
- * native theme, the updater and the skill copy; the window acts on the rest.
+ * The choices Settings holds. The main process acts on `theme`, `palette`, `customTheme`, `autoUpdate` and
+ * `skillUpdate`, since it owns the native theme, the title bar, the updater and the skill copy; the window draws the
+ * palette too, and acts on the rest.
  */
 export type AppSettings = {
+  readonly sidebarMode?: "docked" | "overlay";
+  readonly coverageSection?: boolean;
+  readonly furtherLearning?: boolean;
+  readonly insights?: readonly Insight[];
   readonly theme: ThemeChoice;
+  readonly textSize?: "standard" | "medium" | "large";
+  readonly favoriteModels?: readonly SavedModel[];
+  readonly defaultProvider?: "auto" | SavedModel["provider"];
+  readonly codexDefault?: z.infer<typeof modelDefault> | null;
+  /** Unconfigured means only the review writer. Otherwise each entry is an exact model and reasoning level. */
+  readonly allowedWriters?: readonly WriterModel[] | null;
+  /** Optional selection preferences, shared only with the review orchestrator. */
+  readonly modelGuidance?: string;
+  readonly orchestratorModel?: WriterModel | null;
+  readonly claudeDefault?: z.infer<typeof modelDefault> | null;
+  /** A pinned model or the review provider's default. Older builds stored just the provider. */
+  readonly textProvider?: "review" | z.infer<typeof writingModel> | SavedModel["provider"];
+  readonly palette: PaletteChoice;
+  /** The imported theme, kept while another palette is chosen. Only its name and colours are stored. */
+  readonly customTheme: ThemeDefinition | null;
   readonly notifications: NotifyChoice;
   /** Download a newer release as soon as a check finds one. Off, a check only says there is one. */
   readonly autoUpdate: boolean;
@@ -38,9 +85,11 @@ export type AppSettings = {
   readonly skillUpdate: boolean;
 };
 
-export const DEFAULT_SETTINGS: AppSettings = { theme: "system", notifications: "sound", autoUpdate: true, skillUpdate: true };
+export const DEFAULT_SETTINGS: AppSettings = { theme: "system", palette: "review", customTheme: null, notifications: "sound", autoUpdate: true, skillUpdate: true };
 
 export type UiPrefsPatch = {
+  /** Compare against what the editor saw so an old window cannot resurrect a forgotten entry. */
+  readonly previousInsights?: readonly Insight[];
   readonly panes?: { readonly sidebar?: number; readonly viewer?: number };
   readonly diff?: DiffPrefs;
   /** Replaces the list of open folds. */
@@ -58,13 +107,38 @@ export const NO_PREFS: UiPrefs = {
 };
 
 const width = z.number().int().min(120).max(2400);
-const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["split", "unified"]), wrap: z.boolean() });
+const diff: z.ZodType<DiffPrefs> = z.strictObject({ layout: z.enum(["file", "split", "unified"]), wrap: z.boolean() });
 /** The folds among `ids` that the app knows, each once and in page order. */
 const knownFolds = (ids: readonly unknown[]): FoldId[] => FOLD_SECTIONS.filter((id) => ids.includes(id));
 
+const themeColour = z.string().max(96).refine((v) => themeColorToHex(v) !== null, "must be a literal CSS color");
+const themeColours = z.record(z.enum(THEME_COLOR_ROLES), themeColour);
+/** An imported theme as it is stored: every colour role and nothing else a theme file can carry, such as its css. */
+const customTheme: z.ZodType<ThemeDefinition> = z.strictObject({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/),
+  label: z.string().trim().min(1).max(48),
+  appearance: z.enum(["light", "dark"]),
+  colors: themeColours,
+  variants: z.partialRecord(z.enum(["light", "dark"]), themeColours).optional(),
+});
+
 /** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
 const SETTING = {
+  sidebarMode: z.enum(["docked", "overlay"]),
+  coverageSection: z.boolean(),
+  furtherLearning: z.boolean(),
+  insights: z.array(insightSchema).max(200),
   theme: z.enum(["system", "light", "dark"]),
+  textSize: z.enum(["standard", "medium", "large"]),
+  favoriteModels: z.array(savedModel).max(100),
+  defaultProvider: z.union([z.literal("auto"), provider]),
+  codexDefault: modelDefault.nullable(),
+  claudeDefault: modelDefault.nullable(),
+  orchestratorModel: modelChoice.nullable(),
+  ...writerSettings,
+  textProvider: z.union([z.enum(["review", "codex", "claudeAgent"]), writingModel]),
+  palette: z.enum(PALETTES),
+  customTheme: customTheme.nullable(),
   notifications: z.enum(["off", "silent", "sound"]),
   autoUpdate: z.boolean(),
   skillUpdate: z.boolean(),
@@ -77,6 +151,7 @@ export const uiPrefsPatch: z.ZodType<UiPrefsPatch> = z.strictObject({
   folds: z.array(z.enum(FOLD_SECTIONS)).optional(),
   inOrder: z.boolean().optional(),
   settings: z.strictObject(SETTING).partial().optional(),
+  previousInsights: SETTING.insights.optional(),
 });
 
 /** The settings `patch` names, without the ones it leaves out. */
@@ -121,6 +196,14 @@ export function readPrefs(rows: readonly { readonly key: string; readonly json: 
       if (typeof value === "boolean") prefs = { ...prefs, inOrder: value };
     } else if (key.startsWith("setting.")) {
       const name = key.slice(8);
+      if (name === "insights" && Array.isArray(value)) {
+        const insights = value.slice(0, 200).flatMap(row => {
+          const parsed = insightSchema.safeParse(row);
+          return parsed.success ? [parsed.data] : [];
+        });
+        prefs = { ...prefs, settings: { ...prefs.settings, insights } };
+        continue;
+      }
       const s = isSetting(name) ? SETTING[name].safeParse(value) : null;
       if (s?.success) prefs = { ...prefs, settings: { ...prefs.settings, [name]: s.data } };
     }

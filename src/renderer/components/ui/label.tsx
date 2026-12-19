@@ -14,7 +14,7 @@ function Label({ className, ...props }: React.ComponentProps<"label">) {
   )
 }
 
-const FIELD_LABEL = "flex items-center gap-1.5 text-xs font-medium text-fg-muted"
+const FIELD_LABEL = "flex items-center gap-1.5 text-sm font-medium text-fg-muted"
 
 /**
  * The label over a field or a group in an overlay, one recipe in every popover: muted, a step under the overlay's
@@ -31,7 +31,7 @@ function FieldLabel({
   return (
     <Tag data-slot="field-label" className={cn(FIELD_LABEL, Tag === "legend" && "pb-0.5")} {...props}>
       {children}
-      {aside !== undefined && <span className="ml-auto font-normal">{aside}</span>}
+      {aside !== undefined && <span className="ml-auto text-xs font-normal">{aside}</span>}
     </Tag>
   )
 }

@@ -72,6 +72,7 @@ import {
   type UnaskedThread,
 } from "./types";
 import { plainProse } from "./voice";
+import { storyBlockAt, storyHeading, storyText, type Story } from "./reading";
 
 // ---- a thread's phase ----
 
@@ -480,11 +481,11 @@ export const UNDO_MS = 10_000;
 
 /**
  * What T3 says a thread's run is doing. T3's own word decides first, since both run ids are set while a run prepares.
- * A word the app doesn't know reads by `activeRunId` alone, which is null only when no run is running and none is queued.
+ * T3 can report a waiting thread and outstanding tasks even after the foreground run has returned.
  */
 export function runState(status: ThreadStatus): "preparing" | "running" | "idle" {
   if (status.status === "starting" || status.status === "preparing") return "preparing";
-  return status.activeRunId !== null || status.status === "running" ? "running" : "idle";
+  return status.activeRunId !== null || status.status === "running" || status.status === "waiting" || status.background ? "running" : "idle";
 }
 
 /** Which class each thread the app starts with no worktree is in. The window says once in a run of each class. */
@@ -751,13 +752,27 @@ function addedText(added: AddedSection | undefined): readonly string[] {
   }
 }
 
+/**
+ * What a section is called, story blocks included: an added section by its title, a story block by `storyHeading`, and
+ * `ADDED_HEADING` when the item is not at hand or no longer has either.
+ */
+export function itemSectionHeading(id: SectionId, item: Pick<ItemContent<unknown>, "sections" | "story"> | null): string {
+  const block = isFixedSectionId(id) || item?.sections.some((added) => addedSectionId(added.key) === id) ? undefined : storyBlockAt(item?.story, id);
+  return block === undefined ? sectionHeading(id, item?.sections ?? null) : storyHeading(block);
+}
+
 /** The heading of the section a chain's selection was made in, from its item as it is now, or null for any other chain. */
-export const anchorHeading = (about: ChainAnchor, item: Pick<ItemContent<unknown>, "sections"> | null): string | null =>
-  about.kind === "section" ? sectionHeading(about.section, item?.sections ?? null) : null;
+export const anchorHeading = (about: ChainAnchor, item: Pick<ItemContent<unknown>, "sections" | "story"> | null): string | null =>
+  about.kind === "section" ? itemSectionHeading(about.section, item) : null;
 
 /** A section's words as plain lines, for `review context`. A section the item has nothing in gives none. */
 export function sectionText(content: ItemContent<unknown>, section: SectionId): readonly string[] {
-  if (!isFixedSectionId(section)) return addedText(content.sections.find((added) => addedSectionId(added.key) === section));
+  if (!isFixedSectionId(section)) {
+    const added = content.sections.find((s) => addedSectionId(s.key) === section);
+    if (added !== undefined) return addedText(added);
+    const block = storyBlockAt(content.story, section);
+    return block === undefined ? [] : linesOf(...storyText(block, content.excerpts));
+  }
   switch (section) {
     case "summary":
       return linesOf(content.summary);
@@ -1061,8 +1076,8 @@ function chainThreadTitle(head: string, words: string): string {
 export const askTitle = (words: string): string => chainThreadTitle("COMM - ", words);
 
 /** A selection as a chain's own thread is told of it: where the user made it, then their words, quoted. */
-const selectionLines = (about: Extract<ChainAnchor, { kind: "section" | "diff" }>, sections: readonly AddedSection[] | null): string[] => [
-  about.kind === "section" ? `The user selected this under "${sectionHeading(about.section, sections)}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
+const selectionLines = (about: Extract<ChainAnchor, { kind: "section" | "diff" }>, sections: readonly AddedSection[] | null, story: Story | undefined): string[] => [
+  about.kind === "section" ? `The user selected this under "${itemSectionHeading(about.section, sections === null ? null : { sections, story })}" in item ${about.item}:` : `The user selected this in ${diveSpotText(about.diff)}, in item ${about.item}:`,
   "",
   ...quoted(about.quote),
 ];
@@ -1078,6 +1093,8 @@ export function formatAskMessage(input: {
   readonly about: ChainAnchor;
   /** The added sections of the chain's item, which name a section the item's agent added. Null when the item is gone. */
   readonly sections: readonly AddedSection[] | null;
+  /** The chain's item's story, which names a story block selected in. */
+  readonly story?: Story;
   readonly question: string;
   readonly cli: string | null;
   readonly home: string | null;
@@ -1088,7 +1105,7 @@ export function formatAskMessage(input: {
       ? ["The user asks about the review as a whole:"]
       : about.kind === "item"
         ? [`The user asks about item ${about.item} as a whole:`]
-        : [...selectionLines(about, input.sections), "", "They ask:"];
+        : [...selectionLines(about, input.sections, input.story), "", "They ask:"];
   return [
     `[review] review ${input.review} · chain ${input.chain} · ask`,
     ...where,
@@ -1168,6 +1185,8 @@ export function formatDiscussMessage(input: {
   readonly itemTitle: string | null;
   /** The added sections of the chain's item, which name a section the item's agent added. Null as `itemTitle` is. */
   readonly sections: readonly AddedSection[] | null;
+  /** The chain's item's story, which names a story block selected in. */
+  readonly story?: Story;
   readonly entries: readonly ChainEntry[];
   readonly readIn: string;
   readonly cli: string | null;
@@ -1180,7 +1199,7 @@ export function formatDiscussMessage(input: {
       ? ["The chain is about the review as a whole."]
       : about.kind === "item"
         ? [`The chain is about ${item} as a whole.`]
-        : [`The chain is about ${item}.`, ...selectionLines(about, input.sections)];
+        : [`The chain is about ${item}.`, ...selectionLines(about, input.sections, input.story)];
   let room = DISCUSS_QUOTE_MAX;
   let from = entries.length;
   // The newest entry is always quoted. No entry is longer than a chain's words may be, which is half the room.
@@ -1388,6 +1407,12 @@ function tightenTodo(rounds: AgentRounds, tighten: NonNullable<AgentRounds["tigh
 /** Which kinds of round the author owes, from the rounds `review context` gives it. */
 const owesOf = (rounds: AgentRounds): Owes => ({ changes: rounds.rounds.length > 0, sync: rounds.sync !== null, tighten: rounds.tighten !== null });
 
+/** Keep the same assignment number in both the initial context and every remaining reply. */
+export function replyCommand(id: ReviewId, chain: number, assignment?: number): string {
+  const options = assignment == null ? "" : ` --assignment ${assignment} --outcome "<changed|unchanged|question>"`;
+  return `review reply ${id} ${chain}${options} -- "<what changed and why>"`;
+}
+
 /**
  * The commands for each round the author owes work on: one pull per item behind the code for a sync, then the review's
  * own. A commit follows only a pull. While git can't be read a sync asks for nothing but `review context` again.
@@ -1400,7 +1425,7 @@ function roundsNext(id: ReviewId, rounds: AgentRounds): string[] {
     ...pulls,
     ...(tighten === null ? [] : [`review validate ${id}`]),
     ...(pulls.length === 0 ? [] : [`review commit ${id} --note "<what changed>"`]),
-    ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => `review reply ${id} ${chain.n} -- "<what changed and why>"`),
+    ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => replyCommand(id, chain.n, rounds.assignment)),
     ...(sync?.unread == null ? [] : [`review context ${id}`]),
   ];
 }

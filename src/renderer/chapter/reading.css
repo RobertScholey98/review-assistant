@@ -1,0 +1,220 @@
+/* Reserve the height of the question and comparison actions before a
+   decision changes the status. Let the chapter name yield to long counts. */
+[data-reading-place] {
+  min-height: calc(var(--spacing-7) + 2 * var(--spacing-2));
+  & [data-item-place] {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--spacing-2);
+    flex-wrap: wrap;
+  }
+  & [data-item-place] > [data-slot="truncate"]:first-child { max-width: max(4rem, calc(100cqi - 12rem)); }
+  & [data-changed-files] { max-width: 100%; }
+  & [data-return-place] { flex: 1 1 9rem; }
+}
+
+/* Keep a reserved home for actions without repeating a toolbar at every
+   heading. Keyboard focus and coarse pointers always reveal the controls. */
+@media (hover: hover) and (pointer: fine) {
+  [data-chapter-active="false"]:not(:hover, :focus-within) [data-reading-head] [data-item-outline]:not([aria-expanded="true"]) {
+    opacity: 0;
+  }
+}
+[data-reading-resources] {
+  &:has([data-reading-tools]) { border-top: 1px solid var(--border); padding-top: var(--spacing-4); }
+  & [data-reading-tools]:not(:first-child) { margin-inline-start: auto; }
+  & details[open] { flex-basis: 100%; }
+  & summary { min-height: var(--spacing-7); padding-block: var(--spacing-1); }
+}
+[data-review-page="item"] [data-reading-section][data-inline-evidence] {
+  border: 0;
+  padding-top: 0;
+  gap: var(--spacing-1);
+}
+[data-reading-head] + [data-section="summary"]:has(> .sr-only:focus-visible),
+[data-inline-evidence]:has([data-section-heading]:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: var(--spacing-1);
+  border-radius: var(--radius-sm);
+}
+
+/* Keep the title, passage and its example together in the chapter. */
+[data-review-page="item"] [data-chapter-item] {
+  & [data-item-blocks] { gap: var(--spacing-3); }
+  & [data-item-head] { margin-bottom: 0; }
+  & [data-item-head] > div { flex-wrap: nowrap; gap: var(--spacing-2); }
+  & [data-item-head] h1 {
+    font-size: 1.25rem;
+    line-height: 1.3;
+    letter-spacing: -.025em;
+  }
+  & [data-chapter-number] {
+    color: var(--fg-muted);
+    line-height: 1.625rem;
+    user-select: none;
+  }
+  &[data-chapter-active="true"] [data-chapter-number] {
+    color: var(--accent);
+    font-weight: var(--font-weight-semibold);
+    text-decoration: underline;
+    text-underline-offset: var(--spacing-1);
+  }
+  & [data-item-summary] { font-size: 1rem; line-height: 1.55; max-width: 100%; }
+  & [data-file-row] [data-excerpt] { gap: var(--spacing-1); }
+  & [data-file-row] [data-excerpt] > div:has(pre) { padding-block: var(--spacing-1); }
+  & [data-inline-evidence] [data-file-row] > div:has([data-excerpt]) { margin-top: 0; }
+  & [data-on-file]:not(:has([data-fold])) { border: 0; padding-top: 0; }
+  & [data-quiet-comments] [data-comments-new]:not(:focus-within):has(textarea:placeholder-shown) {
+    padding-block: 0;
+    box-shadow: none;
+    padding-inline: 0;
+    & [data-private-comment] { display: none; }
+  }
+}
+
+/* Keep section headings as outline and focus targets without a repeated
+   label over each lone filename or empty input. */
+[data-inline-evidence] > div:has(> [data-section-title]):not(:has([data-section-meta] > span > span)),
+[data-chapter-item] [data-quiet-comments] [data-comments="item"] > div:has(> [data-section-title]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+[data-quiet-comments] [data-comments="item"] [data-comments-list]:has(> ol:empty) {
+  display: none;
+}
+
+/* Give drafts room for a question and its context. Resizing on blur would
+   move the neighbouring Reply button between pointer down and pointer up. */
+[data-comments="item"] [data-comments-new]:has([data-private-comment]) textarea:not(:placeholder-shown) {
+  min-height: calc(3lh + var(--spacing-2));
+}
+
+/* Real inline text shares the sentence’s line-breaking rules, so a comma
+   or full stop stays with its identifier. Clone the inset on wrapped text. */
+[data-item-blocks] [data-slot="code"] {
+  display: inline;
+  box-decoration-break: clone;
+  font-size: .875em;
+  line-height: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+[data-item-blocks] a [data-slot="code"] { color: var(--accent); }
+[data-item-blocks] [data-step-command] {
+  display: grid;
+  position: relative;
+  margin-block: var(--spacing-1);
+  & [data-slot="code"] {
+    display: block;
+    min-width: 0;
+    padding: var(--spacing-2) var(--spacing-10) var(--spacing-2) var(--spacing-3);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    text-wrap: wrap;
+  }
+  & [data-no-dive] { position: absolute; top: var(--spacing-1); right: var(--spacing-1); }
+}
+[data-item-blocks] [data-story-block="excerpt"] button { max-width: 100%; }
+/* Balance a wrapped excerpt instead of leaving a lone brace. The editor's
+   mirror and source viewer have their own wrapping rules. */
+[data-sample-line] { text-wrap: balance; }
+[data-sample-line] [data-operator] { display: inline-block; white-space: pre; }
+
+/* Keep current file controls and approvals distinct from earlier examples. */
+[data-earlier-wording] {
+  & [data-item-summary], & [data-item-why], & [data-excerpt] { color: var(--fg-muted); }
+  & [data-sample-line][data-changed] { background: transparent; }
+}
+@container (max-width: 30rem) {
+  [data-item-blocks] [data-sample-line] {
+    padding-inline: 1.75rem .5rem;
+    &[data-changed]::before { left: .5rem; }
+    &[data-label]::after { content: none; }
+  }
+}
+
+[data-story-example] [role=group] button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--spacing-7);
+  padding-block: var(--spacing-1);
+}
+/* Keep the literal case label intact for selections and saved references. */
+[data-result-differs]::after { content: "· Changed" / ""; }
+[data-example-output] {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+}
+
+[data-reference-tools] [role=status] { min-width: 9ch; }
+[data-reference-filters] { width: 17rem; }
+[data-reference-filters]:has(> :only-child) { width: 11rem; }
+[data-reference-list] [data-reference-filters] select { max-width: 100%; }
+@container (max-width: 37rem) {
+  [data-reference-tools] [data-reference-filters] {
+    order: 1;
+    width: 100%;
+  }
+}
+[data-reference-results][data-long-list] button:focus-visible { background: var(--selected); }
+
+/* The scroller ends above the floating controls. Only the bar itself
+   draws an edge, with room below it for the shadow and focus rings. */
+[data-review-page="item"] [data-page-scroll] { border-bottom-color: transparent; }
+[data-verdict-column] { container: verdict / inline-size; }
+[data-verdict-column] [data-slot="action-bar"] {
+  & [data-parked-reminder], & [role="alert"] {
+    contain: inline-size;
+    padding: var(--spacing-1) var(--spacing-2);
+  }
+  & [data-previous] { margin-right: var(--spacing-2); }
+  & [data-reading-actions] {
+    position: relative;
+    &::before {
+      content: "";
+      position: absolute;
+      left: var(--spacing-8);
+      height: var(--spacing-5);
+      width: 1px;
+      background: var(--border-strong);
+    }
+  }
+  & [data-approval-scope] { text-wrap: balance; }
+
+  /* Equal tracks fit the longest labels without changing the kit's
+     button height, padding or type. BlockedHint wraps a disabled button. */
+  & [data-verdict-decisions] { grid-template-columns: repeat(2, 7.5rem); }
+  /* Match Approve's frame so the accent fill stops at the same inset. */
+  & [data-verdict-decisions] [data-next] { border-color: var(--border-strong); }
+  & [data-verdict-blocked] button { width: 100%; }
+}
+
+/* Leave the two decision targets and their scope visible as panes narrow. */
+@container verdict (width >= 45rem) {
+  [data-reading-action] { padding-inline: var(--spacing-1\.5); gap: var(--spacing-1); }
+  [data-previous] + [data-reading-action] { min-width: 5rem; }
+}
+@container verdict (width < 45rem) {
+  [data-verdict-controls] [data-reading-actions] {
+    & [data-reading-action] { width: var(--spacing-7); padding: 0; }
+    & [data-reading-action] > span { display: none; }
+  }
+}
+@container verdict (width < 35rem) {
+  [data-verdict-column] [data-slot="action-bar"] { width: 20rem; }
+  [data-verdict-controls] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--spacing-1);
+    & [data-verdict-decisions] { grid-column: 1 / -1; justify-content: center; }
+  }
+}
+@container verdict (width < 20rem) {
+  [data-verdict-item] { display: block; }
+  [data-scope-divider] { display: none; }
+}

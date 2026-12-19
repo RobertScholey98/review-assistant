@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Git, type Repo, type Worktree } from "../src/core/git";
+import { Coverage } from "../src/core/coverage";
 import { cliPath, dbFile, readApi } from "../src/server/appData";
 import type { OpenEditor } from "../src/server/editor";
 import { startServer, type RunningServer } from "../src/server/index";
@@ -364,6 +365,18 @@ describe("the server's guards", () => {
     expect(await bad(ui(ctx, "GET", "/v1/ui/reviews/r_missing1"))).toMatchObject({ status: 404, code: "not_found" });
   });
 
+  it("serves the empty page a window of panes loads, under the app's own policy, with nothing in it to run or to find", async () => {
+    const ctx = await setup();
+    const [page, app] = await Promise.all([fetch(`${ctx.url}/pane`), fetch(`${ctx.url}/`)]);
+    expect([page.status, page.headers.get("content-type")]).toEqual([200, "text/html; charset=utf-8"]);
+    expect(page.headers.get("content-security-policy")).toBe(app.headers.get("content-security-policy"));
+    const body = await page.text();
+    expect(body).toMatch(/^<!doctype html>/i);
+    expect(body).not.toMatch(/<script|<link|<iframe/i);
+    for (const secret of [ctx.server.uiToken, ctx.agentToken]) expect(body).not.toContain(secret);
+    expect((await fetch(`${ctx.url}/pane`, { method: "POST" })).ok).toBe(false);
+  });
+
   it("refuses another Host and another Origin", async () => {
     const ctx = await setup();
     const withHeaders = (headers: Record<string, string>) =>
@@ -378,6 +391,21 @@ describe("the server's guards", () => {
     expect(await withHeaders({ host: "evil.example" })).toBe(401);
     expect(await withHeaders({ host: `127.0.0.1:${ctx.server.port}`, origin: "http://evil.example" })).toBe(401);
     expect(await withHeaders({ host: `localhost:${ctx.server.port}`, origin: `http://localhost:${ctx.server.port}` })).toBe(200);
+  });
+
+  it("drops a WebSocket handshake without answering it", async () => {
+    const ctx = await setup();
+    const outcome = await new Promise<string>((done) => {
+      const req = request({
+        host: "127.0.0.1", port: ctx.server.port, path: "/v1/ui/reviews",
+        headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", authorization: `Bearer ${ctx.server.uiToken}` },
+      });
+      req.on("upgrade", () => done("upgraded"));
+      req.on("response", (res) => { res.resume(); done("answered " + res.statusCode); });
+      req.on("error", () => done("dropped"));
+      req.end();
+    });
+    expect(outcome).toBe("dropped");
   });
 });
 
@@ -571,21 +599,22 @@ describe("an item's why and its evidence", () => {
   const warned = (result: CommitResult) => result.warnings.map((w) => [w.code, w.file, w.pointer, w.message]);
   const NEW = "items/new-one/item.json";
 
-  it("refuses a new item with no why, at validate and at commit, and writes nothing", async () => {
+  it("accepts an evidenced change whose purpose fits in its summary", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
-    const item = { [NEW]: itemJson({ title: "A new one", files: ["src/added.ts"], why: null }) };
-    expect(await refusedFor(send(ctx, id, "validate", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
-    expect(await refusedFor(send(ctx, id, "commit", item))).toEqual([["missing_why", "error", NEW, "/why"]]);
-    expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants", "rename-helper"]);
+    const item = { [NEW]: itemJson({ title: "Enable the new screen", summary: "The screen is available in settings.", files: ["src/added.ts"], why: null, noEvidence: null,
+      excerpts: [{ file: "src/added.ts", before: null, after: "export const added = true;", caption: "The flag is enabled." }] }) };
+    expect(warned(await good(send(ctx, id, "validate", item)))).toEqual([]);
+    expect((await good(send(ctx, id, "commit", item))).created).toEqual(["new-one"]);
+    expect((await itemView(ctx, id, "new-one")).content.why).toBeNull();
   });
 
-  it("warns of an item the review has that is rewritten with no why, commits it, and doesn't count it toward Tighten", async () => {
+  it("keeps a concise rewrite without generating a warning or a Tighten request", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const done = await good(send(ctx, id, "commit", { "items/rename-helper/item.json": itemJson({ ...RENAME, title: "The helper is renamed", why: null }) }));
     expect(done.changed).toEqual(["rename-helper"]);
-    expect(warned(done)).toEqual([["missing_why", "items/rename-helper/item.json", "/why", "the item doesn't say why it is done this way; write a why of at most 3 sentences"]]);
+    expect(warned(done)).toEqual([]);
     expect((await itemView(ctx, id, "rename-helper")).content.why).toBeNull();
     expect((await view(ctx, id)).needsTightening).toBe(0);
   });
@@ -609,7 +638,6 @@ describe("an item's why and its evidence", () => {
     const old = { [OLD]: itemJson({ ...RENAME, visible: true, why: null, noEvidence: null }) };
     const first = await good(send(ctx, id, "commit", old));
     expect(warned(first).map(([code, file]) => [code, file])).toEqual([
-      ["missing_why", OLD],
       ["no_evidence", OLD],
       ["no_steps", OLD],
       ["file_without_evidence", OLD],
@@ -951,6 +979,67 @@ describe("a review whose words need tightening", () => {
 
     await commit(ctx, id, { "review.json": manifest(id), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper has a new file." }) });
     expect((await view(ctx, id)).needsTightening).toBe(1);
+  });
+
+  it("preserves each note’s exact origin, refuses cross-item or stale edits and never stores previous drafts", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const url = `/v1/ui/reviews/${id}/workspace`;
+    const current = await view(ctx, id);
+    if (current.git.kind !== "ok") throw new Error("Expected git evidence");
+    const seen = { tip: current.git.tipSha, base: current.git.baseSha };
+    const item = "app-constants";
+    const diff = { file: "src/app.ts", lines: { side: "after", from: 1, to: 2 } };
+    const about = { kind: "diff", item, diff, quote: "quoted range" };
+    const notes = [{ about, seen, text: "Check the threshold" }, { about: { kind: "item", item }, seen, text: "Ask first" }];
+    const saved = { kind: "note", item, notes, value: "Check the threshold\n\nAsk first" };
+    await good(ui(ctx, "POST", url, { ...saved, previous: "" }));
+    expect(await good(ui(ctx, "GET", url))).toContainEqual(saved);
+    expect(JSON.stringify(await view(ctx, id))).not.toContain(notes[0]!.text);
+    const edit = { kind: "note", item, notes: [], value: "" };
+    await bad(ui(ctx, "POST", url, { ...edit, previous: "a different window" }));
+    await bad(ui(ctx, "POST", url, { ...saved, value: "Unrelated text" }));
+    await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about: { ...about, item: "other" }, text: "Wrong item" }] }));
+    await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about, seen: { tip: "HEAD", base: null }, text: "Invalid revision" }] }));
+    await bad(ui(ctx, "POST", url, { ...saved, notes: [{ about: { ...about, diff: { ...diff, lines: { side: "after", from: 2, to: 1 } } }, text: "Reversed" }] }));
+    expect(await good(ui(ctx, "GET", url))).toContainEqual(saved);
+    await good(ui(ctx, "POST", url, { ...edit, previous: saved.value }));
+    expect(await good(ui(ctx, "GET", url))).not.toContainEqual(saved);
+  });
+
+  it("keeps reading marks private, refuses stale file decisions and preserves unrelated approvals", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const url = `/v1/ui/reviews/${id}/workspace`;
+    const note = { kind: "note", item: "app-constants", value: "Only for the reviewer" };
+    await good(ui(ctx, "POST", url, note));
+    expect((await bad(agent(ctx, "GET", url))).status).toBe(401);
+    expect(JSON.stringify(await view(ctx, id))).not.toContain(note.value);
+    const park = { kind: "park", item: note.item, value: true, reminder: { reason: "ask", text: "Check a customer report before approving" } };
+    await good(ui(ctx, "POST", url, park));
+    expect(await good(ui(ctx, "GET", url))).toEqual(expect.arrayContaining([park]));
+    expect(JSON.stringify(await view(ctx, id))).not.toContain(park.reminder.text);
+    await bad(agent(ctx, "POST", url, park));
+    await bad(ui(ctx, "POST", url, { ...park, reminder: { ...park.reminder, text: "a".repeat(2001) } }));
+    await bad(ui(ctx, "POST", url, { ...park, reminder: { ...park.reminder, chain: 12 } }));
+    await bad(ui(ctx, "POST", url, { ...park, reminder: { ...park.reminder, reason: "feedback", chain: 12 } }));
+    await good(ui(ctx, "POST", url, { kind: "park", item: note.item, value: false }));
+    expect((await bad(ui(ctx, "POST", url, { ...note, item: "absent" }))).status).toBe(404);
+    const read = () => good(ui<FileDiff>(ctx, "GET", `/v1/ui/reviews/${id}/diff?path=src%2Fapp.ts&context=file`));
+    const before = await read();
+    expect(before.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    const file = { kind: "file", path: before.path, fingerprint: before.fingerprint, value: "all" };
+    await good(ui(ctx, "POST", url, file));
+    expect(await good(ui(ctx, "GET", url))).toEqual(expect.arrayContaining([note, file]));
+    ctx.repo.write("unrelated.ts", "export const a = 1;");
+    ctx.repo.commit("Unrelated change");
+    await good(ui(ctx, "POST", url, file));
+    ctx.repo.write("src/app.ts", "export const a = 77;");
+    ctx.repo.commit("Change the approved file");
+    expect((await bad(ui(ctx, "POST", url, file))).code).toBe("invalid_action");
+    expect((await read()).fingerprint).not.toBe(file.fingerprint);
+    await good(ui(ctx, "POST", url, { ...note, value: "" }));
+    expect(await good(ui(ctx, "GET", url))).toEqual([file]);
   });
 
   it("keeps the user's approval of an item rewritten in new words with the same files", async () => {
@@ -7076,5 +7165,810 @@ describe("a thread T3 gave a worktree it did not ask for", () => {
     await ctx.server.service.idle();
     await flushed();
     expect([heard, ctx.bridge.started.length]).toEqual([[], 3]);
+  });
+});
+
+describe("versioned review decisions", () => {
+  const path = "src/app.ts";
+
+  it("publishes the guide and items together even when coverage started on an empty review", async () => {
+    const ctx = await setup();
+    const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Opening", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
+    const id = made.review.id;
+    let release!: () => void, started!: () => void;
+    const held = new Promise<void>(done => { release = done; });
+    const reading = new Promise<void>(done => { started = done; });
+    const files = Coverage.prototype.files;
+    const spy = vi.spyOn(Coverage.prototype, "files").mockImplementationOnce(async function(this: Coverage, ...args) {
+      started();
+      await held;
+      return files.apply(this, args);
+    });
+    const pending = view(ctx, id);
+    try {
+      await reading;
+      await good(agent<CommitResult>(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", {
+        thread: null, files: {
+          "review.json": manifest(id, undefined, ["app-constants"], { guide: { purpose: "Review the new constants" } }),
+          "items/app-constants/item.json": itemJson(CONSTANTS),
+        },
+      }));
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    const published = await pending;
+    expect(published.guide?.purpose).toBe("Review the new constants");
+    expect(published.items.map(i => i.id)).toEqual(["app-constants"]);
+    expect(published.chapters[0]?.ready).toBe(true);
+    expect(published.files.find(f => f.path === path)?.items).toEqual(["app-constants"]);
+  });
+
+  it("identifies the actual Git objects behind a binary addition and a pure rename", async () => {
+    const ctx = await setup();
+    const name = "src/icon[1].bin";
+    ctx.repo.write(name, "a\0b");
+    ctx.repo.commit("Add a three-byte icon");
+    const id = await seeded(ctx);
+    const open = (path: string) => good(ui<FileDiff>(ctx, "GET", "/v1/ui/reviews/" + id + "/diff?context=file&path=" + encodeURIComponent(path)));
+    const binary = await open(name);
+    expect(binary.text).toBeNull();
+    expect(binary.objects).toEqual({
+      before: null, after: { mode: "100644", oid: ctx.repo.sha("HEAD:" + name), bytes: 3 },
+    });
+    const rename = await open("src/new-name.ts");
+    expect(rename.objects?.before?.oid).toBe(ctx.repo.sha("main:src/old-name.ts"));
+    expect(rename.objects?.after).toEqual(rename.objects?.before);
+    expect((await open(path)).objects).toBeUndefined();
+  });
+
+  it("merges independent block decisions from two windows without reapproving a withdrawn range", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const route = "/v1/ui/reviews/" + id + "/workspace";
+    const file = (await view(ctx, id)).files.find((f) => f.path === path)!;
+    const mark = { kind: "file", path, fingerprint: file.fingerprint };
+    const save = (data: object) => ui(ctx, "POST", route, { ...mark, ...data });
+    await good(save({ block: 0, previous: [], value: [0] }));
+    // Both windows see block 0 checked. A unchecks it while B checks 1.
+    await good(save({ block: 0, previous: [0], value: [] }));
+    expect(await good(save({ block: 1, previous: [0], value: "all" }))).toEqual({ ...mark, value: [1] });
+    expect(await good(ui(ctx, "GET", route))).toContainEqual({ ...mark, value: [1] });
+    // A stale undo would silently withdraw someone else's work. File-wide decisions compare all ranges.
+    expect((await bad(save({ block: 0, previous: [0], value: [] }))).code).toBe("invalid_action");
+    expect((await bad(save({ previous: [], value: "all" }))).code).toBe("invalid_action");
+    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("invalid_action");
+    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("invalid_action");
+    expect((await bad(save({ block: 0, value: "all" }))).code).toBe("invalid_action");
+    expect((await good(save({ previous: [1], block: 0, value: "all" })))).toEqual({ ...mark, value: "all" });
+    expect(await good(save({ previous: "all", block: 1, value: [0] }))).toEqual({ ...mark, value: [0] });
+    expect((await view(ctx, id)).files.find(f => f.path === path)?.coverage).toMatchObject({ selection: [0], approved: false });
+    expect((await itemView(ctx, id, "app-constants")).approval.state).toBe("none");
+  });
+
+  it("cannot replay a decision after another window undoes and reapproves the same item on unchanged code", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const before = await itemView(ctx, id, "app-constants");
+    const item = before.id;
+    const press = async (kind: "approve" | "unapprove", expected?: string) =>
+      (await act(ctx, id, { kind, item, expected })).items.find(i => i.id === item)!;
+    const first = await press("approve", before.decisionToken);
+    const opened = await press("unapprove", first.decisionToken);
+    expect(opened.approval.state).toBe("none");
+    expect((await refused(ctx, id, { kind: "approve", item, expected: before.decisionToken })).code).toBe("invalid_action");
+    const later = await press("approve", opened.decisionToken);
+    expect(later.decisionToken).not.toEqual(first.decisionToken);
+    expect((await refused(ctx, id, { kind: "unapprove", item, expected: first.decisionToken })).code).toBe("invalid_action");
+    expect((await itemView(ctx, id, item)).approval).toEqual(later.approval);
+    expect((await press("unapprove", later.decisionToken)).approval.state).toBe("none");
+  });
+
+  it("refuses a click for obsolete code, including before a UI refresh", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const item = await itemView(ctx, id, "app-constants");
+    const file = (await view(ctx, id)).files.find((file) => file.path === path)!;
+    expect(item.decisionToken).toMatch(/^[a-f0-9]{64}$/);
+    ctx.repo.write(path, "export const b = 77;\n");
+    ctx.repo.commit("someone edited the displayed code");
+    expect((await refused(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken })).message).toMatch(/changed/i);
+    expect((await bad(ui(ctx, "POST", "/v1/ui/reviews/" + id + "/workspace", { kind: "file", path, value: "all", fingerprint: file.fingerprint }))).message).toMatch(/changed/i);
+    expect((await itemView(ctx, id, item.id)).approval.state).toBe("none");
+    expect(rows(ctx, "SELECT * FROM review_decision")).toEqual([]);
+  });
+
+  it("commits just the inspected file, retains unrelated staged work and revokes affected approvals", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const base = "/v1/ui/reviews/" + id;
+    const item = await itemView(ctx, id, "app-constants");
+    const accepted = await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    const file = accepted.files.find((file) => file.path === path)!;
+    expect(file.coverage).toMatchObject({ approved: false, unmapped: true }); // Named without line evidence.
+    const fingerprint = file.fingerprint;
+    await good(ui(ctx, "POST", base + "/workspace", { kind: "file", path, value: "all", fingerprint }));
+    const { text, revision } = await good(ui<{ text: string; revision: string }>(ctx, "POST", base + "/source", { path, fingerprint }));
+    const root = ctx.repo.root;
+    ctx.repo.write("docs/notes.md", "Local staged note\n");
+    git(root, "add", "--", "docs/notes.md");
+    ctx.repo.write("other.md", "Untracked\n");
+    const edited = text.replace("b = 20", "b = 21");
+    const subject = "Adjust the upper limit after review";
+    await bad(ui(ctx, "POST", base + "/source/commit", { path, revision, text: edited, subject: subject + "\nInvalid trailer" }));
+    const { sha } = await good(ui<{ sha: string }>(ctx, "POST", base + "/source/commit", { path, revision, text: edited, subject }));
+    expect(sha).toEqual(ctx.repo.sha("HEAD"));
+    expect(git(root, "log", "-1", "--format=%s")).toBe(subject);
+    expect(git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")).toEqual(path);
+    expect(git(root, "diff", "--cached", "--name-only")).toEqual("docs/notes.md");
+    expect(readFileSync(join(root, "other.md"), "utf8")).toEqual("Untracked\n");
+    expect(readFileSync(join(root, path), "utf8")).toBe(edited);
+    const after = await view(ctx, id);
+    expect(after.items.find((i) => i.id === item.id)?.approval.state).toBe("stale");
+    expect(after.files.find((file) => file.path === path)?.coverage).toMatchObject({ approved: false, changed: true, covered: 1 });
+    expect((await bad(ui(ctx, "POST", base + "/source/commit", { path, revision, text }))).message).toMatch(/changed/);
+    expect(ctx.repo.sha("HEAD")).toBe(sha);
+  });
+
+  it("denies the agent token, out of scope paths and dirty or intervening writes", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const endpoint = "/v1/ui/reviews/" + id + "/source";
+    const fingerprint = (await view(ctx, id)).files.find((file) => file.path === path)!.fingerprint;
+    expect((await bad(agent(ctx, "POST", endpoint, { path, fingerprint }))).status).toBeGreaterThanOrEqual(400);
+    for (const name of ["../.git/config", "docs/notes.md", "legacy.txt", ":(glob)**"]) {
+      expect((await bad(ui(ctx, "POST", endpoint, { path: name, fingerprint }))).code).toBe("invalid_action");
+    }
+    const { revision } = await good(ui<{ revision: string }>(ctx, "POST", endpoint, { path, fingerprint }));
+    const before = ctx.repo.sha("HEAD");
+    ctx.repo.write(path, "external edit\n");
+    const save = () => ui(ctx, "POST", endpoint + "/commit", { path, text: "my edit\n", revision });
+    expect((await bad(save())).message).toMatch(/local changes/);
+    expect(ctx.repo.sha("HEAD")).toEqual(before);
+    expect(readFileSync(join(ctx.repo.root, path), "utf8")).toEqual("external edit\n");
+    const head = ctx.repo.commit("external edit");
+    expect((await bad(save())).message).toMatch(/changed/);
+    expect(ctx.repo.sha("HEAD")).toEqual(head);
+  });
+
+  it("saves private state field by field and ignores stale keepalive values from another window", async () => {
+    const ctx = await setup();
+    const author = "5a000000-0000-4000-8000-0000000000aa" as ThreadId;
+    const id = await seeded(ctx, author);
+    const other = await seeded(ctx);
+    const endpoint = (review: ReviewId) => "/v1/ui/reviews/" + review + "/navigation";
+    await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 40, page: "new", draft: "PRIVATE READING DRAFT" }));
+    await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 20, page: "old", editor: "src/app.ts" }));
+    expect(await good(ui(ctx, "GET", endpoint(id)))).toEqual({ page: "new", draft: "PRIVATE READING DRAFT", editor: "src/app.ts" });
+    expect(await good(ui(ctx, "GET", endpoint(other)))).toEqual({});
+    expect((await bad(agent(ctx, "GET", endpoint(id)))).status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(await contextOf(ctx, id, author))).not.toContain("PRIVATE READING DRAFT");
+    expect((await bad(ui(ctx, "POST", endpoint(id), { _writtenAt: 9999999999999999, page: "bad" }))).code).toBe("usage");
+  });
+});
+
+describe("history and dependency decisions", () => {
+  const path = "src/app.ts";
+  const base = (id: ReviewId) => "/v1/ui/reviews/" + id;
+  const inspect = (ctx: Ctx, id: ReviewId, extra = {}) =>
+    good(ui<import("../src/core/history/types").ChangeHistory>(ctx, "POST", base(id) + "/history", { path, ...extra }));
+  async function edit(ctx: Ctx, id: ReviewId, from: number, to: number) {
+    const fingerprint = (await view(ctx, id)).files.find((f) => f.path === path)!.fingerprint;
+    const source = await good(ui<{ text: string; revision: string }>(ctx, "POST", base(id) + "/source", { path, fingerprint }));
+    const text = source.text.replace("b = " + from, "b = " + to);
+    const { sha } = await good(ui<{ sha: string }>(ctx, "POST", base(id) + "/source/commit", { path, revision: source.revision, text }));
+    return sha;
+  }
+
+  it("separates the total change from each fix, refuses undo over a newer fix, and commits the confirmed inverse only", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const original = ctx.repo.sha("HEAD");
+    const route = base(id) + "/history/revert";
+    const fingerprint = (await view(ctx, id)).files.find((f) => f.path === path)!.fingerprint;
+    await good(ui(ctx, "POST", base(id) + "/workspace", { kind: "file", path, value: "all", fingerprint }));
+    const first = await edit(ctx, id, 20, 99);
+    const stale = await inspect(ctx, id, { commit: first, reverse: true });
+    expect(stale.revert).toHaveProperty("token");
+    const second = await edit(ctx, id, 99, 123);
+    const history = await inspect(ctx, id);
+    expect(history).toMatchObject({ from: original, to: second, points: [{ kind: "file", sha: original }] });
+    expect(history.commits.slice(0, 2).map((c) => [c.sha, c.origin])).toEqual([[second, "editor"], [first, "editor"]]);
+    expect(history.diff?.text).toContain("b = 123");
+    expect(history.diff?.text).toContain("b = 20");
+    expect(history.diff?.text).not.toContain("b = 99");
+    const single = await inspect(ctx, id, { commit: second });
+    expect(single.diff?.text).toContain("b = 99");
+    expect(single.diff?.text).not.toContain("b = 20");
+    expect(single.from).toBe(first);
+    expect((await inspect(ctx, id, { commit: first, reverse: true })).revert).toMatchObject({ reason: expect.stringContaining("depend") });
+    await bad(ui(ctx, "POST", route, { path, commit: first, ...stale.revert }));
+    expect(ctx.repo.sha("HEAD")).toBe(second);
+    const reverse = await inspect(ctx, id, { commit: second, reverse: true });
+    expect(reverse).toMatchObject({ from: second, to: first, revert: { token: expect.any(String) } });
+    expect(reverse.diff?.text).toMatch(/^\+.*b = 99/m);
+    const request = { path, commit: second, ...reverse.revert };
+    await bad(agent(ctx, "POST", route, request));
+    await bad(ui(ctx, "POST", route, { ...request, token: "a".repeat(64) }));
+    ctx.repo.write("untracked.md", "draft");
+    expect((await bad(ui(ctx, "POST", route, request))).message).toMatch(/local work/);
+    expect(readFileSync(join(ctx.repo.root, "untracked.md"), "utf8")).toBe("draft");
+    rmSync(join(ctx.repo.root, "untracked.md"));
+    const reverted = await good(ui<{ sha: string }>(ctx, "POST", route, request));
+    expect(ctx.repo.sha("HEAD")).toBe(reverted.sha);
+    expect(ctx.repo.sha("HEAD^")).toBe(second);
+    expect(git(ctx.repo.root, "rev-parse", "HEAD^{tree}")).toBe(git(ctx.repo.root, "rev-parse", first + "^{tree}"));
+    expect((await inspect(ctx, id)).commits[0]?.origin).toBe("revert");
+    await bad(ui(ctx, "POST", route, request));
+    expect(ctx.repo.sha("HEAD")).toBe(reverted.sha);
+  });
+
+  it("disallows arbitrary history queries and unrecorded commits claiming an editor or agent trailer", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    ctx.repo.write(path, "unattributed");
+    const commit = ctx.repo.commit("Review edit in " + path + "\n\nReview-Comment: " + id + "/1");
+    const r = await inspect(ctx, id, { commit, reverse: true });
+    expect(r.revert).toMatchObject({ reason: expect.stringMatching(/recorded/) });
+    expect(r.commits[0]?.origin).toBe("other");
+    for (const extra of [{ path: "outside.txt" }, { since: "a".repeat(40) }, { commit: "main" }, { commit: ctx.repo.sha("main") }, { file: "other.md" }]) {
+      await bad(ui(ctx, "POST", base(id) + "/history", { path, ...extra }));
+    }
+  });
+
+  it("groups unchanged consumers, reopens only my choices and remembers the rest across unrelated commits", async () => {
+    const ctx = await setup();
+    const consumers = ["one", "two", "three"];
+    for (const name of consumers) ctx.repo.write("pages/" + name + ".tsx", 'import { b } from "../src/app.js";\nexport const value = b * 2;\n');
+    ctx.repo.commit("Three consumers");
+    const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Use b", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
+    const id = made.review.id;
+    const files = Object.fromEntries(consumers.map((name) => ["items/" + name + "/item.json", itemJson({ title: name, files: ["pages/" + name + ".tsx"] })]));
+    await good(agent<CommitResult>(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", {
+      thread: null, files: { ...files, "review.json": manifest(id, undefined, consumers, { pr: PR }) },
+    }));
+    for (const name of consumers) {
+      const item = await itemView(ctx, id, name);
+      await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    }
+    await edit(ctx, id, 20, 47);
+    const changed = await view(ctx, id);
+    expect(changed.items.every((i) => i.approval.state === "approved")).toBe(true);
+    expect(changed.impacts).toHaveLength(1);
+    const impact = changed.impacts![0]!;
+    expect(impact.path).toBe(path);
+    expect(impact.groups).toHaveLength(1);
+    expect(impact.groups[0]?.reason).toBe("Imports b");
+    expect(impact.groups[0]?.items.map((item) => item.id)).toEqual(["one", "three", "two"]);
+    const route = base(id) + "/impacts";
+    await bad(ui(ctx, "POST", route, { token: impact.token, reopen: ["unknown"] }));
+    await good(ui(ctx, "POST", route, { token: impact.token, reopen: ["two"] }));
+    expect((await view(ctx, id)).items.map((i) => i.approval.state)).toEqual(["approved", "none", "approved"]);
+    ctx.repo.write("extra.md", "same behaviour");
+    ctx.repo.commit("Unrelated");
+    expect((await refresh(ctx, id)).impacts).toBeUndefined();
+    await edit(ctx, id, 47, 48);
+    const next = await view(ctx, id);
+    expect(next.impacts?.[0]?.groups[0]?.items.map((i) => i.id)).toEqual(["one", "three"]);
+    await bad(ui(ctx, "POST", route, { token: impact.token, reopen: [] }));
+    await good(ui(ctx, "POST", route, { token: next.impacts![0]!.token, reopen: [] }));
+    expect((await view(ctx, id)).impacts).toBeUndefined();
+  });
+});
+
+describe("private learning and completion through the window", () => {
+  it("reads a saved model list without starting a provider and requires an explicit UI request for discovery", async () => {
+    const ctx = await setup();
+    const models = vi.fn(async ({ start }: { start: boolean }) => ({ providers: [], problem: start ? null : "No saved list" }));
+    Object.assign(ctx.bridge, { registersCheckout: true, models });
+    const app = await restarted(ctx);
+    const url = "/v1/ui/models";
+    expect(models).not.toHaveBeenCalled();
+    expect(await good(ui(app, "GET", url))).toEqual({ providers: [], problem: "No saved list" });
+    await bad(agent(app, "POST", url, { start: true }));
+    await bad(ui(app, "POST", url, { start: true, model: "anything" }));
+    await bad(ui(app, "POST", url, {}));
+    expect(models.mock.calls).toEqual([[{ start: false }]]);
+    expect(await good(ui(app, "POST", url, { start: true }))).toEqual({ providers: [], problem: null });
+    expect(models.mock.calls).toEqual([[{ start: false }], [{ start: true }]]);
+    expect(app.bridge.started).toHaveLength(0);
+  });
+  async function privateExample() {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const answers = new Map<ThreadId, string>();
+    Object.assign(ctx.bridge, {
+      registersCheckout: true,
+      final: async (thread: ThreadId) => answers.has(thread) ? { kind: "text", text: answers.get(thread)! } : null,
+    });
+    const isolated = await restarted(ctx);
+    const respond = async (text: string) => {
+      const bridge = isolated.bridge;
+      await isolated.server.service.idle();
+      const session = bridge.started.at(-1)!;
+      expect(session).toMatchObject({ agent: { access: "read-only" }, worktree: null });
+      expect(session.message).not.toContain("my private reminder");
+      answers.set(session.thread, text);
+      bridge.finish(session.thread);
+      for (let n = 0; n < QUIET_POLLS + 1; ++n) {
+        await isolated.server.service.pollAsks();
+        await isolated.server.service.idle();
+      }
+    };
+    const url = "/v1/ui/reviews/" + id;
+    await good(ui(isolated, "POST", url + "/workspace", { kind: "note", item: "app-constants", value: "my private reminder" }));
+    const about = { kind: "diff", item: "app-constants", diff: { file: "src/app.ts", lines: { side: "after", from: 2, to: 2 } }, quote: "export const b = 20;" };
+    const seen = { tip: ctx.repo.sha("feature"), base: ctx.repo.sha("main") };
+    return { id, ctx: isolated, respond, url, seen, about };
+  }
+
+  it("revisits all files changed since the item decision even after a later file approval", async () => {
+    const { id, ctx, url, about, seen } = await privateExample();
+    const item = await itemView(ctx, id, about.item);
+    await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    const path = "src/app.ts";
+    const update = (b: number) => {
+      ctx.repo.write(path, "export const a = 1;\nexport const b = " + b + ";\nexport const c = 3;\nexport const d = 4;\n");
+      ctx.repo.commit("Set b to " + b);
+      return ctx.repo.sha("feature");
+    };
+    const middle = update(21);
+    const file = (await refresh(ctx, id)).files.find(f => f.path === path)!;
+    await good(ui(ctx, "POST", url + "/workspace", {
+      kind: "file", path, fingerprint: file.fingerprint, value: "all", previous: file.coverage?.selection ?? [],
+    }));
+    ctx.repo.write("src/added.ts", "export const added = false;\n");
+    ctx.repo.write("src/unrelated.ts", "export const c = 5;\n");
+    const head = update(22);
+    await refresh(ctx, id);
+    const stale = await itemView(ctx, id, about.item);
+    expect(stale.approval.state).toBe("stale");
+    const changes = stale.sinceApproval;
+    expect(changes).toMatchObject({ since: seen.tip, head, baseChanged: false });
+    expect(changes!.files.map(f => f.path).sort()).toEqual(["src/added.ts", path]);
+    const inspect = (since?: string) =>
+      good(ui<import("../src/core/history/types").ChangeHistory>(ctx, "POST", url + "/history", { path, since }));
+    expect((await inspect()).from).toBe(middle);
+    const total = await inspect(changes!.since);
+    expect(total.from).toBe(seen.tip);
+    expect(total.to).toBe(head);
+    expect(total.diff?.text).toContain("b = 20");
+    expect(total.diff?.text).toContain("b = 22");
+    expect(total.diff?.text).not.toContain("b = 21");
+    expect((await itemView(ctx, id, about.item)).approval.state).toBe("stale");
+  });
+
+  it("can reverse an approval shortcut once, including its automatic question resolution", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    await good(ui(ctx, "POST", url + "/conversation", { about, seen, text: "What does b contain?", access: "read-only" }));
+    await respond("The constant b is now 20.");
+    const before = await itemView(ctx, id, about.item);
+    const approval = { kind: "approve", item: before.id, expected: before.decisionToken, advance: true } as const;
+    const approved = await act(ctx, id, approval);
+    expect(approved.itemChains[0]?.state).toBe("approved");
+    expect(approved.justApproved?.item).toBe(before.id);
+    expect((await view(ctx, id)).justApproved).toBeUndefined();
+    const reverse = { kind: "unapprove", ...approved.justApproved!, restore: true } as const;
+    const restored = await act(ctx, id, reverse);
+    expect(restored.items.find(i => i.id === before.id)?.approval.state).toBe("none");
+    expect(restored.itemChains[0]?.state).toBe(before.chains[0]?.state);
+    expect((await refused(ctx, id, reverse)).code).toBe("invalid_action");
+    expect((await itemView(ctx, id, about.item)).chains[0]?.entries).toEqual(before.chains[0]?.entries);
+  });
+
+  it("won't reverse the approval after a new message in the conversation it settled", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", url + "/conversation", { about, seen, text: "What is b?", access: "read-only" }));
+    await respond("20");
+    const before = await itemView(ctx, id, about.item);
+    const approved = await act(ctx, id, { kind: "approve", item: before.id, expected: before.decisionToken, advance: true });
+    await good(ui(ctx, "POST", url + "/conversation", { chain, text: "And the other exports?", access: "read-only" }));
+    expect((await refused(ctx, id, { kind: "unapprove", ...approved.justApproved, restore: true })).code).toBe("invalid_action");
+    const result = await itemView(ctx, id, about.item);
+    expect(result.approval.state).toBe("approved");
+    expect(result.chains[0]?.entries.at(-1)?.text).toBe("And the other exports?");
+  });
+
+  it("keeps a clarification open across approval, finish and restart until explicitly dismissed", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const { chain } = await good(ui<import("../src/core/learning/conversation").Said>(ctx, "POST", url + "/conversation", {
+      about, seen, text: "Change b to 42. What are the effects?", access: "auto",
+    }));
+    await respond("Do you want to change the export?\n[needs decision]");
+    const check = async (active: Ctx) => {
+      const item = await itemView(active, id, about.item);
+      const approval = { kind: "approve", item: item.id, expected: item.decisionToken } as const;
+      expect(item.chains[0]?.ask?.clarification).toEqual({ question: 1, reply: 2 });
+      expect((await refused(active, id, approval)).message).toMatch(/clarification/);
+      expect((await view(active, id)).attention).toContainEqual(expect.objectContaining({ kind: "question", chain, item: about.item }));
+      const result = await good(ui<import("../src/core/verification/types").Completion>(active, "POST", url + "/verify", { kind: "check" }));
+      const issues = result.readiness.blockers.filter(b => b.chain === chain || /clarification/i.test(b.message));
+      expect(issues).toEqual([expect.objectContaining({ chain, item: about.item, message: expect.stringMatching(/clarification/i) })]);
+      return approval;
+    };
+    await check(ctx);
+    const fresh = await restarted(ctx);
+    const approval = await check(fresh);
+    await act(fresh, id, { kind: "approve_chain", chain });
+    const approved = await act(fresh, id, approval);
+    expect(approved.itemChains[0]?.state).toBe("approved");
+    expect(approved.items.find(i => i.id === about.item)?.approval.state).toBe("approved");
+    expect((approved.attention ?? []).some(a => a.kind === "question")).toBe(false);
+  });
+
+  it("only an ordinary answered question can be resolved by approving its item", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    await good(ui(ctx, "POST", url + "/conversation", { about, seen, text: "What is b?", access: "read-only" }));
+    const item = await itemView(ctx, id, about.item);
+    const approval = { kind: "approve", item: item.id, expected: item.decisionToken } as const;
+    expect((await refused(ctx, id, approval)).message).toMatch(/waiting for an answer/);
+    await respond("The constant b is now 20.");
+    const approved = await act(ctx, id, approval);
+    expect(approved.itemChains[0]?.state).toBe("approved");
+  });
+
+  it("does not treat the last reply as an answer to a question queued during that run", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const { chain } = await good(ui<import("../src/core/learning/conversation").Said>(ctx, "POST", url + "/conversation", {
+      about, seen, text: "What is b?", access: "read-only",
+    }));
+    await ctx.server.service.idle();
+    await good(ui(ctx, "POST", url + "/conversation", { chain, text: "What else uses it?", access: "read-only" }));
+    await respond("The constant b is now 20.");
+    const item = await itemView(ctx, id, about.item);
+    expect(item.chains[0]?.entries.map(e => e.kind)).toEqual(["ask", "ask", "reply"]);
+    expect((await refused(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken })).message).toMatch(/waiting for an answer/);
+    expect((await view(ctx, id)).itemChains[0]?.state).not.toBe("approved");
+  });
+
+  it("associates a private read-only answer and later pending request with the same exact selection", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const boundary = url + "/conversation";
+    const call = (words: object) => good(ui<import("../src/core/learning/conversation").Said>(ctx, "POST", boundary, words));
+    const from = { about, seen, text: "Change b to 42. What are the effects?", access: "auto" };
+    await bad(agent(ctx, "POST", boundary, from));
+    const conversation = await call(from);
+    expect(conversation.route.kind).toBe("clarify");
+    await respond("Does b need to be 42 or are you checking the effect?");
+    const chain = conversation.chain;
+    const question = await call({ chain, text: "Change the value to 90.", access: "read-only" });
+    expect(question.route.kind).toBe("investigate");
+    await respond("That would change the exported constant. Nothing has been edited.");
+    const change = await call({ chain, text: "Please change b to 42.", access: "auto" });
+    expect(change.route.kind).toBe("change");
+    expect(ctx.repo.sha("feature")).toBe(seen.tip);
+    const item = await itemView(ctx, id, about.item);
+    expect(item.chains).toHaveLength(1);
+    const first = item.chains[0]!;
+    expect(first.entries.map((e) => e.kind)).toEqual(["ask", "reply", "ask", "reply", "request"]);
+    expect(first.origin).toMatchObject({ ...seen, exact: true, excerpt: about.quote });
+    expect(first.ask?.answers).toBeDefined();
+    expect((await view(ctx, id)).itemChains[0]?.origin).toEqual(first.origin);
+    expect(first.state).toBe("open");
+  });
+
+  it("keeps the explainer, suggestions and cited revision through undo and a restart, outside agent context", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const endpoint = url + "/learn";
+    await bad(agent(ctx, "POST", endpoint, { about }));
+    const { learn } = await good(ui<{ learn: number }>(ctx, "POST", endpoint, { about, seen }));
+    const call = (action?: object) => good(ui<import("../src/core/learning/types").LearnView>(ctx, action ? "POST" : "GET", endpoint + "/" + learn, action));
+    await respond(JSON.stringify({ questions: ["What is a constant?", "Where does b come from?"] }));
+    expect((await call()).suggestions.kind).toBe("ready");
+    await call({ kind: "ask", text: "" });
+    await respond(JSON.stringify({ title: "An exported constant", passages: [{ text: "The binding cannot be reassigned." }] }));
+    const first = (await call()).current!;
+    expect(first.document.passages[0]?.text).toContain("binding");
+    const passage = first.document.passages[0]!.id;
+    await call({ kind: "ask", text: "How does this apply here?", quotes: [{ passage, quote: "binding", comment: "Clarify this name." }] });
+    await respond(JSON.stringify({ edits: [{ op: "replace", passage, with: { text: "The binding b cannot be reassigned after initialisation." } }] }));
+    const expanded = await call();
+    const second = expanded.current!;
+    expect(expanded.previous).toEqual(first);
+    expect((await view(ctx, id)).learning?.[0]?.previous).toBeUndefined();
+    expect(second.n).toBeGreaterThan(first.n);
+    expect(second.replaced).toEqual([passage]);
+    await call({ kind: "undo" });
+    const after = await restarted(ctx);
+    const restored = (await view(after, id)).learning?.[0];
+    expect(restored?.revisions).toHaveLength(2);
+    expect(restored?.current).toEqual(first);
+    const reopen = await good(ui<import("../src/core/learning/types").LearnView>(after, "POST", endpoint + "/" + learn, { kind: "restore", revision: second.n }));
+    expect(reopen.current).toEqual(second);
+    expect(reopen.previous).toEqual(first);
+    await bad(agent(after, "GET", endpoint));
+    expect(JSON.stringify(await contextOf(after, id, after.bridge.started[0]!.thread))).not.toMatch(/binding|Clarify this name|my private reminder/);
+  });
+
+  it("keeps archive and completion separate, blocks every missing decision and expires a receipt after a commit", async () => {
+    const ctx = await setup();
+    ctx.repo.write("package.json", JSON.stringify({ private: true, scripts: { test: "node check.cjs" } }));
+    ctx.repo.write("check.cjs", "require('assert').ok(require('fs').existsSync('src/app.ts'));\n");
+    ctx.repo.commit("Add a real test command");
+    const id = await seeded(ctx);
+    const root = "/v1/ui/reviews/" + id;
+    const verify = (action: object = { kind: "check" }) => good(ui<import("../src/core/verification/types").Completion>(ctx, "POST", root + "/verify", action));
+    const finish = (token: string) => ui<import("../src/core/verification/types").Completion>(ctx, "POST", root + "/finish", { token });
+    const first = await verify();
+    expect(first.readiness.blockers.map((b) => b.code)).toEqual(expect.arrayContaining(["item_unapproved", "file_unapproved", "tests_not_run"]));
+    await bad(finish("a".repeat(64)));
+    await bad(agent(ctx, "POST", root + "/verify", { kind: "check" }));
+    const plan = first.verification!.plans.find((p) => p.purpose === "test")!;
+    await bad(ui(ctx, "POST", root + "/verify", { kind: "run_tests", plan: plan.id, token: "wrong" }));
+    await verify({ kind: "run_tests", plan: plan.id, token: plan.token });
+    await vi.waitFor(async () => expect((await verify()).verification?.tests[0]?.run?.outcome).toBe("passed"), { timeout: 10000 });
+    const state = await view(ctx, id);
+    const mark = (request: object) => good(ui(ctx, "POST", root + "/workspace", request));
+    await mark({ kind: "note", item: "app-constants", value: "my private reminder" });
+    for (const item of state.items) await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
+    for (const file of state.files) await mark({ kind: "file", path: file.path, fingerprint: file.fingerprint, value: "all" });
+    await mark({ kind: "park", item: "app-constants", value: true });
+    expect((await verify()).readiness.blockers.map((b) => b.code)).toEqual(["item_parked"]);
+    await mark({ kind: "park", item: "app-constants", value: false });
+    const clean = await verify();
+    expect(clean.readiness.ready).toBe(true);
+    expect(clean.draft?.body).toContain("Verified");
+    expect(clean.draft?.body).not.toContain("my private reminder");
+    const done = await good(finish(clean.token!));
+    expect(done.completedAt).toBeTruthy();
+    expect((await verify()).completedAt).toBe(done.completedAt);
+    ctx.repo.write("docs/more.md", "More to read");
+    ctx.repo.commit("New work after completion");
+    await bad(finish(clean.token!));
+    expect(await verify()).toMatchObject({ completedAt: null, token: null, draft: null, readiness: { ready: false } });
+    expect((await view(ctx, id)).review.settledAt).toBeNull();
+  }, 30000);
+});
+
+describe("private planning, session ownership and review guides", () => {
+  async function isolated() {
+    const ctx = await setup();
+    const original = ctx.bridge.start.bind(ctx.bridge);
+    const send = ctx.bridge.send.bind(ctx.bridge);
+    const controls: unknown[] = [];
+    const answers: string[] = [];
+    Object.assign(ctx.bridge, {
+      registersCheckout: true,
+      start: async (input: import("../src/core/types").StartInput) => {
+        const start = await original(input);
+        return start.kind === "started" ? { ...start, run: "acknowledged-one" } : start;
+      },
+      send: async (thread: ThreadId, message: string) => {
+        const sent = await send(thread, message);
+        return sent.kind === "sent" ? { ...sent, run: "acknowledged-next" } : sent;
+      },
+      activity: async () => ({ ok: true, data: { thread: { status: "running", model: "example", pendingRequestCount: 0 }, messages: [], error: null } }),
+      control: async (thread: ThreadId, input: object) => {
+        controls.push({ thread, input });
+        return { ok: true, data: { ...input, status: "recorded" } };
+      },
+      answer: async (_thread: ThreadId, run: string) => {
+        answers.push(run);
+        return { ok: true, data: { kind: "text", text: "Answer from " + run } };
+      },
+    });
+    return { ctx: await restarted(ctx), controls, answers };
+  }
+
+  it("inspects again when creating, persists the selected writer and refuses stale or untrusted plans", async () => {
+    const { ctx } = await isolated();
+    const input = { path: ctx.repo.root, base: "main", tip: "feature" };
+    const endpoint = "/v1/ui/plans";
+    const inspect = () => good(ui<import("../src/core/planning").Plan>(ctx, "POST", endpoint, input));
+    await bad(agent(ctx, "POST", endpoint, input));
+    const plan = await inspect();
+    const chosen = { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "low", access: "ask" };
+    const create = (patch: object = {}) => ui<{ review: ReviewId }>(ctx, "POST", endpoint + "/create", {
+      input, token: plan.token, choice: { kind: "skip", instructions: "Look at the fourth constant." },
+      title: "My review", ownership: "peer", agent: chosen, ...patch,
+    });
+    await bad(create({ agent: { ...chosen, access: "write" } }));
+    await bad(create({ agent: { ...chosen, model: "--other" } }));
+    await bad(create({ plan }));
+    await bad(create({ choice: { kind: "revise", chapters: [{ title: "New", key: null, files: ["unrelated.mjs"] }] } }));
+    ctx.repo.write("later.ts", "export const later = 1;\n");
+    ctx.repo.commit("Feature changed after preview");
+    expect((await bad(create())).code).toBe("invalid_action");
+    expect(ctx.bridge.started).toHaveLength(0);
+    const updated = await inspect();
+    expect(updated.token).not.toEqual(plan.token);
+    const { review: id } = await good(create({ token: updated.token }));
+    await ctx.server.service.idle();
+    expect(ctx.bridge.started).toHaveLength(1);
+    expect(ctx.bridge.started[0]).toMatchObject({ agent: chosen, worktree: null });
+    expect(ctx.bridge.started[0]?.message).toContain("Look at the fourth constant.");
+    const after = await restarted(ctx);
+    expect(await view(after, id)).toMatchObject({ ownership: "peer", agent: chosen, sessions: [{ role: "writer", agent: chosen, thread: 1 }] });
+    expect((await refused(after, id, { kind: "send_round" })).code).toBe("invalid_action");
+    for (const endpoint of ["chains", "discuss"]) {
+      const attempt = ui(after, "POST", "/v1/ui/reviews/" + id + "/" + endpoint, { about: { kind: "review" }, text: "Edit the branch" });
+      expect((await bad(attempt)).code).toBe("invalid_action");
+    }
+    expect((await refused(after, id, { kind: "request_chain", chain: 1, text: "Make the change" })).code).toBe("invalid_action");
+    expect((await refused(after, id, { kind: "settle", settled: true })).message).toMatch(/session/i);
+    after.bridge.finish(ctx.bridge.started[0]!.thread);
+    await after.server.service.pollAsks();
+    await after.server.service.idle();
+    await act(after, id, { kind: "settle", settled: true });
+    await after.server.service.idle();
+    expect(after.bridge.sent).toEqual([]);
+    expect(after.bridge.started).toHaveLength(1);
+  });
+
+  it("pages the journal from the newest event without losing earlier requests as work arrives", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const url = "/v1/ui/reviews/" + id + "/journal";
+    type Page = { events: { seq: number; review: string }[]; older?: number };
+    const read = (before?: number) => good(ui<Page>(ctx, "GET", url + (before === undefined ? "" : "?before=" + before)));
+    const db = new DatabaseSync(dbFile(ctx.home));
+    const insert = db.prepare("INSERT INTO coordination_event(at, kind, review_id, detail_json) VALUES(?,?,?,?)");
+    const add = (review: string) => Number(insert.run("2026-06-01T00:00:00.000Z", "queued", review, "{}").lastInsertRowid);
+    const seen: number[] = [];
+    try {
+      db.exec("BEGIN");
+      for (let n = 0; n < 503; n++) {
+        if (n % 10 === 1) add("other-review");
+        seen.push(add(id));
+      }
+      db.exec("COMMIT");
+      let page = await read();
+      expect(page.events[0]?.seq).toBe(seen.at(-1));
+      expect(page.events.length).toBe(100);
+      const latest = add(id);
+      const rows = [...page.events];
+      while (page.older && rows.length <= seen.length) {
+        expect(page.older).toBe(rows.at(-1)!.seq);
+        page = await read(page.older);
+        rows.push(...page.events);
+      }
+      expect(rows.every(e => e.review === id)).toBe(true);
+      expect(rows.map(e => e.seq)).toEqual(seen.toReversed());
+      expect((await read()).events[0]?.seq).toBe(latest);
+      for (const raw of ["0", "-1", "9.5", "1e3", "9007199254740992", "2&before=3"]) {
+        expect((await bad(ui(ctx, "GET", url + "?before=" + raw))).status).toBe(400);
+      }
+      await bad(agent(ctx, "GET", url));
+    } finally {
+      db.close();
+    }
+  });
+
+  it("follows named imports only from the selected revision and only for a private review UI", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const url = "/v1/ui/reviews/" + id + "/imports";
+    const path = "src/chart.ts";
+    ctx.repo.write(path, 'import { b as count } from "./app";');
+    ctx.repo.commit("Show the current count");
+    const revision = ctx.repo.sha("feature");
+    const body = { path, revision };
+    const read = () => ui<import("../src/core/history/types").ImportIndex>(ctx, "POST", url, body);
+    await bad(agent(ctx, "POST", url, body));
+    for (const packet of [{ path }, { path, revision: "HEAD" }, { ...body, repo: ctx.repo.root }]) {
+      expect((await bad(ui(ctx, "POST", url, packet))).status).toBe(400);
+    }
+    await bad(ui(ctx, "POST", url, { ...body, path: "../chart.ts" }));
+    ctx.repo.write(path, 'import { hidden } from "./unstaged";');
+    expect((await good(read())).imports).toEqual([
+      { local: "count", line: 1, imported: "b", from: "./app", target: { path: "src/app.ts", line: 2, via: [] } },
+    ]);
+    ctx.repo.commit("The uncommitted edit becomes current");
+    expect((await bad(read())).message).toMatch(/earlier revision/);
+    const external = await setup();
+    const other = await seeded(external);
+    expect((await bad(ui(external, "POST", "/v1/ui/reviews/" + other + "/imports", body))).message).toContain("private review");
+  });
+
+  it("opens a shared file only at the reviewed tip and locates unambiguous excerpts", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const url = "/v1/ui/reviews/" + id;
+    const read = (path: string) => ui<FileDiff>(ctx, "GET", url + "/diff?context=file&path=" + encodeURIComponent(path));
+    ctx.repo.write("docs/notes.md", "These uncommitted words are private.");
+    ctx.repo.write("untracked.md", "Untracked.");
+    const snapshot = await good(read("docs/notes.md"));
+    const comparison = (await view(ctx, id)).git;
+    expect(comparison.kind).toBe("ok");
+    expect((await good(read("src/app.ts"))).revision).toBe(comparison.kind === "ok" ? comparison.tipSha : null);
+    expect(snapshot).toEqual({
+      path: "docs/notes.md", text: null, from: "main", to: "feature",
+      plain: { revision: comparison.kind === "ok" ? comparison.tipSha : null, text: "# Notes\n" },
+    });
+    await bad(agent(ctx, "GET", url + "/diff?context=file&path=docs%2Fnotes.md"));
+    for (const badPath of ["untracked.md", "../notes.md", ".git/config", "HEAD:docs/notes.md"]) await bad(read(badPath));
+    await bad(ui(ctx, "GET", url + "/diff?path=docs%2Fnotes.md"));
+    const file = "src/app.ts";
+    const data = { ...CONSTANTS, noEvidence: null, excerpts: [
+      { file, caption: "More b.", before: "export const b = 2;", after: "export const b = 20;" },
+      { file, caption: "A final constant.", before: null, after: "export const d = 4;" },
+    ] };
+    await good(agent(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", {
+      thread: null, files: { "review.json": manifest(id), "items/app-constants/item.json": itemJson(data) },
+    }));
+    expect((await itemView(ctx, id, "app-constants")).locations).toMatchObject({
+      revision: snapshot.plain?.revision, lines: [2, 4], available: ["src/app.ts", "src/added.ts"],
+    });
+  });
+
+  it("keeps guide references and in-app routes in a partial working copy and checks them on validate and save", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const route = "/settings/:id?tab=limits";
+    const excerpt = { id: "constants", title: "Constants", summary: "Shared exports", body: "Exports live here.", files: ["src/app.ts"], items: ["app-constants"] };
+    const guide = { purpose: "Show how constants work.", explainers: [excerpt] };
+    const save = (which: string, what: object) => agent<CommitResult>(ctx, "POST", "/v1/agent/reviews/" + id + "/" + which, {
+      thread: null, files: { "review.json": manifest(id, undefined, [], { guide: what }), "items/app-constants/item.json": itemJson({ ...CONSTANTS, route }) },
+    });
+    for (const which of ["validate", "commit"]) {
+      const invalid = { ...guide, explainers: [{ ...excerpt, items: ["missing"] }] };
+      expect((await bad(save(which, invalid))).code).toBe("validation_failed");
+      await good(save(which, guide));
+    }
+    expect((await view(ctx, id)).guide).toEqual(guide);
+    expect((await itemView(ctx, id, "app-constants")).content.route).toBe(route);
+    const original = await good(agent<PullResult>(ctx, "GET", "/v1/agent/reviews/" + id + "/pull"));
+    const saved = original.files["review.json"]!;
+    if (!("text" in saved)) throw new Error("The review manifest is missing");
+    expect(JSON.parse(saved.text).guide).toEqual(guide);
+    await good(agent(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", { thread: null, files: { "review.json": manifest(id) } }));
+    expect((await view(await restarted(ctx), id)).guide).toEqual(guide);
+  });
+
+  it("scopes activity and commands to the owning review and displays answers only from acknowledged runs", async () => {
+    const { ctx, controls, answers } = await isolated();
+    const id = await seeded(ctx);
+    const other = await seeded(ctx);
+    const url = "/v1/ui/reviews/" + id;
+    const ask = (input: object) => good(ui<{ chain: ChainN }>(ctx, "POST", url + "/conversation", { access: "read-only", ...input }));
+    const { chain } = await ask({ about: { kind: "item", item: "app-constants" }, text: "What does b do?" });
+    await ctx.server.service.idle();
+    const record = (await view(ctx, id)).sessions![0]!;
+    expect(record).toMatchObject({ role: "question", chain, agent: { access: "read-only" } });
+    const thread = ctx.bridge.started[0]!.thread;
+    const endpoint = url + "/session/" + record.key;
+    const command = { action: "deny", request: "owned" };
+    await bad(agent(ctx, "GET", endpoint));
+    await bad(ui(ctx, "GET", endpoint.replace(id, other)));
+    await bad(ui(ctx, "POST", endpoint.replace(id, other) + "/control", command));
+    await bad(ui(ctx, "POST", endpoint + "/control", { ...command, thread }));
+    expect(controls).toHaveLength(0);
+    expect(await good(ui(ctx, "GET", endpoint))).toMatchObject({ thread: { model: "example" } });
+    await good(ui(ctx, "POST", endpoint + "/control", command));
+    expect(controls).toEqual([{ thread, input: command }]);
+    for (let i = 0; i < 2; i++) {
+      if (i) await ask({ chain, text: "Explain it one more time." });
+      await ctx.server.service.idle();
+      ctx.bridge.finish(thread);
+      for (let pass = 0; pass <= QUIET_POLLS; ++pass) {
+        await ctx.server.service.pollAsks();
+        await ctx.server.service.idle();
+      }
+    }
+    expect(answers).toEqual(["acknowledged-one", "acknowledged-next"]);
+    const result = (await view(ctx, id)).itemChains[0]!;
+    expect(result.entries.filter(e => e.kind === "reply").map(e => e.text)).toEqual(answers.map(run => "Answer from " + run));
+    const after = await restarted(ctx);
+    await good(ui(after, "GET", endpoint));
+    expect((await view(after, id)).sessions).toMatchObject([{ key: record.key, role: "question", status: "idle" }]);
+    await bad(agent(after, "GET", url + "/journal"));
+    expect(await good(ui(after, "GET", url + "/journal"))).toEqual({ effects: [], events: [] });
+  });
+
+  it("keeps both requests pending when another window adds words before Send now", async () => {
+    const { ctx } = await isolated();
+    const id = await seeded(ctx);
+    const say = (text: string, target: object) => good(ui<{ chain: ChainN }>(ctx, "POST", "/v1/ui/reviews/" + id + "/conversation", { text, access: "change", ...target }));
+    const { chain } = await say("Please add a limit.", { about: { kind: "item", item: "app-constants" } });
+    const before = await view(ctx, id);
+    const seq = before.itemChains[0]!.entries[0]!.seq;
+    expect(before.batchToken).toMatch(/^[0-9a-f]{64}$/);
+    await say("Also change the default.", { chain });
+    const batch = await refused(ctx, id, { kind: "send_round", batchToken: before.batchToken });
+    expect(batch.message).toContain("pending requests changed");
+    const failed = await refused(ctx, id, { kind: "send_round", only: { chain, seq } });
+    expect(failed.message).toContain("pending requests changed");
+    expect((await view(ctx, id)).itemChains[0]?.entries.filter(entry => entry.kind === "request" && entry.round === null)).toHaveLength(2);
+    expect(ctx.bridge.started).toHaveLength(0);
   });
 });

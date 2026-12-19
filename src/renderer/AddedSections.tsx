@@ -15,7 +15,7 @@ export type Drawing = { readonly api: Api; readonly item: ItemView; readonly bas
 function QuoteBlock({ quote: q }: { quote: Quote }) {
   const meta = [q.date, q.source].filter((x): x is string => x !== null).join(" · ");
   return q.answer !== null ? (
-    <div className="grid max-w-measure min-w-0 gap-0.5 border-l-2 border-success pl-3" data-quote="said">
+    <div className="grid max-w-measure min-w-0 gap-0.5" data-quote="said">
       {q.question !== null && (
         <span className="text-base text-fg-muted">
           Asked: <Prose text={q.question} />
@@ -27,7 +27,7 @@ function QuoteBlock({ quote: q }: { quote: Quote }) {
       {meta !== "" && <span className="text-xs text-fg-muted wrap-anywhere">{meta}</span>}
     </div>
   ) : (
-    <div className="grid max-w-measure min-w-0 gap-0.5 border-l-2 border-warning pl-3" data-quote="recorded">
+    <div className="grid max-w-measure min-w-0 gap-0.5" data-quote="recorded">
       <span className="text-base text-fg-muted">Recorded as your decision, without your words</span>
       {q.question !== null && (
         <span className="text-base">
@@ -126,9 +126,9 @@ const BODY: { readonly [T in AddedSectionType]: Body<T> } = {
   Costs: ({ at }) => <Points items={at.costs.map((i) => at.item.content.cons[i] ?? "")} mark="warning" />,
   BeforeAfter: ({ section, at }) => (
     // Side by side while the page is wide enough to hold the outline, and one over the other in a narrower column.
-    <div className="grid min-w-0 gap-3 @outline:grid-sides @outline:gap-4" data-sides>
+    <div className="grid min-w-0 gap-3 @pair:grid-sides @pair:gap-4" data-sides>
       <Side label={`Before · ${at.base}`} text={section.before} was />
-      <ArrowRight aria-hidden className="mt-6 hidden size-4 text-fg-muted @outline:block" />
+      <ArrowRight aria-hidden className="mt-6 hidden size-4 text-fg-muted @pair:block" />
       <Side label={`After · ${at.tip}`} text={section.after} was={false} />
     </div>
   ),

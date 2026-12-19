@@ -1,23 +1,41 @@
 "use client"
 
-import { createContext, useContext, type ComponentProps, type ReactElement, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import { cn } from "cn"
 
 import { Kbd } from "@/components/ui/kbd"
 import { Truncate } from "@/components/ui/truncate"
 import { overlaySurface } from "@/components/ui/overlay"
+import { useOwnerWindow, usePopupContainer } from "@/hooks/use-owner-window"
+import { isElement, isHTMLElement, listen } from "@/panes/windows"
+
+const RestoredFocus = createContext<WeakSet<Event> | null>(null)
 
 function TooltipProvider({
   delay = 500,
   ...props
 }: TooltipPrimitive.Provider.Props) {
+  const [restored] = useState(() => new WeakSet<Event>())
+  useEffect(() => {
+    // A closing layer can be detached before focus returns, leaving relatedTarget
+    // null. Remember the layer, and silence only that focus event. The next Tab,
+    // arrow key or hover on the same control still gets its hint.
+    let layer: Element | null = null
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target
+      if (!isElement(target)) return
+      if (layer && !layer.contains(target) && (!layer.isConnected || layer.hasAttribute("data-closed"))) {
+        restored.add(event)
+      }
+      layer = target.closest('[role="dialog"], [data-slot="popover-content"], [data-slot="select-content"]')
+    }
+    return listen("document", "focusin", onFocus, true)
+  }, [restored])
   return (
-    <TooltipPrimitive.Provider
-      data-slot="tooltip-provider"
-      delay={delay}
-      {...props}
-    />
+    <RestoredFocus.Provider value={restored}>
+      <TooltipPrimitive.Provider data-slot="tooltip-provider" delay={delay} {...props} />
+    </RestoredFocus.Provider>
   )
 }
 
@@ -54,8 +72,9 @@ function TooltipContent({
     popup.style.minWidth = `${right - text.start}px`
     popup.style.justifyContent = "flex-end"
   }
+  const container = usePopupContainer()
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={container}>
       <TooltipPrimitive.Positioner
         anchor={anchor}
         align={align}
@@ -87,8 +106,7 @@ function TooltipContent({
 /**
  * A row of controls whose hints open off the whole row, not off their own control, so a hint never covers the
  * control beside the one it labels. The window header provides it, spanning its request status too, so a hint never
- * hides the status either; a popover resets it. `text` is the line a hint opens over, the header's breadcrumb and
- * badge, from its first ink to its last.
+ * hides the status either; a popover resets it. `text` is the line a hint opens over, from its first ink to its last.
  */
 type HintRow = {
   anchor: () => Element | { getBoundingClientRect: () => DOMRect } | null
@@ -122,6 +140,7 @@ function Hint({
   side,
   align,
   disabled,
+  hoverOnly,
   children,
 }: {
   name?: string
@@ -131,11 +150,43 @@ function Hint({
   /** Which edge of the control the hint lines up with: "end" keeps a hint at a bar's end from spilling past it. */
   align?: TooltipPrimitive.Positioner.Props["align"]
   disabled?: boolean
+  /** For a shortcut that dismisses its own popup, or a label already in view. */
+  hoverOnly?: boolean | ((trigger: HTMLElement) => boolean)
   children: ReactElement
 }) {
   const row = useContext(HintAnchor)
+  const restored = useContext(RestoredFocus)
+  // A control that goes to another window leaves the pointer behind, so nothing there would ever close its hint.
+  const actions = useRef<TooltipPrimitive.Root.Actions>(null)
+  const { id: at } = useOwnerWindow()
+  const was = useRef(at)
+  useLayoutEffect(() => {
+    if (was.current !== at) actions.current?.close()
+    was.current = at
+  }, [at])
   return (
-    <Tooltip disabled={disabled}>
+    <Tooltip
+      actionsRef={actions}
+      disabled={disabled}
+      disableHoverablePopup={row !== null}
+      onOpenChange={(open, event) => {
+        if (open && event.reason === "trigger-focus") {
+          // Keep icon names, truncated labels, shortcuts and extra context.
+          // A duplicate of a fully visible label can obscure the next line.
+          const button = event.trigger
+          const skip = typeof hoverOnly === "function" ? isHTMLElement(button) && hoverOnly(button) : hoverOnly
+          if (restored?.has(event.event) || skip || (!name && !shortcut && typeof label === "string" &&
+            button instanceof HTMLButtonElement && button.innerText.trim() === label &&
+            !button.querySelector(".sr-only, [data-cut], .truncate") && button.scrollWidth <= button.clientWidth)) {
+            event.cancel()
+          }
+        }
+        // Let the nearest popup handle Escape. A nested select or menu
+        // still owns its dismissal and stops the key at its own boundary.
+        if (event.reason === "escape-key" && isElement(event.event.target) &&
+          event.event.target.closest('[role="dialog"], [data-slot="popover-content"]')) event.allowPropagation()
+      }}
+    >
       <TooltipTrigger render={children} />
       <TooltipContent side={side} align={align} anchor={row?.anchor} sideOffset={row === null ? undefined : rowOffset(row)} covers={row?.text}>
         {name !== undefined && (
@@ -175,7 +226,7 @@ function BlockedHint({
 } & { [attr: `data-${string}`]: unknown }) {
   return (
     <Hint name={name} label={label} side={side}>
-      <span tabIndex={0} className={className} {...data}>
+      <span tabIndex={0} className={cn("rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring", className)} {...data}>
         {children}
       </span>
     </Hint>
@@ -188,7 +239,7 @@ function BlockedHint({
  */
 function TooltipLabel({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <span data-slot="tooltip-label" data-open="" className={cn(overlaySurface({ tone: "inverse" }), "flex items-center gap-2 px-3 py-1.5 text-sm", className)}>
+    <span data-slot="tooltip-label" data-open="" className={cn(overlaySurface({ tone: "inverse" }), "flex flex-wrap items-center justify-center gap-0.5 p-1 font-sans text-sm", className)}>
       {children}
     </span>
   )
@@ -205,8 +256,8 @@ function TooltipAction({ className, first = false, ...props }: Omit<ComponentPro
       type="button"
       data-slot="tooltip-action"
       className={cn(
-        "-my-1 flex items-center gap-1.5 rounded-sm px-2 py-1 font-medium outline-none hover:bg-inverse-fg/15 focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-fg/10",
-        first ? "-ml-2" : "-mr-2 ml-1 border-l border-inverse-fg/20 dark:border-fg/15",
+        "relative flex min-h-6 items-center gap-1.5 rounded-sm px-1.5 py-0.5 font-medium whitespace-nowrap outline-none hover:bg-inverse-fg/15 focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-fg/10",
+        !first && "before:absolute before:inset-y-1 before:left-0 before:border-l before:border-current before:opacity-20",
         className,
       )}
       {...props}

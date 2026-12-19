@@ -152,6 +152,7 @@ export class Disposables {
       about: anchor,
       itemTitle: item?.title ?? null,
       sections: item?.sections ?? null,
+      story: item?.story,
       entries: facts.entries,
       readIn: readInText(readInOf(tip), review.tip),
       cli: this.#host.cli,

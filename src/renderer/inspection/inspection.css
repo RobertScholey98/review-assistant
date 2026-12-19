@@ -1,0 +1,370 @@
+/* Give the actual file name first claim on the available width. The folder
+   shrinks from its left edge before the file loses any characters. */
+[data-source-dir] {
+  direction: rtl;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+[data-source-stem] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+[data-source-name]:has([data-source-stem] + bdi) [data-source-stem] {
+  max-width: calc(100% - 8ch);
+}
+/* The browser pane's tabs are the same row as the diff pane's. */
+[data-viewer="diff"] [data-viewer-head], :is([data-viewer-tabs], [data-browser-tabs]) {
+  container-type: inline-size;
+}
+[data-viewer="diff"] [data-viewer-head] { container-name: viewer-head; }
+:is([data-viewer-tabs], [data-browser-tabs]) { flex: 1; }
+:is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tab]:has([aria-selected=true]) {
+  background: var(--selected);
+  border-radius: var(--radius-md);
+}
+:is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tabs] { flex: 1; }
+:is([data-viewer-tabs], [data-browser-tabs]) [role=tablist] {
+  --tab-gap: var(--spacing-0\.5);
+  gap: var(--tab-gap);
+  width: 100%;
+  scroll-snap-type: x mandatory;
+}
+:is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tab] {
+  flex: 1 0 0;
+  max-width: 12rem;
+  scroll-snap-align: start;
+}
+:is([data-viewer-tabs], [data-browser-tabs]) [data-paged] [data-slot=tab] {
+  flex: 0 0 calc((100% + var(--tab-gap)) / var(--tab-slots) - var(--tab-gap));
+  max-width: 100%;
+}
+:is([data-viewer-tabs], [data-browser-tabs]) [role=tab] {
+  width: 100%;
+  height: var(--spacing-6);
+  padding-inline: var(--spacing-1) var(--spacing-6);
+  font-size: var(--text-xs);
+}
+:is([data-viewer-tabs], [data-browser-tabs]) [role=tab]::after { bottom: calc(-1 * var(--spacing-1)); }
+:is([data-viewer-tabs], [data-browser-tabs]) [data-source-name] {
+  flex: 1;
+  font-family: inherit;
+  font-size: inherit;
+  letter-spacing: -.02em;
+}
+/* In the UI font the suffix is proportional. Let it claim its actual
+   width, so e.g. Screen11.tsx keeps the number without an early ellipsis. */
+:is([data-viewer-tabs], [data-browser-tabs]) [data-source-name] [data-source-stem]:has(+ bdi) {
+  flex-shrink: 1;
+  max-width: none;
+}
+:is([data-viewer-tabs], [data-browser-tabs]) [data-tab-close] { right: 0; }
+:is([data-viewer-tabs], [data-browser-tabs]) [data-clipped] [data-tab-close] { visibility: hidden; }
+@media (hover: hover) {
+  :is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tab]:not(:hover, :focus-within, :has([aria-selected=true])) [data-tab-close] {
+    visibility: hidden;
+  }
+}
+@container (max-width: 19rem) {
+  /* The panel still shows the active thread and pin beside the tab. */
+  :is([data-viewer-tabs], [data-browser-tabs]) [aria-selected=true] :is([data-tab-thread], [aria-label="Pinned"]) { display: none; }
+  :is([data-viewer-tabs], [data-browser-tabs]) :is([data-tab-picker], [data-browser-tab-picker]) { gap: 0; }
+}
+
+/* One identity row for either the path or the open tabs. Keep the file
+   commands and layout controls in place when opening a second citation. */
+[data-viewer-title] > [data-source-name] { padding-left: var(--spacing-1); }
+[data-viewer-title] > [data-source-name] [data-source-stem],
+[data-viewer-title] > [data-source-name] [data-source-stem] + bdi,
+[data-viewer-title] [aria-selected=true] bdi { font-weight: var(--font-weight-semibold); }
+[data-viewer="diff"] [data-viewer-context] { flex: none; }
+[data-viewer-head]:has(~ [data-code-overflow]) [data-viewer-wrap][aria-pressed=false] {
+  border-color: var(--border-strong);
+}
+[data-inspection] [data-diff=unified][data-wrap=true] [data-diff-line],
+[data-plain-source] [data-new].whitespace-pre-wrap {
+  padding-inline-start: 2ch;
+  text-indent: -2ch;
+}
+[data-file-tools] { gap: var(--spacing-1); }
+[data-short-layout] { display: none; }
+[data-file-layouts] [data-viewer-wrap][aria-pressed=true],
+[data-file-navigation] [aria-pressed=true] { color: var(--accent); }
+[data-file-tools] + [data-file-navigation] { margin-left: 0; }
+[data-file-footer] { container-type: inline-size; }
+[data-inspection] [data-inspection-controls]:has(> :not(.sr-only)) { border-bottom: 1px solid var(--border); }
+
+/* Keep the source tools beside the layout switcher while space permits. */
+@container viewer-head (max-width: 46rem) {
+  [data-file-navigation] [data-tool-caption], [data-return-layout] { display: none; }
+  [data-file-tools] { gap: 0; }
+}
+@container viewer-head (max-width: 36rem) {
+  [data-file-layouts] [data-viewer-wrap] > span { display: none; }
+}
+@container viewer-head (max-width: 32rem) {
+  [data-file-layouts] [data-viewer-layout] { padding-inline: var(--spacing-1); }
+  [data-file-layouts], [data-viewer-head] [data-pane-heading] { column-gap: 0; }
+}
+@container viewer-head (max-width: 27rem) {
+  [data-wide-layout] { display: none; }
+  [data-short-layout] { display: inline; }
+}
+@container viewer-head (max-width: 25rem) {
+  [data-file-tools] button, [data-file-navigation] button, [data-file-layouts] [data-viewer-wrap] {
+    width: var(--spacing-6);
+    height: var(--spacing-6);
+    padding-inline: 0;
+  }
+}
+/* At the pane's least width the grip takes its room from the row's own margins, so the tools stay on one line. */
+@container viewer-head (max-width: 375px) {
+  [data-pane-heading]:has([data-pane-grip]) {
+    padding-inline: var(--spacing-0\.5) var(--spacing-1);
+    & [data-pane-grip] { width: var(--spacing-4); }
+    & [data-file-navigation] > span { margin-left: 0; padding-left: var(--spacing-0\.5); }
+  }
+}
+@container viewer-head (width < 340px) {
+  [data-file-tools] { order: 1; flex-basis: 100%; }
+  [data-file-tools] + [data-file-navigation] { margin-left: auto; }
+}
+@container (max-width: 34rem) {
+  [data-edit-actions] :is([data-copy-draft] span, [data-preview-label]) { display: none; }
+}
+[data-block-count] svg { display: none; }
+[data-file-stale] [data-source-name] { max-width: 100%; font-size: inherit; }
+@container (max-width: 36rem) {
+  [data-block-count] svg { display: block; }
+  [data-block-state] { display: none; }
+}
+@container (max-width: 460px) {
+  [data-change-nav]:has([data-block-count]) [data-change-word] { display: none; }
+}
+@container (max-width: 26rem) {
+  [data-change-word] { display: none; }
+  [data-change-nav] :is([data-approve-file], [data-edit-source]) svg { display: none; }
+  [data-block-unit], [data-block]:has([data-block-purpose]) [data-block-lines] { display: none; }
+}
+@container (max-width: 22rem) {
+  [data-change-nav]:has([data-edit-source]) { column-gap: 2px; }
+  [data-block] button[aria-expanded] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0;
+  }
+  [data-block-links] { grid-column: 2; }
+  [data-block-links] span { display: none; }
+}
+@container (max-width: 40rem) {
+  [data-inspection="split"] .grid-split { min-width: 0; }
+  [data-inspection="split"] [data-side] {
+    padding-inline: calc(2ch + var(--spacing-1)) var(--spacing-1);
+    text-indent: -2ch;
+  }
+  [data-inspection="split"] [data-line-number] {
+    min-width: 2.5ch;
+    padding-inline: 4px;
+  }
+  [data-inspection] [data-block] > div > button:first-child { flex-basis: 0; }
+}
+
+/* Code can pan underneath these controls. The scrollport excludes classic scrollbars,
+   unlike the query container. Leave room inside both edges for keyboard focus. */
+[data-viewer-body] [data-inspection] > [data-no-dive],
+[data-viewer-body] [data-inspection] [data-block] {
+  width: var(--inspection-width, 100%);
+  box-sizing: border-box;
+}
+[data-inspection] [data-block] {
+  scroll-margin-block: 6px;
+}
+[data-inspection] [data-block]:not([aria-current=true]) {
+  color: var(--fg-muted);
+}
+[data-inspection] [data-block] [data-block-item] {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-inspection] [data-block] [data-block-item] button {
+  max-width: 100%;
+}
+
+/* Copy only code when a selection crosses a block or hunk boundary. */
+[data-diff] [data-no-dive], [data-inspection] > [data-no-dive]:not([data-file-metadata]) {
+  user-select: none;
+}
+[data-plain-source] [data-source-line] {
+  line-height: 1.75;
+}
+@container (max-width: 520px) {
+  [data-plain-source] [data-source-line] {
+    font-size: 0.75rem;
+  }
+}
+
+/* The location remains visible alongside the addition or deletion tint. */
+[data-inspection="file"] [data-diff-line][aria-current="location"],
+[data-source-line][aria-current="location"] > [data-new] {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+[data-inspection="file"] [data-row] > [data-no-dive]:has(+ [aria-current="location"]) > :first-child,
+[data-source-line][aria-current="location"] > [aria-hidden] {
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: var(--font-weight-semibold);
+  align-self: flex-start;
+}
+[data-source-line] mark {
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+/* Use the same line box for the native control and the non-interactive paint layer.
+   A whole CSS pixel avoids cumulative drift on long files at larger text sizes. */
+[data-code-input] {
+  --gutter: round(up, 4ch + 16px, 1px);
+  line-height: round(nearest, 1.75em, 1px);
+  font-variant-ligatures: none;
+}
+[data-code-input]:has([data-large=true]) { --gutter: round(up, 7ch + 16px, 1px); }
+[data-code-input]::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: var(--gutter);
+  background: var(--canvas);
+}
+[data-code-input]:has(textarea:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+[data-edit-layer], [data-code-input] textarea {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding-block: 8px;
+  font: inherit;
+  font-variant-ligatures: none;
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+[data-code-input] textarea {
+  left: var(--gutter);
+  width: calc(100% - var(--gutter));
+  height: 100%;
+  background: transparent;
+  caret-color: var(--fg);
+}
+[data-edit-code], [data-code-input] textarea { padding-inline: 12px; }
+[data-edit-layer] {
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+[data-edit-line] {
+  display: grid;
+  grid-template-columns: var(--gutter) minmax(0, 1fr);
+}
+[data-edit-number], [data-edit-layer][data-large=true] {
+  width: var(--gutter);
+  max-width: var(--gutter);
+  padding-right: 12px;
+  background: var(--canvas);
+  color: var(--fg-muted);
+  text-align: right;
+}
+[data-edit-number] {
+  position: relative;
+  transform: var(--editor-pan, none);
+}
+[data-code-input][data-wrap=true] :is(textarea, [data-edit-code]) {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+[data-coloured=false] [data-edit-code] { visibility: hidden; }
+@media (forced-colors: none) {
+  [data-code-input][data-coloured=true] textarea { color: transparent; }
+  [data-code-input] textarea::selection { color: HighlightText; background: Highlight; }
+}
+@media (forced-colors: active) {
+  [data-edit-code] { visibility: hidden; }
+}
+
+/* A short patch needs room for the file log and the confirmation. Long
+   histories scroll independently from the patch, even at large type. */
+[data-history] {
+  --history-height: min(34rem, calc(100svh - 96px));
+  height: var(--history-height);
+  container: history / inline-size;
+}
+/* Keep the same document measure throughout preview, expansion and return.
+   The expanded patch covers the document without reflowing it again. */
+body:has([data-history-docked]) { --review-track: clamp(728px, 54vw, 960px); }
+body [data-slot="dialog-overlay"]:has(~ [data-history-docked]:not([data-history-wide])) {
+  background: var(--shade);
+  backdrop-filter: saturate(45%);
+}
+body [data-history-docked] {
+  --history-height: 100svh;
+  inset: 0 0 0 auto;
+  translate: none;
+  width: var(--review-track);
+  border-radius: 0;
+}
+/* A reply occupies its own reading column above the commit list. Keep
+   the outer edge still, including during the shared sheet entrance. */
+body [data-history-margin] {
+  --history-height: 100svh;
+  inset: 0;
+  width: 100%;
+  translate: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+body .overlay-surface.review-sheet[data-history-margin][data-open][data-slot="dialog-content"] { animation: none; }
+[data-history-margin] [data-history-sidebar] { width: clamp(17rem, 25%, 23rem); }
+[data-history-margin][data-history-wide] [data-history-sidebar] { display: none; }
+[data-history-reply] { max-height: 50%; grid-template-columns: minmax(0, 1fr); }
+:root[data-traffic-lights]:not([data-fullscreen]) [data-history-margin] > [data-slot="dialog-header"] {
+  padding-left: 90px;
+}
+body [data-history-wide]:not([data-history-margin]) {
+  --history-height: calc(100svh - 48px);
+  width: calc(100vw - 48px);
+  inset: 24px;
+  translate: none;
+  border-radius: var(--radius-lg);
+}
+@container history (width < 44rem) {
+  [data-history] > [data-slot="dialog-header"] { flex-wrap: wrap; }
+  [data-history] [data-slot="dialog-description"] { order: 1; flex-basis: 100%; padding-inline: 0; }
+  [data-history] [data-revisit-files] { flex-wrap: wrap; }
+}
+[data-history-summary] { max-height: calc(var(--history-height) * 0.42); }
+[data-history-title] { display: inline-block; min-width: 7.5em; }
+[data-history] nav [aria-current=true] {
+  background: var(--selected);
+}
+[data-history] nav [aria-current=true] > bdi { font-weight: var(--font-weight-semibold); }
+@media (forced-colors: none) {
+  [data-history-body]:focus-visible {
+    outline: none;
+    border-top-color: var(--ring);
+  }
+  [data-history-body]:focus-visible [data-inspection-controls] {
+    box-shadow: inset 0 2px var(--ring);
+  }
+}
+[data-history-summary]:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+[data-history-revisions] > summary { color: var(--fg-muted); }
+[data-history-revisions] > summary:hover { color: var(--fg); }

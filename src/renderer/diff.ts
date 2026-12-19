@@ -1,50 +1,9 @@
-/**
- * A unified diff read into rows the viewer draws, in both layouts. Ported from the published guide's own script, so a
- * diff reads here as it did there. Everything is plain data; the viewer turns it into elements, never into HTML.
- */
+import type { Excerpt } from "../core/types";
 
-export type RowKind = "ctx" | "add" | "del" | "hunk" | "meta";
+import type { DiffRow, RowKind, changeBlocks } from "../core/changes";
+export { changeBlocks, diffRows, type DiffRow, type RowKind } from "../core/changes";
 
-/** One line of a diff: its kind, its number on each side when it has one, and its text without the sign. */
-export type DiffRow = { readonly kind: RowKind; readonly old: number | null; readonly new: number | null; readonly text: string };
-
-/** More rows than this are held back until the user asks for them, so a generated file doesn't stall the window. */
 export const DIFF_CAP = 4000;
-
-const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
-const HEADER = /^(?:diff --git|index |--- |\+\+\+ )/;
-
-/** A file's diff as rows. Git's own header lines are left out; anything else before the first hunk, such as a rename, is kept as a note. */
-export function diffRows(text: string): DiffRow[] {
-  const rows: DiffRow[] = [];
-  let a = 0;
-  let b = 0;
-  let inHunk = false;
-  for (const line of text.replace(/\n$/, "").split("\n")) {
-    const hunk = HUNK.exec(line);
-    if (hunk !== null) {
-      a = Number(hunk[1]);
-      b = Number(hunk[2]);
-      inHunk = true;
-      rows.push({ kind: "hunk", old: null, new: null, text: line });
-    } else if (!inHunk) {
-      if (!HEADER.test(line) && line !== "") rows.push({ kind: "meta", old: null, new: null, text: line });
-    } else if (line.startsWith("+")) {
-      rows.push({ kind: "add", old: null, new: b, text: line.slice(1) });
-      b += 1;
-    } else if (line.startsWith("-")) {
-      rows.push({ kind: "del", old: a, new: null, text: line.slice(1) });
-      a += 1;
-    } else if (line.startsWith("\\")) {
-      rows.push({ kind: "meta", old: null, new: null, text: line.slice(2) });
-    } else {
-      rows.push({ kind: "ctx", old: a, new: b, text: line.slice(1) });
-      a += 1;
-      b += 1;
-    }
-  }
-  return rows;
-}
 
 /** A row of the side-by-side layout: a line on both sides, a removed line against the added one that replaced it, or a full-width note. */
 export type SplitRow =
@@ -124,4 +83,26 @@ export function lineDiff(a: readonly string[], b: readonly string[]): readonly [
     else j += 1;
   }
   return [keepA, keepB];
+}
+
+/** Only attach an author's caption when the supplied lines identify exactly one edited block. */
+export function blockCaptions(rows: readonly DiffRow[], blocks: ReturnType<typeof changeBlocks>, excerpts: readonly Excerpt[]) {
+  const captions = new Map<number, string[]>();
+  if (!excerpts.length) return captions;
+  const lines = (text: string) => "\n" + text.trim().split("\n").map((s) => s.trim()).join("\n") + "\n";
+  const changes = blocks.map(({ start, end }) => {
+    const part = rows.slice(start, end);
+    const side = (kind: RowKind) => lines(part.filter((row) => row.kind === kind).map((row) => row.text).join("\n"));
+    return { start, before: side("del"), after: side("add") };
+  });
+  for (const excerpt of excerpts) {
+    const before = excerpt.before?.trim() ? lines(excerpt.before) : null;
+    const after = excerpt.after?.trim() ? lines(excerpt.after) : null;
+    if (!before && !after) continue;
+    const matches = changes.filter((change) => (!before || change.before.includes(before)) && (!after || change.after.includes(after)));
+    if (matches.length !== 1) continue;
+    const line = matches[0]!.start;
+    captions.set(line, [...(captions.get(line) ?? []), excerpt.caption]);
+  }
+  return captions;
 }

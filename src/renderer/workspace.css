@@ -1,0 +1,146 @@
+[data-private-reading] {
+  container: reading / inline-size;
+}
+
+/* After J/K/N show keyboard focus by the article number, in the same
+   place as the current marker, without outlining a screenful of prose. */
+[data-chapter-item]:focus-visible {
+  outline: none;
+  & [data-chapter-number] {
+    outline: 2px solid var(--ring);
+    outline-offset: var(--spacing-1);
+    border-radius: var(--radius-sm);
+  }
+}
+
+/* The item counter takes over from the guide while reading beside code. */
+[data-reading-split] [data-item-place] > span:first-child + span {
+  color: var(--fg);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keep the citation identifiable as the guide gives way to the source.
+   Only its tint changes. Text, scroll anchors and hit areas settle together. */
+[data-item-page] [data-excerpt-location] {
+  scroll-margin-block: var(--spacing-4);
+  &[data-source-origin] {
+    background-color: var(--selected);
+    text-decoration: underline;
+    text-underline-offset: var(--spacing-1);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transition: background-color 150ms ease-out;
+  }
+}
+
+::highlight(writing) {
+  background-color: var(--selected);
+  text-decoration: underline var(--accent);
+}
+
+body:has([data-writing-sheet="root"]) { --review-track: var(--writing-width); }
+body .review-sheet[data-writing-sheet] {
+  width: var(--review-track, 100vw);
+  /* Keep a short form and its actions together above the unused canvas. */
+  &:not([data-learn-dialog]) { background-color: var(--canvas); }
+  & > [data-slot="dialog-body"] {
+    background-color: var(--card);
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+body [data-slot="dialog-overlay"][data-inherit-sheet] {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+/* Reserve the same track as the portaled dialog. Wait for lazy Activity
+   to mount, and release the track in the commit that closes it. The dialog
+   retains its backdrop, focus scope, notices and dismissal behaviour. */
+@media (min-width: 1080px) {
+  body:has(.review-sheet[data-review-status]) { --review-track: clamp(672px, 50vw, 800px); }
+  body:has(.review-sheet[data-verify]) { --review-track: clamp(608px, 46vw, var(--spacing-sheet)); }
+  body .review-sheet:is([data-review-status], [data-verify]) { width: var(--review-track); }
+}
+
+@media (min-width: 880px) {
+  body:has(.review-sheet) :is([data-slot="sidebar-wrapper"], [data-pane-frame]):has([data-sheet-context]) {
+    padding-inline-end: var(--review-track, 0px);
+
+    /* The inactive title bar identifies the document. Keep the foreground
+       task's controls distinct from commands on the underlying review. */
+    & [data-topbar] {
+      padding-inline: var(--spacing-4);
+      & :is([data-window-start], [data-header-actions], [data-global-actions]) {
+        display: none;
+      }
+    }
+    & [data-verdict-bar] {
+      /* These are the real, inert controls and their approval scope. */
+      filter: grayscale(1);
+    }
+
+    /* Keep the inspector mounted at its own measure under the sheet so
+       neither closing a tab nor reloading a comparison is necessary. */
+    & [data-sheet-context="document"] > [data-pane-slot] > [data-viewer] {
+      position: absolute;
+      inset-block: 0;
+      visibility: hidden;
+    }
+    & [data-sheet-context="source"] > [data-pane-slot] > [data-review-page] {
+      position: absolute;
+      inset: 0;
+      visibility: hidden;
+    }
+    & [data-sheet-context="source"] > [data-pane-slot] > [data-viewer] {
+      min-width: 100%;
+      max-width: 100%;
+      border: none;
+      & > [data-slot="resize-handle"] { display: none; }
+    }
+  }
+}
+
+/* Make room for the document first. Borrow the guide's track without
+   toggling its pin, resetting its scroll or writing a layout preference. */
+@media (880px <= width < 1720px) {
+  body:has(.review-sheet):not(:has([data-writing-sheet="root"])) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) {
+    & > [data-slot="sidebar"] { position: absolute; visibility: hidden; }
+    & > [data-slot="sidebar-inset"] { margin-inline-start: var(--spacing-2); }
+  }
+}
+
+/* Evaluate the guide against the space left after a drag. Exclude the
+   outer panel from this measurement so nested previews cannot move it. */
+body:has([data-writing-sheet="root"]) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) {
+  container: writing-workspace / inline-size;
+  @container writing-workspace (width < 51.5rem) {
+    & > [data-slot="sidebar"] { position: absolute; visibility: hidden; }
+    & > [data-slot="sidebar-inset"] { margin-inline-start: var(--spacing-2); }
+    :root[data-traffic-lights]:not([data-fullscreen]) & [data-topbar] { padding-left: 82px; }
+  }
+}
+
+@media (width < 1080px) {
+  body .review-sheet:is([data-review-status], [data-verify]) {
+    width: 100vw;
+    max-width: none;
+  }
+}
+
+:root[data-traffic-lights]:not([data-fullscreen]) {
+  @media (width >= 880px) {
+    & body:has(.review-sheet) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) [data-topbar][data-sidebar-state="collapsed"] {
+      padding-left: 82px;
+    }
+  }
+  @media (1080px <= width < 1720px) {
+    & body:has(.review-sheet):not(:has([data-writing-sheet="root"])) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) [data-topbar] { padding-left: 82px; }
+  }
+  @media (width < 1080px) {
+    & body:not(:has([data-writing-sheet="root"])) .review-sheet > [data-slot="dialog-header"] { padding-left: 90px; }
+  }
+  @media (width < 880px) {
+    & [data-writing-sheet] > [data-slot="dialog-header"] { padding-left: 90px; }
+  }
+}

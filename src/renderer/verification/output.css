@@ -1,0 +1,16 @@
+/* The surrounding frame owns the padding. Starting at a failure or following
+   the last line leaves a whole number of rows at every reading size. */
+pre[data-run-log] {
+  max-block-size: 10lh;
+}
+
+/* Long project and branch names yield to the three destinations. Keep the
+   selection visible even when a different tab has the pointer or keyboard. */
+[data-verify] [data-slot="dialog-header"] {
+  & > :is(h2, [data-slot="tabs"]) { flex-shrink: 0; }
+  & [data-verify-tab][aria-selected="true"] {
+    color: var(--accent);
+    background-color: transparent;
+    &::after { height: 2px; bottom: -4px; }
+  }
+}

@@ -12,6 +12,30 @@ import { quoteLine } from "./divePage";
 /** Which chains the page shows: every one, or those in one state. It is part of the page's address, so Back returns to it. */
 export type ChainFilter = "all" | ChainState;
 
+export type MessageFilter = ChainFilter | "questions";
+
+/** Project the writer's prompts into the same inbox as replies.
+ * The first response creates an ordinary chain, never a second question.
+ * No placeholder comment is written or counted towards approval. */
+export function writerQuestions(review: Pick<ReviewView, "items" | "itemChains">) {
+  const replies = new Map<ItemId, Map<string, ChainN>>();
+  for (const { anchor, n, gone } of review.itemChains) {
+    if (gone || anchor.kind !== "section" || anchor.section !== "needs") continue;
+    const item = replies.get(anchor.item) ?? new Map<string, ChainN>();
+    if (n > (item.get(anchor.quote) ?? 0)) item.set(anchor.quote, n);
+    replies.set(anchor.item, item);
+  }
+  return review.items.flatMap(item => {
+    const prompts = item.writerQuestions ?? item.reviewCheck?.questions ?? [];
+    return prompts.flatMap(text => {
+      const chain = replies.get(item.id)?.get(plainProse(text));
+      // An approved prompt no longer needs a response, but its thread is still here.
+      if (!chain && item.approval.state === "approved") return [];
+      return [{ item: item.id, title: item.title, text, chain }];
+    });
+  });
+}
+
 export const CHAIN_FILTERS: readonly ChainFilter[] = ["all", "open", "working", "waiting", "approved"];
 
 export const FILTER_LABEL: Readonly<Record<ChainFilter, string>> = { all: "All", ...CHAIN_STATE_LABEL };

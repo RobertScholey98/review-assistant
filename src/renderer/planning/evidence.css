@@ -1,0 +1,103 @@
+/* Repeat the provenance at each saved example, even when the warning has scrolled away.
+   Keep generated labels outside text nodes used to anchor comments and selections. */
+[data-earlier-revision] :is([data-excerpt], [data-shot], [data-test])::before {
+  content: "Earlier revision";
+  display: block;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  font-weight: var(--font-weight-medium);
+  color: var(--warning);
+}
+
+[data-overview][data-guided] > header h1 {
+  font-size: clamp(1.5rem, 2.1vw, 2rem);
+  letter-spacing: -.03em;
+  line-height: 1.2;
+}
+[data-guide-purpose] { font-size: 1.125rem; line-height: 1.55; }
+
+[data-why-source]:is([data-why-source="inference"], [data-why-source="unknown"]) > h2 {
+  color: var(--warning);
+}
+[data-section="evidence"] { border-top: 1px solid var(--border); }
+[data-review-page="item"] [data-reading-section][data-section="evidence"] {
+  padding-top: var(--spacing-4);
+}
+/* Inline boxes keep the raw newlines in a single selection block. Generated
+   gutters never become part of a copied passage or a saved quote. */
+[data-sample-line] {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+  position: relative;
+  padding-inline: 5rem .75rem;
+  min-height: 1lh;
+}
+[data-sample-line][data-changed]::before,
+[data-sample-line][data-label]::after {
+  position: absolute;
+  top: 0;
+  font-weight: var(--font-weight-medium);
+  user-select: none;
+}
+[data-sample-line][data-changed]::before { left: 3.75rem; }
+[data-sample-line][data-changed="Before"]::before { content: "−" / ""; color: var(--danger); }
+[data-sample-line][data-changed="After"]::before { content: "+" / ""; color: var(--success); }
+[data-sample-line][data-label]::after {
+  content: attr(data-label) / "";
+  left: .625rem;
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  line-height: inherit;
+  color: var(--fg-muted);
+}
+
+[data-reference-list] :is(input, select) { min-height: 2rem; }
+[data-reference-list] select { max-width: min(100%, 13rem); }
+[data-reference-results][data-long-list] { scrollbar-gutter: stable; }
+[data-explainer-scroll] [data-reference-results][data-long-list] { max-height: min(40vh, 20rem); }
+@container (max-width: 28rem) {
+  [data-item-head]:not([data-reading-head]) > div {
+    flex-wrap: wrap;
+    & > div:first-child { flex-basis: 100%; }
+    & > div:last-child { margin-inline-start: auto; }
+  }
+  [data-item-head] [data-item-tools] { gap: var(--spacing-1); }
+}
+
+/* The index stays in the overview. Give scope, search, filters and results
+   one surface so the next reading action is clearly outside the results. */
+[data-review-index] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+[data-review-index] > button {
+  min-height: var(--spacing-7);
+  padding-inline: var(--spacing-2);
+  border-radius: var(--radius-md);
+}
+[data-review-index] > button:hover { background: var(--hover); }
+[data-review-index]:has(> button[aria-expanded=true]) {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-2);
+}
+[data-review-index] [data-reference-list] { grid-column: 1 / -1; gap: var(--spacing-2); }
+[data-review-index] [data-reference-results] {
+  padding: var(--spacing-1);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  max-height: min(34vh, 18rem);
+  overscroll-behavior: contain;
+}
+[data-review-index] [data-reference-results] h4 { padding-inline: var(--spacing-2); }
+[data-review-index] [data-reference-results] button { padding-inline: var(--spacing-2); }
+[data-review-index] [data-reference-results] p { padding-inline: var(--spacing-2); }
+[data-review-index] [data-reference-results] button:focus-visible { background: var(--selected); }
+[data-review-index] [data-reference-list] :is(input, select) {
+  height: max(var(--spacing-8), 1.75rem);
+  font-size: var(--text-sm);
+}
+[data-review-index] [data-reference-list] select { max-width: min(100%, 11rem); }
+[data-review-index] [data-reference-list] [role=status] { padding-inline: var(--spacing-1); }

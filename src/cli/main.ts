@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { REPLY_OUTCOMES } from "../core/coordination/types";
+import { HANDOFF_CONTEXT_MAX_BYTES, type HandoffResult } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
-import { logFile, reviewHome, readApi, type ApiInfo } from "../server/appData";
+import { checkReviewHome, logFile, reviewHome, readApi, usePrivatePreview, type ApiInfo } from "../server/appData";
 import { asksForJson, parseCommandArgs, type ArgsSpec, type Flags, type Parsed } from "./args";
 import { askLines, commitLines, contextLines, diveLines, failureLines, issueLine, plural, replyLines } from "./lines";
 import {
@@ -47,6 +49,7 @@ const EXIT = { ok: 0, rejected: 1, usage: 2, unavailable: 3 } as const;
 
 const USAGE = `usage:
   review new      --title <t> --base <ref> --tip <ref> [--thread <id>] [--project <path>]
+  review handoff  --title <t> --base <ref> --tip <ref> [--project <path>] [--context-file <file|->]
   review list     [--project <path>]
   review context  <review> [--item <id>] [--thread <id>]
   review pull     <review> [--item <id>]... [--out <dir>]
@@ -55,10 +58,11 @@ const USAGE = `usage:
   review remove   <review> <item>... [--thread <id>]
   review ask      <review> <question> [--option <text>]... [--thread <id>]
   review dive     <review> --from <dive.json> [--thread <id>]
-  review reply    <review> <chain> [--thread <id>] -- <text>
+  review reply    <review> <chain> [--thread <id>] [--assignment <number>] [--outcome changed|unchanged|question] -- <text>
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
 Every command takes --json. --thread defaults to $T3CODE_THREAD_ID; --out and --from default to .review/<review>;
---project defaults to this folder. review dive's --from names one file and has no default.`;
+--project defaults to this folder. review dive's --from names one file and has no default.
+review handoff starts an independent writer for the review. --context-file - reads stdin.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
@@ -94,7 +98,8 @@ function launch(home: string): void {
   const headless = process.env.REVIEW_APP === "headless";
   const [command, args] = headless ? [process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")]] : app(root);
   // An agent running inside an Electron host such as T3 can inherit this, which would make electron run as plain node.
-  const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
+  // The app outlives the thread that launched it and starts threads of its own, so it must not pass for that thread.
+  const { ELECTRON_RUN_AS_NODE: _, T3CODE_THREAD_ID: __, ...env } = process.env;
   // stdout carries the UI URL with its token, which must never reach disk; only stderr is logged.
   spawn(command, args, { detached: true, stdio: ["ignore", "ignore", log], windowsHide: headless, env }).unref();
   closeSync(log);
@@ -110,7 +115,14 @@ let connected: ApiInfo | null = null;
 
 async function connect(): Promise<ApiInfo | Failure> {
   if (connected !== null) return connected;
+  // A CLI can also be a stand-alone bundle. Its packaged location is dist/cli/main.js.
+  usePrivatePreview(process.env, new URL("../../runtime/preview", import.meta.url));
   const home = reviewHome();
+  try {
+    checkReviewHome(home, process.env.REVIEW_RUNTIME);
+  } catch (e) {
+    return { code: "unavailable", message: (e as Error).message };
+  }
   const current = readApi(home);
   if (current !== null && (await healthy(current))) return (connected = current);
 
@@ -376,6 +388,23 @@ function withoutImages(itemJson: string, missing: ReadonlySet<string>): string {
   return JSON.stringify(item, null, 2) + "\n";
 }
 
+/** What `--context-file` names, or stdin for `-`. It stops reading once the text is over the limit. */
+async function readContext(file: string): Promise<string | Failure> {
+  const from = file === "-" ? "stdin" : resolve(file);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of file === "-" ? process.stdin : createReadStream(from)) {
+      chunks.push(chunk as Buffer);
+      size += (chunk as Buffer).length;
+      if (size > HANDOFF_CONTEXT_MAX_BYTES) return usage(`${from} holds more than ${HANDOFF_CONTEXT_MAX_BYTES} bytes; a handoff's context is a summary of the change`);
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  } catch (e) {
+    return usage(`couldn't read the context from ${from} as UTF-8 text: ${(e as Error).message}`);
+  }
+}
+
 const COMMANDS: Record<string, Command> = {
   new: {
     options: { title: { type: "string" }, base: { type: "string" }, tip: { type: "string" }, project: { type: "string" }, ...threadOption },
@@ -391,6 +420,25 @@ const COMMANDS: Record<string, Command> = {
       return {
         result,
         lines: [review.id, `created "${review.title}": ${review.tip} against ${review.base}${result.data.thread === null ? "" : `, with this thread as thread ${result.data.thread}`}`, `next: review context ${review.id}`],
+      };
+    },
+  },
+  handoff: {
+    // It takes no --thread and never reads $T3CODE_THREAD_ID: the author is a new thread, not the caller's.
+    options: { title: { type: "string" }, base: { type: "string" }, tip: { type: "string" }, project: { type: "string" }, "context-file": { type: "string" } },
+    positionals: { names: "", min: 0, max: 0 },
+    async run({ flags }) {
+      const [title, base, tip] = [str(flags, "title"), str(flags, "base"), str(flags, "tip")];
+      if (title === undefined || title.trim() === "" || base === undefined || tip === undefined) return failed(usage("review handoff needs --title <t>, --base <ref> and --tip <ref>"));
+      const file = str(flags, "context-file");
+      const context = file === undefined ? "" : await readContext(file);
+      if (isFailure(context)) return failed(context);
+      const result = await call<HandoffResult>("POST", "/v1/agent/handoff", { title, base, tip, path: projectDir(flags), context });
+      return {
+        result,
+        lines: result.ok
+          ? [result.data.review, `handed off "${title.trim()}": ${tip} against ${base}`, "An independent writer is starting. Follow its progress in Review Assistant."]
+          : [],
       };
     },
   },
@@ -510,7 +558,7 @@ const COMMANDS: Record<string, Command> = {
     },
   },
   reply: {
-    options: threadOption,
+    options: { ...threadOption, assignment: { type: "string" }, outcome: { type: "string" } },
     // A reply often opens with a list, so its text comes after `--`, which ends the options.
     unknownOption: "review reply reads a reply that starts with a dash as an option. Put -- before the reply: review reply <review> <chain> [--thread <id>] -- <text>",
     positionals: { names: "<review> <chain> <text>", min: 3, max: 3 },
@@ -521,7 +569,17 @@ const COMMANDS: Record<string, Command> = {
       if (chain === null) return failed(usage(`"${positionals[1]}" is not a chain's number`));
       const thread = threadFrom(flags);
       if (isFailure(thread)) return failed(thread);
-      const result = await call<ReplyResult>("POST", `/v1/agent/reviews/${review}/reply`, { thread, chain, text: positionals[2] ?? "" });
+      const n = str(flags, "assignment");
+      if (n !== undefined && (!/^[1-9]\d*$/.test(n) || !Number.isSafeInteger(Number(n)))) {
+        return failed(usage("--assignment needs the positive number from the writer's assignment."));
+      }
+      const outcome = str(flags, "outcome");
+      if (outcome !== undefined && !REPLY_OUTCOMES.some(option => option === outcome)) {
+        return failed(usage("--outcome must be changed, unchanged or question."));
+      }
+      const result = await call<ReplyResult>("POST", `/v1/agent/reviews/${review}/reply`, {
+        thread, chain, text: positionals[2] ?? "", assignment: n === undefined ? undefined : Number(n), outcome,
+      });
       return { result, lines: result.ok ? replyLines(result.data, review) : [] };
     },
   },

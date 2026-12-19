@@ -1,0 +1,362 @@
+import { exactBlobText, type Git } from "./git";
+import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
+import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, metadataFor, relatedBlock, retainedBlocks, treeChange, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
+import type { Approval, ChangeAnnotation, FileChange, FileCoverage, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
+
+type Item = {
+  row: { id: ItemId; revision: number; hash: string };
+  content: Pick<ItemContent<unknown>, "title" | "summary" | "files" | "excerpts">;
+};
+type Selected = FileMark["value"];
+type FileProof = { file: FileChange; version: string; map: ChangeMap };
+type Previous = Recorded<FileDecision> | undefined;
+type Evidence = Pick<ChangeMap, "blocks"> & {
+  total: number; gaps: number[]; unmapped: boolean; matches: NonNullable<FileCoverage["matches"]>;
+};
+
+/** Bound both the number of entries and their estimated retained bytes. Evict cold results
+ * first so repeated reads of one open file don't compete with a whole migration. */
+class DerivedCache<T> {
+  readonly #entries = new Map<string, { value: T; bytes: number }>();
+  #used = 0;
+  readonly #limit: number;
+  readonly #budget: number;
+  constructor(limit: number, budget: number) {
+    this.#limit = limit;
+    this.#budget = budget;
+  }
+
+  get(key: string): T | undefined {
+    const found = this.#entries.get(key);
+    if (!found) return undefined;
+    this.#entries.delete(key);
+    this.#entries.set(key, found);
+    return found.value;
+  }
+
+  set(key: string, value: T, bytes: number) {
+    if (bytes > this.#budget) return;
+    this.#used -= this.#entries.get(key)?.bytes ?? 0;
+    this.#entries.delete(key);
+    this.#entries.set(key, { value, bytes });
+    this.#used += bytes;
+    while (this.#used > this.#budget || this.#entries.size > this.#limit) {
+      const first = this.#entries.keys().next().value!;
+      this.#used -= this.#entries.get(first)!.bytes;
+      this.#entries.delete(first);
+    }
+  }
+}
+
+export function decisionToken(live: Comparison, item: Item["row"], sequence = 0): string | undefined {
+  if (live.git.kind !== "ok") return undefined;
+  return digest([item.id, item.revision, item.hash, live.git.baseSha, live.git.mergeBase, live.git.tipSha, sequence]);
+}
+
+function selection(proof: FileProof, prior: Previous): Selected {
+  if (!prior) return [];
+  if (prior.fingerprint === proof.version) return prior.value;
+  return retainedBlocks(proof.map, prior.anchors);
+}
+
+function indexes(map: ChangeMap, value: Selected): number[] {
+  return value === "all" ? map.blocks.map((_, i) => i) : value;
+}
+
+function countChanges(proof: FileProof): number {
+  return Math.max(1, proof.map.blocks.length + (metadataFor(proof.file) ? 1 : 0));
+}
+
+function fileDecision(proof: FileProof, value: Selected, via: FileDecision["via"]): FileDecision {
+  const { map, file, version } = proof;
+  return {
+    kind: "file", path: file.path, fingerprint: version, value, via,
+    count: countChanges(proof), anchors: anchorKeys(map, indexes(map, value)),
+  };
+}
+
+function describes(file: FileChange, path: string): boolean {
+  return path === file.path || path === file.from;
+}
+
+function matched(proof: FileProof, item: Item): Map<number, string> {
+  const blocks = new Map<number, string>();
+  if (!item.content.files.some((p) => describes(proof.file, p))) return blocks;
+  for (const excerpt of item.content.excerpts) {
+    if (!describes(proof.file, excerpt.file)) continue;
+    for (const n of verifiedBlocks(proof.map, excerpt)) blocks.set(n, excerpt.caption);
+  }
+  return blocks;
+}
+
+/** Map a modest number of files at a time. An item can span hundreds of files. */
+async function bounded<A, B>(values: readonly A[], read: (value: A) => Promise<B>): Promise<B[]> {
+  const result: B[] = [];
+  let cursor = 0;
+  async function next() {
+    while (cursor < values.length) {
+      const i = cursor++;
+      result[i] = await read(values[i]!);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, values.length) }, next));
+  return result;
+}
+
+/** Only decisions on exact Git objects flow into this projection. The UI cannot supply its own evidence map. */
+export class Coverage {
+  readonly #history: DecisionHistory;
+  readonly #git: Git;
+  readonly #reading = new Map<string, Promise<ChangeMap>>();
+  readonly #maps = new DerivedCache<ChangeMap>(4096, 24 * 1024 * 1024);
+  // Compact summaries survive eviction of the source strings. They never store a decision.
+  readonly #evidence = new DerivedCache<Evidence>(16384, 16 * 1024 * 1024);
+
+  constructor(git: Git, history: DecisionHistory) {
+    this.#git = git;
+    this.#history = history;
+  }
+
+  proof(repo: string, live: Comparison, file: FileChange): Promise<FileProof> {
+    return this.#proof(repo, live, file);
+  }
+
+  /** The open item often quotes dozens of files already mapped for approval.
+   * Keep ambiguous and incomplete diffs on the ordinary Git reader. */
+  async citedSource(repo: string, live: Comparison, path: string, blob: string): Promise<string | null> {
+    const file = changeFor(live, path);
+    if (file && !file.binary && file.path === path && live.tipBlobs?.get(path) === blob) {
+      const map = this.#maps.get(digest([repo, fileIdentity(file, live), file.binary]));
+      if (map?.blocks.length) {
+        // mapChanges pads each side with LF for matching whole lines. The
+        // committed file may or may not include a newline after its last line.
+        const source = map.after.slice(1);
+        const text = exactBlobText(blob, source) ?? exactBlobText(blob, source.slice(0, -1));
+        if (text !== null) return text;
+      }
+    }
+    return this.#git.text(repo, blob);
+  }
+
+  async #proof(repo: string, live: Comparison, file: FileChange, full?: string): Promise<FileProof> {
+    if (live.git.kind !== "ok") throw new Error("The comparison is unavailable.");
+    const version = fileIdentity(file, live);
+    const key = digest([repo, version, file.binary]);
+    const cached = this.#maps.get(key);
+    if (cached) return { file, version, map: cached };
+    let pending = this.#reading.get(key);
+    if (!pending) {
+      const text = full !== undefined || file.binary ? Promise.resolve(full ?? null) : this.#git.diff(repo, live.git.mergeBase, live.git.tipSha, file.path, file.from, true);
+      pending = text.then((full) => {
+        const map = mapChanges(file, live, full);
+        const length = map.before.length + map.after.length;
+        if (length <= 1_000_000) this.#maps.set(key, map, 512 + 2 * length + 384 * map.blocks.length);
+        return map;
+      }).finally(() => this.#reading.delete(key));
+      this.#reading.set(key, pending);
+    }
+    return { file, version, map: await pending };
+  }
+
+  async stillApproved(repo: string, live: Comparison, item: Item, previous: ItemDecision, sameTipFiles: boolean): Promise<boolean> {
+    const paths = new Set(item.content.files);
+    if (paths.size !== previous.bindings.length || !previous.approved) return false;
+    for (const binding of previous.bindings) {
+      if (!paths.has(binding.path)) return false;
+      if (identityAt(binding.path, live) === binding.fingerprint) continue;
+      // Merging the reviewed commit into the base removes its diff. The reviewed blobs still exist.
+      if (sameTipFiles && !changeFor(live, binding.path)) continue;
+      if (!binding.anchors.length) return false;
+      const file = changeFor(live, binding.path);
+      if (!file || treeChange(file) !== binding.tree) return false;
+      const proof = await this.proof(repo, live, file);
+      if (retainedBlocks(proof.map, binding.anchors).length !== binding.anchors.length) return false;
+    }
+    return true;
+  }
+
+  /** Prepare the whole mutation before entering SQLite's synchronous transaction. */
+  async approve(repo: string, id: ReviewId, live: Comparison, item: Item) {
+    const prior = this.#history.latest(id, "file");
+    const files: FileDecision[] = [];
+    const bindings = await bounded([...new Set(item.content.files)], async (path) => {
+      const file = changeFor(live, path);
+      const fingerprint = identityAt(path, live);
+      if (!file || !item.content.excerpts.some((x) => describes(file, x.file))) return { path, fingerprint, anchors: [] };
+      const proof = await this.proof(repo, live, file);
+      const verified = [...matched(proof, item).keys()];
+      if (verified.length && !files.some((d) => d.path === file.path)) {
+        const previous = selection(proof, prior.get(file.path));
+        const old = indexes(proof.map, previous);
+        const union = [...new Set([...old, ...verified])].sort((a, b) => a - b);
+        files.push(fileDecision(proof, previous === "all" || union.length === countChanges(proof) ? "all" : union, item.row.id));
+      }
+      return { path, fingerprint, tree: treeChange(file), anchors: anchorKeys(proof.map, verified) };
+    });
+    const decision: ItemDecision = { kind: "item", revision: item.row.revision, item: item.row.id, approved: true, bindings };
+    return { files, decision };
+  }
+
+  manual(proof: FileProof, selected: Selected): FileDecision | null {
+    if (selected === "all") return fileDecision(proof, "all", "file");
+    const value = [...new Set(selected)].sort((a, b) => a - b);
+    if (value.length !== selected.length || value.some((n) => !Number.isInteger(n) || n < 0 || n >= proof.map.blocks.length)) return null;
+    return fileDecision(proof, value, "block");
+  }
+
+  /** Called inside the transaction that will append the decision. Distinct blocks can change
+   * independently. Never treat the other checks in an old window as fresh instructions. */
+  decide(id: ReviewId, proof: FileProof, mark: FileMark, privateRuntime: boolean, legacy: () => FileMark | undefined) {
+    const { previous, value, block } = mark;
+    if (previous === undefined) {
+      // Only the original external API accepts an unguarded whole selection.
+      return privateRuntime || block !== undefined ? null : this.manual(proof, value);
+    }
+    const prior = this.#history.file(id, proof.file.path);
+    const old = prior ? undefined : legacy();
+    const actual = prior ? selection(proof, prior) : old?.fingerprint === proof.version ? old.value : [];
+    const valid = (a: FileMark["previous"]) => a === "all" || (a !== undefined &&
+      a.every((i, n) => Number.isInteger(i) && i >= 0 && i < proof.map.blocks.length && (!n || i > a[n - 1]!)));
+    if (!valid(previous) || !valid(value)) return null;
+    const same = (a: "all" | readonly number[], b: Selected) =>
+      a === b || (a !== "all" && b !== "all" && a.length === b.length && a.every((i, n) => i === b[n]));
+    if (block === undefined) {
+      if (!same(previous, actual) || (value !== "all" && value.length)) return null;
+      return this.manual(proof, value);
+    }
+    if (!Number.isInteger(block) || block < 0 || block >= proof.map.blocks.length) return null;
+    const toggle = (from: "all" | readonly number[]): Selected => {
+      const checks = new Set(from === "all" ? indexes(proof.map, "all") : from);
+      if (!checks.delete(block)) checks.add(block);
+      return checks.size === countChanges(proof) ? "all" : [...checks].sort((a, b) => a - b);
+    };
+    const checked = (a: "all" | readonly number[]) => a === "all" || a.includes(block);
+    if (checked(previous) !== checked(actual) || !same(value, toggle(previous))) return null;
+    return fileDecision(proof, toggle(actual), "block");
+  }
+
+  annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>, tokens?: ReadonlyMap<ItemId, string | undefined>): ChangeAnnotation[] {
+    return items.flatMap((item) => {
+      const exact = matched(proof, item);
+      const links = new Map(exact);
+      const historical = new Set<number>();
+      for (const excerpt of item.content.excerpts) {
+        if (!describes(proof.file, excerpt.file) || verifiedBlocks(proof.map, excerpt).length) continue;
+        const block = relatedBlock(proof.map, excerpt);
+        if (block !== null) {
+          if (!exact.has(block)) {
+            historical.delete(block);
+            links.set(block, excerpt.caption);
+          }
+        } else if (excerpt.before && excerpt.after) {
+          // A unique old range is still a useful way back to the explanation. It cannot convey approval.
+          const old = relatedBlock(proof.map, { ...excerpt, after: null });
+          if (old !== null && !links.has(old)) {
+            historical.add(old);
+            links.set(old, excerpt.caption);
+          }
+        }
+      }
+      return [...links].map(([block, caption]) => ({
+        block, caption, item: item.row.id, title: item.content.title, summary: item.content.summary,
+        ...(exact.has(block) ? {} : { partial: true }),
+        ...(historical.has(block) ? { historical: true } : {}),
+        approved: approvals.get(item.row.id)?.state === "approved", decisionToken: tokens?.get(item.row.id) ?? decisionToken(live, item.row)!,
+      }));
+    });
+  }
+
+  async files(repo: string, id: ReviewId, live: Comparison, items: readonly Item[], privateMarks: readonly WorkspaceMark[]): Promise<Map<string, FileCoverage>> {
+    const latest = this.#history.latest(id, "file");
+    const previous = new Map(privateMarks.flatMap((m) => m.kind === "file" ? [[m.path, m] as const] : []));
+    const claims = new Map<string, Item[]>();
+    for (const item of items) {
+      for (const path of new Set(item.content.excerpts.map((x) => x.file))) {
+        const file = changeFor(live, path);
+        if (file) (claims.get(file.path) ?? claims.set(file.path, []).get(file.path)!).push(item);
+      }
+    }
+    const result = new Map<string, FileCoverage>();
+    const missing: { file: FileChange; read: (patch?: string) => Promise<void> }[] = [];
+    for (const file of live.files) {
+      const prior = latest.get(file.path);
+      const version = fileIdentity(file, live);
+      const metadata = metadataFor(file);
+      const marked = prior ?? previous.get(file.path);
+      const changed = !!marked && marked.value.length > 0 && marked.fingerprint !== version;
+      const evidence = claims.get(file.path) ?? [];
+      const finish = (summary?: Evidence, failed = false) => {
+        let selected: Selected = !failed && marked?.fingerprint === version ? marked.value : [];
+        if (summary && prior && prior.fingerprint !== version) selected = retainedBlocks(summary, prior.anchors);
+        const total = summary?.total ?? (!failed && prior?.fingerprint === version ? Math.max(1, prior.count) : null);
+        const covered = selected === "all" ? total ?? 1 : selected.length;
+        // Even a removed change invalidates a whole-file decision. Retain only surviving ranges.
+        const approved = !changed && (selected === "all" || (total !== null && covered === total));
+        result.set(file.path, {
+          ...(metadata && { metadata }),
+          ...(summary && { matches: summary.matches }),
+          approved, total, covered, gaps: summary?.gaps ?? [], changed, unmapped: summary?.unmapped ?? true,
+          selection: approved ? "all" : selected,
+          ...(prior && changed ? { previousTip: prior.comparison.tipSha, reviewedAt: prior.at } : {}),
+        });
+      };
+      if (!metadata && !evidence.length && !(changed && prior?.anchors.length)) {
+        finish();
+        continue;
+      }
+      // The stored hash covers the whole published item, including files and excerpts.
+      const key = digest([repo, version, file.binary, evidence.map(item => [item.row.id, item.row.hash])]);
+      const cached = this.#evidence.get(key);
+      if (cached) {
+        finish(cached);
+        continue;
+      }
+      missing.push({ file, read: async (patch) => {
+        try {
+          const proof = await this.#proof(repo, live, file, patch);
+          const matches = evidence.flatMap(item => {
+            const blocks = [...matched(proof, item).keys()].sort((a, b) => a - b);
+            return blocks.length ? [{ item: item.row.id, blocks }] : [];
+          });
+          const bound = new Set(matches.flatMap(match => match.blocks));
+          const blocks = proof.map.blocks;
+          const summary = { blocks, matches, total: countChanges(proof), unmapped: !bound.size, gaps: blocks.flatMap((_, i) => bound.has(i) ? [] : [i]) };
+          const size = matches.reduce((n, match) => n + 128 + 2 * match.item.length + 16 * match.blocks.length, 512 + 400 * blocks.length);
+          this.#evidence.set(key, summary, size);
+          finish(summary);
+        } catch {
+          // An unavailable file cannot inherit an earlier affirmative decision.
+          finish(undefined, true);
+        }
+      } });
+    }
+    // Batches are deliberately small. A failed group still gets a separate check per file.
+    const size = missing.length < 12 ? 1 : Math.min(32, Math.ceil(missing.length / 6));
+    const groups = Array.from({ length: Math.ceil(missing.length / size) }, (_, i) => missing.slice(i * size, (i + 1) * size));
+    await bounded(groups, async group => {
+      const patches = group.length > 1 && live.git.kind === "ok" && live.tipBlobs
+        ? await this.#git.diffBatch(repo, live.git.mergeBase, live.git.tipSha, group.map(x => x.file), live.baseBlobs, live.tipBlobs)
+        : undefined;
+      for (const { file, read } of group) await read(patches?.get(file.path));
+    });
+    return result;
+  }
+
+  async workspace(repo: string, id: ReviewId, live: Comparison, original: readonly WorkspaceMark[]): Promise<WorkspaceMark[]> {
+    const latest = this.#history.latest(id, "file");
+    const legacy = original.filter((mark) => mark.kind !== "file" || !latest.has(mark.path));
+    const files = await bounded([...latest.values()].filter((entry) => entry.value.length), async (entry): Promise<FileMark> => {
+      const { path, value, fingerprint } = entry;
+      const file = changeFor(live, path);
+      if (file && file.path === path && fileIdentity(file, live) !== fingerprint && entry.anchors.length) {
+        const proof = await this.proof(repo, live, file).catch(() => null);
+        if (proof) {
+          const retained = selection(proof, entry);
+          if (retained.length) return { kind: "file", path, fingerprint: proof.version, value: retained };
+        }
+      }
+      return { kind: "file", path, fingerprint, value };
+    });
+    return [...legacy, ...files];
+  }
+}

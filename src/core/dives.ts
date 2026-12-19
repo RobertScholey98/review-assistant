@@ -21,6 +21,7 @@ import {
   openQuestion,
   REST_POLLS,
   sectionText,
+  itemSectionHeading,
   snippetInFile,
   UNDO_MS,
   waitsOnUser,
@@ -32,7 +33,6 @@ import {
   issue,
   ok,
   reason,
-  sectionHeading,
   type AgentBridge,
   type AgentDive,
   type AskResult,
@@ -266,7 +266,7 @@ export class Dives {
       state: row.facts.kind === "landed" || row.facts.kind === "dropped" ? row.facts.kind : "open",
       item: row.item,
       section: row.section,
-      sectionHeading: sectionHeading(row.section, content?.sections ?? null),
+      sectionHeading: itemSectionHeading(row.section, content),
       sectionText: content === null ? [] : sectionText(content, row.section),
       quote: row.quote,
       diff: row.diff,
@@ -385,7 +385,7 @@ export class Dives {
         review: id,
         dive: n,
         item: row.item,
-        sectionHeading: sectionHeading(row.section, content?.sections ?? null),
+        sectionHeading: itemSectionHeading(row.section, content),
         quote: row.quote,
         diff: row.diff,
         parentTopic: parent?.facts.kind === "landed" ? parent.facts.content.topic : null,
@@ -635,7 +635,7 @@ export class Dives {
       const now = standing();
       if (!now.ok) return now;
       const { row, itemFiles } = now.data;
-      const result = { dive: row.n, item: row.item, section: row.section, sectionHeading: sectionHeading(row.section, this.#host.item(id, row.item)?.sections ?? null), topic: content.topic, warnings: diveIssues(content, DIVE_FILE) };
+      const result = { dive: row.n, item: row.item, section: row.section, sectionHeading: itemSectionHeading(row.section, this.#host.item(id, row.item)), topic: content.topic, warnings: diveIssues(content, DIVE_FILE) };
       if (row.facts.kind === "landed" && diveHash(row.facts.content) === diveHash(content)) return ok({ ...result, landed: "unchanged" });
       // The code the dive was written against: the item's files and the snippets' files, each path once. Storing the
       // paths keeps a later change to the item's own list from turning the dive stale.

@@ -14,6 +14,7 @@ export type SkillHost = {
 
 /** What Settings shows about this install: its version, where it keeps things, and the skill when the app manages one. */
 export type AppAbout = {
+  readonly privateRuntime?: boolean;
   readonly version: string;
   /** process.platform, for the shortcuts' modifier names. */
   readonly platform: string;

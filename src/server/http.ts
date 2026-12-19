@@ -1,12 +1,22 @@
+import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
+import { CHAT_BYTES, CHAT_FILES } from "../core/learning/chat";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { AppAbout, SkillHost } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
+import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
+import { agentOptionsShape, sessionControlShape } from "../core/bridge/session";
+import { REPLY_OUTCOMES } from "../core/coordination/types";
+import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
+import { PANE_PAGE } from "../core/panes/window";
 import type { OpenEditor } from "./editor";
 import { zBranded } from "../core/parse";
+import { saveProject } from "../core/verification/projects";
+import { suggestSetup } from "../core/verification/suggest";
 import { uiPrefsPatch, type AppSettings } from "../core/prefs";
 import type { Reviews, ReviewsEvent } from "../core/reviews";
 import {
@@ -38,6 +48,8 @@ const MAX_BLOB_BYTES = 33 * 1024 * 1024;
 /** The window shows images as object URLs made from fetched bytes, hence `blob:`. */
 const RENDERER_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+/** What a window of panes loads. The main window's page draws everything in it, so it holds nothing and runs nothing. */
+const PANE_DOCUMENT = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>Review Assistant</title></head>\n<body></body>\n</html>\n';
 /** An image answered on its own can do nothing: an SVG opened directly runs no script and loads nothing. */
 const BLOB_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const ASSET_TYPES: Record<string, string> = {
@@ -62,23 +74,74 @@ const STATUS: Record<FailureCode, number> = {
 
 const threadId = zBranded(z.string(), parseThreadId, "T3 thread id");
 const itemId = zBranded(z.string(), parseItemId, "item id");
+const sourcePath = z.string().min(1).max(4096);
+const historyRevision = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+const sourceVersion = z.string().regex(/^[a-f0-9]{64}$/);
+const planRun = { plan: z.string().min(1).max(240), token: z.string().min(1).max(240) };
+const run = z.string().min(1).max(100);
+const verificationRequest = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("check") }),
+  z.strictObject({ kind: z.literal("require_tests"), plan: planRun.plan, required: z.boolean() }),
+  z.strictObject({
+    kind: z.literal("check_route"), run, route: z.string().min(1).max(4096),
+    params: z.record(z.string().regex(/^\w+$/).max(240), z.string().max(4096)).optional(),
+  }),
+  z.strictObject({ kind: z.literal("run_tests"), ...planRun }),
+  z.strictObject({ kind: z.literal("stop_tests"), run }),
+  z.strictObject({ kind: z.literal("start_service"), ...planRun }),
+  z.strictObject({ kind: z.literal("stop_service"), run }),
+  z.strictObject({ kind: z.literal("restart_service"), ...planRun, run }),
+]);
+const chainN = zBranded(z.number(), parseChainN, "chain number");
+const reminder = z.strictObject({
+  reason: z.enum(["ask", "waiting", "later", "feedback"]), text: z.string().trim().max(2000), chain: chainN.optional(),
+  seq: z.number().int().positive().optional(),
+}).refine(value => value.seq === undefined || value.chain !== undefined, "Select a conversation for this message.").refine((value) => value.chain === undefined || value.reason === "feedback" || value.reason === "waiting", "Only feedback or a wait can reference a conversation.");
 const blobHash = zBranded(z.string(), parseBlobHash, "image hash");
 const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
-const chainN = zBranded(z.number(), parseChainN, "chain number");
+const assignment = z.number().int().positive();
+const resolutionText = z.string().trim().min(1).max(8000);
+const coordinationAction = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("release_session"), operation: assignment, confirmedStopped: z.literal(true) }),
+  z.strictObject({ kind: z.literal("check"), assignment }),
+  z.strictObject({ kind: z.literal("cancel"), assignment }),
+  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, attempt: assignment.optional(), confirmedStopped: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("account_for_edits"), hold: assignment, note: resolutionText }),
+  z.strictObject({ kind: z.literal("acknowledge"), assignment, note: resolutionText }),
+  z.strictObject({ kind: z.literal("resolve_conflict"), hold: assignment, resolution: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("both"), guidance: resolutionText }),
+    z.strictObject({ kind: z.literal("keep"), request: z.strictObject({ review: zBranded(z.string(), parseReviewId, "review id"), chain: chainN, seq: assignment }) }),
+  ]) }),
+]);
 const roundN = zBranded(z.number(), parseRoundN, "round number");
 const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
 const callingThread = threadId.nullable().default(null);
 const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
 
 const newReviewBody = z.strictObject({ title: z.string(), base: z.string(), tip: z.string(), thread: callingThread, path: z.string().trim().min(1) });
+/**
+ * A handoff names no thread and gives no instructions, so a caller can't make itself the author or word the start. An
+ * unknown field is refused, and the context reaches the author only as quoted claims.
+ */
+const handoffBody = z.strictObject({
+  path: z.string().trim().refine(isAbsolute, "must be an absolute path"),
+  title: z.string(),
+  base: z.string(),
+  tip: z.string(),
+  context: z.string().default(""),
+});
 const commitBody = z.strictObject({ thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
 const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId).min(1) });
 /** The service checks a question's and an option's length, so its own sentence is the one the agent reads. */
 const askBody = z.strictObject({ thread: callingThread, question: z.string(), options: z.array(z.string()).default([]) });
 const diveBody = z.strictObject({ thread: callingThread, text: z.string() });
 /** The service checks a reply's length, so its own sentence is the one the agent reads. */
-const replyBody = z.strictObject({ thread: callingThread, chain: chainN, text: z.string() });
+const replyBody = z.strictObject({
+  thread: callingThread, chain: chainN, text: z.string(),
+  assignment: z.number().int().positive().optional(),
+  outcome: z.enum(REPLY_OUTCOMES).optional(),
+});
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
   path: z.string().trim().min(1),
@@ -117,13 +180,66 @@ const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("item"), item: itemId }),
   z.strictObject({ kind: z.literal("review") }),
 ]);
-const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string() });
+const seen = z.strictObject({ tip: historyRevision, base: historyRevision.nullable() }).optional();
+const fileSelection = z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]);
+const workspaceMark = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
+  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
+  z.strictObject({
+    kind: z.literal("note"), item: itemId, value: z.string().max(16000), previous: z.string().max(16000).optional(),
+    notes: z.array(z.strictObject({
+      about: z.discriminatedUnion("kind", [inSection, inDiff, z.strictObject({ kind: z.literal("item"), item: itemId })]),
+      text: z.string().min(1).max(16000), seen,
+    })).max(250).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    value: fileSelection, previous: fileSelection.optional(), block: z.number().int().nonnegative().optional(),
+  }),
+]);
+const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
+const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
+const conversation = z.union([
+  z.strictObject({ ...words, about: chainAnchor, seen }),
+  z.strictObject({ ...words, chain: chainN }),
+]);
+const chatPart = z.union([z.strictObject({ text: z.string().max(32000) }), z.strictObject({
+  source: z.enum(["review","diff","chat"]), quote: z.string().min(1).max(8000), note: z.string().max(4000),
+  file: z.string().min(1).max(4096).optional(), line: z.number().int().positive().optional(),
+  turn: z.number().int().positive().optional(), tip: z.string().regex(/^[0-9a-f]{40,64}$/).optional(),
+})]);
+const chatAction: z.ZodType<import("../core/learning/chat").ChatAction> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("attach"), item: itemId.nullable(), file: z.strictObject({
+    id: z.uuid(), name: z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1f]+$/),
+    mimeType: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), type: z.enum(["image","file"]),
+    sizeBytes: z.number().int().positive().max(CHAT_BYTES), data: z.base64().max(Math.ceil(CHAT_BYTES / 3) * 4),
+  }) }),
+  z.strictObject({ kind: z.literal("detach"), item: itemId.nullable(), id: z.uuid() }),
+  z.strictObject({ kind: z.literal("send"), item: itemId.nullable(), key: z.string().min(1).max(128), parts: z.array(chatPart).max(100),
+    model: z.strictObject({ provider: z.enum(["codex", "claudeAgent"]), model: z.string().regex(adviceModel), effort: z.string().regex(EFFORT) }).optional(),
+    files: z.array(z.uuid()).max(CHAT_FILES).optional(),
+  }),
+  z.strictObject({ kind: z.enum(["retry", "stop"]), item: itemId.nullable(), turn: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("comment"), item: itemId.nullable(), turn: z.number().int().positive(), target: itemId, text: z.string().trim().min(1).max(4000) }),
+]);
+const learnStart = z.union([z.strictObject({ about: chainAnchor, seen }), z.strictObject({ dive: diveN })]);
+const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("ask"), text: z.string(), on: z.number().int().positive().optional(), quotes: z.array(z.strictObject({
+    passage: z.custom<import("../core/learning/types").PassageId>((p) => typeof p === "string" && /^p\d+$/.test(p)), quote: z.string(), comment: z.string(),
+  })).optional() }),
+  z.strictObject({ kind: z.literal("rebuild") }),
+  z.strictObject({ kind: z.literal("retry"), question: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("stop"), question: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("undo") }),
+  z.strictObject({ kind: z.literal("restore"), revision: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("suggest") }),
+]);
 /** The window makes one key for each click, so a click posted twice is one turn. */
 const clientKey = z.string().min(1).max(100);
 
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
-  approve: z.strictObject({ kind: z.literal("approve"), item: itemId }),
-  unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId }),
+  approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), confirmed: z.string().regex(/^[a-f0-9]{64}$/).optional(), advance: z.literal(true).optional() }),
+  unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), restore: z.literal(true).optional() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
   close_thread: z.strictObject({ kind: z.literal("close_thread"), thread: threadN }),
   reopen_thread: z.strictObject({ kind: z.literal("reopen_thread"), thread: threadN }),
@@ -137,9 +253,9 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   remove_dive: z.strictObject({ kind: z.literal("remove_dive"), dive: diveN }),
   restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
-  approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN }),
+  approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, fix: sourceVersion.optional() }),
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
-  send_round: z.strictObject({ kind: z.literal("send_round") }),
+  send_round: z.strictObject({ kind: z.literal("send_round"), plan: z.string().trim().min(1).max(8000).optional(), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
   send_sync: z.strictObject({ kind: z.literal("send_sync") }),
   send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
@@ -260,6 +376,21 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return b.ok ? service.newReview(b.data) : b;
       },
     },
+    {
+      // The one thread an agent can have the app start: the author of a new review, by the New review dialog's own path.
+      method: "POST",
+      path: /^\/v1\/agent\/handoff$/,
+      auth: "agent",
+      handle: async ({ body }) => {
+        const b = parseBody(handoffBody, body);
+        if (!b.ok) return b;
+        const { path, title, base, tip, context } = b.data;
+        const repo = await service.repo(path);
+        if (!repo.ok) return repo;
+        const message = handoffMessage({ base, tip, folder: path, repo: repo.data, context });
+        return message.ok ? service.createReview({ path, title, base, tip, instructions: message.data }) : message;
+      },
+    },
     { method: "GET", path: /^\/v1\/agent\/reviews$/, auth: "agent", handle: async ({ query }) => service.listReviews(query.get("path")) },
     {
       method: "GET",
@@ -368,7 +499,117 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
 
     // ---- window ----
-    { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list() },
+    {
+      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/chat-files\/([a-f0-9-]{36})$/, auth: "ui",
+      handle: withReview(async (id, { params }) => service.chatFile(id, params[1]!)),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/chat$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(chatAction, body);
+        return parsed.ok ? service.chat(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/conversation$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(conversation, body);
+        return parsed.ok ? service.converse(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(learnStart, body);
+        return parsed.ok ? service.openLearn(id, parsed.data) : parsed;
+      }),
+    },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn$/, auth: "ui", handle: withReview((id) => service.learnList(id)) },
+    {
+      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn\/([1-9]\d{0,8})$/, auth: "ui",
+      handle: withReview((id, { params }) => service.learn(id, Number(params[1]) as import("../core/learning/types").LearnN)),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn\/([1-9]\d{0,8})$/, auth: "ui",
+      handle: withReview(async (id, { body, params }) => {
+        const parsed = parseBody(learnAction, body);
+        return parsed.ok ? service.learn(id, Number(params[1]) as import("../core/learning/types").LearnN, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/plans$/, auth: "ui",
+      handle: async ({ body }) => {
+        const request = parseBody(planInputSchema, body);
+        return request.ok ? inspectPlan(request.data) : request;
+      },
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/plans\/create$/, auth: "ui",
+      handle: async ({ body }) => {
+        const request = parseBody(z.strictObject({
+          input: planInputSchema, token: z.string().min(1).max(300), title: z.string().trim().min(1),
+          choice: planChoiceSchema, ownership: z.enum(["mine", "peer"]), agent: agentOptionsShape.optional(),
+        }), body);
+        return request.ok ? service.createPlan(request.data) : request;
+      },
+    },
+    { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
+    { method: "GET", path: /^\/v1\/ui\/models$/, auth: "ui", handle: async () => service.models() },
+    {
+      method: "POST", path: /^\/v1\/ui\/models$/, auth: "ui",
+      handle: async ({ body }) => {
+        const request = parseBody(z.strictObject({ start: z.literal(true) }), body);
+        return request.ok ? service.models(true) : request;
+      },
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/agent$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion, agent: agentOptionsShape, retry: z.boolean() }), body);
+        return parsed.ok ? service.changeAgent(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/verify$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(verificationRequest, body);
+        return parsed.ok ? service.verify(id, parsed.data.kind === "check" ? undefined : parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/fix-preview$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({chain:chainN}), body);
+        return parsed.ok ? service.fixPreview(id,parsed.data.chain) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/advice$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.union([
+          z.strictObject({key:z.string().regex(/^[a-f0-9]{32}$/)}),
+          z.strictObject({kind:z.literal("plan"),batch:sourceVersion}),
+          z.strictObject({kind:z.literal("feedback"),item:itemId,text:z.string().trim().min(1).max(1800),vote:z.enum(["up","down"])}),
+          z.strictObject({kind:z.literal("opinion"),text:z.string().trim().min(1).max(6000),provider:z.enum(["codex","claudeAgent"]).optional(),model:z.string().regex(adviceModel).optional(),effort:z.string().regex(EFFORT).optional(),file:z.string().max(500).optional()}),
+        ]),body);
+        return parsed.ok ? service.advice(id,parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/draft$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
+        return parsed.ok ? service.suggestDraft(id, parsed.data.token) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/finish$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
+        return parsed.ok ? service.finish(id, parsed.data.token) : parsed;
+      }),
+    },
+    { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list({ includeCheckout: true }) },
     {
       method: "POST",
       path: /^\/v1\/ui\/reviews$/,
@@ -379,6 +620,98 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     },
     { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/navigation$/, auth: "ui", handle: withReview(async (id) => service.navigation(id)) },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/assignments$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(coordinationAction, body);
+        return parsed.ok ? service.coordinate(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/history$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({
+          path: sourcePath, file: sourcePath.optional(), since: historyRevision.optional(), commit: historyRevision.optional(),
+          reverse: z.boolean().optional(), full: z.boolean().optional(),
+        }), body);
+        return parsed.ok ? service.history(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/history\/revert$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ path: sourcePath, commit: historyRevision, token: sourceVersion }), body);
+        return parsed.ok ? service.revert(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/impacts$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ token: sourceVersion, reopen: z.array(itemId).max(20000) }), body);
+        return parsed.ok ? service.reassess(id, parsed.data.token, parsed.data.reopen) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/imports$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ path: sourcePath, revision: historyRevision }), body);
+        return parsed.ok ? service.imports(id, parsed.data.path, parsed.data.revision) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ path: sourcePath, fingerprint: sourceVersion }), body);
+        return parsed.ok ? service.source(id, parsed.data.path, parsed.data.fingerprint) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source\/commit$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({
+          path: sourcePath, revision: sourceVersion, text: z.string().max(1024 * 1024), subject: z.string().trim().min(1).max(72).optional(),
+        }), body);
+        return parsed.ok ? service.saveSource(id, parsed.data.path, parsed.data.revision, parsed.data.text, parsed.data.subject) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/navigation$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const patch = parseBody(z.record(z.string().min(1).max(256), z.unknown()), body);
+        return patch.ok ? service.saveNavigation(id, patch.data) : patch;
+      }),
+    },
+    {
+      method: "GET",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/threads\/([0-9]+)\/activity$/,
+      auth: "ui",
+      handle: withReview(async (id, { params }) => {
+        const thread = parseThreadN(Number(params[1]));
+        return thread === null ? usage("Invalid thread number.") : service.activity(id, thread);
+      }),
+    },
+    {
+      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/session\/([a-f0-9]{64})$/, auth: "ui",
+      handle: withReview((id, { params }) => service.session(id, params[1]!)),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/session\/([a-f0-9]{64}|[0-9]{1,10})\/control$/, auth: "ui",
+      handle: withReview(async (id, { params, body }) => {
+        const key = params[1]!.length === 64 ? params[1]! : parseThreadN(Number(params[1]));
+        if (key === null) return usage("Invalid session.");
+        const action = parseBody(sessionControlShape, body);
+        return action.ok ? service.control(id, key, action.data) : action;
+      }),
+    },
+    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/journal$/, auth: "ui", handle: withReview(async (id, { query }) => {
+      if (!query.has("before")) return service.journal(id);
+      const [before, extra] = query.getAll("before");
+      if (!before || extra !== undefined || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before))) {
+        return usage("Provide one valid event number.");
+      }
+      return service.journal(id, Number(before));
+    }) },
     { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
     {
       method: "GET",
@@ -386,7 +719,25 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       auth: "ui",
       handle: withReview(async (id, { params }) => {
         const item = parseItemId(decodeSegment(params[1] ?? "") ?? "");
-        return item === null ? usage(`"${params[1]}" is not an item id`) : service.item(id, item);
+        if (item === null) return usage(`"${params[1]}" is not an item id`);
+        const view = await service.item(id, item);
+        // An item the window opened is never reworded in this session.
+        if (view.ok) service.adaptSeen(id, item);
+        return view;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/adapt$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ insight: z.int().nonnegative(), open: itemId.nullable() }), body);
+        return parsed.ok ? service.adaptWriting(id, parsed.data.insight, parsed.data.open) : parsed;
+      }),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/adapt\/dismiss$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ item: itemId }), body);
+        return parsed.ok ? service.adaptDismiss(id, parsed.data.item) : parsed;
       }),
     },
     {
@@ -402,6 +753,21 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
     {
       method: "GET",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/workspace$/,
+      auth: "ui",
+      handle: withReview(async (id) => service.workspace(id)),
+    },
+    {
+      method: "POST",
+      path: /^\/v1\/ui\/reviews\/([^/]+)\/workspace$/,
+      auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(workspaceMark, body);
+        return parsed.ok ? service.mark(id, parsed.data) : parsed;
+      }),
+    },
+    {
+      method: "GET",
       path: /^\/v1\/ui\/reviews\/([^/]+)\/diff$/,
       auth: "ui",
       handle: withReview(async (id, { query }) => {
@@ -410,7 +776,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const rawThread = query.get("thread");
         const thread = rawThread === null ? null : parseThreadN(Number(rawThread));
         if (rawThread !== null && thread === null) return usage(`"${rawThread}" is not a thread number`);
-        return service.diff(id, path, thread);
+        return service.diff(id, path, thread, query.get("context") === "file");
       }),
     },
     {
@@ -478,6 +844,24 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return { ok: true, data: { path: await pick() } };
       },
     },
+    { method: "GET", path: /^\/v1\/ui\/projects$/, auth: "ui", handle: async () => service.projects() },
+    {
+      method: "POST", path: /^\/v1\/ui\/projects$/, auth: "ui",
+      handle: async ({ body }) => {
+        const input = parseBody(saveProject, body);
+        return input.ok ? service.saveProject(input.data) : input;
+      },
+    },
+    { method: "GET", path: /^\/v1\/ui\/projects\/setup$/, auth: "ui", handle: async () => service.setupModel() },
+    {
+      method: "POST", path: /^\/v1\/ui\/projects\/setup$/, auth: "ui",
+      handle: async ({ body }) => {
+        const input = parseBody(suggestSetup, body);
+        return input.ok ? service.suggestSetup(input.data.path) : input;
+      },
+    },
+    { method: "GET", path: /^\/v1\/ui\/projects\/setup\/([0-9a-f]{32})$/, auth: "ui", handle: async ({ params }) => service.readSetup(params[0]!) },
+    { method: "DELETE", path: /^\/v1\/ui\/projects\/setup\/([0-9a-f]{32})$/, auth: "ui", handle: async ({ params }) => service.cancelSetup(params[0]!) },
     { method: "GET", path: /^\/v1\/ui\/prefs$/, auth: "ui", handle: async () => service.prefs() },
     {
       method: "POST",
@@ -498,6 +882,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: async () => {
         const skill = options.skill ?? null;
         const about: AppAbout = {
+          ...(service.privateRuntime ? { privateRuntime: true } : {}),
           version: options.version,
           platform: process.platform,
           home: options.home,
@@ -618,6 +1003,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
 
   async function listener(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
+      if (req.headers.upgrade !== undefined) return refuse(res, "upgrades are refused");
       if (!allowedHosts().includes(req.headers.host ?? "")) return refuse(res, "unexpected Host header");
       const origin = req.headers.origin;
       if (origin !== undefined && !allowedHosts().some((h) => origin === `http://${h}`)) return refuse(res, "cross-origin requests are refused");
@@ -627,6 +1013,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return authorized(req, "ui") ? openEvents(req, res) : refuse(res, "a UI token is required");
       }
       if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) return serveRenderer(res, url.pathname);
+      if (req.method === "GET" && url.pathname === PANE_PAGE) return sendPage(res, "text/html; charset=utf-8", Buffer.from(PANE_DOCUMENT), "no-store");
 
       for (const route of routes) {
         const match = route.path.exec(url.pathname);
@@ -667,11 +1054,16 @@ function serveRenderer(res: ServerResponse, pathname: string): void {
     res.end(pathname === "/" ? "The renderer isn't built; run npm run build." : "Not found.");
     return;
   }
+  sendPage(res, type, body, name === "index.html" ? "no-store" : "max-age=31536000, immutable");
+}
+
+/** Everything the app's windows load of the renderer goes out under the one policy. */
+function sendPage(res: ServerResponse, type: string, body: Buffer, cache: string): void {
   res.writeHead(200, {
     "content-type": type,
     "content-security-policy": RENDERER_CSP,
     "x-content-type-options": "nosniff",
-    "cache-control": name === "index.html" ? "no-store" : "max-age=31536000, immutable",
+    "cache-control": cache,
   });
   res.end(body);
 }

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { ReadingPreferences } from "./document/Preferences";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { Toast, ToastStack } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
@@ -7,64 +8,106 @@ import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
+import { applyReviewTheme } from "./appearance/applyReviewTheme";
+import { chosenTheme } from "./appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
+import { onDesktopClose } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
+import { Projects } from "./Projects";
 import { HomeOverview } from "./Home";
-import { useWiderThan } from "./hooks/use-mobile";
-import { usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
+import { useWiderThan, useWindowWidth } from "./hooks/use-mobile";
+import { clampWidth, type PaneLimits } from "./hooks/use-pane-width";
+import { ModelPreferences } from "./planning/ModelPicker";
+import { providerCache } from "./planning/providerCache";
 import { NewReviewDialog } from "./NewReview";
-import { failedTitle, worktreeNotice, type Notice } from "./notice";
+import { failedTitle, privateNotice, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
-import { ReviewWorkspace, type Page } from "./ReviewWorkspace";
-import { SettingsDialog } from "./Settings";
+import { WindowControls } from "./navigation/Controls";
+import { resumeDrafts } from "./navigation/drafts";
+import type { Target } from "./navigation/notifications";
+import { previous, readGuide, readRoute, visit, type Route } from "./navigation/state";
+import { navigationStore, type ReviewMemory } from "./navigation/storage";
+import { useNotifications } from "./navigation/useNotifications";
+import { useWindowShortcuts } from "./navigation/useWindowShortcuts";
+import type { SidebarTab } from "./ReviewSidebar";
+import { ReviewWorkspace } from "./ReviewWorkspace";
+import { SettingsDialog, type SettingsPage } from "./Settings";
 import { DeleteDialog, SettleDialog } from "./SettleReview";
-import { AppSidebar, HomePanel } from "./Sidebar";
-import { TopBar } from "./TopBar";
+import { AppSidebar } from "./Sidebar";
+import { Mark } from "./Mark";
+import { WindowBar } from "./TopBar";
+import { find, listen } from "./panes/windows";
 
 /** Below 1280 px the sidebar starts narrower, so an item keeps room beside the panel. */
 const SIDEBAR_WIDE: PaneLimits = { fallback: 296, min: 220, max: 440 };
 const SIDEBAR_NARROW: PaneLimits = { ...SIDEBAR_WIDE, fallback: 248 };
 
 /**
- * What the window shows. An open review keeps its page while the sidebar shows the home list, so going back to pick
- * another one doesn't throw away the one on screen. There are no URLs: the window's hash carried its token and is gone.
+ * Home and each review are separate destinations.
  * `back` is the window's own history of the review's pages, oldest first, which Back steps through.
  */
-type Nav = { readonly kind: "home" } | { readonly kind: "review"; readonly id: ReviewId; readonly panel: "review" | "home"; readonly page: Page; readonly back: readonly Page[] };
+type Open = {
+  kind: "review";
+  id: ReviewId;
+  memory: ReviewMemory;
+  route: Route;
+  guide: ReturnType<typeof readGuide>;
+  tab: SidebarTab;
+  jump?: Target;
+  // A notification in another review is a detour in this window only. Never put a
+  // different review's address into the saved history of the one it interrupted.
+  from?: { id: ReviewId | null; stop: Route["back"][number]; returnToTests?: boolean };
+};
+type Nav = { kind: "home" } | Open;
 
-/** How many pages Back can step through. */
-const BACK_MAX = 50;
-const samePage = (a: Page, b: Page): boolean => JSON.stringify(a) === JSON.stringify(b);
-
-/** The review's next page, after the one it shows in its history, or in its place with `replace`. Showing the page it shows changes no history. */
-function toPage(at: Nav, id: ReviewId, page: Page, replace: boolean): Nav {
-  if (at.kind !== "review" || at.id !== id) return at;
-  const back = replace || samePage(at.page, page) ? at.back : [...at.back, at.page].slice(-BACK_MAX);
-  return { ...at, panel: "review", page, back };
-}
-
-/** The page the review showed before, with the history up to it. */
-function backPage(at: Nav, id: ReviewId): Nav {
-  if (at.kind !== "review" || at.id !== id) return at;
-  const page = at.back.at(-1);
-  return page === undefined ? at : { ...at, panel: "review", page, back: at.back.slice(0, -1) };
+function resume(memory: ReviewMemory): Open {
+  const { id, fields } = memory;
+  return {
+    kind: "review", id, memory,
+    guide: readGuide(fields), tab: fields.tab === "files" ? "files" : "items", route: readRoute(fields),
+  };
 }
 
 /** The window waits for the stored layout before its first paint, so a remembered width never jumps into place. */
 export function App({ api }: { api: Api }) {
+  useWindowShortcuts();
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
   useEffect(() => void api.prefs().then((r) => setPrefs(r.ok ? r.data : NO_PREFS)), [api]);
   // One save goes at a time, in the order the user made them. Two that crossed on the way could leave the older list of folds stored.
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savePrefs = useCallback(
     (patch: UiPrefsPatch) => {
-      setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
-      // Not keeping a layout is no reason to interrupt the user, so a failed save says nothing.
-      saving.current = saving.current.then(() => api.setPrefs(patch));
+      const apply = () => setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
+      const remember = patch.settings?.insights !== undefined;
+      if (!remember) apply();
+      const submitted = remember ? { ...patch, previousInsights: prefs?.settings.insights ?? [] } : patch;
+      const saved = saving.current.then(() => api.setPrefs(submitted)).then(async result => {
+        if (remember && !result.ok) {
+          const latest = await api.prefs();
+          if (latest.ok) setPrefs(p => applyPrefs(p ?? NO_PREFS, { settings: { insights: latest.data.settings.insights ?? [] } }));
+        }
+        if (remember && result.ok) setPrefs(p => applyPrefs(p ?? NO_PREFS, { settings: { insights: result.data.settings.insights ?? [] } }));
+        return result.ok;
+      }, () => false);
+      saving.current = saved;
+      return saved;
     },
-    [api],
+    [api, prefs?.settings.insights],
   );
-  return prefs === null ? null : <Window api={api} prefs={prefs} savePrefs={savePrefs} />;
+  const theme = prefs === null ? null : chosenTheme(prefs.settings);
+  // Before the paint, so the window never shows one frame in the colours it is leaving.
+  useLayoutEffect(() => applyReviewTheme(theme), [theme]);
+  const textSize = prefs?.settings.textSize;
+  useLayoutEffect(() => {
+    document.documentElement.dataset.textSize = textSize ?? "standard";
+  }, [textSize]);
+  return prefs === null ? null : (
+    <ModelPreferences.Provider value={{ settings: prefs.settings, saveFavorites: (favoriteModels) => savePrefs({ settings: { favoriteModels } }) }}>
+      <ReadingPreferences.Provider value={{ settings: prefs.settings, save: settings => savePrefs({ settings }) }}>
+        <Window api={api} prefs={prefs} savePrefs={savePrefs} />
+      </ReadingPreferences.Provider>
+    </ModelPreferences.Provider>
+  );
 }
 
 function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs: (patch: UiPrefsPatch) => void }) {
@@ -72,38 +115,175 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [listError, setListError] = useState<string | null>(null);
   const [nav, setNav] = useState<Nav>({ kind: "home" });
   const [revision, setRevision] = useState(0);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [rawNotice, setNotice] = useState<Notice | null>(null);
   /** The notices that stand until they are closed, apart from `notice`, so neither a success nor a later notice takes them. */
   const [standing, setStanding] = useState<readonly Notice[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>("appearance");
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [projectPath, setProjectPath] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   /** The review each confirm dialog is asking about, from a card or from the open review. */
   const [settling, setSettling] = useState<ReviewSummary | null>(null);
   const [deleting, setDeleting] = useState<ReviewSummary | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
-  const [sidebarWidth, setSidebarWidth] = usePaneWidth(prefs.panes.sidebar, sidebarLimits, (sidebar) => savePrefs({ panes: { sidebar } }));
+  const [homeQuery, setHomeQuery] = useState("");
+  const [archiveOpen, setArchiveOpen] = useState(false);
 
   // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
+  const clearReceipt = useCallback((id: ReviewId) => setNotice(n => n?.review === id ? null : n), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
-    const ms = notice?.ms ?? (notice?.tone === "success" ? 5000 : null);
+    const ms = rawNotice?.ms ?? (rawNotice?.tone === "success" ? 5000 : null);
     if (ms === null) return;
-    const timer = setTimeout(() => setNotice((at) => (at === notice ? null : at)), ms);
+    const timer = setTimeout(() => setNotice((at) => (at === rawNotice ? null : at)), ms);
     return () => clearTimeout(timer);
-  }, [notice]);
+  }, [rawNotice]);
 
   const reviewId = nav.kind === "review" ? nav.id : null;
+  useEffect(() => {
+    setNotice(current => current?.review && current.review !== reviewId ? null : current);
+  }, [reviewId]);
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
-  // Choosing the review that is already open only brings its own panel back; its page stays where the user left it.
-  const openReview = useCallback(
-    (id: ReviewId) => setNav((at) => (at.kind === "review" && at.id === id ? { ...at, panel: "review" } : { kind: "review", id, panel: "review", page: { kind: "overview" }, back: [] })),
-    [],
-  );
+  const [store] = useState(() => navigationStore(api, () => {
+    showNotice({ title: "Couldn’t save your place", detail: "Your changes are still in this window. Reconnect to save them." });
+  }));
+  const news = useNotifications(api, store, reviews, reviewId);
+  const ticket = useRef(0);
+  // Starting a review replaces the dialog opener. The route may mount before or after
+  // the closing animation. Only this navigation ticket may focus the new review.
+  const started = useRef<{ id: ReviewId; ticket: number } | null>(null);
+  const startDestination = useCallback(() => {
+    const pending = started.current;
+    if (!pending) return true;
+    if (pending.ticket !== ticket.current || current.current !== pending.id) return false;
+    const page = find("[data-review-page]");
+    if (!page) return false;
+    started.current = null;
+    return page.querySelector<HTMLElement>("[data-page-scroll]") ?? page;
+  }, []);
+  useLayoutEffect(() => {
+    if (document.querySelector("[data-new-review-dialog]")) return;
+    const page = startDestination();
+    if (typeof page !== "boolean") page.focus({ preventScroll: true });
+  }, [reviewId, startDestination]);
+  useLayoutEffect(() => {
+    if (newOpen) started.current = null;
+  }, [newOpen]);
+  const home = useCallback(() => {
+    ticket.current++;
+    setNav({ kind: "home" });
+  }, []);
+  const openReview = useCallback((id: ReviewId, target?: Target, resumeTests = false) => {
+    const asked = ++ticket.current;
+    void store.load(id).then((memory) => {
+      if (ticket.current !== asked) return;
+      const pending = resumeDrafts(memory);
+      if (pending) {
+        showNotice({ title: "Learn closed before the conversation started", detail: pending });
+        memory.patch({ startingDive: null });
+      }
+      const top = find("[data-page-scroll]")?.scrollTop;
+      setNav((at) => {
+        const same = at.kind === "review" && at.id === id;
+        const next = same ? at : resume(memory);
+        // A return reuses the saved page, tabs and history. It must not add
+        // another visit, or Back would lead straight to the blocking writer.
+        if (!target) return resumeTests
+          ? { ...next, jump: { page: next.route.page, verify: "tests" as const } }
+          : next;
+        const route = visit(next.route, target.page, false, same ? top : undefined, true);
+        const from = same ? at.from : {
+          id: at.kind === "home" ? null : at.id, stop: route.back.at(-1)!, returnToTests: target.returnToTests,
+        };
+        return { ...next, route, jump: { ...target }, from };
+      });
+    }, () => {
+      if (asked === ticket.current) showNotice({
+        title: "Couldn’t restore the review", detail: "Your saved place hasn’t changed.",
+        action: { label: "Try again", run: () => openReview(id, target, resumeTests) },
+      });
+    });
+  }, [store, showNotice]);
+  const updateRoute = useCallback((change: (route: Route) => Route, reveal = false) => {
+    if (reveal) ticket.current++;
+    setNav((at) => {
+      if (at.kind !== "review" || at.id !== reviewId) return at;
+      const route = change(at.route);
+      if (route === at.route && !reveal) return at;
+      const guide = at.guide.peek && at.route.tabs.open.length && !route.tabs.open.length ? { ...at.guide, peek: false } : at.guide;
+      return { ...at, route, guide, ...(reveal && { jump: undefined }) };
+    });
+  }, [reviewId]);
+  const returning = nav.kind === "review" && nav.from &&
+    (nav.route.back.at(-1) === nav.from.stop || !nav.route.back.includes(nav.from.stop)) ? nav.from : undefined;
+  const back = () => {
+    if (nav.kind !== "review") return;
+    if (returning) {
+      // The target review should resume at its own place next time, too.
+      if (nav.route.back.at(-1) === returning.stop) {
+        const { page, tabs, back } = previous(nav.route);
+        nav.memory.patch({ page, tabs, back });
+      }
+      if (returning.id === null || !reviews?.some((r) => r.id === returning.id)) home();
+      else openReview(returning.id, undefined, returning.returnToTests);
+    } else updateRoute(previous, true);
+  };
+
+  // Hydration is a read. Only persist fields the user changed, so opening a cached
+  // review cannot write a stale copy of an untouched field over a newer one.
+  const rendered = useRef<Open | null>(null);
+  useLayoutEffect(() => {
+    const before = rendered.current;
+    rendered.current = nav.kind === "review" ? nav : null;
+    if (nav.kind !== "review") {
+      if (!before) return;
+      // Finish and the review header disappear together. Once the dialog has
+      // released focus, return to the same review in the list.
+      const frame = requestAnimationFrame(() => {
+        if (document.activeElement !== document.body) return;
+        const card = document.querySelector<HTMLElement>(`[data-review-card="${CSS.escape(before.id)}"] [data-card-open]`);
+        const target = card ?? document.querySelector<HTMLElement>("[data-home] :is([data-new-review]:enabled, [data-home-retry])");
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "nearest" });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    const { page, back, tabs } = nav.route;
+    if (!before || before.id !== nav.id) {
+      if (nav.jump) nav.memory.patch({ page, back });
+      return;
+    }
+    nav.memory.patch({
+      ...(before.route.page !== page && { page }),
+      ...(before.route.back !== back && { back }),
+      ...(before.route.tabs !== tabs && { tabs }),
+      ...(before.guide !== nav.guide && { guide: nav.guide }),
+      ...(before.tab !== nav.tab && { tab: nav.tab }),
+    });
+  }, [nav]);
+  useEffect(() => {
+    const detach = onDesktopClose(() => store.drain());
+    const flush = () => store.flush(true);
+    const visibility = () => { if (document.hidden) flush(); };
+    window.addEventListener("beforeunload", flush);
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      detach();
+      window.removeEventListener("beforeunload", flush);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", visibility);
+      ticket.current++;
+      flush();
+      store.close();
+    };
+  }, [store]);
 
   // Notifications compare each reading of the list with the one before, under the setting as it is when the list lands.
   const lastList = useRef<readonly ReviewListing[] | null>(null);
@@ -122,7 +302,15 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     if (flight.again) void refreshList();
     if (list.ok) {
       loaded.current = true;
-      if (lastList.current !== null) raise(alertsBetween(lastList.current, list.data), notify.current, openReview);
+      if (lastList.current !== null) {
+        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: list.data.some(r => r.id === id && r.activity !== undefined) }));
+        const remaining = new Set(list.data.map((r) => r.id));
+        for (const row of lastList.current) {
+          if (remaining.has(row.id)) continue;
+          store.forget(row.id);
+          if (row.id === current.current) home();
+        }
+      }
       lastList.current = list.data;
       setReviews(list.data);
       setListError(null);
@@ -130,25 +318,32 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       setNotice((n) => (n?.title === failedTitle("list") ? null : n));
     } else if (loaded.current) setNotice({ title: failedTitle("list"), detail: list.error.message });
     else setListError(list.error.message);
-  }, [api, openReview]);
+  }, [api, openReview, store, home]);
 
   useEffect(() => void refreshList(), [refreshList]);
 
+  const { changed } = news;
   const [update, setUpdate] = useState<AppUpdateState | null>(null);
   // The stream carries only what changed. Each connection reads everything again, since changes may have passed before it.
   useEffect(() => {
     const controller = new AbortController();
+    let refresh: ReturnType<typeof setTimeout> | undefined;
     void api.events(
       {
         onReview: (id) => {
           // A review that changed may have changed its row in the list too: its tally, or how many threads it has open.
           void refreshList();
-          if (id === current.current) setRevision((r) => r + 1);
+          if (id !== current.current) changed(id);
+          else refresh ??= setTimeout(() => {
+            refresh = undefined;
+            setRevision((r) => r + 1);
+          }, 80);
         },
         onReviews: () => void refreshList(),
         onUpdate: setUpdate,
         onWorktree: (thread) => setStanding((all) => [...all, worktreeNotice(thread)]),
         onOpen: () => {
+          store.flush();
           void refreshList();
           setRevision((r) => r + 1);
           void api.update().then((r) => r.ok && setUpdate(r.data));
@@ -156,34 +351,39 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       },
       controller.signal,
     );
-    return () => controller.abort();
-  }, [api, refreshList]);
+    return () => {
+      clearTimeout(refresh);
+      controller.abort();
+    };
+  }, [api, refreshList, changed, store]);
   const updateCall = useCallback(async (call: () => Promise<Result<AppUpdateState>>, failed: "update" | "check" | "download") => {
     const result = await call();
     if (result.ok) setUpdate(result.data);
     else setNotice({ title: failedTitle(failed), detail: result.error.message });
   }, []);
-  const footUpdate = {
+  const updateActions = {
     state: update,
-    onSettings: () => setSettingsOpen(true),
-    onCheck: () => void updateCall(api.checkUpdate, "check"),
-    onDownload: () => void updateCall(api.downloadUpdate, "download"),
-    onInstall: () => void updateCall(api.installUpdate, "update"),
+    openSettings: () => {
+      setSettingsPage("updates");
+      setSettingsOpen(true);
+    },
+    check: () => void updateCall(api.checkUpdate, "check"),
+    download: () => void updateCall(api.downloadUpdate, "download"),
+    install: () => void updateCall(api.installUpdate, "update"),
   };
 
   useEffect(() => {
-    if (settingsOpen && about === null) void api.about().then((r) => r.ok && setAbout(r.data));
-  }, [api, settingsOpen, about]);
+    if (about === null && (reviews?.length === 0 || settingsOpen || newOpen)) void api.about().then((r) => r.ok && setAbout(r.data));
+  }, [api, settingsOpen, newOpen, about, reviews?.length]);
   // Ctrl+, opens Settings, as it does in T3 Code and most desktop apps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ",") {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "," && !e.defaultPrevented && !e.repeat && !e.isComposing) {
         e.preventDefault();
-        setSettingsOpen(true);
+        if (!find("[data-sheet-context]")) setSettingsOpen(true);
       }
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return listen("document", "keydown", onKey);
   }, []);
   // A notification needs the OS's leave, asked for once, when the user has them on.
   useEffect(() => {
@@ -228,21 +428,39 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A deleted review has no page left to show.
   const deleted = useCallback(
     (id: ReviewId) => {
+      store.forget(id);
       setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
       void refreshList();
     },
-    [refreshList],
+    [refreshList, store],
   );
 
-  const homePanel = (
-    <HomePanel reviews={reviews} failed={listError !== null} current={reviewId} home={nav.kind === "home"} onHome={() => setNav({ kind: "home" })} onReview={openReview} onNew={() => setNewOpen(true)} />
-  );
+  // An unpinned guide yields its space only when that makes another pane fit.
+  const guide = nav.kind === "review" ? nav.guide : null;
+  const sidebarWidth = clampWidth(guide?.width ?? prefs.panes.sidebar ?? sidebarLimits.fallback, sidebarLimits);
+  const [paneMinimum, setPaneMinimum] = useState<number | null>(null);
+  const width = useWindowWidth();
+  const overlay = prefs.settings.sidebarMode === "overlay";
+  const temporary = overlay || (!!guide && !guide.pinned && paneMinimum !== null && paneMinimum > 0
+    && width >= paneMinimum && width - sidebarWidth < paneMinimum);
+  const autoHidden = temporary || (paneMinimum === null && guide && !guide.pinned && nav.kind === "review" && nav.tab === "items" && nav.route.tabs.open.length > 0);
+  const sidebarVisible = !guide ? false : autoHidden ? guide.peek : guide.open;
+  const setGuide = (patch: Partial<Open["guide"]>) => {
+    setNav((at) => at.kind === "review" && at.id === reviewId ? { ...at, guide: { ...at.guide, ...patch } } : at);
+  };
+  const toggleGuidePin = () => setGuide({ open: true, peek: false, pinned: !guide?.pinned });
   const sidebar = (panel: ReactNode) => (
-    <AppSidebar width={sidebarWidth} limits={sidebarLimits} onWidth={setSidebarWidth} update={footUpdate}>
+    <AppSidebar overlay={overlay} width={sidebarWidth} limits={sidebarLimits} onWidth={(width) => setGuide({ width })} guide={{ pinned: !!guide?.pinned, toggle: toggleGuidePin }}>
       {panel}
     </AppSidebar>
   );
   // A notice's action is taken once, and the notice goes with it.
+  const privateMode = about?.privateRuntime ?? reviews?.some((r) => r.activity !== undefined);
+  useEffect(() => {
+    if (privateMode && api.models) return providerCache(api.models).start();
+  }, [privateMode, api.models]);
+  const localNotice = rawNotice?.review && rawNotice.review !== reviewId ? null : rawNotice;
+  const notice = localNotice && privateMode ? privateNotice(localNotice) : localNotice;
   const action = notice?.action;
   const noticeAction =
     action === undefined
@@ -255,84 +473,120 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           },
         };
   const toast = (standing.length > 0 || notice !== null) && (
-    <ToastStack>
-      {standing.map((n) => (
-        <Toast key={n.title} heading={n.title} message={n.detail} tone={n.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />
-      ))}
-      {notice !== null && <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />}
+    <ToastStack
+      notice={localNotice}
+      current={notice !== null && (
+        <Toast heading={notice.title} message={notice.detail} tone={notice.tone} action={noticeAction} onClose={clearNotice} />
+      )}
+    >
+      {standing.map((n) => {
+        const copy = privateMode ? privateNotice(n) : n;
+        return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
+      })}
     </ToastStack>
   );
   const listing = reviews?.find((r) => r.id === reviewId);
 
   return (
     <TooltipProvider>
-      <SidebarProvider className="h-svh min-h-0 overflow-hidden" style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
+      <WindowControls.Provider value={{ current: reviewId, privateRuntime: privateMode, reviews, onHome: home, onSettings: () => setSettingsOpen(true), onReview: openReview, news, updates: updateActions }}>
         {nav.kind === "home" ? (
-          <>
-            {sidebar(homePanel)}
-            {/* Home carries its own page heading, so the header holds only the window's controls. */}
-            <SidebarInset header={<TopBar />}>
-              <section className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas" aria-label="All reviews">
-                <HomeOverview
-                  reviews={reviews}
-                  error={listError}
-                  onRetry={() => void refreshList()}
-                  onReview={openReview}
-                  onNew={() => setNewOpen(true)}
-                  onSettle={setSettling}
-                  onBringBack={(r) => void bringBack(r)}
-                  onDelete={setDeleting}
-                />
-                {toast}
-              </section>
-            </SidebarInset>
-          </>
+          <div className="flex h-svh flex-col overflow-hidden bg-canvas px-2">
+            <WindowBar>
+              <div className="flex items-center gap-2 pl-2 text-sm font-semibold" data-window-start>
+                <Mark size={20} /> Review Assistant
+              </div>
+            </WindowBar>
+            <main className="relative flex min-h-0 flex-1 flex-col">
+              <HomeOverview
+                query={homeQuery}
+                onQuery={setHomeQuery}
+                archiveOpen={archiveOpen}
+                onArchiveOpen={setArchiveOpen}
+                privateRuntime={privateMode}
+                reviews={reviews}
+                error={listError}
+                onRetry={() => void refreshList()}
+                onReview={openReview}
+                onNew={() => { setProjectPath(""); setNewOpen(true); }}
+                onProjects={() => setProjectsOpen(true)}
+                onSettle={setSettling}
+                onBringBack={(r) => void bringBack(r)}
+                onDelete={setDeleting}
+              />
+              {toast}
+            </main>
+          </div>
         ) : (
-          <ReviewWorkspace
+          <SidebarProvider
             key={nav.id}
-            api={api}
-            reviewId={nav.id}
-            title={listing?.title ?? ""}
-            revision={revision}
-            page={nav.page}
-            onPage={(page, replace = false) => setNav((at) => toPage(at, nav.id, page, replace))}
-            onBack={nav.back.length === 0 ? null : () => setNav((at) => backPage(at, nav.id))}
-            sidebar={sidebar}
-            homePanel={nav.panel === "home" ? homePanel : null}
-            onHome={() => setNav({ ...nav, panel: "home" })}
-            onSettle={setSettling}
-            onDelete={setDeleting}
-            prefs={prefs}
-            savePrefs={savePrefs}
-            showNotice={showNotice}
-            clearNotice={clearNotice}
-            toast={toast}
-          />
+            data-sidebar-mode={overlay ? "overlay" : "docked"}
+            defaultOpen={false}
+            open={overlay ? undefined : sidebarVisible}
+            temporary={temporary}
+            onOpenChange={overlay ? undefined : (open) => {
+              if (autoHidden) setGuide({ peek: open });
+              else setGuide({ open, pinned: open && nav.guide.pinned });
+            }}
+            className="h-svh min-h-0 overflow-hidden" style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
+            <ReviewWorkspace
+              api={api}
+              reviewId={nav.id}
+              title={listing?.title ?? ""}
+              revision={revision}
+              memory={nav.memory}
+              route={nav.route}
+              onRoute={updateRoute}
+              jump={nav.jump}
+              receive={news.receive}
+              tab={nav.tab}
+              onTab={(tab) => setNav((at) => at.kind === "review" && at.id === nav.id ? { ...at, tab, guide: temporary ? at.guide : { ...at.guide, peek: false } } : at)}
+              onBack={nav.route.back.length || nav.from ? back : null}
+              sidebar={sidebar}
+              onPaneMinimum={setPaneMinimum}
+              onSettle={setSettling}
+              onDelete={setDeleting}
+              prefs={prefs}
+              showNotice={showNotice}
+              clearNotice={clearNotice}
+              clearReceipt={clearReceipt}
+              toast={toast}
+            />
+          </SidebarProvider>
         )}
         <SettingsDialog
           open={settingsOpen}
+          pageId={settingsPage}
+          setPageId={setSettingsPage}
+          readModels={api.models}
           onOpenChange={setSettingsOpen}
           prefs={prefs}
           save={savePrefs}
           about={about}
           onSkill={reinstallSkill}
-          update={update}
-          onCheck={footUpdate.onCheck}
-          onDownload={footUpdate.onDownload}
-          onInstall={footUpdate.onInstall}
+          updates={updateActions}
         />
-        <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+        <SettleDialog privateRuntime={about?.privateRuntime === true} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
         <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
-        <NewReviewDialog
+        {projectsOpen && <Projects api={api} reviews={reviews ?? []} close={() => setProjectsOpen(false)}
+          create={path => { setProjectsOpen(false); setProjectPath(path); setNewOpen(true); }}
+          launch={id => { setProjectsOpen(false); openReview(id, { page: { kind: "overview" }, verify: "application" }); }}
+        />}
+        <NewReviewDialog key={projectPath} initialPath={projectPath}
+          reviews={reviews ?? []}
+          privateRuntime={about?.privateRuntime === true}
           api={api}
           open={newOpen}
+          finalFocus={startDestination}
           onOpenChange={setNewOpen}
           onStarted={(id) => {
+            setHomeQuery("");
             void refreshList();
             openReview(id);
+            started.current = { id, ticket: ticket.current };
           }}
         />
-      </SidebarProvider>
+      </WindowControls.Provider>
     </TooltipProvider>
   );
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { commentEntries, conversationOf } from "../../src/renderer/chainPage";
 import type { ChainEntry, ChainN, ChainView, ItemId, ReviewId, RoundN, ThreadN } from "../../src/core/types";
 import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, placeAt, placeOnJump, questionAnchor, questionsOf, questionStatus, scrollBackBy, setDismissed, type ReadingPlace, type Spot, type Step } from "../../src/renderer/needsPage";
 
@@ -35,6 +36,16 @@ describe("questionAnchor", () => {
 });
 
 describe("chainsOnQuestion", () => {
+  it("shows replies under the matching writer message exactly once, with their original destinations", () => {
+    const answer = chainOf(3, [request(1, 2), authorReply(2)]);
+    const other = chainOf(4, [comment(1)], { anchor: questionAnchor(item, OTHER) });
+    const unrelated = chainOf(5, [comment(1)], { anchor: { kind: "item", item } });
+    const chains = [other, unrelated, answer];
+    const entries = commentEntries(chainsOnQuestion({ id: item, chains }, QUESTION));
+    expect(entries.map(e => [e.chain, e.entry.seq, e.mine, e.round])).toEqual([[3, 1, true, null], [3, 2, false, 2]]);
+    expect(conversationOf(chains).map(e => e.chain)).toEqual([5]);
+  });
+
   it("finds only the chains that quote the question whole from Needs you, oldest first", () => {
     const later = chainOf(4, [comment(1)]);
     const first = chainOf(2, [comment(1)]);

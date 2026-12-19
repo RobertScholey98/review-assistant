@@ -1,0 +1,82 @@
+/* Make room for three lines on focus, before the first keystroke. The
+   chapter's empty, unfocused field stays a single line. */
+[data-comments="item"] [data-comments-new]:is(:has(textarea:focus), [data-writing]) textarea,
+[data-comments="item"] [data-comments-new] textarea:not(:placeholder-shown) {
+  min-height: calc(3lh + var(--spacing-2));
+}
+
+/* Keep the same inset for the reply target in either delivery mode. */
+[data-comments-replying] {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: var(--spacing-1);
+}
+
+/* Paired requests and replies can arrive out of order. Leave a visible
+   boundary after each completed exchange without indenting the transcript. */
+[data-comments-list]:has(+ [data-comments-new] [data-private-comment]) [data-chain-card]:has([data-chain-reply]) + [data-entry-chain] {
+  border-top: 1px solid var(--border);
+  padding-top: var(--spacing-3);
+}
+
+/* In the question thread the reply field shares a fixed height with a
+   scrolling log. Hiding the hint on blur moves links between down and up. */
+:is([data-comments-new], [data-comment-composer]):not(:has(textarea:focus), [data-writing], [data-question-thread] *) [data-comment-hint][data-idle] {
+  display: none;
+}
+
+/* Fit the first draft against the reading column without shortening the
+   three-line writing area or changing the height when the field blurs. */
+[data-item-page]:not([data-chapter-item] *) [data-quiet-comments] [data-comments="item"] {
+  margin-top: calc(-1 * var(--spacing-2));
+  gap: var(--spacing-1\.5);
+  & [data-comments-new] {
+    padding-block: var(--spacing-1\.5);
+    gap: var(--spacing-1);
+  }
+  & [data-private-comment] { gap: var(--spacing-1); }
+}
+
+[data-chapter-item] [data-quiet-comments] [data-comments-new]:not(:focus-within) textarea:placeholder-shown {
+  min-height: var(--spacing-8);
+}
+
+/* Keep code in messages and quoted questions at the same size as other
+   inline code chips, independent of the surrounding chapter's prose scale. */
+[data-comments] :is([data-comments-list], [data-comments-new]) [data-slot="code"] {
+  font-size: var(--text-xs);
+}
+
+/* In the narrow margin both rows use the available width. Keep the primary
+   action in the same place as the route changes. */
+[data-chain-margin] [data-private-comment] [data-composer-actions] {
+  & > div { width: 100%; }
+  & [data-slot="segmented"] {
+    width: 100%;
+    & [data-comment-access] { flex: 1 0 auto; padding-inline: var(--spacing-1); }
+  }
+  & :is([data-send-now], [data-add-pending]) { flex-grow: 1; }
+}
+
+[data-chain-margin] [data-chain-log]:has([data-reply-impact]) {
+  gap: var(--spacing-2);
+  & [data-chain-head] { column-gap: var(--spacing-1\.5); }
+}
+
+/* Leave the draft and its submit actions visible together. The Requests
+   popover, plan and status panel can use a taller preview. */
+[data-private-comment] [data-shared-questions] ol { max-height: var(--spacing-shot); }
+
+/* Show the chord by the action it invokes whenever the complete group fits.
+   Smaller surfaces keep the same shortcut in the button hint. */
+[data-private-comment] {
+  container: comment / inline-size;
+  & [data-composer-actions] [data-slot="kbd"] { display: none; }
+  @container comment (min-width: 32rem) {
+    & [data-composer-actions] [data-slot="kbd"] { display: inline-flex; }
+  }
+}
+
+[data-comments-new], [data-comment-composer], [data-fix-decision], [data-clarification-confirmation],
+:is([data-chain-card], [data-chain-entry]) :is(button, summary) {
+  scroll-margin-block: var(--spacing-3);
+}

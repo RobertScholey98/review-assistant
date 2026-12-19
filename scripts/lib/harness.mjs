@@ -150,6 +150,9 @@ export const OLD_START_ERROR = "Review Assistant closed before T3 answered. Look
 export function storeOldThread(home, id, { scope, title, message, mode, settles = false }) {
   const db = new DatabaseSync(join(home, "review.db"));
   try {
+    // The fixture and the headless app write through separate connections.
+    // Wait for the server's current poll, then reserve the next number and insert in one transaction.
+    db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
     const n = (db.prepare("SELECT MAX(n) AS n FROM thread WHERE review_id = ?").get(id)?.n ?? 0) + 1;
     const branch = mode === "worktree" ? `review/${id}/${scope.kind === "item" ? scope.item : scope.purpose}-${n}` : null;
     const at = new Date().toISOString();
@@ -157,6 +160,7 @@ export function storeOldThread(home, id, { scope, title, message, mode, settles 
       `INSERT INTO thread(review_id, n, item_id, purpose, title, message, mode, branch, state, error, settles, created_at, active_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'start_failed', ?, ?, ?, ?)`,
     ).run(id, n, scope.kind === "item" ? scope.item : null, scope.kind === "review" ? scope.purpose : null, title, message.trim(), mode, branch, OLD_START_ERROR, settles ? 1 : 0, at, at);
+    db.exec("COMMIT");
     return n;
   } finally {
     db.close();

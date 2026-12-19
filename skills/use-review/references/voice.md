@@ -4,14 +4,14 @@ The user reads an item from the top and stops as soon as they can decide. Write 
 
 ## What the user reads first
 
-The item page reads from the top in this order. The rest of the item waits in Also on file, as rows that stay shut until the user opens them.
+Lead with a short summary and give a reason where it adds something. You can [compose the explanation](writing-a-review.md#compose-the-explanation) with story blocks in the order the reader needs them. Keep optional detail folded. The page also uses these fields.
 
 1. What it does, which is the `summary`.
 2. Why it is done this way, which is the `why`.
 3. Evidence, which leads with the kind `evidenceLead` names: the first screenshot pair or the `noShots` reason, the steps, or the file whose code or test shows the change.
 4. Needs you, which lists every question in `open` with a box under each for the user's answer. The bar over the page counts the questions, and a reply never lowers the count.
 
-Order the item for that page:
+Choose the evidence that makes the decision easiest.
 
 - Name in `evidenceLead` the kind that shows the change best.
 - Put the most telling screenshot pair first.
@@ -90,4 +90,6 @@ The voice rules above hold for the `topic`, the `answer`, the `detail` and each 
 
 `review dive` prints the same two warnings for a dive, with `over_limit` for a part past its limit in **A dive** above. A warning never blocks a landing either. Fix the file and run `review dive` again, which replaces the dive.
 
-A warning never blocks a commit. A clean validate is still the bar, so fix each warning you caused and validate again before you commit. The checks can't see a passive sentence, a padded list or a vague claim. Catch those yourself.
+When several files in one chapter make the same edit for the same reason, you may give them one item. Read each file in context. Quote every file's own edit. The three-excerpt limit applies per file when the before and after examples are identical or differ only by the name of each file. Give any difference in behaviour or intent a separate item.
+
+Keep that one warning when necessary. Fix the other warnings you caused and validate again before you commit. The checks can't see a passive sentence, a padded list or a vague claim. Catch those yourself.

@@ -1456,7 +1456,7 @@ try {
 
   let lane = "missing-why";
   let out = commitItem(lane, fresh(lane), "sign-in-no-why", { why: null });
-  laneCheck(lane, "a new item with no why is refused with a missing_why line", out.code === 1 && out.stderr.includes("items/sign-in-no-why/item.json#/why: error missing_why:"), said(out));
+  laneCheck(lane, "a simple new item with no separate rationale commits without a missing_why warning", out.code === 0 && !out.stdout.includes("missing_why") && !out.stderr.includes("missing_why"), said(out));
 
   lane = "round-trip";
   const full = {
@@ -1534,8 +1534,8 @@ try {
   runIn(lane, head.env, ["context", head.review]);
   let tightenAfter = (await headUi.view(head.review)).needsTightening;
   note(lane, `items to tighten: ${tightenBefore} before, ${tightenAfter} after`);
-  laneCheck(lane, "the old-shape item, retitled with no why, commits with a missing_why warning", out.code === 0 && out.stdout.includes(`items/${OLD}/item.json#/why: warning missing_why:`) && out.stdout.includes(`rewrote ${OLD}`), said(out));
-  laneCheck(lane, "the warning adds nothing to Tighten's count", tightenAfter === tightenBefore, `${tightenBefore} then ${tightenAfter}`);
+  laneCheck(lane, "retitling an older item keeps its optional rationale empty", out.code === 0 && !out.stdout.includes("missing_why") && out.stdout.includes(`rewrote ${OLD}`), said(out));
+  laneCheck(lane, "the concise rewrite adds nothing to Tighten's count", tightenAfter === tightenBefore, `${tightenBefore} then ${tightenAfter}`);
 
   lane = "repeated";
   tightenBefore = tightenAfter;

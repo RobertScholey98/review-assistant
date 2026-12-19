@@ -1,5 +1,6 @@
+import { messageLabel } from "../core/handoff";
 /** What the `review` command prints for each answer. The commands live in main.ts, and these are the words. */
-import { discussRules, diveSpotText, MODE_LABEL, readInText, syncLeft, tighteningNeeded, behindTurn } from "../core/machines";
+import { discussRules, diveSpotText, MODE_LABEL, readInText, syncLeft, tighteningNeeded, behindTurn, replyCommand } from "../core/machines";
 import {
   type AgentChain,
   type AgentContext,
@@ -242,7 +243,7 @@ function leftLines(left: ReplyResult["left"], review: ReviewId): string[] {
     case "ask":
       return ["Every Ask in this chain is answered. Settle this T3 thread now with T3's thread-organize tool, then reply in one line."];
     case "owed":
-      return [`still owed a reply: ${left.chains.map((n) => `chain ${n}`).join(", ")}`, "next:", ...left.chains.map((n) => `  review reply ${review} ${n} -- "<what changed and why>"`)];
+      return [`still owed a reply: ${left.chains.map((n) => `chain ${n}`).join(", ")}`, "next:", ...left.chains.map((n) => `  ${replyCommand(review, n, left.assignment)}`)];
     case "behind": {
       const { todo, next } = behindTurn(review, left.items, null);
       return ["Every chain has a reply.", `items behind the code: ${left.items.join(", ")}`, ...todo, "next:", ...next.map((line) => `  ${line}`)];
@@ -364,7 +365,7 @@ export function contextLines(c: AgentContext): string[] {
     `repo: ${c.repoPath}`,
     ...(c.git.kind === "ok" ? [] : [`git: unavailable: ${c.git.reason}`]),
     threadLine,
-    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  user: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
+    ...(thread === null ? [] : [...(thread.message === null || thread.message === "" ? [] : [`  ${messageLabel(thread.message)}: ${JSON.stringify(thread.message)}`]), ...closed, ...where]),
     ...(item === null ? [] : itemLines(item)),
     `chapters:${c.chapters.length === 0 ? " none yet" : ""}`,
     ...byChapter,

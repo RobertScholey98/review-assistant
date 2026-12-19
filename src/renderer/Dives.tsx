@@ -1,6 +1,12 @@
-import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, MessageCircleQuestionMark, MessagesSquare, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
+import { Feedback, type Reaction } from "./document/Preferences";
+import { ItemChat } from "./chat/context";
+import { Check, Quote, ChevronDown, ChevronRight, CircleAlert, ExternalLink, GraduationCap, MessageCircleQuestionMark, MessageSquare, MessagesSquare, RotateCcw, StickyNote, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { besideParagraph, besideSelection, clearOfControls } from "@/components/ui/selection-position";
+import { placeInDocument } from "./document/selectionPlace";
+import { noteShortcut, noteSpeech } from "./navigation/keys";
+import { ReadingSelection } from "./navigation/positions";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -8,7 +14,7 @@ import { Kbd, SubmitKey } from "@/components/ui/kbd";
 import { OverlayPanel, PopoverFooter } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { Hint, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
+import { Hint, HintAnchor, TooltipAction, TooltipLabel } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { diveActions, selectedIn } from "../core/machines";
 import { type DiveFrom, type DiveN, type DiveSpot, type DiveView, type FoldId, type ItemView, type ReviewView, type UserAction, type SectionId } from "../core/types";
@@ -18,7 +24,11 @@ import { arrowFocus } from "./arrowFocus";
 import { sendOnChord } from "./sendOnChord";
 import { draftsOf, ENDED_TITLE, stranded } from "./diveDrafts";
 import { diveNews, diveSpot, diveSteps, diveTarget, diveTree, hasClock, missedLanding, nestedIn, phaseLine, quoteLine, quoteOf, turnNote, type DiveNode, type DiveTarget, type LandedDive, type OpenDive, type PhaseLine } from "./divePage";
-import type { Commenting } from "./chainPage";
+import { anchorOf, type Commenting, type SelectionAnchor } from "./chainPage";
+import { LearnContext, SourceLinks, useLearning } from "./learning/Learning";
+import { learnHint } from "./learning/model";
+import { NoteDialog } from "./feedback/Promotion";
+import { seenIn } from "./feedback/conversation";
 import { useSay } from "./hooks";
 import { Markdown } from "./Markdown";
 import { failedTitle, NEWS_MS, type Notice } from "./notice";
@@ -26,6 +36,8 @@ import { CodeBox, PathText, Prose } from "./page";
 import { plainHeading } from "./sections";
 import { Tag } from "./status";
 import type { Act } from "./Threads";
+import { OwnerWindow, useAskedIn } from "./hooks/use-owner-window";
+import { adrift, find, focused as focusedIn, isElement, isText, listen, paintWords, viewOf, windowOfNode, working } from "./panes/windows";
 
 // ---- reading a selection ----
 
@@ -47,7 +59,7 @@ type Picked = {
 /** What holds no words of the item or of a dive, wherever it sits in a section. */
 export const NO_WORDS = "button, [data-no-dive], .sr-only";
 
-const elementOf = (node: Node): Element | null => (node instanceof Element ? node : node.parentElement);
+const elementOf = (node: Node): Element | null => (isElement(node) ? node : node.parentElement);
 
 /** Pulls a range's end back to where the scope's own words end: before the dives at its foot, or at its own end. */
 function clip(range: Range, scope: Element): void {
@@ -68,10 +80,10 @@ function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolea
   const within = scope.matches("[data-dive-body]") ? scope : null;
   const top = range.commonAncestorContainer;
   const texts: Text[] = [];
-  if (top instanceof Text) texts.push(top);
+  if (isText(top)) texts.push(top);
   else {
     const walker = document.createTreeWalker(top, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) if (node instanceof Text && range.intersectsNode(node)) texts.push(node);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) if (isText(node) && range.intersectsNode(node)) texts.push(node);
   }
   const blockish = new Map<Element, boolean>();
   const isBlock = (el: Element): boolean => {
@@ -105,22 +117,22 @@ function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolea
 /**
  * Reads the selection against the item page: whether a dive can start from it, where the dive would land, and its
  * words. The range ends where its section's own words end, or its dive's, so a selection across two sections belongs
- * to the one it starts in.
+ * to the one it starts in. Each window has a selection of its own, so `view` says whose to read.
  */
-function readSelection(page: HTMLElement): Picked | null {
-  const selection = document.getSelection();
+function readSelection(page: HTMLElement, exact: boolean, view: Window): Picked | null {
+  const selection = view.getSelection();
   if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0).cloneRange();
   const start = elementOf(range.startContainer);
   if (start === null) return null;
-  if (!page.contains(start)) return readDiffSelection(range, start);
+  if (!page.contains(start)) return page.closest('[data-chapter-active="false"]') ? null : readDiffSelection(range, start, exact);
   const section = start.closest<HTMLElement>("[data-section]");
   const body = start.closest<HTMLElement>("[data-dive-body]");
   const scope = body ?? section;
   if (scope === null || !page.contains(scope)) return null;
   clip(range, scope);
   const { blocks, words } = wordsOf(range, scope);
-  const quote = quoteOf(blocks);
+  const quote = exact ? blocks.join("\n") : quoteOf(blocks);
   const target = diveTarget({
     quote,
     inPage: true,
@@ -139,7 +151,7 @@ const lineNumber = (raw: string | undefined): number | null => (raw === undefine
  * in, so a drag down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no
  * words.
  */
-function readDiffSelection(range: Range, start: Element): Picked | null {
+function readDiffSelection(range: Range, start: Element, exact: boolean): Picked | null {
   const surface = start.closest<HTMLElement>("[data-dive-surface]");
   const file = surface?.dataset.diveFile;
   const scope = surface?.querySelector("[data-diff-view]");
@@ -147,7 +159,7 @@ function readDiffSelection(range: Range, start: Element): Picked | null {
   clip(range, scope);
   const side = start.closest<HTMLElement>("[data-side]")?.dataset.side;
   const { blocks, words } = wordsOf(range, scope, side === undefined ? undefined : (holder) => holder.closest<HTMLElement>("[data-side]")?.dataset.side === side);
-  const quote = quoteOf(blocks);
+  const quote = exact ? blocks.join("\n") : quoteOf(blocks);
   if (quote === "") return null;
   const lines = words.flatMap((stretch) => {
     const line = elementOf(stretch.startContainer)?.closest<HTMLElement>("[data-diff-line]");
@@ -165,8 +177,6 @@ export type Place = { readonly top: number; readonly x: number };
 const GAP = 6;
 /** How far the pill and the chat stay inside the page's sides. */
 const EDGE = 8;
-/** The room under a selection that the pill needs, or it goes above. */
-const ROOM = 40;
 
 export function placeUnder(box: DOMRect, root: HTMLElement): Place {
   const frame = root.getBoundingClientRect();
@@ -185,13 +195,8 @@ function boxOf(picked: Pick<Picked, "range" | "words" | "surface">): DOMRect {
   return new DOMRect(left, top, Math.max(...boxes.map((b) => b.right)) - left, Math.max(...boxes.map((b) => b.bottom)) - top);
 }
 
-/** Where the pill goes for a selection: centred under it, or above it when the scroller has no room left below. */
-function pillPlace(box: DOMRect, root: HTMLElement): Place & { readonly above: boolean } {
-  const frame = root.getBoundingClientRect();
-  const scroller = root.closest("[data-page-scroll], [data-viewer-body]")?.getBoundingClientRect() ?? frame;
-  const above = scroller.bottom - box.bottom < ROOM;
-  return { ...placeUnder(box, root), top: above ? box.top - frame.top - GAP : box.bottom - frame.top + GAP, above };
-}
+/** Clears the selection words were picked from, in the window they are in. */
+const unselect = (picked: Picked) => viewOf(picked.range.startContainer).getSelection()?.removeAllRanges();
 
 /** Whether any of an element shows in the page's scroller, so news of it needs no notice. */
 export function inView(el: Element | null | undefined): boolean {
@@ -202,9 +207,7 @@ export function inView(el: Element | null | undefined): boolean {
 
 /** Paints the words a dive's chat or a comment's box is about, or takes the paint away. */
 export function paint(layer: "dive" | "comment" | "chain", words: readonly Range[] | null): void {
-  if (!("highlights" in CSS)) return;
-  if (words === null) CSS.highlights.delete(layer);
-  else CSS.highlights.set(layer, new Highlight(...words));
+  paintWords(layer, words ?? []);
 }
 
 /** Puts the caret in a box once it has its place, and moves the scroller just enough to show what holds the box whole. */
@@ -216,51 +219,196 @@ export function useCaret(box: RefObject<HTMLTextAreaElement | null>, placed: boo
   }, [box, placed, holder]);
 }
 
-/** Draws what belongs where the selection was: in place on the item page, or in the viewer through a portal. */
-export const where = (node: ReactNode, surface: HTMLElement | null): ReactNode => (surface === null ? node : createPortal(node, surface));
+/** Draws what belongs where the selection was: in place on the item page, or in the viewer through a portal, whichever window that is in. */
+export const where = (node: ReactNode, surface: HTMLElement | null): ReactNode =>
+  (surface === null ? node : createPortal(<OwnerWindow value={windowOfNode(surface)}>{node}</OwnerWindow>, surface));
 
 /** Keeps something `width` wide and centred on `x` inside the page's sides, and answers its left edge. */
-export function useLeft(x: number, pad: number): { readonly ref: RefObject<HTMLDivElement | null>; readonly left: number | null } {
-  const el = useRef<HTMLDivElement>(null);
-  const [left, setLeft] = useState<number | null>(null);
+export function useLeft(x: number, pad: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ left: number | null; maxWidth?: number }>({ left: null });
   useLayoutEffect(() => {
-    const node = el.current;
+    const node = ref.current;
     const frame = node?.offsetParent;
-    if (node === null || frame == null) return;
-    setLeft(Math.max(pad, Math.min(x - node.offsetWidth / 2, frame.clientWidth - node.offsetWidth - pad)));
+    if (!node || !frame) return;
+    const viewport = frame.closest("[data-viewer-body]");
+    const measure = () => {
+      // The diff can extend far to either side of its viewport when panned.
+      const start = viewport ? viewport.getBoundingClientRect().left - frame.getBoundingClientRect().left : 0;
+      const maxWidth = Math.min(viewport?.clientWidth ?? frame.clientWidth, frame.clientWidth) - 2 * pad;
+      const width = Math.min(node.offsetWidth, maxWidth);
+      const left = Math.max(start + pad, Math.min(x - width / 2, start + pad + maxWidth - width));
+      setPlace((old) => old.left === left && old.maxWidth === maxWidth ? old : { left, maxWidth });
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(frame);
+    watch.observe(node);
+    if (viewport) watch.observe(viewport);
+    return () => watch.disconnect();
   }, [x, pad]);
-  return { ref: el, left };
+  return { ref, ...place };
 }
 
 /** A press on the pill keeps the selection painted, so the button takes neither the focus nor the selection. */
 const keepSelection = { onPointerDown: (e: { preventDefault(): void }) => e.preventDefault(), onMouseDown: (e: { preventDefault(): void }) => e.preventDefault() };
 
+// In a narrow split use the verdict bar's icons and keep the shortcuts visible.
+function SelectionAction({ icon: Icon, label, shortcut, suggests, ...props }: ComponentProps<typeof TooltipAction> & {
+  icon: typeof MessageSquare; label: string; shortcut: string; suggests?: boolean;
+}) {
+  return (
+    <TooltipAction className="@max-md:gap-1 @max-md:px-1" tabIndex={-1} {...props} {...keepSelection}>
+      <Icon aria-hidden className={cn("size-3.5", suggests ? "@sm:hidden" : "@md:hidden")} />
+      <span className={suggests ? "@max-sm:sr-only" : "@max-md:sr-only"}>
+        {label}{suggests && <span aria-hidden className="text-xs font-normal"> · Suggest questions</span>}
+      </span>
+      <Kbd tone="inverse">{shortcut}</Kbd>
+    </TooltipAction>
+  );
+}
+
 /**
- * The two buttons a selection gets, Dive deeper and Comment, in a tooltip's look, beside the words and never over them.
+ * Selection actions use the tooltip surface. Private reviews also offer a note.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ at, target, onStart, onComment }: { at: Place & { readonly above: boolean }; target: DiveTarget; onStart: () => void; onComment: () => void }) {
-  const { ref, left } = useLeft(at.x, EDGE);
+function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }: {
+  onRate?: (vote: "up" | "down") => void;
+  picked: Picked;
+  onNote?: () => void;
+  onStart: () => void;
+  onComment: () => void;
+  suggests?: boolean;
+}) {
+  const chat = useContext(ItemChat);
+  const { target } = picked;
+  const avoidText = !!onNote && !picked.surface;
+  const ref = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number; above: boolean }>();
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const frame = el?.offsetParent;
+    const view = frame?.closest<HTMLElement>("[data-page-scroll], [data-viewer-body]");
+    if (!el || !frame || !view) return;
+    let visible = false;
+    const measure = (event?: Event) => {
+      const area = frame.getBoundingClientRect();
+      const viewport = view.getBoundingClientRect();
+      const bounds = {
+        left: (picked.surface ? viewport.left : Math.max(area.left, viewport.left)) + EDGE,
+        right: (picked.surface ? viewport.left + view.clientWidth : Math.min(area.right, viewport.right)) - EDGE,
+        top: viewport.top + EDGE,
+        bottom: viewport.top + view.clientHeight - EDGE,
+      };
+      const words = boxOf(picked);
+      if (words.bottom <= viewport.top || words.top >= viewport.bottom || words.right <= viewport.left || words.left >= viewport.right) {
+        visible = false;
+        setPosition(undefined);
+        return;
+      }
+      // A page scroll moves the toolbar with its paragraph. Only search for
+      // a new gap when the toolbar reaches an edge or the text pans.
+      if (visible && event?.target === view && !picked.surface) {
+        const pill = el.getBoundingClientRect();
+        if (pill.top >= bounds.top && pill.bottom <= bounds.bottom) return;
+      }
+      visible = true;
+      // Measure after constraining the width. At large text the actions may
+      // occupy two rows, and a panned diff may be wider than the viewport.
+      el.style.maxWidth = `${bounds.right - bounds.left}px`;
+      // The compact legacy pair stays centred directly under the selection.
+      // In prose, also keep the adjacent rows available as click targets.
+      const width = el.offsetWidth, height = el.offsetHeight;
+      let spot;
+      if (avoidText) {
+        const parent = elementOf(picked.range.startContainer);
+        const line = (parent && parseFloat(getComputedStyle(parent).lineHeight)) || words.height;
+        const controls = Array.from(frame.querySelectorAll("button, summary, input, textarea, select, a[href]"))
+          .filter(control => !el.contains(control))
+          .flatMap(control => Array.from(control.getClientRects()));
+        spot = clearOfControls(words, width, height, GAP, line, controls, gap => {
+          const clear = placeInDocument(el, picked.range, gap, EDGE);
+          return clear && { left: clear.left + area.left, top: clear.top + area.top };
+        });
+        const paragraph = parent?.closest("p");
+        if (!spot && paragraph?.contains(picked.range.endContainer)) {
+          spot = besideParagraph(bounds, words, paragraph.getBoundingClientRect(), width, height, GAP, line, controls);
+        }
+      }
+      spot ??= besideSelection(bounds, words, width, height, GAP);
+      const left = spot.left - area.left, top = spot.top - area.top;
+      const above = spot.top < words.top;
+      setPosition(prev => prev?.left === left && prev.top === top && prev.above === above ? prev : { left, top, above });
+    };
+    measure();
+    const watch = new ResizeObserver(() => measure());
+    for (const node of [view, frame, el]) watch.observe(node);
+    view.addEventListener("scroll", measure, true);
+    return () => {
+      watch.disconnect();
+      view.removeEventListener("scroll", measure, true);
+    };
+  }, [picked, avoidText]);
+
+  // When a hint must flip, clear both the menu and the words that opened it.
+  const hint = useMemo(() => ({
+    text: () => null,
+    anchor: () => ({ getBoundingClientRect: () => {
+      const words = boxOf(picked);
+      const pill = ref.current?.getBoundingClientRect() ?? words;
+      const top = Math.min(pill.top, words.top);
+      return new DOMRect(pill.left, top, pill.width, Math.max(pill.bottom, words.bottom) - top);
+    } }),
+  }), [picked]);
+  const side = position?.above ? "top" : "bottom";
   return (
     <div
       ref={ref}
-      className={cn("absolute z-popover select-none", at.above && "-translate-y-full", left === null && "invisible")}
-      style={{ top: at.top, left: left ?? 0 }}
+      className={cn("absolute z-popover w-max select-none", !position && "invisible")}
+      style={{ top: position?.top ?? 0, left: position?.left ?? 0 }}
       data-no-dive
       data-dive-pill
       data-pill-section={target.section}
       data-pill-parent={target.parent ?? undefined}
     >
-      <TooltipLabel>
+      {onNote ? (
+        <HintAnchor.Provider value={hint}>
+          <TooltipLabel className="flex-col">
+            <span className="flex flex-wrap items-center justify-center gap-0.5">
+              <Hint label="Comment on this selection" side={side}>
+                <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
+              </Hint>
+              {chat ? <SelectionAction icon={Quote} label="Cite" shortcut="D" aria-keyshortcuts="D" onClick={onStart} data-pill-cite />
+                : <Hint label={learnHint} disabled={!suggests} side={side}>
+                <SelectionAction icon={GraduationCap} label="Learn" suggests={suggests} shortcut="D" aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} onClick={onStart} data-pill-dive />
+              </Hint>}
+              <span className="flex gap-0.5">
+                <Hint label="Add a private note" side={side}>
+                  <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
+                </Hint>
+                {onRate && <>
+                  <Hint label="Helpful explanation" side={side}>
+                    <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp aria-hidden className="size-3.5" /></TooltipAction>
+                  </Hint>
+                  <Hint label="Improve explanation" side={side}>
+                    <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown aria-hidden className="size-3.5" /></TooltipAction>
+                  </Hint>
+                </>}
+              </span>
+            </span>
+            {suggests && !chat && <span aria-hidden className="text-center text-xs @sm:hidden">Learn suggests questions</span>}
+          </TooltipLabel>
+        </HintAnchor.Provider>
+      ) : <TooltipLabel>
         <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
-          Dive deeper
+          Learn
           <Kbd tone="inverse">D</Kbd>
         </TooltipAction>
         <TooltipAction tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>
           Comment
           <Kbd tone="inverse">C</Kbd>
         </TooltipAction>
-      </TooltipLabel>
+      </TooltipLabel>}
     </div>
   );
 }
@@ -271,7 +419,7 @@ function SelectionPill({ at, target, onStart, onComment }: { at: Place & { reado
  * What the item page asks of the dive layer from outside it: `D` starts a dive from the selection, and `C` a comment.
  * Each answers false when there is no selection to start from.
  */
-export type DiveHandle = { start(): boolean; comment(): boolean };
+export type DiveHandle = { start(wholeItem?: boolean): boolean; comment(): boolean };
 
 type Ops = {
   /** Opens the dive's chat under its row, or tucks it away when it is the one open. */
@@ -493,7 +641,7 @@ function DiveChat({
   /** The user answered the open question and the server took it, so the chat closes once nothing else is in it. */
   const [answered, setAnswered] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
-  const { ref: panel, left } = useLeft(at.x, 0);
+  const { ref: panel, left, maxWidth } = useLeft(at.x, 0);
   const latest = useRef(text);
   latest.current = text;
 
@@ -515,8 +663,7 @@ function DiveChat({
   // it then, or it would fall to the page.
   const lacked = useRef(noThread);
   useLayoutEffect(() => {
-    const active = document.activeElement;
-    if (lacked.current && !noThread && (active === null || active === document.body)) box.current?.focus({ preventScroll: true });
+    if (lacked.current && !noThread && adrift(box.current)) box.current?.focus({ preventScroll: true });
     lacked.current = noThread;
   }, [noThread]);
   // It closes by itself only with an empty box and no send of its own on the way to the server.
@@ -562,7 +709,7 @@ function DiveChat({
       aria-labelledby={heading}
       aria-describedby={selection}
       inert={closing}
-      style={{ top: at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
+      style={{ maxWidth, top: at.top, left: left ?? 0, visibility: left === null ? "hidden" : undefined }}
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
         // The chat keeps its own Escape, so the viewer beside the page stays open.
@@ -575,7 +722,7 @@ function DiveChat({
     >
       <div className="flex min-w-0 items-center gap-1">
         <h2 id={heading} className="min-w-0 flex-1 text-sm font-semibold">
-          Dive deeper
+          Learn
         </h2>
         {dive !== null && dive.link !== null && <OpenInT3 link={dive.link} name={`dive on "${quoteLine(quote)}"`} icon data-dive-open />}
         {dive !== null && actions?.discard === true && !stopped && (
@@ -589,7 +736,7 @@ function DiveChat({
           </Button>
         </Hint>
       </div>
-      <p id={selection} className="line-clamp-2 min-w-0 border-l-2 border-accent pl-2 text-xs text-fg-muted wrap-anywhere" data-chat-quote>
+      <p id={selection} className="line-clamp-2 min-w-0 text-xs text-fg-muted wrap-anywhere" data-chat-quote>
         {quote}
       </p>
 
@@ -727,6 +874,7 @@ const holdsOpen = (nodes: readonly DiveNode[]): boolean => nodes.some((node) => 
  * a dive nested in this one.
  */
 function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDive }; depth: number }) {
+  const learn = useContext(LearnContext);
   const layer = useContext(LayerContext);
   const id = useId();
   if (layer === null) return null;
@@ -764,7 +912,8 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
             </CollapsibleTrigger>
           </div>
           {dive.link !== null && <OpenInT3 link={dive.link} name={`dive "${topic}"`} icon data-dive-open />}
-          {!layer.settled && (
+          {learn && !layer.settled && <Button size="xs" variant="ghost" onClick={() => learn.open({ dive: dive.n })} data-learn-copy={dive.n}>Personal copy</Button>}
+          {!learn && !layer.settled && (
             <Hint label="Remove" side="top" align="end">
               <Button variant="ghost" size="icon-xs" aria-label={`Remove dive: ${topic}`} onClick={(e) => layer.ops.remove(dive, e.currentTarget)} data-dive-remove>
                 <Trash2 aria-hidden />
@@ -778,7 +927,7 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
             <Tag tone="warning" data-dive-stale>
               Written before the code changed
             </Tag>
-            {canAskAgain && (
+            {!learn && canAskAgain && (
               <Button size="xs" aria-label={`Ask again: ${topic}`} onClick={() => layer.ops.again(dive)} data-dive-again>
                 Ask again
               </Button>
@@ -788,7 +937,7 @@ function DiveFold({ node, depth }: { node: DiveNode & { readonly dive: LandedDiv
       </div>
       <CollapsibleContent className="grid min-w-0 gap-3 px-3 pt-1 pb-3" data-dive-body={dive.n}>
         {dive.diff !== null && <FromDiff spot={dive.diff} />}
-        <blockquote className="min-w-0 border-l-2 border-border-strong pl-3 text-sm whitespace-pre-line text-fg-muted wrap-anywhere" data-dive-quote>
+        <blockquote className="min-w-0 pl-3 text-sm whitespace-pre-line text-fg-muted wrap-anywhere" data-dive-quote>
           {dive.quote}
         </blockquote>
         <p className="max-w-sheet text-sm/relaxed wrap-anywhere" data-dive-answer>
@@ -836,7 +985,7 @@ function DiveList({ nodes, depth }: { nodes: readonly DiveNode[]; depth: number 
 /** The dives at the foot of a section of the item page. It draws nothing when the section has none. */
 export function SectionDives({ section }: { section: SectionId }) {
   const layer = useContext(LayerContext);
-  return layer === null ? null : <DiveList nodes={layer.tree.get(section) ?? []} depth={0} />;
+  return layer === null ? null : <><DiveList nodes={layer.tree.get(section) ?? []} depth={0} /><SourceLinks section={section} /></>;
 }
 
 // ---- the layer ----
@@ -923,12 +1072,17 @@ export function DiveLayer({
 }) {
   const page = useRef<HTMLDivElement>(null);
   const dives = item.dives;
+  const { tools, dialog, resumeItem } = useLearning({ api, review, refresh, item: item.id, onDiff });
+  const paneChat = useContext(ItemChat);
+  const selection = useContext(ReadingSelection);
+  const [reaction, react] = useState<Reaction>();
+  const [note, setNote] = useState<SelectionAnchor>();
   const reviewId = review.review.id;
   const settled = review.review.settledAt !== null;
   const tree = useMemo(() => diveTree(dives), [dives]);
   const changed = useMemo(() => new Set(review.files.map((file) => file.path)), [review.files]);
   const items = useMemo(() => review.items.map((one) => one.id), [review.items]);
-  const [picked, setPicked] = useState<(Picked & { readonly at: Place & { readonly above: boolean } }) | null>(null);
+  const [picked, setPicked] = useState<Picked | null>(null);
   const [chat, setChat] = useState<Chat | null>(null);
   const [folds, setFolds] = useState<ReadonlyMap<DiveN, boolean>>(new Map());
   const [fresh, setFresh] = useState<ReadonlySet<DiveN>>(new Set());
@@ -993,7 +1147,7 @@ export function DiveLayer({
   /** Where a dive sits, as a sentence names it. */
   const placeOf = (dive: DiveView): string => {
     const parent = dive.parent === null ? undefined : state.current.dives.find((other) => other.n === dive.parent);
-    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : plainHeading(dive.section, item.content.sections);
+    return parent?.state === "landed" ? `the dive "${plainProse(parent.topic)}"` : plainHeading(dive.section, item.content.sections, item.content.story);
   };
 
   // ---- the chat ----
@@ -1016,9 +1170,9 @@ export function DiveLayer({
     const open = state.current.chat;
     if (open === null || open.closing) return;
     paint("dive", null);
-    const active = document.activeElement;
+    const holder = find("[data-dive-chat]");
     // A control that went while it held the focus dropped it on the page, which still counts as in the chat.
-    const inside = document.querySelector("[data-dive-chat]")?.contains(active) === true || ((active === null || active === document.body) && focused.current === open.n);
+    const inside = holder?.contains(focusedIn(holder)) === true || (adrift(holder) && focused.current === open.n);
     const words = why === "tuck" ? box.current : "";
     if (words !== "") keep(open, words);
     // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls. A chat in the viewer
@@ -1052,12 +1206,33 @@ export function DiveLayer({
     [],
   );
 
-  const begin = (from: Picked & { readonly at: Place }) => {
+  const selectionAnchor = (from: Picked) => anchorOf(item.id, { section: from.target.section, diff: from.diff, quote: from.quote });
+  const takeNote = (from: Picked) => {
+    selection.current = from.words;
+    unselect(from);
+    setPicked(null);
+    setNote(selectionAnchor(from));
+  };
+  const begin = (from: Picked) => {
+    if (paneChat?.current) {
+      paneChat.current.cite({ source: from.diff ? "diff" : "review", quote: from.quote, note: "",
+        file: from.diff?.file, line: from.diff?.lines?.from }, from.range, from.words);
+      setPicked(null);
+      return;
+    }
+    if (tools) {
+      selection.current = from.words;
+      unselect(from);
+      setPicked(null);
+      tools.open({ about: selectionAnchor(from), seen: seenIn(review) });
+      return;
+    }
     paint("dive", from.words);
-    document.getSelection()?.removeAllRanges();
+    unselect(from);
     setPicked(null);
     const frame = from.surface ?? page.current;
-    const open = openChat(null, from.quote, { top: boxOf(from).bottom - (frame?.getBoundingClientRect().top ?? 0) + GAP, x: from.at.x }, from.surface);
+    if (!frame) return;
+    const open = openChat(null, from.quote, placeUnder(boxOf(from), frame), from.surface);
     const body: DiveFrom =
       from.diff !== null
         ? { kind: "diff", item: item.id, diff: from.diff, quote: from.quote }
@@ -1130,7 +1305,7 @@ export function DiveLayer({
   const comment = (from: Picked) => {
     if (state.current.chat !== null) closeChat("tuck");
     const box = boxOf(from);
-    document.getSelection()?.removeAllRanges();
+    unselect(from);
     setPicked(null);
     onComment({ section: from.target.section, diff: from.diff, quote: from.quote, box, surface: from.surface, words: from.words });
   };
@@ -1278,7 +1453,7 @@ export function DiveLayer({
         setFresh((set) => new Set(set).add(dive.n));
         setTimeout(() => setFresh((set) => new Set([...set].filter((n) => n !== dive.n))), FRESH_MS);
         // The row the focus was on is gone, and its fold takes the focus in its place.
-        if (focused.current === dive.n && (document.activeElement === null || document.activeElement === document.body)) focusDive(dive.n);
+        if (focused.current === dive.n && adrift(page.current)) focusDive(dive.n);
       } else if (news.kind === "trouble") say(phaseLine(news.dive, Date.now()).text);
       else if (news.dive.phase.kind === "asked") {
         const { question } = news.dive.phase;
@@ -1287,9 +1462,9 @@ export function DiveLayer({
           say(`The agent asks: ${words}${/[.?!]$/.test(words) ? "" : "."}${question.options.length > 0 ? ` Options: ${question.options.join(", ")}.` : ""}`);
           continue;
         }
-        say(`A dive in ${plainHeading(dive.section, item.content.sections)} has a question.`);
+        say(`A dive in ${plainHeading(dive.section, item.content.sections, item.content.story)} has a question.`);
         if (inView(page.current?.querySelector(`[data-dive-row="${dive.n}"]`))) continue;
-        showNotice({ title: `A dive in ${plainHeading(dive.section, item.content.sections)} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
+        showNotice({ title: `A dive in ${plainHeading(dive.section, item.content.sections, item.content.story)} has a question`, detail: words, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => show(dive.n) } });
       }
     }
     tellLeft();
@@ -1310,14 +1485,17 @@ export function DiveLayer({
     }
   });
 
+  // A note on words in the Diff is written over the Diff, wherever that stands.
+  const noteIn = useAskedIn(!!note);
+
   // ---- the selection ----
 
-  const read = (): typeof picked => {
+  const read = (view = working().view): typeof picked => {
     const root = page.current;
     if (root === null || state.current.settled) return null;
-    const next = readSelection(root);
-    if (next === null || document.getSelection()?.toString() === dismissed.current) return null;
-    return { ...next, at: pillPlace(boxOf(next), next.surface ?? root) };
+    const next = readSelection(root, !!tools, view);
+    if (next === null || view.getSelection()?.toString() === dismissed.current) return null;
+    return next;
   };
   // The viewer can take away the place a pill or a chat sits in: it closes, or shows a screenshot. The chat is tucked
   // away then, and its words wait for its dive as they do after Esc.
@@ -1329,15 +1507,19 @@ export function DiveLayer({
     if (settled) return setPicked(null);
     let down = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const inPill = (target: EventTarget | null) => target instanceof Element && target.closest("[data-dive-pill]") !== null;
-    const look = () => {
+    const inPill = (target: EventTarget | null) => isElement(target) && target.closest("[data-dive-pill]") !== null;
+    // A press in one window says nothing about words still selected in another.
+    const unpick = (view: Window) => setPicked((at) => (at !== null && viewOf(at.range.startContainer) !== view ? at : null));
+    const look = (view: Window) => {
       if (down) return;
-      const next = read();
-      setPicked((at) => (at === null && next === null ? at : next));
+      const next = read(view);
+      if (next === null) unpick(view);
+      else setPicked(next);
     };
-    const onChange = () => {
+    const onChange = (e: Event) => {
+      const view = viewOf(e.target as Node);
       clearTimeout(timer);
-      timer = setTimeout(look, 120);
+      timer = setTimeout(() => look(view), 120);
     };
     // Nothing shows while the pointer is down, so the pill never sits under a drag.
     const onDown = (e: PointerEvent) => {
@@ -1345,53 +1527,60 @@ export function DiveLayer({
       down = true;
       dismissed.current = null;
       clearTimeout(timer);
-      setPicked(null);
+      unpick(viewOf(e.target as Node));
       // A press outside the chat tucks it away, and its words stay. A chat that can send no more keeps them on screen.
       const open = state.current.chat;
-      const el = e.target instanceof Element ? e.target : null;
+      const el = isElement(e.target) ? e.target : null;
       if (open === null || el === null || el.closest("[data-dive-chat], [data-slot='toast']") !== null) return;
       if (open.n !== null && el.closest(`[data-dive-row="${open.n}"]`) !== null) return;
       if (!state.current.stopped || box.current === "") closeChat("tuck");
     };
     const onUp = (e: PointerEvent) => {
       down = false;
-      if (!inPill(e.target)) look();
+      if (!inPill(e.target)) look(viewOf(e.target as Node));
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") look();
+      if (e.key !== "Escape") look(viewOf(e.target as Node));
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (tools && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyN" && !e.repeat && !e.defaultPrevented) {
+        const from = state.current.picked ?? read();
+        if (from) { e.preventDefault(); takeNote(from); }
+      }
       if (e.key !== "Escape") return;
       clearTimeout(timer);
-      dismissed.current = document.getSelection()?.toString() ?? null;
+      dismissed.current = viewOf(e.target as Node).getSelection()?.toString() ?? null;
       setPicked(null);
     };
-    document.addEventListener("selectionchange", onChange);
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("pointerup", onUp);
-    document.addEventListener("keyup", onKeyUp);
-    document.addEventListener("keydown", onKeyDown);
+    const stops = [
+      listen("document", "selectionchange", onChange),
+      listen("document", "pointerdown", onDown),
+      listen("document", "pointerup", onUp),
+      listen("document", "keyup", onKeyUp),
+      listen("document", "keydown", onKeyDown),
+    ];
     return () => {
       clearTimeout(timer);
-      document.removeEventListener("selectionchange", onChange);
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("pointerup", onUp);
-      document.removeEventListener("keyup", onKeyUp);
-      document.removeEventListener("keydown", onKeyDown);
+      for (const stop of stops) stop();
     };
-  }, [settled]);
+  }, [settled, review.privateRuntime, review.ownership]);
   // A screen reader is told once on each item page that a selection can start a dive or a comment.
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    say("Dive deeper and Comment are available. Press D or C.");
+    const learn = review.privateRuntime ? "D to cite in Chat" : "D to learn";
+    say(tools ? `Press C to comment, ${learn}, or ${noteSpeech} for a private note.` : "Learn and Comment are available. Press D or C.");
   }, [picked]);
   // The painted selection goes with the page.
   useEffect(() => () => paint("dive", null), []);
 
   useImperativeHandle(ref, () => ({
-    start: () => {
+    start: (wholeItem) => {
       const from = state.current.picked ?? read();
+      if (!from && tools && !settled && wholeItem) {
+        resumeItem(item.id);
+        return true;
+      }
       if (from === null) return false;
       begin(from);
       return true;
@@ -1417,8 +1606,17 @@ export function DiveLayer({
       }}
       data-item-page={item.id}
     >
-      <LayerContext.Provider value={layer}>{children}</LayerContext.Provider>
-      {picked !== null && !settled && where(<SelectionPill at={picked.at} target={picked.target} onStart={() => begin(picked)} onComment={() => comment(picked)} />, picked.surface)}
+      <LayerContext.Provider value={layer}><LearnContext.Provider value={tools}>{children}</LearnContext.Provider></LayerContext.Provider>
+      {dialog}
+      {reaction && !settled && <Feedback api={api} review={review} item={item} reaction={reaction} close={() => react(undefined)}
+        onSave={() => showNotice({title:"Saved in Reading settings", detail:"", tone:"info", ms:2500})} />}
+      {note && !settled && <OwnerWindow value={noteIn}><NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} /></OwnerWindow>}
+      {picked !== null && !settled && where(<SelectionPill suggests={review.privateRuntime} onRate={review.privateRuntime && !picked.surface ? vote => {
+        react({ vote, quote:picked.quote });
+        selection.current = picked.words;
+        unselect(picked);
+        setPicked(null);
+      } : undefined} picked={picked} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
       {chat !== null &&
         where(
         <DiveChat

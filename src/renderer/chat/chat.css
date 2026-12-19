@@ -1,0 +1,128 @@
+[data-cite-offer] { width: auto; padding: 0; }
+/* Keep the pane handles outside the clipped corners and the footer
+   outside every pane's scroll area. */
+[data-slot="sidebar-inset"]:has([data-panel-footer]) { margin-bottom: var(--spacing-0\.5); }
+[data-slot="sidebar-inset-card"]:has(> [data-zones]) {
+  background: var(--app);
+  box-shadow: none;
+  border-radius: 0;
+}
+[data-zones] {
+  & > [data-pane-slot] > :is([data-review-page], [data-viewer], [data-item-chat], [data-browser-pane]) {
+    overflow: clip;
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-sm);
+    background-color: var(--card);
+  }
+  & [data-pane-heading] {
+    min-height: max(2.875rem, var(--spacing-10));
+    background-color: var(--card);
+    line-height: 1.2;
+    font-size: var(--text-base);
+  }
+  & [data-item-chat] { container-type: inline-size; }
+  & [data-item-chat] > [data-pane-heading] {
+    & > svg { flex: none; }
+    @container (width < 25rem) {
+      & [data-chat-private] > span { display: none; }
+    }
+  }
+  & > [data-pane-slot] > [data-slot="resize-handle"] {
+    position: relative;
+    flex: 0 0 var(--spacing-3);
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+    &::after {
+      width: 3px;
+      height: 36px;
+      border-radius: var(--radius-lg);
+      background-color: color-mix(in oklab, var(--fg-muted) 46%, var(--app));
+      opacity: 1;
+    }
+    &:is(:hover, :focus-visible, [data-dragging])::after { background-color: var(--accent); }
+  }
+  &[data-chat-wrap], &[data-sheet-context] {
+    & > [data-pane-slot] > [data-slot="resize-handle"] { display: none; }
+  }
+  & [data-viewer-body] { background-color: var(--card); }
+}
+[data-panel-footer] {
+  & [data-reading-place] {
+    min-height: 0;
+    padding-block: 0;
+    flex-wrap: nowrap;
+    & [data-return-place] { flex: 0 1 auto; max-width: 26%; }
+  }
+  & [data-reading-place] [data-item-place] {
+    container-type: inline-size;
+    gap: var(--spacing-1\.5);
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    & [data-changed-files] { max-width: 32%; }
+    & [data-earlier-revision] { white-space: nowrap; }
+    @container (width < 56rem) {
+      & [data-changed-files] { display: none; }
+    }
+    @container (width < 40rem) {
+      & [data-earlier-revision] > span { display: none; }
+    }
+    @container (width < 12rem) {
+      & [data-earlier-revision] { display: none; }
+    }
+  }
+  & :is([data-needs-chip], [data-item-back]) {
+    height: var(--spacing-6);
+    padding-inline: var(--spacing-1\.5);
+    font-size: var(--text-xs);
+  }
+  & [data-needs-chip] { color: var(--warning); }
+  & [data-pane-toggle] {
+    color: var(--fg-muted);
+    &:hover { background-color: var(--hover); }
+    /* The last open pane is locked, but all open panes look alike. */
+    &[aria-pressed="true"] {
+      background-color: transparent;
+      border-color: transparent;
+      color: var(--accent);
+      font-weight: var(--font-weight-medium);
+      &:not(:focus-visible) {
+        opacity: 1;
+        @media (prefers-color-scheme: dark) and (forced-colors: none) { opacity: .72; }
+      }
+    }
+    &[aria-disabled="true"][aria-pressed="false"] { opacity: 0.55; }
+  }
+  @container (width < 38rem) {
+    & [data-pane-toggle] > span:not([aria-label]), & [data-chapter-layout] > span { display: none; }
+  }
+}
+[data-chat-wrap] {
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+  & > [data-pane-slot] > :is([data-review-page], [data-viewer], [data-item-chat], [data-browser-pane]:not([data-parked])) {
+    flex: 0 0 100%;
+    scroll-snap-align: start;
+    & > [data-slot="resize-handle"] { display: none; }
+  }
+}
+[data-item-chat][hidden],
+[data-sheet-context]:not([data-sheet-context="chat"]) > [data-pane-slot] > [data-item-chat] { display: none; }
+[data-sheet-context="chat"] > [data-pane-slot] > [data-item-chat] { flex: 1; }
+[data-chat-editor] {
+  position: relative;
+  &[data-empty]::before {
+    content: attr(data-hint);
+    position: absolute;
+    color: var(--fg-muted);
+    pointer-events: none;
+  }
+  &:focus { outline: none; }
+}
+::highlight(chat-source) {
+  background-color: var(--selected);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+}

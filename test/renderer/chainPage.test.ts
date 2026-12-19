@@ -69,6 +69,14 @@ describe("indexWords", () => {
 });
 
 describe("findQuote", () => {
+  it("can require one unique passage before jumping back to a private note", () => {
+    expect(findQuote(indexWords(["part ", "one\npart one"]), "part one", true)).toBeNull();
+    expect(findQuote(indexWords(["aaa"]), "aa", true)).toBeNull();
+    expect(findQuote(indexWords(["part ", "one\npart two"]), "part one", true)).toEqual({
+      start: { text: 0, offset: 0 }, end: { text: 1, offset: 2 },
+    });
+  });
+
   const find = (texts: readonly string[], quote: string) => findQuote(indexWords(texts), quote);
 
   it("finds a quote inside one text, from its first character to its last", () => {

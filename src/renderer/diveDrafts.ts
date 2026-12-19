@@ -1,3 +1,4 @@
+import { TrackedMap } from "./navigation/TrackedMap";
 import type { DiveN, DiveView, ItemId, ReviewId } from "../core/types";
 
 /** Words the user left in a dive's chat and did not send, with the item the dive is on. */
@@ -11,12 +12,12 @@ export const ENDED_TITLE = "A dive ended before your words were sent";
  * a move to another item and back. `take` empties a review's map and keeps it, since a page the user left may still
  * write to it.
  */
-export function reviewDrafts<K, V>(): { readonly of: (review: ReviewId) => Map<K, V>; readonly take: (review: ReviewId) => V[] } {
-  const all = new Map<ReviewId, Map<K, V>>();
-  const of = (review: ReviewId): Map<K, V> => {
+export function reviewDrafts<K, V>() {
+  const all = new Map<ReviewId, TrackedMap<K, V>>();
+  const of = (review: ReviewId): TrackedMap<K, V> => {
     const known = all.get(review);
     if (known !== undefined) return known;
-    const made = new Map<K, V>();
+    const made = new TrackedMap<K, V>();
     all.set(review, made);
     return made;
   };
@@ -30,6 +31,19 @@ export function reviewDrafts<K, V>(): { readonly of: (review: ReviewId) => Map<K
 }
 
 const DRAFTS = reviewDrafts<DiveN, Draft>();
+
+// The open composer owns its words until it tucks them into draftsOf. Persist a separate copy so
+// the live words survive shutdown without being appended twice or treated as stranded by the chat.
+const open = new Map<ReviewId, Draft & { n: DiveN | null }>();
+export const openDiveDraft = (review: ReviewId) => open.get(review);
+
+export function setOpenDiveDraft(review: ReviewId, item: ItemId, n: DiveN | null, text: string) {
+  const before = open.get(review);
+  if (before?.n === n && before.item === item && before.text === text) return;
+  if (text) open.set(review, { item, n, text });
+  else if (!open.delete(review)) return;
+  DRAFTS.of(review).changed?.();
+}
 
 /** What the user left in each dive's chat, for one review. */
 export const draftsOf = DRAFTS.of;

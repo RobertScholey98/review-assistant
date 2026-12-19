@@ -18,26 +18,24 @@ export function useIsMobile() {
   return !!isMobile
 }
 
-/** Whether the window is at least `px` wide, following resizes. */
-export function useWiderThan(px: number): boolean {
+/** Whether the main window, or the one given, is at least `px` wide, following resizes. */
+export function useWiderThan(px: number, view: Window = window): boolean {
   const query = `(min-width: ${px}px)`;
   return React.useSyncExternalStore(
     (onChange) => {
-      const mql = matchMedia(query);
+      const mql = view.matchMedia(query);
       mql.addEventListener("change", onChange);
       return () => mql.removeEventListener("change", onChange);
     },
-    () => matchMedia(query).matches,
+    () => view.matchMedia(query).matches,
   );
 }
 
-/** The window's width in CSS pixels, following resizes. */
-export function useWindowWidth(): number {
-  return React.useSyncExternalStore(
-    (onChange) => {
-      addEventListener("resize", onChange);
-      return () => removeEventListener("resize", onChange);
-    },
-    () => innerWidth,
-  );
+/** A window's width in CSS pixels, following resizes: the main window's, or the one given. */
+export function useWindowWidth(view: Window = window): number {
+  const follow = React.useCallback((onChange: () => void) => {
+    view.addEventListener("resize", onChange);
+    return () => view.removeEventListener("resize", onChange);
+  }, [view]);
+  return React.useSyncExternalStore(follow, () => view.innerWidth);
 }

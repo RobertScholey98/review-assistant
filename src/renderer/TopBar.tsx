@@ -1,149 +1,81 @@
-import { ArrowLeft, ArrowRight, ChevronRight, GitCompareArrows } from "lucide-react";
-import type { ReactNode } from "react";
-import { cn } from "cn";
+import { ChartNoAxesColumn } from "lucide-react";
+import { useContext, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
-import { BlockedHint, Hint } from "@/components/ui/tooltip";
-import { Truncate } from "@/components/ui/truncate";
+import { Hint } from "@/components/ui/tooltip";
 import type { Tally } from "../core/types";
-import { Mark } from "./Mark";
-import { Meter, tallyText } from "./Meter";
+import { GlobalActions, HeaderHints, HomeButton, WindowControls } from "./navigation/Controls";
+import { itemApprovals, tallyText } from "./Meter";
 
-/**
- * The window header: the native title bar is gone, so this row moves the window, and the native buttons overlay its
- * right end. The sidebar's toggle and the mark come here when the sidebar is hidden.
- */
-export function TopBar({ children }: { children?: ReactNode }) {
-  const { state, isMobile } = useSidebar();
-  return (
-    <header className="titlebar-inset flex h-12 shrink-0 items-center gap-3 pl-1" data-topbar data-drag-region data-sidebar-state={isMobile ? "collapsed" : state}>
-      {(state === "collapsed" || isMobile) && (
-        <div className="flex shrink-0 items-center gap-2" data-window-start>
-          <SidebarTrigger />
-          <Mark size={20} />
-        </div>
-      )}
-      {children}
-    </header>
-  );
-}
-
-/** What Next unreviewed says it goes to, and why it is off. */
-export const NEXT_UNREVIEWED = {
-  hint: "The next item that isn't approved, has no thread and has no comment still to approve",
-  none: "Every item is approved, in a thread or has a comment still to approve",
-} as const;
-
-/**
- * One open review's header: Back, where it is, its two branches, how far the review has got, the way to the next item,
- * and last the controls that send the user's requests. The breadcrumb gives way first when the window is narrow, and
- * the branches go under 1280 px.
- */
-export function ReviewBar({
-  project,
-  title,
-  base,
-  tip,
-  tally,
-  page,
-  onOverview,
-  onBack,
-  onNext,
-  rounds,
-}: {
-  /** Null until the review has loaded. */
-  project: string | null;
-  title: string;
-  base: string | null;
-  tip: string | null;
-  tally: Tally | null;
-  /** The item on the page, for the breadcrumb's last step. */
-  page: string | null;
-  onOverview: () => void;
-  /** Goes back to the page shown before, or null when there is none. */
-  onBack: (() => void) | null;
-  /** Null when nothing is left to review. */
-  onNext: (() => void) | null;
-  /** Send changes and its dropdown, once the review has loaded. */
-  rounds: ReactNode;
+/** Home has no guide. Keep window dragging and global controls in the same place on both screens. */
+export function WindowBar({ children, sidebarState }: {
+  children: ReactNode;
+  sidebarState?: "collapsed" | "expanded";
 }) {
   return (
     <>
-      {onBack === null ? (
-        <BlockedHint label="There is no page to go back to" side="right" className="flex shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-page-back-blocked>
-          <Button variant="ghost" size="icon-xs" aria-label="Back" disabled data-page-back>
-            <ArrowLeft aria-hidden />
-          </Button>
-        </BlockedHint>
-      ) : (
-        <Hint label="Back" shortcut="Alt+←" side="right">
-          <Button variant="ghost" size="icon-xs" aria-label="Back" aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
-            <ArrowLeft aria-hidden />
-          </Button>
-        </Hint>
+      <header className="titlebar-inset flex h-12 shrink-0 items-center gap-1.5 pl-1" data-topbar data-drag-region data-sidebar-state={sidebarState}>
+        {children}
+        <GlobalActions />
+      </header>
+      <div className="shrink-0" data-notice-region />
+    </>
+  );
+}
+
+export function TopBar({ children }: { children: ReactNode }) {
+  const { state, isMobile, temporary } = useSidebar();
+  const sidebarState = isMobile || temporary ? "collapsed" : state;
+  return (
+    <WindowBar sidebarState={sidebarState}>
+      {sidebarState === "collapsed" && (
+        <div className="flex shrink-0 items-center gap-2" data-window-start>
+          <HeaderHints>
+            <HomeButton compact />
+            <SidebarTrigger />
+          </HeaderHints>
+        </div>
       )}
-      <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" data-breadcrumb>
-        {project !== null && (
-          <>
-            <span className="max-w-menu min-w-0 shrink text-fg-muted">
-              <Truncate>{project}</Truncate>
-            </span>
-            <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-          </>
-        )}
-        <button
-          type="button"
-          onClick={onOverview}
-          aria-current={page === null ? "page" : undefined}
-          className={cn("flex min-w-0 shrink rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring", page !== null && "font-normal text-fg-muted")}
-          data-review-title
-        >
-          <Truncate>{title}</Truncate>
-        </button>
-        {page !== null && (
-          <>
-            <ChevronRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />
-            <span className="flex min-w-0 shrink font-semibold" aria-current="page">
-              <Truncate>{page}</Truncate>
-            </span>
-          </>
-        )}
-      </nav>
-      <div className="ml-auto flex shrink-0 items-center gap-3" data-header-actions>
-        {base !== null && tip !== null && (
-          <Hint label={`Everything on ${tip} that is not yet on ${base}`} side="left">
-            <span className="hidden max-w-xs min-w-0 items-center gap-1.5 font-mono text-xs text-fg-muted xl:flex" tabIndex={0} data-refs>
-              <GitCompareArrows aria-hidden className="size-3.5 shrink-0" />
-              <Truncate>{`${base} ← ${tip}`}</Truncate>
-            </span>
-          </Hint>
-        )}
+      {children}
+    </WindowBar>
+  );
+}
+
+export function ReviewBar({
+  tally,
+  onStatus,
+  verify,
+  rounds,
+}: {
+  tally: Tally | null;
+  onStatus: () => void;
+  verify?: ReactNode;
+  /** Send changes and its dropdown, once the review has loaded. */
+  rounds: ReactNode;
+}) {
+  // A pending private batch grows to the left of all panel triggers.
+  // The external workflow always keeps Send changes last.
+  const privateRuntime = useContext(WindowControls)?.privateRuntime;
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-1" data-header-actions>
+      <HeaderHints>
         {tally !== null && tally.total > 0 && (
           <Hint label={tallyText(tally)} side="left">
             <span className="flex shrink-0 items-center gap-2 text-xs" tabIndex={0} data-progress>
-              <Meter tally={tally} className="w-meter" />
-              <Count>{`${tally.approved}/${tally.total}`}</Count>
+              <Count>{itemApprovals(tally)}</Count>
             </span>
           </Hint>
         )}
-        {onNext === null ? (
-          <BlockedHint label={NEXT_UNREVIEWED.none} side="left">
-            <Button disabled data-next-unreviewed>
-              Next unreviewed
-              <ArrowRight data-icon="inline-end" aria-hidden />
-            </Button>
-          </BlockedHint>
-        ) : (
-          <Hint label={NEXT_UNREVIEWED.hint} shortcut="N" side="left">
-            <Button onClick={onNext} data-next-unreviewed>
-              Next unreviewed
-              <ArrowRight data-icon="inline-end" aria-hidden />
-            </Button>
-          </Hint>
-        )}
-        {rounds}
-      </div>
-    </>
+        <div role="group" aria-label="Review tools" data-work-panels className="flex shrink-0 items-center rounded-lg">
+          {privateRuntime && rounds}
+          {verify}
+          {!privateRuntime && <Hint label="Review status and progress" side="left">
+            <Button variant="ghost" onClick={onStatus} aria-label="Status" aria-haspopup="dialog" data-status-open><ChartNoAxesColumn aria-hidden /><span>Status</span></Button>
+          </Hint>}
+          {!privateRuntime && rounds}
+        </div>
+      </HeaderHints>
+    </div>
   );
 }

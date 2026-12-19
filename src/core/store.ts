@@ -1,8 +1,13 @@
 /** SQL only. The `Reviews` service is the one caller; nothing here knows a rule. */
+import { projectEnvironment } from "./verification/projects";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { DECISION_SCHEMA, DecisionHistory } from "./decisions/history";
+import { Coordinator } from "./coordination/coordinator";
+import { Verification } from "./verification/verification";
 import type {
+  WorkspaceMark,
   AskThread,
   BlobHash,
   ChainAnchor,
@@ -268,6 +273,17 @@ const MIGRATIONS: readonly Migration[] = [
   // The PR description the review's author writes last. A review from before has none.
   `
   ALTER TABLE review ADD COLUMN pr_json TEXT;
+  `,
+  DECISION_SCHEMA,
+  // Application-owned review records. Never copied into agent context, preferences or exports.
+  `
+  CREATE TABLE IF NOT EXISTS review_private (
+    review_id TEXT NOT NULL REFERENCES review(id) ON DELETE CASCADE,
+    namespace TEXT NOT NULL,
+    name TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    PRIMARY KEY(review_id, namespace, name)
+  );
   `,
 ];
 
@@ -581,6 +597,8 @@ function saveCopy(db: DatabaseSync, path: string, version: number): void {
 
 export class Store {
   readonly #db: DatabaseSync;
+  readonly decisions: DecisionHistory;
+  readonly coordination: Coordinator;
 
   /**
    * Opens the database and brings it to this build's schema. A database that already holds data is copied beside itself
@@ -589,6 +607,7 @@ export class Store {
    */
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
+    this.decisions = new DecisionHistory(this.#db);
     try {
       const version = num((this.#db.prepare("PRAGMA user_version").get() as Row).user_version);
       if (version > MIGRATIONS.length) {
@@ -609,10 +628,21 @@ export class Store {
           throw e;
         }
       }
+      this.coordination = new Coordinator(this.#db);
     } catch (e) {
       this.#db.close();
       throw e;
     }
+  }
+
+  openVerification(changed: (id: ReviewId) => void): Verification {
+    return new Verification(this.#db, changed, {
+      claim: (folder) => this.coordination.claimTests(folder),
+      project: id => {
+        const review = this.review(id);
+        return review ? this.environment(review.projectId) ?? undefined : undefined;
+      },
+    });
   }
 
   close(): void {
@@ -660,6 +690,17 @@ export class Store {
       at,
     );
   }
+  projects(): ProjectRow[] {
+    return this.#all("SELECT * FROM project ORDER BY name COLLATE NOCASE, repo_path").map(projectOf);
+  }
+
+  environment(id: ProjectId) {
+    const row = this.#get("SELECT value_json FROM ui_pref WHERE key = ?", "environment:" + id);
+    if (!row) return null;
+    const parsed = projectEnvironment.safeParse(JSON.parse(str(row.value_json)));
+    return parsed.success ? parsed.data : null;
+  }
+
   project(id: ProjectId): ProjectRow | null {
     const r = this.#get("SELECT * FROM project WHERE id = ?", id);
     return r === undefined ? null : projectOf(r);
@@ -708,8 +749,10 @@ export class Store {
   }
   /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
   deleteReview(id: ReviewId): void {
+    this.coordination.forgetReview(id);
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
     for (const table of ["round", "chain_entry", "disposable", "chain", "dive_turn", "dive", "thread", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
+    this.#run("DELETE FROM ui_pref WHERE instr(key, ?) = 1", `workspace:${id}:`);
     this.#run("DELETE FROM review WHERE id = ?", id);
   }
 
@@ -790,6 +833,7 @@ export class Store {
   }
   /** The item goes; its revisions stay as its record. */
   deleteItem(review: ReviewId, item: ItemId): void {
+    for (const kind of ["read", "park", "note"]) this.#run("DELETE FROM ui_pref WHERE key = ?", `workspace:${review}:${kind}:${item}`);
     this.#run("DELETE FROM item WHERE review_id = ? AND id = ?", review, item);
     this.#run("DELETE FROM verdict WHERE review_id = ? AND item_id = ?", review, item);
   }
@@ -1278,10 +1322,14 @@ export class Store {
     this.#run("INSERT INTO round(review_id, n, kind, created_at) VALUES (?, ?, ?, ?)", review, n, kind, at);
     return n;
   }
-  /** Writes the next changes round, waiting to be sent, and stamps every request in the open round with it. Answers its number. */
-  takeOpenRound(review: ReviewId, at: string): RoundN {
+  /**
+   * Writes the next changes round, waiting to be sent, and stamps every request in the open round with it, or only the
+   * one `only` names, which the caller has checked may go alone. Answers its number.
+   */
+  takeOpenRound(review: ReviewId, at: string, only?: { readonly chain: ChainN; readonly seq: number }): RoundN {
     const n = this.addRound(review, "changes", at);
-    this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", n, review);
+    if (only === undefined) this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", n, review);
+    else this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'request' AND round_n IS NULL", n, review, only.chain, only.seq);
     return n;
   }
   /** The rounds waiting to be sent, oldest first. */
@@ -1350,8 +1398,50 @@ export class Store {
 
   // ---- preferences ----
 
+  /** Per-review server data. There is deliberately no generic HTTP interface for these records. */
+  local<T>(id: ReviewId, namespace: string, name: string): T | null {
+    const row = this.#get("SELECT value_json FROM review_private WHERE review_id = ? AND namespace = ? AND name = ?", id, namespace, name);
+    return row ? JSON.parse(str(row.value_json)) as T : null;
+  }
+  locals<T>(id: ReviewId, namespace: string): Map<string, T> {
+    return new Map(this.#all("SELECT name, value_json FROM review_private WHERE review_id = ? AND namespace = ?", id, namespace)
+      .map((row) => [str(row.name), JSON.parse(str(row.value_json)) as T]));
+  }
+  setLocal(id: ReviewId, namespace: string, name: string, value: unknown): void {
+    if (value === null) this.#run("DELETE FROM review_private WHERE review_id = ? AND namespace = ? AND name = ?", id, namespace, name);
+    else this.#run(`INSERT INTO review_private(review_id, namespace, name, value_json) VALUES (?, ?, ?, ?)
+      ON CONFLICT(review_id, namespace, name) DO UPDATE SET value_json = excluded.value_json`, id, namespace, name, JSON.stringify(value));
+  }
+
+  /** Browser origin changes when the loopback server restarts. Documents and drafts need stable private storage.
+   * A late keepalive from a previous window may only supersede older values of the same fields. */
+  navigation(id: ReviewId): Record<string, unknown> {
+    return Object.fromEntries(this.#all("SELECT field, value_json FROM review_navigation WHERE review_id = ?", id)
+      .map((row) => [str(row.field), JSON.parse(str(row.value_json))]));
+  }
+  saveNavigation(id: ReviewId, patch: Record<string, unknown>, at: number): void {
+    this.transaction(() => {
+      const save = this.#db.prepare(`INSERT INTO review_navigation(review_id, field, saved_at, value_json) VALUES (?, ?, ?, ?)
+        ON CONFLICT(review_id, field) DO UPDATE SET saved_at = excluded.saved_at, value_json = excluded.value_json
+        WHERE excluded.saved_at >= review_navigation.saved_at`);
+      for (const [field, value] of Object.entries(patch)) {
+        if (field !== "_writtenAt") save.run(id, field, at, JSON.stringify(value));
+      }
+    });
+  }
+
+  // Keep private marks out of general preferences and every agent-facing review representation.
+  workspace(id: ReviewId): WorkspaceMark[] {
+    return this.#all("SELECT value_json FROM ui_pref WHERE instr(key, ?) = 1", `workspace:${id}:`).map((row) => JSON.parse(str(row.value_json)) as WorkspaceMark);
+  }
+  mark(id: ReviewId, mark: WorkspaceMark): void {
+    const key = `workspace:${id}:${mark.kind}:${mark.kind === "file" ? mark.path : mark.item}`;
+    if (!mark.value || (Array.isArray(mark.value) && !mark.value.length)) this.#run("DELETE FROM ui_pref WHERE key = ?", key);
+    else this.setPref(key, mark);
+  }
+
   prefRows(): { key: string; json: string }[] {
-    return this.#all("SELECT key, value_json FROM ui_pref").map((r) => ({ key: str(r.key), json: str(r.value_json) }));
+    return this.#all("SELECT key, value_json FROM ui_pref WHERE key NOT GLOB 'workspace:*' AND key NOT GLOB 'environment:*'").map((r) => ({ key: str(r.key), json: str(r.value_json) }));
   }
   setPref(key: string, value: unknown): void {
     this.#run("INSERT INTO ui_pref(key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json", key, JSON.stringify(value));

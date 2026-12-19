@@ -19,7 +19,7 @@ export function createUpdater(): AppUpdates {
   // A local feed in place of GitHub's, as T3 Code's mock update server is, so an installed app on a temp home can be
   // updated end to end.
   const testFeed = process.env.REVIEW_UPDATE_FEED || null;
-  const reason = updateOffReason({
+  const reason = process.env.REVIEW_RUNTIME === "private" ? "This private preview does not receive release updates." : updateOffReason({
     packaged: app.isPackaged,
     platform: process.platform,
     isolatedHome: Boolean(process.env.REVIEW_HOME) && testFeed === null,

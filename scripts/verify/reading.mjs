@@ -59,10 +59,10 @@ const MAX_WORDS = 250;
 /** How far below the scroller's top the outline puts a section it scrolls to, as ItemPage's OUTLINE_LINE. */
 const OUTLINE_LINE = 16;
 
-/** The light theme's canvas, as the design tokens of the checkout under test define it: the first `--canvas` of its design.css. */
-function lightCanvas() {
-  const hex = /--canvas:\s*#([0-9a-f]{6})/i.exec(readFileSync(join(app, "src", "renderer", "design.css"), "utf8"))?.[1];
-  need(hex !== undefined, "design.css names no --canvas colour");
+/** The item page uses the card surface. The overview uses the canvas. */
+function lightPage(overview = false) {
+  const hex = (overview ? /--canvas:\s*#([0-9a-f]{6})/i : /--card:\s*#([0-9a-f]{6})/i).exec(readFileSync(join(app, "src", "renderer", "design.css"), "utf8"))?.[1];
+  need(hex !== undefined, "design.css is missing the expected light background");
   return `rgb(${[0, 2, 4].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
 }
 
@@ -133,8 +133,11 @@ async function noPictureItem(w) {
   const next = top[top.findIndex((b) => b.id === "summary") + 1];
   need(next !== undefined && top.some((b) => b.id === "summary"), "the measures name no block after the summary");
   const rows = await fileRows(w.page);
-  const open = rows.filter((row) => row.open);
-  need(open.length === 1 && (open[0].tests > 0 || open[0].excerpts > 0), `the file rows read ${JSON.stringify(rows)}, not the lead test's row open alone`);
+  const coverage = w.page.locator("[data-item-page] [data-reading-coverage]");
+  const { content } = await w.ui.item(w.review, NO_PICTURE);
+  need(rows.length === content.files.length && rows.every(row => !row.open && !row.tests), "unexpected file rows for a test-led item");
+  need(await coverage.isVisible() && !(await coverage.evaluate(el => el.open)), "Tests and coverage should start collapsed");
+  need(await coverage.locator("[data-test]").count() === content.tests.length, "missing test citations in Tests and coverage");
   const pictures = await w.page.locator("[data-item-page] [data-shot]").count();
   need(pictures === 0, `the page draws ${pictures} picture blocks`);
   return { ...m, afterSummary: next.id, rows };
@@ -157,8 +160,8 @@ async function noEvidence(w) {
 async function oldItem(w) {
   await w.openItem(OLD_ITEM);
   const m = await w.measure();
-  const said = (await w.page.locator('[data-item-page] [data-section="why"] [data-no-why]').innerText()).trim();
-  need(said === "No reason was written for this item.", `section 2 says "${said}"`);
+  need(await w.page.locator('[data-item-page] [data-section="why"]').count() === 0, "An item without a rationale should lead directly to evidence");
+  need(afterTitle(m.blocks).slice(0, 2).map((b) => b.id).join() === "summary,evidence", "Expected summary followed by evidence");
   return m;
 }
 
@@ -282,7 +285,7 @@ async function overviewEnd(w) {
 async function light(w) {
   await w.openItem(QUESTION);
   const m = await w.measure();
-  const canvas = lightCanvas();
+  const canvas = lightPage();
   need(m.background === canvas, `the page's background is ${m.background}, not the light canvas ${canvas}`);
   return m;
 }
@@ -432,6 +435,7 @@ const blocksOf = (page) =>
  * answers how far below the scroller's top it is and whether the scroller is at its end.
  */
 async function scrollByOutline(w, label, target) {
+  await w.page.locator("[data-item-outline]").click();
   await w.page.locator("[data-item-page] [data-outline] [data-outline-to]", { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }).click();
   const at = await until(
     () =>
@@ -576,6 +580,8 @@ async function sameKind(w) {
 /** The question item with the panel open in light: the BeforeAfter stacks in the narrowed column, and nothing scrolls sideways. */
 async function panelLight(w) {
   await w.openItem(QUESTION);
+  // Keep the guide open so the document has to fit between the two panes.
+  await w.page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });
   await w.page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first().click();
   await until(() => w.page.locator("[data-viewer='shot'] [data-side]").count(), (n) => n > 0, "the panel's screenshot");
   await w.settled();
@@ -585,7 +591,7 @@ async function panelLight(w) {
   const [before, after] = await sides.locator("[data-side-of]").evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((r) => ({ top: Math.round(r.top), bottom: Math.round(r.bottom) })));
   need(before !== undefined && after !== undefined && after.top >= before.bottom, `the sides read ${JSON.stringify({ before, after })}, not one over the other`);
   const m = await w.measure();
-  need(m.viewer?.kind === "shot" && m.background === lightCanvas(), `the panel is ${m.viewer?.kind} on ${m.background}`);
+  need(m.viewer?.kind === "shot" && m.background === lightPage(), `the panel is ${m.viewer?.kind} on ${m.background}`);
   await w.shot();
   await w.page.keyboard.press("Escape");
   await until(() => w.page.locator("[data-viewer]").count(), (n) => n === 0, "the panel after Esc");
@@ -765,7 +771,7 @@ async function keysLight(w) {
   const outline = w.page.locator("[data-item-page] [data-outline] [data-outline-to]", { hasText: /^Evidence$/ });
   const current = await until(() => outline.getAttribute("aria-current"), (c) => c === "location", "the outline's mark on Evidence");
   const m = await w.measure();
-  const canvas = lightCanvas();
+  const canvas = lightPage();
   need(m.background === canvas, `the page's background is ${m.background}, not the light canvas ${canvas}`);
   return { ...m, landed, evidence, current };
 }
@@ -1389,7 +1395,7 @@ async function caretPanelLight(w) {
   await w.page.keyboard.press("Escape");
   await w.settled();
   const m = await w.measure();
-  need(m.viewer?.kind === "shot" && m.background === lightCanvas(), `the panel is ${m.viewer?.kind} on ${m.background}`);
+  need(m.viewer?.kind === "shot" && m.background === lightPage(), `the panel is ${m.viewer?.kind} on ${m.background}`);
   return { ...m, box, commentSizes: await bodySizes(comments) };
 }
 
@@ -1562,7 +1568,7 @@ function commitSecond(w, pr) {
 /** Opens the second review from the list of reviews, as the user would, on its overview: from the Settled group once it is settled. */
 async function openSecond(w, settled = false) {
   const { id } = secondReview(w);
-  await w.page.locator("[data-back]").click();
+  await w.page.locator("[data-title-home]").click();
   await w.page.locator("[data-home-row]").waitFor();
   const row = w.page.locator(`${settled ? "[data-settled-group] " : ""}[data-review-row="${id}"]`);
   await until(
@@ -1682,7 +1688,7 @@ async function prLightNarrow(w) {
   const view = await w.page.locator("[data-page-scroll]").boundingBox();
   need(box !== null && box.y < view.y + view.height && box.y + box.height > view.y, "the PR description is off screen at the overview's end");
   const m = await w.measure();
-  const canvas = lightCanvas();
+  const canvas = lightPage(true);
   need(m.background === canvas, `the page's background is ${m.background}, not the light canvas ${canvas}`);
   return m;
 }
@@ -1695,8 +1701,7 @@ async function prLightNarrow(w) {
 async function openTiming(w) {
   const samples = [];
   for (let i = 0; i < 10; i += 1) {
-    await w.page.locator("[data-back]").click();
-    await w.page.locator("[data-home-row]").click();
+    await w.page.locator("[data-title-home]").click();
     const card = w.page.locator(`[data-review-card="${w.review}"] [data-card-open]`);
     await card.waitFor();
     await w.page.evaluate(() => {
@@ -2134,7 +2139,7 @@ const SCENARIOS = [
   { slug: "plain-item", rules: [...ITEM_RULES, "why"], run: plainItem },
   { slug: "no-picture-item", rules: [...ITEM_RULES, "why"], run: noPictureItem },
   { slug: "no-evidence", rules: ITEM_RULES, run: noEvidence },
-  { slug: "old-item", rules: ITEM_RULES, run: oldItem },
+  { slug: "old-item", rules: ["line", "sizes", "sideways"], run: oldItem },
   { slug: "light", rules: ITEM_RULES, scheme: "light", run: light },
   { slug: "narrow", rules: ITEM_RULES, width: 1280, run: narrow },
   { slug: "needs-jump", rules: ["sideways"], run: needsJump },
@@ -2153,7 +2158,7 @@ const SCENARIOS = [
   { slug: "keys-light", rules: ["sideways"], scheme: "light", run: keysLight },
   { slug: "panel", rules: ["sideways"], run: panel },
   { slug: "panel-shot", rules: ["sideways"], run: panelShot },
-  { slug: "panel-light", rules: ["sideways"], scheme: "light", run: panelLight },
+  { slug: "panel-light", rules: ["sideways"], scheme: "light", width: 1280, run: panelLight },
   { slug: "comments", rules: ["sideways"], run: comments },
   { slug: "comment-on-why", rules: ["sideways"], run: commentOnWhy },
   { slug: "comment-in-row", rules: ["sideways"], run: commentInRow },
@@ -2415,11 +2420,18 @@ async function openWalk(row, file = null) {
   page.on("console", (m) => (m.type() === "error" || m.type() === "warning") && logged.push(`${m.type()}: ${m.text()}`));
   page.on("pageerror", (e) => logged.push(`threw: ${String(e)}`));
   await page.goto(server.url);
-  const toReview = async () => {
+  const toReview = async (startOnOverview = false) => {
     await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click({ timeout: 30_000 });
-    await page.locator("[data-page-scroll] [data-overview]").waitFor();
+    // A new browser context can still resume the last page saved by the server.
+    const overview = page.locator("[data-page-scroll] [data-overview]");
+    await page.locator("[data-review-page]").first().waitFor();
+    if (startOnOverview) {
+      const entry = page.locator("[data-overview-entry]");
+      if (await entry.getAttribute("aria-current") !== "page") await entry.click();
+      await overview.waitFor();
+    }
   };
-  await toReview();
+  await toReview(true);
   // Loads the window again from the server's URL, since the token the page was opened with is spent once it is read. The
   // window opens on the review it last showed, or on the list of reviews.
   const reload = async () => {

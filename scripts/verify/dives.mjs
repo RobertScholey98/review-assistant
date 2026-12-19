@@ -94,7 +94,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   const noPill = async (what) => {
     // The button follows a selection by a tenth of a second, so its absence is read after that.
     await sleep(450);
-    if ((await pill.count()) !== 0) throw new Error(`${what} gets the Dive deeper button`);
+    if ((await pill.count()) !== 0) throw new Error(`${what} gets the Learn button`);
     await unselect();
   };
   const pillFor = async () => {
@@ -178,7 +178,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
       focusOnIt: button.contains(document.activeElement),
     };
   });
-  same([placed.text, placed.tabIndex, placed.shortcut, placed.focusOnIt], ["Dive deeper D Comment C", -1, "D", false], "the buttons' words, and that Dive deeper takes no focus");
+  same([placed.text, placed.tabIndex, placed.shortcut, placed.focusOnIt], ["Learn D Comment C", -1, "D", false], "the buttons' words, and that Learn takes no focus");
   if (placed.selected === 0) throw new Error("the drag selected nothing");
   if (placed.off > 2 || placed.gap < 4 || placed.gap > 8) throw new Error(`the button sits ${placed.off} px off the selection's centre and ${placed.gap} px under it`);
   same(await pillFor(), ["risk", null], "where a dive from the drag would land");
@@ -186,7 +186,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await page.keyboard.press("Escape");
   await pill.waitFor({ state: "detached", timeout: 5000 });
   await unselect();
-  await say("a drag over a sentence under What it costs puts Dive deeper and Comment under the selection, centred on it, and Escape takes them away");
+  await say("a drag over a sentence under What it costs puts Learn and Comment under the selection, centred on it, and Escape takes them away");
 
   // ---- 2. selections made through the selection API ----
   at("which selections get the button");
@@ -229,16 +229,15 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await reads(async () => firstLine((await sentTo(spareThread, 2))[1]), `[review] review ${seed.review} · dive ${spare} · dropped`, "what Discard sent the dive's thread");
   await say("words sent before T3 answers the start wait for the thread and reach it first, and Discard drops the dive and tells its thread");
 
-  at("a dive started from a test inside a file's row");
-  const testFile = itemPage.locator('[data-file="test/button.test.ts"]');
-  if ((await testFile.getAttribute("data-file-row")) !== "open") await testFile.locator("[data-file-toggle]").click();
-  await testFile.locator('[data-test="0"]').waitFor({ timeout: 5000 });
-  await select('[data-file="test/button.test.ts"] [data-test="0"]');
-  same(await pillFor(), ["tests", null], "a selection in a test inside a file's row");
+  at("a dive started from a cited test");
+  const coverage = itemPage.locator("[data-reading-coverage]");
+  if (!(await coverage.evaluate(el => el.open))) await coverage.locator("summary").click();
+  await select('[data-reading-coverage] [data-test="0"]');
+  same(await pillFor(), ["tests", null], "a selection in Tests and coverage");
   const beforeTest = t3.started().length;
   await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
-  // A row can be shut, so the dives of the tests it holds sit at the foot of the files.
+  // The dive stays at the foot of the files when Tests and coverage closes.
   const testDive = itemPage.locator('[data-section-holds] > [data-section="tests"] [data-dive-row]');
   await testDive.waitFor({ timeout: 10_000 });
   const fromTest = Number(await testDive.getAttribute("data-dive-row"));
@@ -247,9 +246,9 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await chat.locator("[data-chat-discard]").click();
   await row(fromTest).waitFor({ state: "detached", timeout: 10_000 });
   await chat.waitFor({ state: "detached" });
-  await testFile.locator("[data-file-toggle]").click();
-  await reads(() => testFile.getAttribute("data-file-row"), "shut", "the test's row shut again");
-  await say("words of a test inside a file's open row start a dive under Tests, whose row waits at the foot of the files");
+  await coverage.locator("summary").click();
+  await reads(() => coverage.evaluate(el => el.open), false, "Tests and coverage shut again");
+  await say("selecting a cited test starts a dive under Tests at the foot of the files");
 
   // ---- 3. the chat, from the click to T3's answer ----
   at("the chat before T3 has answered the start");
@@ -265,7 +264,7 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
     await focusIs("[data-chat-box]", "the chat's text box");
     await reads(lineOf(chat), "Starting a thread in T3", "the chat's line while T3 is held");
     const dialog = await chat.evaluate((el) => [el.getAttribute("role"), el.getAttribute("aria-modal"), document.getElementById(el.getAttribute("aria-labelledby"))?.textContent, document.getElementById(el.getAttribute("aria-describedby"))?.textContent]);
-    same(dialog, ["dialog", "false", "Dive deeper", firstCost], "the chat as a screen reader meets it");
+    same(dialog, ["dialog", "false", "Learn", firstCost], "the chat as a screen reader meets it");
     same(await page.evaluate(() => [CSS.highlights.has("dive"), getSelection().isCollapsed]), [true, true], "the selection, painted in the page and no longer selected");
     const waiting = section("risk").locator("[data-dive-row]");
     await waiting.waitFor({ timeout: 10_000 });
@@ -778,7 +777,7 @@ export async function settledDives({ page, same, openItem }, dives) {
       getSelection().selectAllChildren(el);
     }, selector);
     await sleep(450);
-    if ((await page.locator("[data-dive-pill]").count()) !== 0) throw new Error("a settled review offers Dive deeper on a selection");
+    if ((await page.locator("[data-dive-pill]").count()) !== 0) throw new Error("a settled review offers Learn on a selection");
     await page.keyboard.press("d");
     await sleep(300);
     if ((await page.locator("[data-dive-chat]").count()) !== 0) throw new Error("D started a dive on a settled review");

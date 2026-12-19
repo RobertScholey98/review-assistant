@@ -1,0 +1,63 @@
+/* A slot is only a handle to move a pane by. The pane and its resize handle lay out as if they were in the row. */
+[data-pane-slot] { display: contents; }
+/* Its width is only known once the row is measured. Until then it gives way, as when the sidebar slides in, so the row never runs over. */
+[data-pane-slot][data-pane-flexible] > [id^="pane-"] { flex: 1 1 0; }
+
+[data-pane-handle], [data-pane-grip] { touch-action: none; }
+[data-pane-grip] {
+  cursor: grab;
+  &:focus-visible { color: var(--fg); }
+}
+
+/* The one pane with no header keeps its grip in the gutter beside the text, where the Diff's and Chat's headers have theirs. */
+[data-review-page] > [data-pane-grip-place] {
+  position: absolute;
+  top: calc((max(2.875rem, var(--spacing-10)) - var(--spacing-6)) / 2);
+  left: var(--spacing-2);
+  z-index: var(--z-index-raised);
+}
+
+/* The pointer belongs to the drag, so no page under it may take it, and nothing it passes over may answer. */
+:root[data-pane-dragging] {
+  user-select: none;
+  & * { cursor: grabbing !important; }
+  &[data-pane-dragging="refused"] * { cursor: not-allowed !important; }
+  & [data-browser-guest] { pointer-events: none; }
+  & [data-pane-moving] > [id^="pane-"] { opacity: .6; }
+}
+
+/* The window's own buttons sit over the start of the strip. */
+:root[data-traffic-lights]:not([data-fullscreen]) [data-pane-strip] { padding-left: 82px; }
+
+/* A pane on its way to another window is laid out at the width it will have there, and never seen here. */
+[data-pane-waiting] {
+  position: fixed;
+  inset-block: 0;
+  left: -100000px;
+  display: flex;
+  visibility: hidden;
+}
+
+[data-pane-drop-line] {
+  position: fixed;
+  z-index: var(--z-index-sticky);
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: var(--radius-lg);
+  background-color: var(--accent);
+  pointer-events: none;
+  @media (prefers-reduced-motion: no-preference) { animation: drop-line 100ms ease-out; }
+}
+@keyframes drop-line {
+  from { opacity: 0; }
+}
+[data-pane-drag-chip] {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-index-toast);
+  pointer-events: none;
+}
+[data-pane-drag-chip][data-refused] [data-pane-drag-name] { opacity: .6; }
+/* Chat's header has a wider inset than the other headers. Its grip lines up with theirs, close to the icon it leads. */
+[data-item-chat] > [data-pane-heading] > [data-pane-grip-place] { margin-inline: calc(-1 * var(--spacing-1)); }

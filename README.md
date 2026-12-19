@@ -1,6 +1,48 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/owl.png" width="64" height="64" alt="">
 
 # Review Assistant
+
+This branch includes a [private runtime preview](docs/v2/preview.md). See the [v2 design](docs/v2/README.md) and [delivery checklist](docs/v2/delivery.md) for what works and what remains. The private app uses its own Codex and Claude sessions. Try the Apple Silicon build with the [example walkthrough](docs/v2/preview.md#try-the-example). Build from source with `REVIEW_RUNTIME=private npm start` after [installing the runtime](docs/v2/preview.md#build-and-check-from-source).
+
+## Running a project in a review
+
+Open **Home → Projects** to add a Git repository or select a project from an existing review. **Edit** saves an optional setup command, a start command and a preview address locally for that repository. Setup runs before each start. Leave the fields blank to detect scripts from the reviewed checkout.
+
+**Suggest setup** asks a model to fill in the three fields. It reads the repository and runs nothing. Check the commands before you save them, since text in a repository can steer a model. Nothing runs until you choose **Run application** in a review. The [preview guide](docs/v2/preview.md#let-a-model-suggest-the-setup) has the details.
+
+You or an agent can also share a named launch command in the repository’s root `t3.json`. For example, a Vite project with an npm dev script can use this entry in its scripts list.
+
+```json
+{
+  "scripts": [
+    {
+      "name": "Web",
+      "command": "npm run dev -- --host 127.0.0.1 --port 5173",
+      "previewUrl": "http://localhost:5173/dashboard"
+    }
+  ]
+}
+```
+
+Open **Verify → Application** in the review to inspect the command and choose **Run application**. Review Assistant prefers your local setup, then eligible preview scripts in `t3.json`, then start scripts in `package.json`. It skips lifecycle hooks. Commands run in the reviewed checkout with your user permissions. Check them before running and keep secrets out of project settings.
+
+If the start command reads `PORT`, a preview path such as `/dashboard` lets Review Assistant choose the port. A full localhost URL names the port the project usually uses. If another program has that port, for example a second copy of the project, the review's copy is followed to the port it gets. The command has to be able to move: it can read `PORT`, which then holds a free port, or try the next port as Vite does. A command that insists on the busy port, such as one with `--strictPort`, fails and the reason says so. The [preview guide](docs/v2/preview.md#when-the-usual-port-is-busy) has the details. Once the server is ready, items with a `route` open that page on the running app. **Pages in this review** lists all those links.
+
+In the desktop app, a review on the private runtime opens these links in the **Browser** pane, a fourth pane beside Review, Diff and Chat. That covers the service link in **Verify → Application**, the **Pages in this review** list and the page link on an item. The query string and fragment are kept. Toggle the pane from **Browser** in the footer's pane controls. Each review remembers its width, whether it was open and its tabs. **F6** and **Shift+F6** move between the panes of the window you are in, this one included.
+
+You can rearrange the four panes. Drag one by its header or its grip to another place in the row, onto another window, or outside every window to give it a window of its own. The grip also opens a menu with the same moves. Every window shows the same place in the review. Close a pane window and its panes go back to the main window, which always keeps one. Each review remembers its arrangement. A Browser page loads again when its pane changes window, or is hidden and shown after having a window to itself: its history and form text come back, but not what it held only in memory. The [preview guide](docs/v2/preview.md#arrange-the-panes) has the details and the limits.
+
+To use your own browser instead, click a link with Cmd or Shift held (Ctrl or Shift on Windows and Linux), middle-click it, or choose the small **Open in your browser** button beside it. The pane has the same button for the page it shows. A plain browser and a review on the external bridge have no pane, and the links open a new tab in your browser as before.
+
+The pane has back, forward, reload and stop, an address bar, up to eight tabs, viewport sizes for two phones, a tablet and a laptop, a screenshot that attaches to the chat and **Inspect the page** for DevTools. **More** holds **Reload without the cache** and **Clear cookies and site data**, and takes in the viewport sizes, the screenshot, **Inspect the page** and **Open in your browser** when the pane is narrow. A bare local address such as `localhost:3000/path` or `127.0.0.1:3000` gets `http://` and any other bare host gets `https://`. The bar does not search.
+
+A link brings forward the tab already showing that page, or opens a new one. With eight tabs open it loads in the front tab and replaces its page. A window a page asks for opens as a tab, or is refused with a notice when eight are open.
+
+With focus inside the page, Cmd/Ctrl+B, F6 and Shift+F6 still go to the app. Cmd/Ctrl+L focuses the address bar, Cmd/Ctrl+R reloads the page (with Shift, without the cache), Cmd/Ctrl+T opens a tab and Cmd/Ctrl+W closes the one in front. Every other key stays with the page.
+
+Every page in the pane is treated as hostile. It has no Node, no preload and no access to the app's IPC, and it can't reach Review Assistant's own server. Each project's pages share one set of cookies and storage, apart from the app's and from every other project's, which lasts between launches. Only `http` and `https` addresses load. A page may write to the clipboard and is denied every other permission. Downloads and printing are off, and certificate errors are never bypassed. A page that floods its console is stopped with a notice and loaded again once. The [preview guide](docs/v2/preview.md#test-pages-in-the-browser-pane) has the full list, with the one gap in printing.
+
+## Original external workflow
 
 A local Electron app that keeps a code review current. A review is a guide to everything on one branch (the tip) that is not yet on another (the base): chapters of items, each one behaviour or decision you can say yes or no to. An agent in a T3 Code thread writes the items through the `review` CLI, and that thread is the review's author. You approve an item, or comment on it, and the changes you ask for go back to the author, as you'd hand a pull request's review back to the one who wrote it. You can also select words on an item's page and dive deeper. A T3 thread of its own answers that one question, and the answer lands under the section you selected in.
 
@@ -18,7 +60,7 @@ Review Assistant keeps the guide's chapters and items and replaces what was froz
 - A review can have a reading order: groups of items, each with a few words on why they belong together. You turn on In order in the sidebar to read by it. A review with long items or no reading order offers Tighten, which asks the T3 thread that wrote the review to tighten it.
 - The note box and Needs change are now comments: on words you select, at the foot of an item, or on the overview about the whole review. The changes you ask for go to the T3 thread that wrote the review, together, when you press Send changes.
 - "Changed since you approved" and "these words are behind the code" are worked out from the files each item lists.
-- A question about an item no longer needs a new conversation. You select the words you want to know more about and press Dive deeper, and the answer is kept on the page where you asked.
+- A question about an item no longer needs a new conversation. You select the words you want to know more about and press Learn, and the answer is kept on the page where you asked.
 
 ## Your first review
 
@@ -30,7 +72,15 @@ Install the app from the latest release on this repository's Releases page: the 
 2. Press Start the review. The app makes an empty review and starts a T3 thread in the repository that writes it. That thread is the review's author.
 3. While the author writes, the overview says a thread was started to write the review, with Open in T3 to watch it. Chapters and items show in the sidebar as the agent commits them, with no reload. The app can't tell whether the agent is still at work, so look in T3 before you ask for more.
 4. Open an item from the sidebar. Select a few of its words, press Comment under the selection, type, and press Request change. The comment waits in the open round until you press Send changes at the right of the header.
-5. When an item's words and code hold up, press Approve in the bar at the foot of the item, or Approve and next. Its mark in the sidebar turns to approved.
+5. When an item's words and code hold up, press Approve in the bar at the foot of the item, or press `A` to approve and advance. Its mark in the sidebar turns to approved.
+
+## Reading a review
+
+Use **Next** to follow the guide. At a chapter boundary you can check outstanding decisions and read the next introduction. **Status** brings you back to parked items, private notes, comments and files changed since approval.
+
+Open a file reference to see the full file with changes inline. The guide folds away and returns when you close the viewer. Pin the guide to keep it open during inspection. The separate pin in the file viewer keeps that file in place when you move to another item. Both pins last for the current session.
+
+You can approve a single changed block or the entire file. If the file changes, the previous decision becomes stale. Approving a file leaves the individual review items for you to consider. Read markers, parked items, private notes and file decisions are saved locally.
 
 ## Review with it
 
@@ -65,9 +115,9 @@ When the work is done, you settle the review. The window asks first, and warns w
 
 When the agent changes the code, it rewrites the item through the CLI and the window updates at once. The app talks to T3 only through the `t3` CLI, in `src/core/bridge/t3.ts`.
 
-## Dive deeper
+## Learn
 
-You select prose or code inside one section of an item's page. A button reading Dive deeper shows under the selection, and `D` does the same. A selection inside an earlier dive's answer starts a dive nested in that one. A selection in a file's diff in the viewer works the same way while an item is on the page: the chat opens in the viewer, the agent is told the file and the lines, and the answer lands under the item's Files.
+You select prose or code inside one section of an item's page. A button reading Learn shows under the selection, and `D` does the same. A selection inside an earlier dive's answer starts a dive nested in that one. A selection in a file's diff in the viewer works the same way while an item is on the page: the chat opens in the viewer, the agent is told the file and the lines, and the answer lands under the item's Files.
 
 - Each dive starts a T3 thread of its own, with no worktree. T3 runs it in the project's folder, and `review context` tells the agent where the tip is checked out.
 - A chat opens where you selected, and its text box works at once. The agent asks with `review ask`, and its options show as buttons. Your choice or your typed words go to the thread through `t3 thread send`.
@@ -101,6 +151,10 @@ npm run seed         # opens the app on a temp home with a demo review
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
 npm run verify:2     # the Electron app: a reading order, an item's sections and rows, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
 npm run verify:reading  # the reading walk in Chromium: each screen of the demo review against the reading rules, the keys and the outline, and the time from J to the next item
+npm run verify:browser  # the Browser pane in the Electron app (scripts/verify/browser.mjs) against the application in scripts/verify/browser-fixture.mjs: page links, the controls, tabs, shortcuts and the right-click menu, what a page is refused, loads that fail or give no page, a new port, a crash, clearing site data and the pane after a reload
+npm run verify:panes  # the review's panes reordered in the main window of the Electron app, by dragging and from the grip's menu: where a pane lands, what it keeps, widths and dividers, F6, a narrow window and the order after a reload
+npm run verify:pane-windows  # panes in windows of their own, moved from the menu: what they keep, the windows staying in step, shortcuts, menus and dialogs in each, what a page is refused there, and closing, hiding, reloading and quitting
+npm run verify:pane-drags  # panes dragged between windows and out to new ones: where they land, the label outside the windows, a Browser page's history and form text, refusals, and every way a drag can end
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 npm run dist         # builds, then packages this platform's installer into release/
@@ -116,7 +170,7 @@ In the Actions tab, open **Release**, choose **Run workflow** on `master`, and p
 
 The run typechecks and tests on Windows. Then it builds the Windows installer (x64) and the macOS `.dmg` and `.zip` (Apple silicon and Intel) at the new version. It publishes them as a GitHub release tagged with that version, with generated notes. Nothing is committed back: the version lives in the tag, and `version` in `package.json` only labels a checkout.
 
-The release also carries `latest.yml` and `latest-mac.yml`, the feed an installed app updates from. It checks soon after it starts and every 30 minutes after, downloads a newer release in the background, and installs it when you press Restart to update at the foot of the sidebar or quit. The button beside Settings checks by hand, and Settings → Updates can turn the background download off. An app installed from a release older than this one has no updater, so install the next release by hand once.
+The release also carries `latest.yml` and `latest-mac.yml`, the feed an installed app updates from. It checks soon after it starts and every 30 minutes after, downloads a newer release in the background, and installs it when you press Restart to update at the foot of the sidebar or quit. Open Settings beside the notification bell and choose Updates to check manually or turn off background downloads. An app installed from a release older than this one has no updater, so install the next release by hand once.
 
 ## The `review` command
 

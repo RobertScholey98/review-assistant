@@ -143,6 +143,8 @@ describe("the T3 bridge", () => {
     // A link the window couldn't follow is no link, and the rest of the reading stands.
     setFirst({ link: "t3code://threads/1" });
     expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "running", activeRunId: run(3), latestRunId: run(3), pending: 2, link: null, worktreePath: null } });
+    setFirst({ pendingBackgroundTasks: [{ type: "shell" }, { type: "agent" }] });
+    expect(await bridge.status(FIRST)).toMatchObject({ kind: "ok", status: { background: 2 } });
     // Reading the status leaves a link to be read as before.
     setFirst({ link: FIRST_LINK });
     expect(await linkOf(bridge, FIRST)).toBe(FIRST_LINK);

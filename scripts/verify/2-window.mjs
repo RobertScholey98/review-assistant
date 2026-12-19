@@ -3,7 +3,7 @@
 // sidebar in that order, and reads the offer to tighten a review. It reads an item's blocks, its file rows and the
 // rows of Also on file, opens one row and finds it open on the next item and after a reload, opens a screenshot and a
 // diff, reads a chapter, a title and a screenshot whose words name code, and a shut row's button as a screen reader
-// hears it, reads the verdict bar's four buttons, commits on the branch of the thread the seed started from an item
+// hears it, reads the verdict bar's buttons, commits on the branch of the thread the seed started from an item
 // and merges it the way an agent would, and approves. It dives deeper from a selection, with the steps in dives.mjs,
 // comments, with the steps in chains.mjs, and sends a round of requests to the review's author, with the steps in
 // rounds.mjs, asks in chains, with the steps in asks.mjs, and discusses chains in disposable T3 threads, with the
@@ -103,14 +103,15 @@ try {
   const card = page.locator(`[data-review-card="${seed.review}"]`);
   await card.locator("[data-card-threads]").waitFor();
   const cardThreads = `${await card.locator("[data-card-failed]").innerText()} · ${await card.locator("[data-card-threads]").innerText()}`;
-  if (cardThreads !== "1 couldn't start · 5 threads open") throw new Error(`the card says "${cardThreads}"`);
+  if (cardThreads !== "1 thread couldn't start · 5 threads open") throw new Error(`the card says "${cardThreads}"`);
   say("the card counts the threads that started, and the start that failed apart from them");
 
-  const row = page.locator(`[data-review-row="${seed.review}"]`);
-  const rowText = (await row.innerText()).split(/\s*\n\s*/).join(" | ");
-  if (!/^Storefront UI refresh \| 1 thread couldn't start \| (now|\d+[mhd])$/.test(rowText)) throw new Error(`the sidebar row reads "${rowText}"`);
-  if ((await row.locator('[data-status-mark="failed"]').count()) !== 1) throw new Error("the sidebar row has no mark for the failed start");
-  say("the sidebar row shows the review's age, and marks the start that failed");
+  if (await page.locator("[data-slot=sidebar], [data-sidebar=trigger]").count()) throw new Error("Home still shows a sidebar");
+  if (await page.locator("[data-new-review]").count() !== 1) throw new Error("Home should have one New review action");
+  if (await card.locator("[data-card-open]").innerText() !== "Storefront UI refresh") throw new Error("the Home row lost the review title");
+  if (!/^(now|\d+[mhd])$/.test(await card.locator("[data-card-age]").innerText())) throw new Error("the Home row lost the review age");
+  if (await card.locator('[data-status-mark="failed"]').count() !== 1) throw new Error("the Home row has no mark for the failed start");
+  say("Home shows one list with the review's title, age and failed start");
 
   await card.locator("[data-card-open]").click();
   await page.locator("[data-overview]").first().waitFor();
@@ -272,13 +273,17 @@ try {
   await openItem("errors-say-what-failed");
   // The next item in the reading order opens the next group. In the review's own order it would be toast-becomes-notice.
   await page.keyboard.press("j");
+  const boundary = page.locator("[data-review-status]");
+  await boundary.waitFor();
+  if (!(await boundary.innerText()).includes("Tokens the rest uses")) throw new Error("The checkpoint omits the next reading group");
+  await boundary.getByRole("button", { name: "Continue", exact: true }).click();
   await page.locator('[data-item-page="colour-tokens"]').waitFor();
   await page.locator('[data-path-group-items="2"] [data-item-row="colour-tokens"][aria-current="true"]').waitFor();
   await page.keyboard.press("k");
   await page.locator('[data-item-page="errors-say-what-failed"]').waitFor();
   // From here the next item the user hasn't reviewed is button-two-sizes by the reading order, and toast-becomes-notice without it.
   await openItem("retry-with-backoff");
-  await page.locator("[data-next-unreviewed]").click();
+  await page.keyboard.press("n");
   await page.locator('[data-item-page="button-two-sizes"]').waitFor();
   await page.locator('[data-path-group-items="3"] [data-item-row="button-two-sizes"][aria-current="true"]').waitFor();
   await shot("3g-in-order-item");
@@ -319,8 +324,9 @@ try {
   await openItem("colour-tokens");
   // The item's agent added three sections: a BeforeAfter, a Costs that names two of the three costs, and a Ruling. They
   // follow Needs you, and the costs the Costs leaves out stay in Also on file, in a row that is the section risk too.
-  same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "threads"], "the item's sections, top to bottom");
-  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why it is done this way", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Also on file", "Comments", "Threads"], "the item's blocks, top to bottom");
+  same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "tests", "threads"], "the item's sections, top to bottom");
+  same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Further context", "Comments", "Threads"], "the item's blocks, top to bottom");
+  same(await itemPage.locator("section[data-why-source]").count(), 0, "legacy content with no source remains unattributed");
   if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
   if (!(await itemPage.locator("[data-item-why]").innerText()).startsWith("The user ruled that the dark theme comes from the tokens")) throw new Error(`the why reads "${await itemPage.locator("[data-item-why]").innerText()}"`);
   await drawn('[data-item-page] [data-section="shot"] [data-shot="0"]', "the first screenshot pair");
@@ -338,7 +344,7 @@ try {
       await page.locator("[data-item-bar] [data-needs-chip]").innerText(),
       await page.locator("[data-item-bar] [data-item-back]").count(),
     ],
-    ["Chapter 1 · Look and feel · item 1 of 8", 1, "Needs you · 1", 0],
+    ["Look and feel", 1, "Needs you · 1", 0],
     "the item bar: where the item sits and its status, the question count, and no Back before a jump",
   );
   same(
@@ -372,17 +378,24 @@ try {
     "the item's rows of Also on file on first sight, with What you ruled and two costs drawn in the sections the agent added",
   );
   if ((await section("arch").count()) + (await section("history").count()) !== 0) throw new Error("a row with nothing in it shows");
-  if ((await itemPage.locator('[data-section][data-fold] li, [data-section][data-fold] [data-quote], [data-test], [data-excerpt]').count()) !== 0) throw new Error("a shut row or file shows its body");
+  if ((await itemPage.locator('[data-section][data-fold] li, [data-section][data-fold] [data-quote], [data-file] [data-test], [data-excerpt]').count()) !== 0) throw new Error("a shut row or file shows its body");
   same(
     await itemPage.locator("[data-file]").evaluateAll((all) => all.map((li) => [li.dataset.file, li.dataset.fileRow, li.querySelector("[data-lines]")?.textContent ?? null])),
     [
       ["src/theme/colors.css", "shut", linesOf("src/theme/colors.css")],
       ["src/theme/tokens.ts", "shut", linesOf("src/theme/tokens.ts")],
-      ["test/button.test.ts", "shut", null],
     ],
     "the item's file rows, with the lines git counts",
   );
   say("every row of Also on file starts shut and says in one line what it holds, a row with nothing in it is absent, and each file's row gives git's line counts");
+
+  // Test citations have their own disclosure, including tests outside the item's file list.
+  const coverage = itemPage.locator("[data-reading-coverage]");
+  const cited = coverage.locator("[data-test]");
+  same([await coverage.getAttribute("open"), await cited.count(), await cited.first().isVisible()], [null, 1, false], "one cited test, initially collapsed");
+  await coverage.locator("summary").click();
+  await cited.getByText("renders a label", { exact: true }).waitFor();
+  await coverage.getByRole("button", { name: "test/button.test.ts", exact: true }).waitFor();
 
   step = "a row that stays open";
   await toggle("risk");
@@ -413,26 +426,33 @@ try {
   say("a row opened on one item is open on the next, and its button names the body it opens");
 
   step = "an item with no screenshot, and a banner";
-  same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "risk", "weigh", "ruling"], "the sections of an item with no screenshot and no question, whose lead is a test");
+  same(await sections(), ["summary", "why", "evidence", "files", "excerpts", "tests", "shot", "steps", "risk", "weigh", "ruling", "tests"], "the sections of an item with no screenshot and no question, whose lead is a test");
   same(await section("shot").locator("[data-no-shots]").innerText(), "The buttons show in every other item's screenshots.", "the reason in place of the pictures");
   same(await itemPage.locator("[data-shot]").count(), 0, "the picture blocks on an item with no screenshot");
   same(
     await itemPage.locator("[data-file]").evaluateAll((all) => all.map((li) => [li.dataset.file, li.dataset.fileRow, li.querySelectorAll("[data-test]").length])),
     [
       ["src/components/Button.tsx", "shut", 0],
-      ["test/button.test.ts", "open", 2],
+      ["test/button.test.ts", "shut", 0],
     ],
-    "the file rows, with the lead test's file open",
+    "both changed files, without duplicate test citations",
   );
+  same([await coverage.getAttribute("open"), await cited.count()], [null, 2], "the next item starts with its own two tests collapsed");
+  await coverage.locator("summary").click();
+  await cited.first().getByText("is 36px tall by default", { exact: true }).waitFor();
+  await cited.last().getByText("shows a spinner and is disabled while busy", { exact: true }).waitFor();
   const cost = section("risk").locator("li").first();
   same([await cost.innerText(), await cost.locator("code").allInnerTexts()], ["Callers that passed outline now fail to compile until they drop it.", ["outline"]], "a cost that names code");
-  const bannerFirst = await itemPage.evaluate((el) => {
-    const [banner, head] = [el.querySelector('[data-banner="stale"]'), el.querySelector("[data-item-head]")];
-    return banner !== null && head !== null && (banner.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const bannerPlaced = await itemPage.evaluate((el) => {
+    const banner = el.querySelector('[data-banner="stale"]');
+    const above = el.querySelector("[data-item-summary]");
+    const below = el.querySelector('[data-evidence]');
+    return banner && above && below && (above.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+      (banner.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
   });
-  if (!bannerFirst) throw new Error("the stale approval's banner isn't above the item's title");
+  if (!bannerPlaced) throw new Error("the stale approval's banner isn't between the item's purpose and the evidence");
   await shot("3c-item-no-shot");
-  say("an item with no screenshot says why where the pictures go, opens the file of its lead test, leaves out Needs you, draws what sits between backticks as code, and shows its banner above the title");
+  say("an item with no screenshot says why where the pictures go, keeps both cited tests in Tests and coverage, leaves out Needs you, draws what sits between backticks as code, and shows the approval warning between its purpose and the evidence");
 
   step = "the open row after a reload";
   await page.reload();
@@ -493,11 +513,11 @@ try {
   step = "a title that names code";
   const renamed = "Toast is renamed Notice, and nothing about it changes";
   same(await codeIn(page.locator('[data-item-row="toast-becomes-notice"]'), renamed, "the item's row in the sidebar"), [], "the code in a sidebar row's title");
-  same(await codeIn(page.locator("[data-breadcrumb]"), renamed, "the top bar"), [], "the code in the top bar's title");
+  same(await page.locator("[data-topbar]").getByText(renamed).count(), 0, "the title is absent from the top bar");
   const head = itemPage.locator("[data-item-head]");
   same(await codeIn(head, renamed, "the item's heading"), ["Toast", "Notice"], "the code in the item's heading");
-  same(await codeIn(page.locator("[data-item-bar] [data-item-place]"), "Chapter 2 · When get() fails · item 7 of 8", "the item's chapter line"), [], "the code in the item bar's chapter line");
-  say("a title that names code is one plain line in the sidebar, the top bar and the item bar, and the item page draws the code in it");
+  same(await codeIn(page.locator("[data-item-bar] [data-item-place]"), "When get() fails", "the item's chapter line"), [], "the code in the item bar's chapter line");
+  say("a title that names code is one plain line in the sidebar and the item bar, and the item page draws the code in it");
 
   step = "a screenshot whose label and note name code";
   await section("shot").locator('[data-shot-open="0"]').first().click();
@@ -557,8 +577,8 @@ try {
   step = "the verdict bar";
   const verdictBar = page.locator("[data-verdict-bar]");
   same(
-    await verdictBar.locator("button").evaluateAll((buttons) => buttons.map((b) => b.textContent.trim())),
-    ["Previous", "Next", "Approve", "Approve and next"],
+    await verdictBar.locator("button").evaluateAll((buttons) => buttons.map((b) => b.hasAttribute("data-next") ? "Next" : b.getAttribute("aria-label"))),
+    ["Previous item", "Park for later", "Private note", "Learn from a selection", "Comment", "Approve item", "Next"],
     "the verdict bar's buttons",
   );
   same(await verdictBar.locator("textarea, input").count(), 0, "the text boxes in the verdict bar");
@@ -569,7 +589,7 @@ try {
   same(await page.locator('[data-item-page] [data-section="threads"]').count(), 0, "the Threads sections on an item with no threads");
   await openItem("dashboard-loading-and-failure");
   await foot.locator('[data-thread][data-phase="started"]').waitFor();
-  say("the verdict bar holds Previous, Next, Approve and Approve and next and no text box, and an item with no threads has no Threads section");
+  say("the verdict bar holds navigation, reading actions and approval and no text box, and an item with no threads has no Threads section");
 
   commitOnBranch(seed.repo, branch, "Add a Retry button to the failure state", (tree) => write(tree, "src/pages/Dashboard.tsx", "export function Dashboard() {\n  return <button>Retry</button>;\n}\n"));
   await foot.locator('[data-thread][data-thread-work="ahead"]').waitFor({ timeout: 30_000 });
@@ -684,8 +704,7 @@ try {
 
   const empty = cliJson(env, ["new", "--title", "Sign-in pages", "--base", "main", "--tip", "ui/refresh", "--thread", "5a000000-0000-4000-8000-0000000000bb", "--project", seed.repo]);
   if (!empty.result.ok) throw new Error(`review new: ${JSON.stringify(empty.result)}`);
-  await page.locator("[data-review-panel-head] [data-back]").click();
-  await page.locator("[data-home-row]").click();
+  await page.locator("[data-title-home]").click();
   const written = page.locator(`[data-review-card="${empty.result.data.review.id}"]`);
   await written.locator("[data-card-writing]").waitFor({ timeout: 10_000 });
   const writing = await written.locator("[data-card-writing]").innerText();
@@ -693,7 +712,7 @@ try {
   await written.locator("[data-card-open]").click();
   await page.locator("[data-overview] [data-review-empty]").waitFor();
   const emptyWords = await page.locator("[data-review-empty]").innerText();
-  if (!/^This review has no items yet\nAn agent writes them from the diff: the thread the New review dialog started, or one where you run \/use-review in T3 on \S+\.$/.test(emptyWords)) throw new Error(`a review with no items reads ${JSON.stringify(emptyWords)}`);
+  if (!/^This review has no items yet\nStart a writer from New review or run \/use-review in T3 on \S+\.$/.test(emptyWords)) throw new Error(`a review with no items reads ${JSON.stringify(emptyWords)}`);
   same(await page.locator("[data-review-empty] button").count(), 0, "the buttons of a review with no items");
   const heading = await page.locator('[data-overview] [data-section="threads"]').getByRole("heading").first().innerText();
   if (heading !== "A thread was started to write this review") throw new Error(`the threads of a review with no items are headed "${heading}"`);
@@ -702,8 +721,7 @@ try {
 
   // ---- settling ----
   const goHome = async () => {
-    await page.locator("[data-review-panel-head] [data-back]").click();
-    await page.locator("[data-home-row]").click();
+    await page.locator("[data-title-home]").click();
     await page.locator("[data-home]").waitFor();
   };
   const startedOn = (item) => t3.started().find((s) => new RegExp(`/${item}-\\d+$`).test(s.worktree?.branch ?? ""));
@@ -724,8 +742,10 @@ try {
 
   // From a page of either review, or from Home after a reload, into the seeded review.
   const openReview = async () => {
-    if ((await page.locator("[data-review-panel-head] [data-back]").count()) === 1) await goHome();
+    if ((await page.locator("[data-title-home]").count()) === 1) await goHome();
     await storefront.locator("[data-card-open]").click();
+    // The review remembers the Files tab we were using. Switch back to Items for the per-item checks.
+    await page.locator('[data-sidebar-tab="items"]').click();
     await page.locator("[data-chapter-label]").first().waitFor();
   };
 
@@ -733,6 +753,8 @@ try {
   const dives = await diveSteps({ page, t3, seed, env, shot, say, same, openItem, at: (text) => (step = text), openReview });
 
   // ---- comment chains ----
+  // Exercise markers before the wide margin scenarios. A 720px article leaves room for cards sooner.
+  await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.setSize(1320, win.getSize()[1]); });
   const chains = await chainSteps({ app, page, shot, say, same, openItem, at: (text) => (step = text), openReview, expectLog: (want) => expectedLogs.push(want) });
 
   // ---- a round of requests ----
@@ -928,6 +950,8 @@ try {
 
   step = "the settled review's pages";
   await settledCard.locator("[data-card-open]").click();
+  await page.locator('[data-item-page="errors-say-what-failed"]').waitFor();
+  await page.locator("[data-review-panel-head] [data-overview]").click();
   const callout = page.locator('[data-overview] [data-banner="settled"]');
   await callout.waitFor();
   const calloutText = await callout.innerText();
@@ -949,7 +973,7 @@ try {
 
   step = "a settled item's layout";
   await openItem("spinner-busy-state");
-  same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "needs", "risk", "weigh", "ruling", "threads"], "a settled item's sections");
+  same(await sections(), ["summary", "why", "evidence", "files", "excerpts", "tests", "shot", "steps", "needs", "risk", "weigh", "ruling", "tests", "threads"], "a settled item's sections");
   same(
     [await section("needs").locator("[data-question]").count(), await section("needs").locator("[data-chain-words]").count(), await page.locator("[data-item-bar] [data-needs-chip]").count()],
     [1, 0, 1],

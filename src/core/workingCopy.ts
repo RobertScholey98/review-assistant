@@ -2,11 +2,13 @@
  * A review's working copy in both directions: what `review pull` writes for an agent, and what `review commit` reads
  * back. This is the only file that knows the layout, `item.json`'s shape and how an item's content is hashed.
  */
+import { storySchema, authorGuide, storySections } from "./reading";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { addedSection, sectionProblems } from "./addedSections";
 import { parseWith, zBranded } from "./parse";
 import {
+  addedSectionId,
   EVIDENCE_KINDS,
   HAS_EVIDENCE,
   IMAGE_NAME_PATTERN,
@@ -31,7 +33,9 @@ import {
   type StoredImage,
   type WireFile,
   type WireFiles,
+  ITEM_ID_PATTERN,
 } from "./types";
+import type { ItemRoute, ReviewGuide } from "./planning/types";
 import { chapterVoiceIssues, LIMITS, prIssues, styleFindings, voiceIssues, WHY_WORDS, wordCount } from "./voice";
 
 export const MANIFEST_FILE = "review.json";
@@ -128,6 +132,22 @@ const shot = z.strictObject({
 
 const steps = z.strictObject({ setup: optionalText, do: z.array(text).min(1, "give at least one step"), see: text });
 
+/** The longest route an item may give. */
+const ROUTE_MAX = 500;
+/**
+ * Where an item's behaviour is in the running app, on the app's own origin: a path that starts with one slash, with a
+ * query and a fragment if it needs them. `:id` and its like stand for a value the reader fills in. Whatever a browser
+ * would read as another site, or as a step out of the path, is refused.
+ */
+const route = z
+  .string()
+  .trim()
+  .max(ROUTE_MAX, `a route is at most ${ROUTE_MAX} characters`)
+  .refine(
+    (path) => /^\/(?![/\\])[^\s\\\u0000-\u001f\u007f]*$/.test(path) && !/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(path.replace(/[?#].*$/, "")) && !/%(?:5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(path),
+    "a route is a path in the app that starts with one slash, such as /vehicles/:id/settings?tab=tracking",
+  );
+
 const itemShape = z
   .strictObject({
     chapter: zBranded(z.number(), parseChapterN, "chapter number"),
@@ -136,7 +156,10 @@ const itemShape = z
     ruling: z.enum(["ruled", "attributed", "not-ruled"]).default("not-ruled"),
     partly: z.boolean().default(false),
     summary: text,
+    story: storySchema.optional(),
     why: optionalText,
+    whySource: z.enum(["commit", "reviewer", "handoff", "pull-request", "linked-work", "inference", "unknown"]).optional(),
+    whyCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, "Use the full commit id from the comparison.").optional(),
     history: optionalText,
     quotes: z.array(quote).default([]),
     notRuled: lines,
@@ -154,8 +177,19 @@ const itemShape = z
     files: z.array(repoPath).transform((paths) => [...new Set(paths)]),
     fileNotes: z.record(repoPath, text).default({}),
     sections: z.array(addedSection).max(LIMITS.sections, `an item adds at most ${LIMITS.sections} sections`).default([]),
+    route: route.nullable().optional().transform(value => value ?? undefined),
   })
   .superRefine((item, ctx) => {
+    for (const [i, block] of (item.story?.blocks ?? []).entries()) {
+      if (block.kind === "excerpt" && !item.excerpts[block.index]) ctx.addIssue({ code:"custom", path:["story","blocks",i,"index"], message:"Reference a real zero-based entry of excerpts." });
+    }
+    // A story block and an added section share the page:<key> ids a comment or dive is anchored by.
+    const addedKeys = new Set(item.sections.map((section) => addedSectionId(section.key)));
+    storySections(item.story).forEach(({ block, id }, i) => {
+      if (addedKeys.has(id)) ctx.addIssue({ code: "custom", path: ["story", "blocks", i, ...(block.key === undefined ? [] : ["key"])], message: `the block's section id ${id} is already an added section's; give the block a key of its own` });
+    });
+    if (item.whySource && !item.why) ctx.addIssue({ code: "custom", path: ["whySource"], message: "Give the reason in why before labelling its source." });
+    if (item.whyCommit && item.whySource !== "commit") ctx.addIssue({ code: "custom", path: ["whyCommit"], message: "Only cite a commit for a reason stated in its message. Set whySource to commit or remove whyCommit." });
     for (const path of Object.keys(item.fileNotes)) {
       if (!item.files.includes(path)) ctx.addIssue({ code: "custom", path: ["fileNotes", path], message: `${path} is not in files; a note is about one of the item's files` });
     }
@@ -168,6 +202,33 @@ const ITEM_FIELDS = Object.keys(itemShape.shape) as (keyof ItemContent<string>)[
 
 const chapterShape = z.strictObject({ n: zBranded(z.number(), parseChapterN, "chapter number"), title: text, blurb: z.string().default("") });
 const itemId = zBranded(z.string(), parseItemId, "item id");
+
+/** The most a guide may hold. Each explainer is read in full by someone learning a shared pattern, so none is a document. */
+export const GUIDE_MAX = { purpose: 1000, approach: 4000, attention: 2000, explainers: 40, title: 120, summary: 600, body: 12_000, files: 100 } as const;
+const upTo = (max: number) => text.max(max, `must be at most ${max} characters`);
+const explainerShape = z.strictObject({
+  id: z.string().regex(ITEM_ID_PATTERN, "an explainer's id is lower-case letters, digits and hyphens, starting with a letter"),
+  title: upTo(GUIDE_MAX.title),
+  summary: upTo(GUIDE_MAX.summary),
+  body: upTo(GUIDE_MAX.body),
+  files: z.array(repoPath).max(GUIDE_MAX.files, `an explainer names at most ${GUIDE_MAX.files} files`).transform((paths) => [...new Set(paths)]).default([]),
+  items: z.array(itemId).transform((ids) => [...new Set(ids)]).default([]),
+});
+const guideShape = z
+  .strictObject({
+    purpose: upTo(GUIDE_MAX.purpose),
+    approach: upTo(GUIDE_MAX.approach).optional(),
+    attention: upTo(GUIDE_MAX.attention).optional(),
+    attentionItems: z.array(itemId).transform((ids) => [...new Set(ids)]).optional(),
+    explainers: z.array(explainerShape).max(GUIDE_MAX.explainers, `a guide has at most ${GUIDE_MAX.explainers} explainers`).optional(),
+  })
+  .superRefine((guide, ctx) => {
+    const seen = new Set<string>();
+    guide.explainers?.forEach(({ id }, i) => {
+      if (seen.has(id)) ctx.addIssue({ code: "custom", path: ["explainers", i, "id"], message: `${id} is the id of two explainers; give each its own` });
+      seen.add(id);
+    });
+  });
 /** A group's own rules are checked by `pathIssues`, so each break of one is an `invalid_path` with its pointer. */
 const pathGroupShape = z.strictObject({ why: z.string().trim(), items: z.array(itemId) });
 const prShape = z.strictObject({ title: text.refine((title) => !/[\r\n]/.test(title), "the title is one line; put the rest in body"), body: text });
@@ -178,6 +239,7 @@ const manifestShape = z.object({
   items: z.array(itemId).default([]),
   path: z.array(pathGroupShape).optional(),
   pr: prShape.optional(),
+  guide: guideShape.optional(),
 });
 
 export type ParsedItem = { readonly id: ItemId; readonly content: ItemContent<StoredImage>; readonly hash: string };
@@ -193,6 +255,8 @@ export type ParsedCopy = {
   readonly path: readonly PathGroup[] | null;
   /** The PR description `review.json` gives, or null when it leaves `pr` out. */
   readonly pr: PrDescription | null;
+  /** The guide `review.json` gives, or null when it leaves `guide` out. `guideIssues` checks the items it names. */
+  readonly guide: ReviewGuide | null;
   readonly items: readonly ParsedItem[];
   /** Every image the items name, for the server to check it holds. */
   readonly blobs: readonly BlobHash[];
@@ -235,6 +299,35 @@ function pathIssues(path: readonly PathGroup[]): Issue[] {
   return issues;
 }
 
+/** What in a guide breaks a voice rule. Each is a warning. */
+function guideVoiceIssues(guide: ReviewGuide): Issue[] {
+  const said: [string, string | undefined][] = [
+    ["purpose", guide.purpose],
+    ["approach", guide.approach],
+    ["attention", guide.attention],
+    ...(guide.explainers ?? []).flatMap((e, i): [string, string][] => [
+      [`explainers/${i}/title`, e.title],
+      [`explainers/${i}/summary`, e.summary],
+      [`explainers/${i}/body`, e.body.replace(/^```[\s\S]*?^```$/gm, "")],
+    ]),
+  ];
+  return said.flatMap(([field, words]) => styleFindings(words ?? "").map((finding) => issue("style", finding.message, { file: MANIFEST_FILE, pointer: `/guide/${field}`, severity: "warning" })));
+}
+
+/**
+ * What a guide gets wrong against the review it is committed to: `items` are every item the review has once the commit
+ * lands, and `paths` every file at the tip or in the diff. An unknown item is an error. An unknown file is a warning.
+ */
+export function guideIssues(guide: ReviewGuide, items: ReadonlySet<ItemId>, paths: ReadonlySet<string>): Issue[] {
+  const at = (pointer: string, severity: Issue["severity"]) => ({ file: MANIFEST_FILE, pointer, severity });
+  const cautions = (guide.attentionItems ?? []).flatMap((id, i) => items.has(id) ? []
+    : [issue("invalid_manifest", "The review has no item " + id + ". Link the caution to an item in this review.", at("/guide/attentionItems/" + i, "error"))]);
+  return cautions.concat((guide.explainers ?? []).flatMap((explainer, e) => [
+    ...explainer.items.flatMap((id, i) => (items.has(id) ? [] : [issue("invalid_manifest", `the review has no item ${id}; name an item it has or that this copy adds`, at(`/guide/explainers/${e}/items/${i}`, "error"))])),
+    ...explainer.files.flatMap((path, i) => (paths.has(path) ? [] : [issue("file_not_in_diff", `${path} is neither at the tip nor in the diff; correct the path, or take it out`, at(`/guide/explainers/${e}/files/${i}`, "warning"))])),
+  ]));
+}
+
 /**
  * Reads a working copy. Every problem comes back at once, so an agent fixes them in one pass. `expect` is the review
  * being committed to; an import passes null, since its manifest names no review yet.
@@ -265,6 +358,7 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
   let order: ItemId[] = [];
   let path: readonly PathGroup[] | null = null;
   let pr: PrDescription | null = null;
+  let guide: ReviewGuide | null = null;
   // An item's chapter is only checked against a review.json that was read. One that could not be has its own issue, and
   // every item would otherwise draw a second one for a chapter list nobody could see.
   let manifestRead = false;
@@ -294,6 +388,8 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
         for (const found of pathIssues(path ?? [])) (found.severity === "error" ? issues : warnings).push(found);
         pr = parsed.data.pr ?? null;
         if (pr !== null) warnings.push(...prIssues(pr, MANIFEST_FILE));
+        guide = parsed.data.guide ?? null;
+        if (guide !== null) warnings.push(...guideVoiceIssues(guide));
       }
     }
   }
@@ -324,7 +420,9 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
       issues.push(...parsed.issues);
       continue;
     }
-    const named: ItemContent<string> = parsed.data;
+    // An item with no route has no such key, so one written before routes keeps its hash.
+    const { route: at, ...rest } = parsed.data;
+    const named: ItemContent<string> & ItemRoute = { ...rest, ...(at ? { route: at } : {}) };
     if (manifestRead && chapterNs.size > 0 && !chapterNs.has(named.chapter)) {
       issues.push(issue("unknown_chapter", `chapter ${named.chapter} is not in review.json's chapters (${[...chapterNs].join(", ")})`, { file, pointer: "/chapter" }));
     } else if (manifestRead && chapterNs.size === 0) {
@@ -354,21 +452,14 @@ export function parseWorkingCopy(files: WireFiles, expect: ReviewId | null): Par
     if (!broken) items.push({ id, content: stored, hash: contentHash(stored) });
   }
 
-  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, pr, items, blobs: [...blobs], warnings } };
+  return issues.length > 0 ? { ok: false, issues } : { ok: true, value: { chapters, order, path, pr, guide, items, blobs: [...blobs], warnings } };
 }
 
-/**
- * What a commit asks of an item besides its shape: why it is done this way, and what shows it. Either missing is an
- * error on a new item, and only a warning on one the review already has, since writing either needs the code and a
- * tighten reads none. `file` is the working copy path the issues name.
- */
+/** Simple changes can explain their purpose in the summary. New claims still need evidence or a named gap. */
 export function itemChecks(content: ItemContent<unknown>, file: string, isNew: boolean): Issue[] {
   const at = (pointer: string, severity: Issue["severity"]) => ({ file, pointer, severity });
   const missing = isNew ? "error" : "warning";
   const issues: Issue[] = [];
-  if (content.why === null) {
-    issues.push(issue("missing_why", `the item doesn't say why it is done this way; write a why of at most ${LIMITS.whySentences} sentences`, at("/why", missing)));
-  }
   if (!EVIDENCE_KINDS.some((kind) => HAS_EVIDENCE[kind](content)) && content.noEvidence === null) {
     issues.push(issue("no_evidence", "nothing shows this item; give an excerpt, a test, a screenshot or steps, or say in noEvidence why nothing can", at("/noEvidence", missing)));
   }
@@ -435,8 +526,12 @@ export function emitWorkingCopy(input: {
   readonly order: readonly ItemId[];
   readonly path: readonly PathGroup[] | null;
   readonly pr: PrDescription | null;
+  /** Null or left out when the review has none. A link to an item the review no longer has is dropped. */
+  readonly guide?: ReviewGuide | null;
   readonly items: readonly { readonly id: ItemId; readonly content: ItemContent<StoredImage> }[];
 }): WireFiles {
+  const known = new Set(input.order);
+  const guide = input.guide ?? null;
   const files: Record<string, WireFile> = {
     [IGNORE_FILE]: { text: "*\n" },
     [GUIDE_FILE]: { text: GUIDE },
@@ -453,6 +548,7 @@ export function emitWorkingCopy(input: {
             items: input.order,
             ...(input.path === null ? {} : { path: input.path }),
             ...(input.pr === null ? {} : { pr: input.pr }),
+            ...(guide === null ? {} : { guide: guide.explainers === undefined ? guide : { ...guide, explainers: guide.explainers.map((e) => ({ ...e, items: e.items.filter((id) => known.has(id)) })) } }),
           },
           null,
           2,
@@ -495,7 +591,7 @@ This folder is a working copy of one review. Edit the files, then run \`review c
 ## Layout
 
 \`\`\`
-review.json                   the review's chapters, its items in order, the order to read them in, and the PR description
+review.json                   the review's chapters, its items in order, the order to read them in, the PR description and the guide
 items/<item-id>/item.json     one item; the folder name is its id
 items/<item-id>/<image>       screenshots and diagrams that item.json names
 \`\`\`
@@ -516,7 +612,16 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
   "chapters": [ { "n": 1, "title": "Search", "blurb": "Results, filters and going back." } ],
   "items": [ "search-back-position", "search-empty-results" ],
   "path": [ { "why": "Back keeps your place", "items": [ "search-back-position", "search-empty-results" ] } ],
-  "pr": { "title": "Keep the shopper's place in search results", "body": "Going back from a product now returns to the same row.\\n\\nChecked with the results tests and by hand." }
+  "pr": { "title": "Keep the shopper's place in search results", "body": "Going back from a product now returns to the same row.\\n\\nChecked with the results tests and by hand." },
+  "guide": {
+    "purpose": "Shoppers keep their place when they look at a product and come back.",
+    "approach": "The results page saves its place on leaving and restores it on return.",
+    "attention": "Nothing says how long a saved place should last. The code keeps it until the tab closes.",
+    "attentionItems": ["search-back-position"],
+    "explainers": [
+      { "id": "saved-place", "title": "Where the place is kept", "summary": "One store holds the scroll position for each search.", "body": "\`place.ts\` keys each position by the search's URL.", "files": [ "src/search/place.ts" ], "items": [ "search-back-position" ] }
+    ]
+  }
 }
 \`\`\`
 
@@ -534,12 +639,37 @@ are not in this folder are left alone, so a pull of one item (\`review pull <rev
   round changes what the branch does. A title with a line break is an \`invalid_manifest\` error, and past a limit is an
   \`over_limit\` warning. A review with items and no \`pr\` draws a \`no_pr_description\` warning. Leave \`pr\` out and
   the review keeps the description it has.
+- \`guide\` opens the overview, and only \`purpose\` is required in it: what the change sets out to do. \`approach\` is how it
+  goes about it, and \`attention\` where the reader's judgement is needed. Leave either out when it adds nothing.
+- \`guide.explainers\` explain code or a decision that several items rest on, once each. \`body\` is Markdown. \`files\` are repo
+  paths, changed or not. \`items\` are the items that rest on it, and each of their pages links here, so an item doesn't
+  name its explainers. An item the review doesn't have is an \`invalid_manifest\` error. An explainer covers no file: each
+  file it names still needs an item of its own if the diff changes it.
+- A guide holds at most ${GUIDE_MAX.explainers} explainers. \`purpose\` is at most ${GUIDE_MAX.purpose} characters, and a \`body\` at most ${GUIDE_MAX.body}.
+- Leave \`guide\` out and the review keeps the one it has. A commit with a \`guide\` replaces it whole.
 - \`title\`, \`base\` and \`tip\` are for you to read. A commit never changes them.
 
 ## item.json
 
+${authorGuide}
+
 An item is one behaviour or decision the user can say yes or no to. \`chapter\`, \`title\`, \`summary\` and \`files\` are
-required, and a new item also needs a \`why\` and its evidence.
+required. Include evidence or a specific gap. Use \`why\` only for a decision or rationale the summary leaves open.
+
+\`\`\`json
+{
+  "chapter": 1,
+  "title": "Keep the search term when clearing filters",
+  "summary": "Clearing filters now leaves the search term in place.",
+  "why": "The search term is stored separately from filters. I infer that users should be able to broaden a search without retyping it.",
+  "files": ["src/search/filters.ts"],
+  "excerpts": [{ "file": "src/search/filters.ts", "before": "resetAll()", "after": "resetFilters()" }]
+}
+\`\`\`
+
+The full field reference follows. Choose only the details that matter here. Label inferred intent, check claims in
+the handoff against the code, and keep the evidence close to the claim. Omit \`pros\` and \`cons\` unless there is
+a specific trade-off worth reviewing. Either can stand alone. A chapter can have no concerns.
 
 \`\`\`jsonc
 {
@@ -550,7 +680,9 @@ required, and a new item also needs a \`why\` and its evidence.
                                    // without their words. "not-ruled" (the default): nobody recorded a decision of theirs.
   "partly": true,                  // with "ruled": only part of the item was ruled on
   "summary": "What it does now and what it did before, in plain words.",
-  "why": "Why this way and not another: the option turned down, the constraint, or the ruling it follows.",
+  "why": "The purpose, constraint or recorded decision. Label any inference.",
+  "whySource": "inference",        // optional with why. One of commit, reviewer, handoff, pull-request, linked-work, inference or unknown
+  // With whySource "commit" include "whyCommit" with its full id in the comparison. The reader can check the original message.
   "history": null,               // how it got here, when the change alone doesn't say
   "quotes": [                      // answer null: recorded as their decision, without their words
     { "question": "Should Back restore the scroll position or only the page number?", "answer": "The position. I lose my place every time.", "date": "2026-03-02", "source": "docs/decisions.md" }
@@ -586,7 +718,8 @@ required, and a new item also needs a \`why\` and its evidence.
   "fileNotes": { "src/search/place.ts": "New: holds the place while a product is open." },   // keyed by a path in files
   "sections": [                    // at most ${LIMITS.sections}, in the order the page shows them; see Added sections
     { "type": "Costs", "key": "costs", "cons": [ 0 ] }
-  ]
+  ],
+  "route": "/search?q=lamp"         // where to see it in the running app; leave it out when there is nowhere
 }
 \`\`\`
 
@@ -596,10 +729,11 @@ required, and a new item also needs a \`why\` and its evidence.
   since the user approved it. A path the diff doesn't change draws a warning.
 - An image is a file in the item's folder, named in item.json by its bare file name: png, webp, jpg, gif or svg. Every
   image item.json names must be there. An image nothing names draws a warning and isn't kept.
+- \`route\` is a path in the app that starts with one slash, such as \`/vehicles/:id/settings?tab=tracking\`. Write \`:name\` for
+  a value the reader has to fill in. A full URL, \`//host\`, a backslash, a space and \`..\` are refused.
 - \`same: true\` on a shot says no pixel differs, which is worth showing when a reader would expect a change.
-- A new item with no \`why\` is a \`missing_why\` error. One with no excerpt, test, screenshot or steps, and no \`noEvidence\`,
-  is a \`no_evidence\` error. An item the review already has draws each as a warning, and only when the commit changes
-  it, so an older item still commits and one left as it was draws nothing.
+- A new item needs an excerpt, test, screenshot or steps, or a reason in \`noEvidence\`. Otherwise the app returns
+  \`no_evidence\`. An existing item that changes gets a warning.
 - A visible item with no \`steps\` draws a \`no_steps\` warning. A file that no excerpt and no test names draws a
   \`file_without_evidence\` warning, unless the item has a \`noEvidence\`. Each comes only for an item the commit creates
   or changes.

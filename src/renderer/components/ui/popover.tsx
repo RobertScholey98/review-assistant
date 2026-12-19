@@ -4,6 +4,7 @@ import { cn } from "cn"
 
 import { overlaySurface } from "@/components/ui/overlay"
 import { HintAnchor } from "@/components/ui/tooltip"
+import { useOwnerWindow, usePopupContainer } from "@/hooks/use-owner-window"
 
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />
@@ -13,9 +14,26 @@ function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {
   return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
 }
 
-const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg" } as const
+const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg", picker: "w-dialog" } as const
 
-/** Every popover is one of two widths, with 12 px padding and a 12 px gap between its parts. */
+/** Only mounted while open. Keep a long workspace menu above the decision
+ * bar, including when a reminder adds a row. A dialog has its own workspace. */
+function MenuPositioner(props: PopoverPrimitive.Positioner.Props) {
+  const [bottom, setBottom] = React.useState(8)
+  const { document, view } = useOwnerWindow()
+  React.useLayoutEffect(() => {
+    const bar = document.querySelector("[data-verdict-bar]")
+    if (!bar || document.querySelector('[data-slot="dialog-content"][data-open]')) return
+    const measure = () => setBottom(Math.max(8, view.innerHeight - bar.getBoundingClientRect().top + 8))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(bar)
+    return () => observer.disconnect()
+  }, [document, view])
+  return <PopoverPrimitive.Positioner collisionPadding={{ top: 8, right: 8, bottom, left: 8 }} {...props} />
+}
+
+/** Popovers share 12 px padding and a 12 px gap between parts. */
 function PopoverContent({
   size = "sm",
   align = "center",
@@ -28,31 +46,31 @@ function PopoverContent({
     PopoverPrimitive.Positioner.Props,
     "align" | "alignOffset" | "side" | "sideOffset"
   >) {
+  const container = usePopupContainer()
   return (
-    <PopoverPrimitive.Portal>
+    <PopoverPrimitive.Portal container={container}>
       {/* A hint inside a popover opens off its own control, even when the popover's trigger sits in a hint row. */}
       <HintAnchor.Provider value={null}>
-        <PopoverPrimitive.Positioner
+        <MenuPositioner
           align={align}
           alignOffset={alignOffset}
           side={side}
           sideOffset={sideOffset}
-          collisionPadding={8}
           className="isolate z-popover"
         >
           <PopoverPrimitive.Popup
             data-slot="popover-content"
-            className={cn(overlaySurface(), "flex max-h-(--available-height) max-w-(--available-width) flex-col gap-3 overflow-y-auto p-3 text-sm", WIDTH[size])}
+            className={cn(overlaySurface(), "flex max-h-(--available-height) max-w-(--available-width) flex-col gap-3 overflow-y-auto overscroll-contain scroll-py-2 p-3 text-sm", WIDTH[size])}
             {...props}
           />
-        </PopoverPrimitive.Positioner>
+        </MenuPositioner>
       </HintAnchor.Provider>
     </PopoverPrimitive.Portal>
   )
 }
 
-const TITLE = "text-sm font-semibold"
-const DESCRIPTION = "text-xs text-fg-muted"
+const TITLE = "text-base font-semibold tracking-tight wrap-anywhere"
+const DESCRIPTION = "text-sm text-fg-muted wrap-anywhere"
 
 /**
  * A popover's title over its description. An `icon`, such as a state's spinner or check, hangs before the title as
@@ -60,7 +78,7 @@ const DESCRIPTION = "text-xs text-fg-muted"
  */
 function PopoverHeader({ heading, description, icon }: { heading: React.ReactNode; description?: React.ReactNode; icon?: React.ReactNode }) {
   return (
-    <div data-slot="popover-header" className={cn("grid gap-0.5", icon !== undefined && "grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5")}>
+    <div data-slot="popover-header" className={cn("grid min-w-0 shrink-0 gap-0.5", icon !== undefined && "grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5")}>
       {icon}
       <PopoverPrimitive.Title data-slot="popover-title" className={TITLE}>
         {heading}
@@ -111,10 +129,10 @@ function OverlayHeader({ id, heading, description }: { id: string; heading: Reac
  */
 function PopoverFooter({ hint, lead, children }: { hint?: React.ReactNode; lead?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div data-slot="popover-footer" className={cn("-mx-3 -mb-3 flex items-center border-t border-fg/10 px-3 py-2", lead === undefined ? "gap-4" : "flex-wrap gap-2")}>
+    <div data-slot="popover-footer" className={cn("-mx-3 -mb-3 flex shrink-0 items-center border-t border-fg/10 bg-canvas/60 px-3 py-2", lead === undefined ? "gap-4" : "flex-wrap gap-2")}>
       {lead}
       {hint !== undefined && <span className="min-w-0 truncate text-xs text-fg-muted">{hint}</span>}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">{children}</span>
+      <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">{children}</span>
     </div>
   )
 }

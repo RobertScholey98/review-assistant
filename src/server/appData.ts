@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,18 +22,50 @@ const apiShape = z.object({
   startedAt: z.string(),
 });
 
-const FOLDER = "review-assistant";
-
 /** REVIEW_HOME, else the per-user app data folder Electron itself would pick on this platform. */
 export function reviewHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  const folder = env.REVIEW_RUNTIME === "private" ? "review-assistant-v2" : "review-assistant";
   if (env.REVIEW_HOME) return env.REVIEW_HOME;
-  if (platform === "win32") return win32.join(env.APPDATA ?? win32.join(homedir(), "AppData", "Roaming"), FOLDER);
+  if (platform === "win32") return win32.join(env.APPDATA ?? win32.join(homedir(), "AppData", "Roaming"), folder);
   const home = env.HOME ?? homedir();
-  if (platform === "darwin") return posix.join(home, "Library", "Application Support", FOLDER);
-  return posix.join(env.XDG_CONFIG_HOME || posix.join(home, ".config"), FOLDER);
+  if (platform === "darwin") return posix.join(home, "Library", "Application Support", folder);
+  return posix.join(env.XDG_CONFIG_HOME || posix.join(home, ".config"), folder);
 }
 
 export const apiFile = (home: string): string => join(home, "api.json");
+
+/** A side-by-side build must choose the same isolated profile in its CLI and its window, even when
+ * opened from Finder without a shell. Keep the original preview's data where it already lives. */
+export function usePrivatePreview(env: NodeJS.ProcessEnv = process.env, marker = new URL("runtime/preview", packageRoot())): void {
+  if (!existsSync(marker)) return;
+  const id = readFileSync(marker, "utf8").trim();
+  env.REVIEW_RUNTIME = "private";
+  if (id === "private") return;
+  if (!/^hc-[0-9a-f]{12}$/.test(id)) throw new Error("Unrecognised Review Assistant preview. Check the installed package.");
+  if (!env.REVIEW_HOME) env.REVIEW_HOME = reviewHome(env) + "-" + id;
+  // Let Apple's Git shim use standalone tools on a Mac where Xcode isn't configured.
+  // Keep the launchd PATH so gh and az still go through the trusted installer checks.
+  if (process.platform === "darwin" && existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) {
+    env.DEVELOPER_DIR ??= "/Library/Developer/CommandLineTools";
+  }
+}
+
+/** An explicit REVIEW_HOME must never replay a review's thread ids through the other runtime.
+ * Existing unmarked databases belong to the external bridge. Check before connecting as well as before opening SQLite. */
+export function checkReviewHome(home: string, mode: string | undefined, initialise = false): void {
+  if (mode && mode !== "private" && mode !== "external") throw new Error("REVIEW_RUNTIME must be private or external.");
+  const marker = join(home, "runtime-mode");
+  const expected = mode || "external";
+  if (initialise && !existsSync(marker)) {
+    try {
+      writeFileSync(marker, existsSync(dbFile(home)) ? "external" : expected, { flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  const stored = existsSync(marker) ? readFileSync(marker, "utf8") : existsSync(dbFile(home)) || existsSync(apiFile(home)) ? "external" : null;
+  if (stored !== null && stored !== expected) throw new Error("This Review Assistant home belongs to a different runtime. Use a separate REVIEW_HOME.");
+}
 
 /** Where screenshots and diagrams are kept, one file per image, named by its hash. */
 export const blobsDir = (home: string): string => join(home, "blobs");

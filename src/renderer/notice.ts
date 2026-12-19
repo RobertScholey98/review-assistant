@@ -1,8 +1,9 @@
+import { privateLabel } from "./navigation/copy";
 import { UNASKED_CLASS } from "../core/machines";
-import type { UnaskedClass, UnaskedThread, UserAction } from "../core/types";
+import type { ItemId, ReviewId, ReviewView, UnaskedClass, UnaskedThread, UserAction } from "../core/types";
 
 /**
- * A notice at the foot of the page. A failure says what the user tried, then why it didn't happen, and stays until they
+ * A notice in the active window or dialog. A failure says what the user tried, then why it didn't happen, and stays until they
  * close it or the next step they take succeeds. A success says what the app did, for a step whose result shows nowhere
  * else, and goes by itself. News says what changed while they looked elsewhere, and goes after `ms` when it is given. The
  * window shows one such notice at a time, and the next takes its place. A standing notice, such as the news of a worktree
@@ -10,6 +11,8 @@ import type { UnaskedClass, UnaskedThread, UserAction } from "../core/types";
  * Undo.
  */
 export type Notice = {
+  /** A transient action that belongs only to the workspace that issued it. */
+  readonly review?: ReviewId;
   readonly title: string;
   readonly detail: string;
   readonly tone?: "success" | "info" | "warning";
@@ -17,6 +20,32 @@ export type Notice = {
   /** How long it shows before it goes by itself. */
   readonly ms?: number;
 };
+
+export function approvalDetail(view: ReviewView, item: ItemId): string {
+  const affected = view.files.filter(f => f.items.includes(item));
+  if (!affected.length) return "No changed file is linked to this item.";
+  let count = 0;
+  let total = 0;
+  for (const file of affected) {
+    const coverage = file.coverage;
+    if (coverage?.total == null) {
+      const rest = affected.filter(f => !f.coverage?.approved).length;
+      return rest === 0 ? "All linked files approved." : rest === 1 ? "One linked file still needs review." : `${rest} linked files still need review.`;
+    }
+    count += coverage.covered;
+    total += coverage.total;
+  }
+  if (total && count === total) {
+    if (total === 1) return "The linked change is approved.";
+    return affected.length === 1 ? `All ${total} changes in the linked file approved.` : `${total} changes approved across ${affected.length} files.`;
+  }
+  return `${count} of ${total} ${total === 1 ? "change" : "changes"} approved in ${affected.length === 1 ? "the linked file" : "the linked files"}.`;
+}
+
+/** Display copy only. Keep actions and expiry attached to the original event. */
+export function privateNotice(notice: Notice): Notice {
+  return { ...notice, title: privateLabel(notice.title), detail: privateLabel(notice.detail) };
+}
 
 /** How long news that offers a way on shows: a dive's question, or a chain's reply. */
 export const NEWS_MS = 8000;

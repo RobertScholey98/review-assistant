@@ -7,6 +7,8 @@ declare const brand: unique symbol;
 export type Brand<T, B extends string> = T & { readonly [brand]: B };
 
 export type ReviewId = Brand<string, "ReviewId">;
+/** Desktop close request. The renderer can register local writes to finish before closing. */
+export const PREPARE_CLOSE = "review:prepare-close";
 /** Review Assistant's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
 export type ProjectId = Brand<string, "ProjectId">;
 export type ThreadId = Brand<string, "ThreadId">;
@@ -102,7 +104,6 @@ export type IssueCode =
   /** `dive.json` breaks its shape, or a snippet of it is not code the tip has. Always an error. */
   | "invalid_dive"
   /** An item has no `why`. An error on a new item, and a warning on one the review already has. */
-  | "missing_why"
   /** An item has no excerpt, test, screenshot or steps, and no `noEvidence` to say why. An error on a new item, and a warning on one the review already has. */
   | "no_evidence"
   /** A visible item has no `steps`. Always a warning. */
@@ -244,6 +245,8 @@ export type AddedSection =
 
 /** Everything an item says. `I` is how its images are named: file names in a working copy, stored blobs in the window. */
 export type ItemContent<I> = {
+  readonly story?: import("./reading").Story;
+  readonly route?: string;
   readonly chapter: ChapterN;
   readonly title: string;
   /** True when a user of the reviewed app would see the change; false for what is under the hood. */
@@ -255,6 +258,10 @@ export type ItemContent<I> = {
   readonly summary: string;
   /** Why it is done this way and not another. Null on an item written before items had one. */
   readonly why: string | null;
+  /** Origin of the reason given in why. Do not infer this from a routing flag or ruling. */
+  readonly whySource?: "commit" | "reviewer" | "handoff" | "pull-request" | "linked-work" | "inference" | "unknown";
+  /** Optional full id of the commit whose message supplies the reason. */
+  readonly whyCommit?: string;
   /** How the item got to where it is, when that isn't obvious from the change. */
   readonly history: string | null;
   readonly quotes: readonly Quote[];
@@ -389,6 +396,7 @@ export type PrStanding = "ok" | "missing" | "warned";
 
 /** A working copy's `review.json`. */
 export type ReviewManifest = {
+  readonly guide?: import("./planning/types").ReviewGuide;
   readonly format: 1;
   readonly review: ReviewId;
   readonly title: string;
@@ -413,15 +421,25 @@ export type WireFiles = Readonly<Record<string, WireFile>>;
 
 // ---- T3, through the bridge ----
 
-export type StartResult = { readonly kind: "started"; readonly thread: ThreadId } | { readonly kind: "failed"; readonly error: string };
+export type StartResult = { readonly kind: "started"; readonly thread: ThreadId; readonly run?: string } | { readonly kind: "failed"; readonly error: string };
 
 /** `gone` is a thread T3 no longer has, with T3's own words for it. */
 export type SendResult =
-  | { readonly kind: "sent" }
+  | { readonly kind: "sent"; readonly run?: string }
   | { readonly kind: "gone"; readonly error: string }
   | { readonly kind: "failed"; readonly error: string };
 
+/** A choice applies to newly started sessions. Retry only the reviewed generation attempt. */
+export type AgentChange = { token: string; agent: AgentChoice; retry: boolean };
+export type AgentSetup = { token: string; blocked?: string; retry?: { thread: ThreadN; reason: string; blocked?: string } };
+
+export type PlanningState = { agent: AgentChoice; batch: Extract<UserAction, { kind: "send_round" }> } &
+  ({ state: "planning" } | { state: "failed"; problem: string });
+export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: string; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
+  readonly attachments?: readonly import("./learning/chat").ChatUpload[];
+  readonly source?: Pick<ReviewSession, "role" | "chain" | "learn">;
+  readonly agent?: AgentChoice;
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
   readonly cwd: string;
   readonly title: string;
@@ -441,6 +459,8 @@ export type ThreadStatus = Shown & {
   readonly latestRunId: string | null;
   /** How many requests of the agent's own, such as a permission, wait on the user in T3. */
   readonly pending: number;
+  /** Work reported by the provider that outlives the foreground run. */
+  readonly background?: number;
 };
 
 /**
@@ -461,7 +481,44 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
  * The only way the app talks to T3: it starts a thread, asks where its page is, sends it a message, and asks a dive's
  * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
  */
+/** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
+export type ReviewSession = {
+  /** Recent local responses, newest first. These records cannot be used as controls. */
+  readonly controls?: readonly import("./bridge/session").ControlReceipt[];
+  /** Last confirmed state, independent of whether this process can reach the runtime. */
+  readonly last?: import("./bridge/record").SessionLast;
+  /** Opaque handle, scoped to this review. */
+  key: string;
+  title: string;
+  role: "writer" | "planner" | "fix" | "question" | "learn" | "suggest" | "summary" | "other";
+  thread?: ThreadN;
+  chain?: ChainN;
+  learn?: number;
+  status: string;
+  pending: number;
+  at: string;
+  agent?: AgentChoice;
+  error?: string;
+};
+
+export type SessionActivity = {
+  readonly session?: import("./bridge/session").SessionState;
+  readonly thread: { status: string; model: string; providerInstanceId: string; pendingRequestCount: number };
+  readonly messages: readonly { role: "user" | "assistant" | "system"; text: string }[];
+  readonly error: string | null;
+};
+
 export interface AgentBridge {
+  models?(options?: { start?: boolean }): Promise<import("./bridge/models").ModelCatalog>;
+  defaultAgent?(): AgentChoice;
+  providerChoice?(provider: AgentChoice["provider"], model?: string, effort?: string): AgentChoice;
+  /** The last assistant response for precisely the idle run read from this thread. */
+  final?: import("./learning/types").PrivateSessions["final"];
+  answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
+  control?(thread: ThreadId, input: import("./bridge/session").SessionControl): Promise<Result<import("./bridge/session").ControlAck>>;
+  activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
+  /** The private service registers the exact checkout. External T3 needs an existing project folder. */
+  readonly registersCheckout?: boolean;
   start(input: StartInput): Promise<StartResult>;
   /** Where the thread is: its page in T3 and its worktree. Null when T3 doesn't say. */
   show(thread: ThreadId): Promise<Shown | null>;
@@ -476,6 +533,9 @@ export interface AgentBridge {
 export type FileStatus = "added" | "modified" | "deleted" | "renamed";
 
 export type FileChange = {
+  /** Explicit for non-regular files and permission changes. Omitted on ordinary 100644 edits. */
+  readonly oldMode?: string | null;
+  readonly newMode?: string | null;
   readonly path: string;
   /** Lines added and removed; both 0 for a binary file. */
   readonly added: number;
@@ -503,7 +563,78 @@ export type EditorFiles = {
   readonly files: readonly string[];
 };
 
+/** Only the reviewer's private workspace can read a reminder. Linking a message never posts to it. */
+export type Reminder = {
+  readonly reason: "ask" | "waiting" | "later" | "feedback";
+  readonly text: string;
+  readonly chain?: ChainN;
+  readonly seq?: number;
+};
+
+/** Keep the source of each private note separate from the words offered for sharing. */
+export type PrivateNote = {
+  readonly about: ItemAnchor;
+  readonly text: string;
+  readonly seen?: { tip: string; base: string | null };
+};
+
+/** Personal reading state, available only through the window's API. */
+export type WorkspaceMark =
+  | { kind: "read"; item: ItemId; value: boolean }
+  | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
+  | { kind: "note"; item: ItemId; value: string; notes?: readonly PrivateNote[]; previous?: string }
+  | {
+      kind: "file"; path: string; fingerprint: string; value: "all" | number[];
+      /** On writes, compare the selection actually displayed. A block write only owns that block. */
+      previous?: "all" | readonly number[];
+      block?: number;
+    };
+
+export type ChangeAnnotation = {
+  /** A prior explanation matched the original side but the replacement has changed. */
+  readonly historical?: boolean;
+  /** A verifiable location that does not account for every line of the change. */
+  readonly partial?: boolean;
+  readonly block: number;
+  readonly item: ItemId;
+  readonly title: string;
+  readonly summary: string;
+  readonly caption: string;
+  readonly approved: boolean;
+  readonly decisionToken: string;
+};
+
+/** Gaps are unmapped changes, independent of the user's own block and file decisions. */
+export type FileCoverage = {
+  /** The exact blocks each behaviour can credit. Different behaviours may share a block. */
+  readonly matches?: readonly { readonly item: ItemId; readonly blocks: readonly number[] }[];
+  /** A separate decision for path and permission changes, made by approving the file. */
+  readonly metadata?: readonly string[];
+  readonly total: number | null;
+  readonly covered: number;
+  readonly approved: boolean;
+  readonly changed: boolean;
+  readonly gaps: readonly number[];
+  /** No verifiable excerpt, including a file with no text hunks, or an unavailable comparison. */
+  readonly unmapped: boolean;
+  readonly previousTip?: string;
+  readonly reviewedAt?: string;
+  readonly selection: "all" | readonly number[];
+};
+export type FileObject = { readonly oid: string; readonly bytes: number | null; readonly mode: string };
 export type FileDiff = {
+  /** Exact tip used to render the review diff. Branch labels can move during a fetch. */
+  readonly revision?: string;
+  /** Committed tree entries for a non-text comparison. A missing side is an addition or deletion. */
+  readonly objects?: { readonly before: FileObject | null; readonly after: FileObject | null };
+  readonly metadata?: readonly string[];
+  /** An unchanged source from this revision. There is no approval or editing authority. */
+  readonly plain?: { text: string; revision: string };
+  readonly annotations?: readonly ChangeAnnotation[];
+  readonly changedSinceApproval?: boolean;
+  readonly focusBlock?: number;
+  /** Identity of the complete comparison, for private file and block decisions. */
+  readonly fingerprint?: string;
   readonly path: string;
   /** A unified diff, or null when the file is binary or only renamed. */
   readonly text: string | null;
@@ -578,6 +709,7 @@ export type BranchWork = {
 };
 
 export type ThreadView = {
+  readonly hasActivity?: boolean;
   readonly n: ThreadN;
   readonly scope: ThreadScope;
   /** Null until T3 answers the start. */
@@ -844,7 +976,18 @@ export type ChainView = {
    * How the chain's Asks stand, and its thread's page in T3. Null for a chain with no Ask. A chain whose Ask was not
    * sent, stopped, failed or was lost is open again, and this says why.
    */
-  readonly ask: { readonly status: AskStatus; readonly link: string | null } | null;
+  readonly ask: {
+    readonly status: AskStatus;
+    readonly link: string | null;
+    readonly problem?: string;
+    readonly answers?: Readonly<Record<string, readonly number[]>>;
+    readonly clarification?: { readonly question: number; readonly reply: number };
+    readonly clarifying?: readonly number[];
+    /** Replies that actually asked the reviewer to decide, including settled ones. */
+    readonly clarificationReplies?: readonly number[];
+    readonly sources?: Readonly<Record<string, import("./learning/types").Delivered>>;
+  } | null;
+  readonly origin?: import("./learning/types").Origin;
   /** The chain's disposable thread, which Discuss in T3 started for the user to talk the chain through. */
   readonly discuss: DisposableThread;
   readonly createdAt: string;
@@ -853,7 +996,9 @@ export type ChainView = {
 };
 
 /** A chain as the Comments page lists it, which may be about an item the review no longer has. */
-export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> & {
+export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries" | "origin"> & {
+  /** Match private answers to their original questions even outside the item. */
+  readonly ask?: ChainView["ask"];
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
   readonly gone: boolean;
   /** The heading of the section the user selected words in, as the item is now. Null for any chain not on a selection in an item's words. */
@@ -864,7 +1009,7 @@ export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries"> 
 export type ChangedFor = { readonly chain: ChainN; readonly item: { readonly id: ItemId; readonly title: string } | null };
 
 /** The user's first words in a new chain, and what the chain is about. */
-export type ChainFrom = { readonly about: ChainAnchor; readonly text: string };
+export type ChainFrom = { readonly about: ChainAnchor; readonly text: string; readonly seen?: { tip: string; base: string | null } };
 
 // ---- rounds ----
 
@@ -935,7 +1080,23 @@ export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; re
 
 export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
+export type ItemCheck = {
+  readonly token: string;
+  readonly tip: string;
+  readonly questions: readonly string[];
+  readonly outdated: boolean;
+  readonly changed: boolean;
+  readonly files: readonly string[];
+};
+
 export type ItemListing = {
+  readonly route?: string;
+  readonly readingLength?: number;
+  readonly decisionToken?: string;
+  /** Accepting a changed implementation or open design choice needs a separate, revision-bound decision. */
+  readonly reviewCheck?: ItemCheck;
+  /** Writer prompts remain part of an item's conversation history after sign-off. */
+  readonly writerQuestions?: readonly string[];
   readonly id: ItemId;
   readonly chapter: ChapterN;
   readonly title: string;
@@ -968,7 +1129,7 @@ export type ChapterView = Chapter & {
 };
 
 /** A changed file, and the items that cover it. No items means nothing in the review describes it. */
-export type FileView = FileChange & { readonly items: readonly ItemId[] };
+export type FileView = FileChange & { readonly items: readonly ItemId[]; readonly fingerprint?: string; readonly coverage?: FileCoverage };
 
 export type ReviewSummary = {
   readonly id: ReviewId;
@@ -995,6 +1156,10 @@ export type Tally = {
 };
 
 export type ReviewListing = ReviewSummary & {
+  /** Local UI only. The checkout last used to plan this review. */
+  readonly checkoutPath?: string;
+  /** Sessions still doing work, as distinct from historical thread handles. */
+  readonly activity?: { readonly active: number; readonly waiting: number };
   readonly projectName: string;
   readonly tally: Tally;
   /** By phase: `open` counts the threads that are starting or started, and `failed` the ones whose start failed. */
@@ -1010,6 +1175,36 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly fixAccepted?: import("./decisions/fixTypes").FixAccepted;
+  /** Returned to the window that approved and advanced. Never restored into a different workspace. */
+  readonly justApproved?: { readonly item: ItemId; readonly expected: string };
+  readonly guide?: import("./planning/types").ReviewGuide;
+  readonly privateRuntime?: boolean;
+  readonly sessions?: readonly ReviewSession[];
+  /** Snapshot of the pending requests and comparison the reviewer can send. */
+  readonly batchToken?: string;
+  readonly orchestrator?: AgentChoice;
+  readonly batchPlanning?: PlanningState;
+  readonly chats?: readonly import("./learning/chat").ChatThread[];
+  readonly learning?: readonly import("./learning/types").LearnView[];
+  /** Suggested wording for unread items, private runtime only. Show one only where `withSuggestion` still fits it. */
+  readonly adaptation?: { readonly stand: import("./adaptation/types").AdaptStand; readonly suggestions: readonly import("./adaptation/types").Adaptation[] };
+  readonly impacts?: readonly import("./history/types").Impact[];
+  readonly impactNotes?: readonly string[];
+  /** Available once a command has run. Use the on-demand completion endpoint for fresh plans and logs. */
+  readonly service?: import("./verification/types").ServiceView;
+  readonly tests?: readonly import("./verification/types").TestStanding[];
+  /** The saved decision matches this snapshot. Open Finish to recheck the checkout before using it. */
+  readonly completedAt?: string;
+  readonly ownership?: "mine" | "peer";
+  readonly agent?: AgentChoice;
+  readonly agentSetup?: AgentSetup;
+  readonly coordination?: import("./coordination/types").CoordinationView;
+  readonly attention?: readonly {
+    id: string; title: string; detail: string; item?: ItemId; chain?: ChainN; at: string;
+    target?: import("./verification/types").WorkTarget;
+    kind: "request" | "fix" | "question" | "test" | "changed" | "assignment";
+  }[];
   readonly review: ReviewSummary;
   readonly project: { readonly id: ProjectId; readonly name: string; readonly repoPath: string };
   readonly git: GitState;
@@ -1057,6 +1252,13 @@ export type ItemRevision = {
 };
 
 export type ItemView = {
+  /** Computed only for a stale item with a recorded decision and a known tip. */
+  readonly sinceApproval?: import("./history/types").ItemChanges;
+  /** Only when a commit is cited. The text comes from Git, never from the writer. */
+  readonly reasonSource?: { readonly sha: string; readonly message: string; readonly truncated: boolean } | null;
+  /** Navigation targets for an excerpt at the displayed tip. */
+  readonly locations?: import("./evidence").Locations;
+  readonly decisionToken?: string;
   readonly id: ItemId;
   readonly content: ItemContent<StoredImage>;
   readonly revision: ItemRevision;
@@ -1085,8 +1287,8 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
-  | { readonly kind: "approve"; readonly item: ItemId }
-  | { readonly kind: "unapprove"; readonly item: ItemId }
+  | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string; readonly advance?: true }
+  | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string; readonly restore?: true }
   /** Tries a start that failed again, with the same message. */
   | { readonly kind: "retry_start"; readonly thread: ThreadN }
   | { readonly kind: "close_thread"; readonly thread: ThreadN }
@@ -1109,7 +1311,7 @@ export type UserAction =
   /** The user's next words in a chain, as a request in the open round. Words in an approved chain clear the approval. */
   | { readonly kind: "request_chain"; readonly chain: ChainN; readonly text: string }
   /** Resolves a chain. Nothing else does. */
-  | { readonly kind: "approve_chain"; readonly chain: ChainN }
+  | { readonly kind: "approve_chain"; readonly chain: ChainN; readonly fix?: string }
   /** Takes a chain out of the open round. Its requests there become plain comments, and the chain stays. */
   | { readonly kind: "withdraw_chain"; readonly chain: ChainN }
   /** The user's question in a chain, which the chain's Ask thread answers. Words in an approved chain clear the approval. */
@@ -1122,7 +1324,7 @@ export type UserAction =
    */
   | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
-  | { readonly kind: "send_round" }
+  | { readonly kind: "send_round"; readonly plan?: string; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
   | { readonly kind: "retry_round"; readonly round: RoundN }
   /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */
@@ -1131,6 +1333,15 @@ export type UserAction =
   | { readonly kind: "send_tighten" };
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
+export type PlannedReview = {
+  input: import("./planning/types").PlanInput;
+  token: string;
+  choice: import("./planning/types").PlanChoice;
+  title: string;
+  ownership: "mine" | "peer";
+  agent?: AgentChoice;
+};
+
 export type NewReviewInput = {
   /** A folder inside the repo, which must be a T3 project. */
   readonly path: string;
@@ -1242,6 +1453,8 @@ export type AgentAsk = AgentDiscuss & {
  * ask about, and the sync and tighten rounds that are not over with what they ask for.
  */
 export type AgentRounds = {
+  /** Identifies the work being answered, even when this writer subsequently receives more work on the same chain. */
+  readonly assignment?: number;
   /** The changes rounds that owe a reply, oldest first. */
   readonly rounds: readonly RoundN[];
   /** By number. */
@@ -1330,7 +1543,7 @@ export type DiveResult = {
  * none is owed, the items whose words read behind the code, or nothing, when they are finished.
  */
 export type RoundLeft =
-  | { readonly kind: "owed"; readonly chains: readonly ChainN[] }
+  | { readonly kind: "owed"; readonly chains: readonly ChainN[]; readonly assignment?: number }
   | { readonly kind: "behind"; readonly items: readonly ItemId[] }
   | { readonly kind: "finished" };
 
