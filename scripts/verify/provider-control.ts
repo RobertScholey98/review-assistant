@@ -565,7 +565,7 @@ async function recovers(provider: Provider) {
     assert.ok(answered.last!.events.length > 0 && answered.last!.events.every((e) => e.position !== null), JSON.stringify(answered.last));
     const status = await app.bridge.status(working.thread);
     assert.ok(status.kind === "ok");
-    assert.deepEqual(await app.sessions.final(id, working.thread, status.status), { kind: "text", text: "carried over" });
+    assert.deepEqual(await app.sessions.final(id, working.thread), { kind: "text", text: "carried over" });
     await onlyChosen(provider, from, 1, "a message whose reply was lost");
 
     const target = join(project, `${provider}-recovered`);
@@ -665,6 +665,8 @@ async function writes(provider: Provider) {
 }
 
 try {
+  // Use the selected Git binary even when the isolated PATH would pick an unconfigured system shim.
+  symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(bin, "git"));
   execFileSync("git", ["init", "-q", project], { env: options.env });
   writeFileSync(join(project, "notes.txt"), "inside words");
   symlinkSync(process.execPath, join(bin, "node"));

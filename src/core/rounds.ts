@@ -9,9 +9,10 @@
  * row, its requests' replies and the poller's last reading of the author's thread, which lives in memory here. A sync or
  * tighten round gets no reply, so the poller stores when the author's run came to rest after it, which ends it.
  *
- * With a private runtime a changes round takes another way: `coordination/` splits it into assignments, gives each
- * checkout one writer at a time across every review, and says how the round stands. Everything else here is the same.
+ * For changes rounds, `coordination/` splits requests into assignments, gives each
+ * checkout one writer at a time across every review, and reports the state of the round.
  */
+import type { AgentRuntime } from "./agentRuntime";
 import type { Routing, SendBatch } from "./coordination/orchestrator";
 import { accountedFor, Delivery, requestKey, type CoordinatedRequest, type AssignmentAction, type CoordinationView, type Coordinator, type ReplyOutcome } from "./coordination";
 import { chainItem, WORDS_USAGE, wordsOf } from "./chains";
@@ -45,7 +46,6 @@ import {
   fail,
   ok,
   reason,
-  type AgentBridge,
   type AgentRounds,
   type AskStatus,
   type ItemContent,
@@ -100,9 +100,9 @@ export const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. 
 /** What the rounds need of the service they are part of. */
 export type RoundsHost = {
   readonly guidance?: (review: ReviewId) => string;
-  readonly managed?: import("./bridge/registry").ReviewSessions;
+  readonly managed: import("./bridge/registry").WriterSessions;
   readonly store: Store;
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status" | "answer">;
   /** The `review` command's own path, and the app's home when it isn't the default, for the round's message. */
   readonly cli: string | null;
   readonly agentHome: string | null;
@@ -386,16 +386,16 @@ export class Rounds {
    * Each writes the round as waiting and answers, and the send goes on behind any other of the review's rounds still on
    * its way, whatever their kinds.
    */
-  async act(review: ReviewSummary, project: ProjectRow, action: RoundAction, routing?: Routing): Promise<Result<null>> {
+  async act(review: ReviewSummary, project: ProjectRow, action: RoundAction, routing?: Routing | "local"): Promise<Result<null>> {
     if (action.kind === "send_sync" || action.kind === "send_tighten") return this.#sendChore(review, project, action.kind === "send_sync" ? "sync" : "tighten");
     const id = review.id;
     if (action.kind === "send_round" && this.#store.openRequests(id) === 0) return fail("invalid_action", EMPTY);
-    if ((action.kind === "send_round")) {
+    if (action.kind === "send_round") {
       // Send now takes its one request alone, which `enrol` checks may go alone before anything is written.
-      if (this.#host.managed && !routing) return fail("invalid_action", "Plan the requests before assigning them.");
+      if (!routing) return fail("invalid_action", "Plan the requests before assigning them.");
       const { only, batchToken } = action;
       const plan = action.plan;
-      return this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan, routing);
+      return this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan, routing === "local" ? undefined : routing);
     }
     if (action.kind === "retry_round" && this.#delivery.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
     if (action.kind === "retry_round") {
@@ -539,7 +539,7 @@ export class Rounds {
     const author = this.#store.author(id);
     const thread = author === null ? null : (this.#store.thread(id, author)?.threadId ?? null);
     if (author !== null && thread !== null) {
-      const sent = await (this.#host.managed?.send(id, thread, message) ?? this.#host.bridge.send(thread, message));
+      const sent = await this.#host.managed.send(id, thread, message);
       if (this.#host.closed()) return;
       if (sent.kind === "sent") {
         if (this.#store.markRoundSent(id, n, author, this.#at())) this.#reached(id, n, author, thread);
@@ -562,7 +562,7 @@ export class Rounds {
     if (this.#host.closed()) return;
     const input = { title, message, worktree: null, source: { role: "writer" as const } };
     const started = await (cwd === null ? this.#host.start(review, project, input)
-      : this.#host.managed?.start(id, { ...input, cwd }) ?? this.#host.bridge.start({ cwd, title, message, worktree: null }));
+      : this.#host.managed.start(id, { ...input, cwd }));
     if (this.#host.closed()) return;
     if (started.kind === "failed") return this.#failed(id, n, started.error);
     const written = this.#store.transaction(() => {

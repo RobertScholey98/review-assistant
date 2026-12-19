@@ -3,14 +3,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Reviews } from "../src/core/reviews";
 import { inspectPlan } from "../src/core/planning";
 import type { AgentChoice, Result, StartInput, StartResult } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 
 const terra: AgentChoice = { provider: "codex", model: "gpt-6.1-terra", effort: "low", access: "ask" };
 const sonnet: AgentChoice = { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "low", access: "ask" };
-class Bridge extends FakeBridge {
+class Bridge extends FakeRuntime {
   response = "The quantity changed from one to two.";
-  async final() { return { kind: "text" as const, text: this.response }; }
+  override finish(thread: Parameters<FakeRuntime["finish"]>[0], failed = false) {
+    super.finish(thread, failed, this.response);
+  }
   attempts: StartInput[] = [];
   override async start(input: StartInput): Promise<StartResult> {
     this.attempts.push(input);

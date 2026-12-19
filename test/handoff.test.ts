@@ -7,7 +7,7 @@ import { HANDOFF_CONTEXT_MAX_BYTES } from "../src/core/handoff";
 import type { Result, ReviewId, ReviewView, ThreadId } from "../src/core/types";
 import { readApi } from "../src/server/appData";
 import { startServer, type RunningServer } from "../src/server/index";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeReviewedRepo, tempDir, until, type TestRepo } from "./helpers";
 
 /** The thread of the agent that hands off, which must reach nothing the app stores or starts. */
@@ -27,7 +27,7 @@ beforeAll(async () => {
   });
 });
 
-type Ctx = { repo: TestRepo; home: string; bridge: FakeBridge; server: RunningServer; agentToken: string };
+type Ctx = { repo: TestRepo; home: string; bridge: FakeRuntime; server: RunningServer; agentToken: string };
 const open: RunningServer[] = [];
 afterEach(async () => {
   for (const server of open.splice(0)) await server.close();
@@ -35,7 +35,7 @@ afterEach(async () => {
 afterAll(disposeTemps);
 
 async function setup(): Promise<Ctx> {
-  const bridge = new FakeBridge();
+  const bridge = new FakeRuntime();
   const repo = makeReviewedRepo();
   const home = tempDir("review-home-");
   const server = await startServer({ home, bridge, trackerMs: 0, log: () => {} });

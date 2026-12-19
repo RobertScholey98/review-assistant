@@ -10,6 +10,7 @@
  *
  * The rows are private to the review and no agent's context reads them.
  */
+import type { AgentRuntime } from "../agentRuntime";
 import { SETTLED_REFUSAL, WORDS_MAX } from "../conversation";
 import { type TipReading } from "../tip";
 import { fingerprint, type Git } from "../git";
@@ -21,7 +22,6 @@ import {
   fail,
   ok,
   reason,
-  type AgentBridge,
   type AskStatus,
   type ChainAnchor,
   type ItemContent,
@@ -45,7 +45,7 @@ import type { LearnAction, LearnDocument, LearnN, LearnQuestion, LearnQuote, Lea
 export type LearnHost = {
   readonly store: Store;
   readonly git: Git;
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status">;
   readonly sessions: PrivateSessions;
   readonly now: () => Date;
   readonly log: (line: string) => void;

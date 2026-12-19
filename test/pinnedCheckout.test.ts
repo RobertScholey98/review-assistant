@@ -3,7 +3,7 @@ import { afterAll, expect, it } from "vitest";
 import { inspectPlan } from "../src/core/planning";
 import { Reviews } from "../src/core/reviews";
 import type { Result } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 
 afterAll(disposeTemps);
@@ -24,7 +24,7 @@ it.each(["named", "detached", "linked"])("verifies a pinned commit in its %s che
   if (kind === "linked") git(repo.root, "checkout", "main");
   const path = kind === "linked" ? repo.worktree("feature") : repo.root;
   const home = tempDir("pinned-preview-");
-  const bridge = new FakeBridge();
+  const bridge = new FakeRuntime();
   const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
   try {
     const input = { path, base: "main", tip };

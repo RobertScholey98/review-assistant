@@ -9,12 +9,12 @@
  * A session reads the committed files of one commit, in a folder it can't leave. Once the code moves, the next question
  * starts another session on the new files, which is given the whole conversation and told what each answer was read at.
  */
+import type { AgentRuntime } from "../agentRuntime";
 import type { TipReading } from "../tip";
 import { askDelivery, askTitle, roundAtRest } from "../machines";
 import type { ChainRow, ProjectRow, Store } from "../store";
 import {
   reason,
-  type AgentBridge,
   type AskStatus,
   type ChainEntry,
   type ChainN,
@@ -38,7 +38,7 @@ export type PrivateQuestions = PrivateSessions & { readonly tip: (review: Review
 
 export type QuestionsHost = {
   readonly store: Store;
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status">;
   readonly private: PrivateQuestions;
   readonly now: () => Date;
   readonly log: (line: string) => void;
@@ -309,7 +309,7 @@ export class Questions {
         return;
       }
 
-      const sent = await (this.#host.private.send?.(id, thread, message) ?? this.#host.bridge.send(thread, message)).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
+      const sent = await this.#host.private.send(id, thread, message).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
       if (this.#host.closed()) return;
       if (sent.kind === "gone") {
         // A new session is given the whole conversation, so nothing is lost with the old one.

@@ -1,4 +1,9 @@
-import type { AgentBridge, SendResult, Shown, StartInput, StartResult, StatusResult, ThreadId, ThreadStatus } from "../src/core/types";
+import type { WriterSessions } from "../src/core/bridge/registry";
+import type { AgentRuntime } from "../src/core/agentRuntime";
+import { providerChoice, type ModelCatalog } from "../src/core/bridge/models";
+import type { ControlAck, RunAnswer, SessionControl } from "../src/core/bridge/session";
+import { fail, ok, type AgentChoice, type Result, type SessionActivity } from "../src/core/types";
+import type { SendResult, Shown, StartInput, StartResult, StatusResult, ThreadId, ThreadStatus } from "../src/core/types";
 
 /**
  * An in-memory T3 for service tests. `startMode` picks what the next starts do: deliver, fail without delivering,
@@ -10,7 +15,58 @@ import type { AgentBridge, SendResult, Shown, StartInput, StartResult, StatusRes
  * preparing, a delivered send starts the next run on an idle thread and queues one on a busy thread, and a test ends a
  * run with `finish`.
  */
-export class FakeBridge implements AgentBridge {
+export class FakeRuntime implements AgentRuntime {
+  readonly writers: WriterSessions = {
+    start: (_review, input) => this.start(input),
+    send: (_review, thread, message) => this.send(thread, message),
+    writerSettings: () => ({}),
+  };
+
+  /** Simulate transports that accept a turn without returning its run ID. */
+  namesRuns = true;
+  readonly #answers = new Map<string, { thread: ThreadId; answer: RunAnswer | null }>();
+
+  defaultAgent(): AgentChoice {
+    return this.providerChoice("codex");
+  }
+
+  providerChoice(provider: AgentChoice["provider"], model?: string, effort?: string): AgentChoice {
+    return providerChoice(provider, undefined, model, effort);
+  }
+
+  async models(_options?: { readonly start?: boolean }): Promise<ModelCatalog> {
+    return { providers: [], problem: null };
+  }
+
+  async activity(thread: ThreadId): Promise<Result<SessionActivity>> {
+    const reading = this.statuses.get(thread);
+    if (reading?.kind === "unreachable") return fail("unavailable", reading.error);
+    if (reading?.kind !== "ok") return fail("not_found", "Unknown session.");
+    const { status, pending } = reading.status;
+    const agent = this.started.find(s => s.thread === thread)?.agent ?? this.defaultAgent();
+    return ok({
+      thread: { status, model: agent.model, providerInstanceId: agent.provider, pendingRequestCount: pending },
+      messages: [], error: null,
+    });
+  }
+
+  async answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+    const reading = this.statuses.get(thread);
+    if (reading?.kind === "unreachable") return fail("unavailable", reading.error);
+    if (reading?.kind !== "ok") return fail("not_found", "Unknown session.");
+    const entry = this.#answers.get(run);
+    if (entry?.thread === thread) return ok(entry.answer);
+    return fail("not_found", "Unknown run in this session.");
+  }
+
+  async control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
+    const reading = this.statuses.get(thread);
+    if (reading?.kind !== "ok" || input.action !== "interrupt" || reading.status.activeRunId !== input.run)
+      return fail("invalid_action", "No matching active run.");
+    this.finish(thread, true);
+    return ok({ action: "interrupt", run: input.run, status: "stopped" });
+  }
+
   startMode: "deliver" | "fail" | "deliver_then_fail" | "hang" = "deliver";
   onStart: ((input: StartInput) => void) | null = null;
   /** The folders T3 knows as projects. Null means it knows every folder; otherwise a start from outside them is refused as T3 refuses it. */
@@ -80,10 +136,11 @@ export class FakeBridge implements AgentBridge {
     this.started.push({ ...input, thread });
     this.#runs.set(thread, 1);
     const run = this.#runId(thread, 1);
+    this.#answers.set(run, { thread, answer: null });
     const worktreePath = input.worktree !== null || this.everyThreadWorktree ? `/fake/worktrees/${thread}` : null;
     this.#worktrees.set(thread, worktreePath);
     this.statuses.set(thread, { kind: "ok", status: { status: "preparing", activeRunId: run, latestRunId: run, pending: 0, link: `https://app.t3.codes/threads/fake/${thread}`, worktreePath } });
-    return this.startMode === "deliver_then_fail" ? { kind: "failed", error: "t3 did not answer within 15 s" } : { kind: "started", thread };
+    return this.startMode === "deliver_then_fail" ? { kind: "failed", error: "t3 did not answer within 15 s" } : { kind: "started", thread, ...(this.namesRuns && { run }) };
   }
 
   async show(thread: ThreadId): Promise<Shown | null> {
@@ -101,10 +158,13 @@ export class FakeBridge implements AgentBridge {
       const ordinal = (this.#runs.get(thread) ?? 0) + 1;
       this.#runs.set(thread, ordinal);
       const run = this.#runId(thread, ordinal);
+      this.#answers.set(run, { thread, answer: null });
       // T3 has made the run by the time send returns: active at once on an idle thread, queued behind the run on a busy one.
       this.#change(thread, (status) => (status.activeRunId === null ? { ...status, status: "running", activeRunId: run, latestRunId: run } : { ...status, latestRunId: run }));
     }
-    return { kind: "sent" };
+    const reading = this.statuses.get(thread);
+    const run = reading?.kind === "ok" && reading.status.latestRunId;
+    return { kind: "sent", ...(this.namesRuns && this.sendStartsRun && run && { run }) };
   }
 
   async status(thread: ThreadId): Promise<StatusResult> {
@@ -120,10 +180,15 @@ export class FakeBridge implements AgentBridge {
   }
 
   /** The active run ends. A run queued behind it takes over and reads running. With none queued the thread is idle. */
-  finish(thread: ThreadId, failed = false): void {
+  finish(thread: ThreadId, failed = false, text?: string): void {
     this.#change(thread, (status) => {
-      const next = Number(status.activeRunId?.split(":").at(-1)) + 1;
-      const queued = status.activeRunId !== null && Number(status.latestRunId?.split(":").at(-1)) >= next;
+      if (!status.activeRunId) return status;
+      const answer: RunAnswer = failed || !text
+        ? { kind: "failed", error: failed ? "Run failed." : "The run ended without an answer." }
+        : { kind: "text", text };
+      this.#answers.set(status.activeRunId, { thread, answer });
+      const next = Number(status.activeRunId.split(":").at(-1)) + 1;
+      const queued = Number(status.latestRunId?.split(":").at(-1)) >= next;
       return queued ? { ...status, status: "running", activeRunId: this.#runId(thread, next) } : { ...status, status: failed ? "failed" : "completed", activeRunId: null };
     });
   }

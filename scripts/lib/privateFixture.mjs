@@ -13,13 +13,13 @@ export async function privateFixture(home, configure = () => {}) {
   try {
     await build({
       stdin: {
-        contents: 'export {startServer} from "./src/server/index.ts"; export {FakeBridge} from "./test/fakeBridge.ts";',
+        contents: 'export {startServer} from "./src/server/index.ts"; export {FakeRuntime} from "./test/fakeRuntime.ts";',
         resolveDir: process.cwd(),
       },
       bundle: true, platform: "node", format: "esm", packages: "external", outfile: path,
     });
-    const { startServer, FakeBridge } = await import(pathToFileURL(path).href);
-    const bridge = new FakeBridge();
+    const { startServer, FakeRuntime } = await import(pathToFileURL(path).href);
+    const bridge = new FakeRuntime();
     configure(bridge);
     const start = async () => {
       const server = await startServer({ home, bridge, trackerMs: 0 });

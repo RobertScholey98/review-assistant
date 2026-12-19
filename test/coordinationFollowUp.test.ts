@@ -6,11 +6,8 @@ import { Git } from "../src/core/git";
 import { Rounds } from "../src/core/rounds";
 import { Store, type ProjectRow } from "../src/core/store";
 import { NOT_WRITTEN, type ChainAnchor, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type StoredImage, type ThreadId, type UserAction } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, type TestRepo } from "./helpers";
-
-class PrivateBridge extends FakeBridge {
-}
 
 const FILES = { a: ["src/a.ts"], b: ["src/b.ts"], c: ["src/c.ts"] } as const;
 const item = (id: keyof typeof FILES): ChainAnchor => ({ kind: "item", item: id as string as ItemId });
@@ -18,7 +15,7 @@ type Send = Extract<UserAction, { readonly kind: "send_round" }> & { readonly pl
 
 class App {
   readonly repo: TestRepo = makeRepo();
-  readonly bridge = new PrivateBridge();
+  readonly bridge = new FakeRuntime();
   readonly store: Store;
   readonly rounds: Rounds;
   #closed = false;
@@ -35,6 +32,7 @@ class App {
     this.rounds = new Rounds({
       store: this.store,
       bridge: this.bridge,
+      managed: this.bridge.writers,
       cli: null,
       agentHome: null,
       now: () => new Date(),
@@ -81,7 +79,7 @@ class App {
     return this.store.chain(review, chain)?.facts.entries.at(-1)?.seq ?? 0;
   }
   async send(review: ReviewId, action: Omit<Send, "kind"> = {}): Promise<string> {
-    const done = await this.rounds.act(this.summary(review), this.project, { kind: "send_round", ...action } as Send);
+    const done = await this.rounds.act(this.summary(review), this.project, { kind: "send_round", ...action } as Send, "local");
     await this.idle();
     return done.ok ? "ok" : done.error.message;
   }

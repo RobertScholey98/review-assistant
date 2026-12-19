@@ -8,19 +8,7 @@ import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
 
 const temp = tempDir("verify-review-");
 const repo = initRepo(join(temp, "fleet"));
-const answers = new Map();
-const { server, create, publish, ui, bridge } = await privateFixture(join(temp, "review"), (bridge) => {
-  const start = bridge.start.bind(bridge);
-  bridge.start = async input => {
-    const result = await start(input);
-    if (result.thread) result.run = bridge.statuses.get(result.thread).status.latestRunId;
-    return result;
-  };
-  bridge.answer = async (thread, run) => ({
-    ok: true,
-    data: bridge.statuses.get(thread)?.status.latestRunId === run ? answers.get(thread) ?? null : null,
-  });
-});
+const { server, create, publish, ui, bridge } = await privateFixture(join(temp, "review"));
 scriptPlanner(bridge);
 const browser = await chromium.launch();
 const page = await browser.newPage({ colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 1440, height: 920 } });
@@ -60,7 +48,6 @@ const visit = async (id) => {
 const fixture = async (ownership, n) => {
   const target = await create(repo, "Tracking settings", ownership);
   const caption = "The example vehicle reports its location every " + n + " seconds.";
-  answers.set(target.thread, { kind: "text", text: "Published the review." });
   await publish(target, [{ n: 1, title: "Vehicle configuration", blurb: "How the interval changes on the device." }], {
     interval: { title: "Set the reporting interval", chapter: 1, summary: caption, files: [file], route,
       excerpts: [{ caption, file, before: line(300).trim(), after: line(n).trim() }] },
@@ -104,8 +91,7 @@ const suggest = async (review, text, model) => {
     writer.message.includes(head()) && !writer.message.includes("Private reminder") && !writer.message.includes("my editing buffer"));
   if (review === id) check("Owner suggestion uses the final patch and omits the old evidence",
     writer.message.includes("module.exports = 90;") && !writer.message.includes("every 0 seconds"));
-  answers.set(writer.thread, { kind: "text", text: JSON.stringify(text) });
-  bridge.finish(writer.thread);
+  bridge.finish(writer.thread, false, JSON.stringify(text));
   await tick();
   await click("[data-refresh-checks]");
   await wait("[data-suggested-text]");
@@ -343,8 +329,7 @@ try {
   const questionThread = bridge.started.at(-1).thread;
   await blockedBy(id, "Only the unanswered conversation is outstanding", ["conversation_working", "conversation_open"]);
   await refusal("An unanswered question revokes readiness", afterUnit.token);
-  answers.set(questionThread, { kind: "text", text: "The interval comes from interval.cjs." });
-  bridge.finish(questionThread);
+  bridge.finish(questionThread, false, "The interval comes from interval.cjs.");
   await tick();
   await ui.act(id, { kind: "approve_chain", chain: question.chain });
   const changeRequest = await ask("Set the interval to 90 seconds", "change");
@@ -377,7 +362,11 @@ try {
   await shot("writer", "The outstanding fix opens directly from the completion check");
   await page.keyboard.press("Escape");
   await find("[data-review-status]").waitFor({ state: "hidden" });
-  bridge.finish(writer.thread);
+  const answer = bridge.answer.bind(bridge);
+  const pendingRun = bridge.statuses.get(writer.thread).status.activeRunId;
+  bridge.answer = async (thread, run) => thread === writer.thread && run === pendingRun
+    ? { ok: true, data: null } : answer(thread, run);
+  bridge.finish(writer.thread, false, "Confirmed the existing interval and replied.");
   await tick();
   check("An idle writer without an end receipt still holds the checkout", (await statuses(id)).includes("work_open"));
   await click("[data-verification]");
@@ -386,7 +375,7 @@ try {
   const runIds = async () => (await state(id)).verification.tests.map(t => t.run?.id).join(",");
   const beforeRelease = await runIds();
   check("An idle writer without a receipt cannot enable Run tests", await find("[data-run-tests]").isDisabled());
-  answers.set(writer.thread, { kind: "text", text: "Confirmed the existing interval and replied." });
+  bridge.answer = answer;
   await tick();
   check("The exact writer receipt restores readiness", (await state(id)).readiness.ready);
   await wait("[data-run-tests]:enabled");
@@ -459,8 +448,7 @@ try {
   await click("[data-test-hold] button");
   await wait('[data-review-status] [data-activity-session="' + other.testHold.target.key + '"][aria-pressed="true"]');
   await shot("shared-writer", "The blocked reviewer can inspect the exact writer in the other review");
-  answers.set(sibling.thread, { kind: "text", text: "Stopped without making changes." });
-  bridge.finish(sibling.thread);
+  bridge.finish(sibling.thread, false, "Stopped without making changes.");
   await tick();
   check("The other review released this checkout without invalidating the tests",
     (await state(peer)).readiness.ready && head() === latest && !git(repo, "status", "--porcelain"));

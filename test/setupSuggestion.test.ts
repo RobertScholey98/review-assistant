@@ -7,7 +7,7 @@ import { Reviews } from "../src/core/reviews";
 import { ok, fail, type Result, type ThreadId } from "../src/core/types";
 import { readSetupFacts } from "../src/core/verification/setupFacts";
 import { FACTS_MAX, parseSetup, REASON_MAX, suggestMessage, type SetupFacts, type SetupRun } from "../src/core/verification/suggest";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 
 const ANSWER = { setup: "npm install", command: 'npm run dev -- --port "$PORT"', previewUrl: "/", reason: "Vite ignores PORT, so its dev script gets a port flag." };
@@ -147,23 +147,24 @@ it("asks at low or medium effort wherever the model has one", () => {
   expect(lightEffort([], "default")).toBe("low");
 });
 
-class Bridge extends FakeBridge {
+class Bridge extends FakeRuntime {
   answers = new Map<ThreadId, Result<RunAnswer | null>>();
   readonly controls: { thread: ThreadId; input: SessionControl }[] = [];
   reads = 0;
-  override async start(input: Parameters<FakeBridge["start"]>[0]) {
+  override async start(input: Parameters<FakeRuntime["start"]>[0]) {
     const started = await super.start(input);
     return started.kind === "started" ? { ...started, run: `run:${started.thread}:ordinal:1` } : started;
   }
-  async answer(thread: ThreadId) { this.reads += 1; return this.answers.get(thread) ?? ok(null); }
-  async control(thread: ThreadId, input: SessionControl) {
+  override async answer(thread: ThreadId) { this.reads += 1; return this.answers.get(thread) ?? ok(null); }
+  override async control(thread: ThreadId, input: SessionControl) {
     this.controls.push({ thread, input });
     return ok({ action: "interrupt" as const, run: "", status: "stopped" as const });
   }
 }
 
 describe("a suggestion from the service", () => {
-  function setup(bridge: FakeBridge = new Bridge()) {
+  function setup() {
+    const bridge = new Bridge();
     const repo = makeRepo();
     repo.write("package.json", JSON.stringify({ scripts: { dev: "vite" } }));
     repo.write("web/index.ts", "");
@@ -172,7 +173,7 @@ describe("a suggestion from the service", () => {
     let time = Date.now();
     const service = Reviews.open({ dbPath: join(home, "db"), blobsDir: join(home, "blobs"), bridge, log: () => {}, now: () => new Date(time) });
     services.add(service);
-    return { repo, service, bridge: bridge as Bridge, later: (ms: number) => { time += ms; } };
+    return { repo, service, bridge, later: (ms: number) => { time += ms; } };
   }
   async function read<T>(value: Result<T> | Promise<Result<T>>): Promise<T> {
     const result = await value;
@@ -298,10 +299,11 @@ describe("a suggestion from the service", () => {
     expect(bridge.started.map(s => s.cwd)).toEqual([tree]);
   });
 
-  it("needs the private runtime", async () => {
-    const { repo, service, bridge } = setup(new FakeBridge());
+  it("reports a misconfigured runtime before launching a suggestion", async () => {
+    const { repo, service, bridge } = setup();
+    bridge.defaultAgent = () => { throw new Error("Invalid provider configuration"); };
     for (const result of [await service.setupModel(), await service.suggestSetup(repo.root)])
-      expect(result).toEqual(fail("unavailable", "Suggestions need the private runtime."));
+      expect(result).toEqual(fail("invalid_action", "Invalid provider configuration"));
     expect(bridge.started).toEqual([]);
   });
 });

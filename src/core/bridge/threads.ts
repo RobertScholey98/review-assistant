@@ -1,6 +1,7 @@
+import type { AgentRuntime } from "../agentRuntime";
 import { z } from "zod";
 import { zBranded } from "../parse";
-import { parseThreadId, REF_PATTERN, type AgentBridge, type SendResult, type Shown, type StartResult, type StatusResult } from "../types";
+import { parseThreadId, REF_PATTERN, type ThreadId, type SendResult, type Shown, type StartResult, type StatusResult } from "../types";
 
 const TIMEOUT_MS = 15_000;
 /** Polling has a shorter timeout than sending or starting a thread. */
@@ -79,7 +80,7 @@ export type ThreadRunner = (args: readonly string[], stdin: string, timeoutMs: n
 export function createThreadBridge(
   invoke: ThreadRunner,
   options: { unavailable?: string; links?: boolean; runs?: boolean; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {},
-): Pick<AgentBridge, "start" | "show" | "send" | "status"> {
+): Pick<AgentRuntime, "start" | "send" | "status"> & { show(thread: ThreadId): Promise<Shown | null> } {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
   const statusTimeoutMs = options.statusTimeoutMs ?? STATUS_TIMEOUT_MS;

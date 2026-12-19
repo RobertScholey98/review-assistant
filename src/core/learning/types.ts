@@ -74,7 +74,7 @@ export type Delivered = {
 /** How a run that ended did: its last assistant message, or why there is none. */
 export type FinalAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string };
 
-/** The private provider, as questions and Learn use it. A host with none keeps the external path. */
+/** The private provider, as questions and Learn use it. */
 export type PrivateSessions = {
   /** The model configured for a role in a review, or why none can run. Access is set here to read-only, whatever this answers. */
   readonly agent: (role: PrivateRole, review: ReviewId) => Result<StartAgent>;
@@ -85,7 +85,7 @@ export type PrivateSessions = {
    * it down yet, and it is asked again at the next poll.
    */
   readonly final: (thread: ThreadId, status: ThreadStatus, review: ReviewId) => Promise<FinalAnswer | null>;
-  readonly send?: (review: ReviewId, thread: ThreadId, message: string) => Promise<import("../types").SendResult>;
+  readonly send: (review: ReviewId, thread: ThreadId, message: string) => Promise<import("../types").SendResult>;
   readonly stop?: (review: ReviewId, thread: ThreadId) => Promise<void>;
   /**
    * The committed files a session answers from, as `SourceCache` makes them. A host without it can't ask anything: no

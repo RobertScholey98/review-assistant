@@ -7,12 +7,8 @@ import { diagnostics, privateFixture } from "../lib/privateFixture.mjs";
 const temp = tempDir("resume-reviews-");
 const answers = new Map();
 let app = await privateFixture(join(temp, "home"), bridge => {
-  const start = bridge.start.bind(bridge);
-  bridge.start = async input => {
-    const result = await start(input);
-    if (result.thread) result.run = bridge.statuses.get(result.thread).status.latestRunId;
-    return result;
-  };
+  // Run receipts remain readable when the provider cannot return a live activity feed.
+  bridge.activity = async () => ({ ok: false, error: { code: "unavailable", message: "Live activity is unavailable." } });
   bridge.answer = async (thread, run) => ({ ok: true, data: answers.get(run) ?? null });
 });
 const browser = await chromium.launch();

@@ -4,15 +4,15 @@
  * an app that closes at any point finds out on its return what it knows and what it doesn't. Nothing is sent twice
  * without the user's Retry.
  */
+import type { AgentRuntime } from "../agentRuntime";
 import { digest } from "../decisions/ranges";
 import type { TipReading } from "../tip";
-import { noTipCheckout, QUIET_POLLS, runState, SETTLED_POLLS, threadTitle } from "../machines";
+import { noTipCheckout, QUIET_POLLS, runState, threadTitle } from "../machines";
 import type { ChainRow, ProjectRow, Store } from "../store";
 import {
   fail,
   ok,
   reason,
-  type AgentBridge,
   type ChainN,
   type Result,
   type ReviewId,
@@ -72,9 +72,9 @@ export function sendAloneRefusal(chains: readonly ChainRow[], only: { readonly c
 }
 
 export type DeliveryHost = {
-  readonly managed?: import("../bridge/registry").ReviewSessions;
+  readonly managed: import("../bridge/registry").WriterSessions;
   readonly store: Store;
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status" | "answer">;
   readonly coordination: Coordinator;
   readonly closed: () => boolean;
   readonly log: (line: string) => void;
@@ -147,7 +147,7 @@ export class Delivery {
   planningInput(id: ReviewId, only: SendBatch["only"]) {
     const pending = this.#requests(id, null, this.#store.reviewChains(id));
     const outgoing = only ? pending.filter(r => r.chain === only.chain && r.seq === only.seq) : pending;
-    return planningInput(id, outgoing, this.#book.openForPlanning(id), this.#host.managed?.writerSettings());
+    return planningInput(id, outgoing, this.#book.openForPlanning(id), this.#host.managed.writerSettings());
   }
 
   /** The files a chain is about: the one selected in, or its item's. Null when nothing says, as for the whole review. */
@@ -378,7 +378,7 @@ export class Delivery {
   async #send(a: Assignment, review: ReviewSummary, session: { readonly thread: ThreadN; readonly threadId: ThreadId; readonly run: string | null } | null, message: string, cwd: string): Promise<void> {
     if (session !== null) {
       const { thread, threadId, run } = session;
-      const sent = await (this.#host.managed?.send(a.review, threadId, message, a) ?? this.#host.bridge.send(threadId, message)).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
+      const sent = await this.#host.managed.send(a.review, threadId, message, a).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
       if (this.#host.closed()) return;
       if (sent.kind === "failed") {
         if (neverSent(sent.error)) return this.#book.undelivered(a.id, sent.error);
@@ -396,8 +396,7 @@ export class Delivery {
       }
     }
     const title = threadTitle({ kind: "review", purpose: "rounds" }, null, review.title);
-    const started = await (this.#host.managed?.start(a.review, { cwd, title, message, worktree: null, source: { role: "fix" } }, a)
-      ?? this.#host.bridge.start({ cwd, title, message, worktree: null })).catch((e: unknown): StartResult => ({ kind: "failed", error: `The start broke off: ${reason(e)}` }));
+    const started = await this.#host.managed.start(a.review, { cwd, title, message, worktree: null, source: { role: "fix" } }, a).catch((e: unknown): StartResult => ({ kind: "failed", error: `The start broke off: ${reason(e)}` }));
     if (this.#host.closed()) return;
     if (started.kind === "failed") {
       if (neverSent(started.error)) this.#book.undelivered(a.id, started.error);
@@ -483,19 +482,13 @@ export class Delivery {
     return attempt?.run ?? (attempt?.knownRun === status.latestRunId ? null : status.latestRunId);
   }
 
-  /**
-   * Whether the very run that took the last attempt is over, in a session that is at rest. T3's word on that run settles
-   * it at once, and so does a run T3 named that is still the newest. A run told by its order alone needs two readings.
-   */
+  /** An idle session can still be waiting on the last attempt's run receipt. */
   async #ended(id: number, thread: ThreadId, reading: Extract<T3Reading, { readonly kind: "ok" }>): Promise<boolean> {
     const run = this.#runOf(id, reading);
     if (run === null) return false;
     const { bridge } = this.#host;
-    if (bridge.answer !== undefined) {
-      const said = await bridge.answer(thread, run).catch(() => null);
-      return said?.ok === true && said.data !== null;
-    }
-    return reading.status.latestRunId === run && (this.#book.attempts(id).at(-1)?.run === run || reading.idlePolls >= SETTLED_POLLS);
+    const said = await bridge.answer(thread, run).catch(() => null);
+    return said?.ok === true && said.data !== null;
   }
 
   async #finish(a: Assignment, result: Ending["result"], stopped: boolean): Promise<void> {

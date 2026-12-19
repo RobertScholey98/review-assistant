@@ -13,6 +13,14 @@ Keep the Electron app and repository. Extract a one-time copy of the required T3
 
 Start with Codex and Claude. Select providers by capability and role. Keep model-specific settings behind drivers. Preserve a lightweight text role for prompts and short copy. Source control adapters are a separate concern from model providers.
 
+## Agent runtime
+
+The review service uses the required `AgentRuntime` interface in `src/core/agentRuntime.ts`. The CLI adapter in `src/core/bridge/private.ts` owns provider configuration, catalog reads and transport. A passive catalog read never starts a provider. The app can request discovery explicitly.
+
+`ReviewSessions` tracks ownership, checkout leases and acknowledged run IDs. Send review work through that service. Read the answer for the acknowledged run, even after another turn starts on the same thread. A pending answer keeps the lease in place.
+
+Run `npx vitest run test/providerControl.test.ts` for the contract shared by the CLI adapter and `FakeRuntime`. Use `npm run verify:providers` for the installed Codex and Claude CLIs against local mock endpoints.
+
 ## Investigation of the existing code
 
 - The current service stores projects, items, chains and rounds in SQLite. The CLI and UI share the service, but the external author creation route binds the caller as writer. The handoff must go through the independent writer route. Validate project/ref scope before allocating a run.

@@ -7,7 +7,7 @@ import type { AssignmentView } from "../src/core/coordination/types";
 import { readAnswer, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl, type SessionRun } from "../src/core/bridge/session";
 import { Store } from "../src/core/store";
 import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type ThreadId, type ThreadN } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, type TestRepo } from "./helpers";
 
 const R = "r1" as ReviewId;
@@ -15,7 +15,7 @@ const ask: AgentChoice = { provider: "codex", model: "example", effort: "low", a
 const LOST = "t3 did not answer within 30 s";
 
 /** A runtime of which one connection can be cut, or one reply lost after the runtime did what it was asked. */
-class Runtime extends FakeBridge {
+class Runtime extends FakeRuntime {
   cut = false;
   /** Loses the reply to the next send or control. */
   loses = false;
@@ -64,7 +64,7 @@ class Runtime extends FakeBridge {
   override async status(thread: ThreadId) {
     return this.cut ? { kind: "unreachable" as const, error: LOST } : super.status(thread);
   }
-  async activity(thread: ThreadId): Promise<Result<ControllableActivity>> {
+  override async activity(thread: ThreadId): Promise<Result<ControllableActivity>> {
     if (this.cut || !this.supportsActivity) return fail("unavailable", "Unable to read session activity.");
     const { status, activeRunId, pending } = this.now(thread);
     return ok({
@@ -76,11 +76,11 @@ class Runtime extends FakeBridge {
       },
     });
   }
-  async answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+  override async answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
     const read = await this.activity(thread);
     return read.ok ? readAnswer(read.data, run) : read;
   }
-  async control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
+  override async control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
     const lost = fail("unavailable", "The session did not confirm in time. Check its state before trying again.");
     if (this.cut) return lost;
     this.controls.push(input);
@@ -137,7 +137,7 @@ class App {
   async poll(times = 1) { for (let i = 0; i < times; i++) await this.sessions.poll(); }
   get row() { return this.sessions.list(R)[0]!; }
   control(thread: ThreadId, action: SessionControl) { return this.sessions.control(R, this.sessions.key(R, thread), action); }
-  final(thread: ThreadId) { return this.sessions.final(R, thread, this.runtime.now(thread)); }
+  final(thread: ThreadId) { return this.sessions.final(R, thread); }
   close() {
     if (this.#closed) return;
     this.#closed = true;

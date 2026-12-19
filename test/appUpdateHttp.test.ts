@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { canCheck, installable, nextUpdateState, type AppUpdateEvent, type AppUpdates, type AppUpdateState } from "../src/core/appUpdate";
 import { startServer, type RunningServer } from "../src/server/index";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 
 /**
  * The updater's contract without electron-updater: events move the state, a check starts one, a download takes an
@@ -44,7 +44,7 @@ function fakeUpdates() {
 const fake = fakeUpdates();
 let server: RunningServer;
 beforeAll(async () => {
-  server = await startServer({ home: mkdtempSync(join(tmpdir(), "ra-update-")), bridge: new FakeBridge(), trackerMs: 60_000, updates: fake.updates });
+  server = await startServer({ home: mkdtempSync(join(tmpdir(), "ra-update-")), bridge: new FakeRuntime(), trackerMs: 60_000, updates: fake.updates });
 });
 afterAll(() => server.close());
 
@@ -83,7 +83,7 @@ describe("update routes", () => {
     const heard: boolean[] = [];
     const app = await startServer({
       home: mkdtempSync(join(tmpdir(), "ra-update-")),
-      bridge: new FakeBridge(),
+      bridge: new FakeRuntime(),
       trackerMs: 60_000,
       onSettings: (s) => heard.push(s.autoUpdate),
     });
@@ -101,7 +101,7 @@ describe("update routes", () => {
   });
 
   test("the headless server says it has nothing to update", async () => {
-    const headless = await startServer({ home: mkdtempSync(join(tmpdir(), "ra-update-")), bridge: new FakeBridge(), trackerMs: 60_000 });
+    const headless = await startServer({ home: mkdtempSync(join(tmpdir(), "ra-update-")), bridge: new FakeRuntime(), trackerMs: 60_000 });
     try {
       const res = await fetch(`http://127.0.0.1:${headless.port}/v1/ui/update`, { headers: { authorization: `Bearer ${headless.uiToken}` } });
       expect(await res.json()).toEqual({ ok: true, data: { kind: "off", reason: "The headless server has no app to update." } });

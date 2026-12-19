@@ -2,6 +2,7 @@
  * Queue questions in order per comment chain. Questions owns the read-only sessions and
  * writes each final answer back to the chain. Reviews owns the review queue and events.
  */
+import type { AgentRuntime } from "./agentRuntime";
 import { agentChainOf, ITEM_GONE, WORDS_USAGE, wordsOf } from "./chains";
 import type { TipReading } from "./tip";
 import { Questions, type PrivateQuestions } from "./learning/questions";
@@ -16,7 +17,6 @@ import {
   ok,
   reason,
   type AgentAsk,
-  type AgentBridge,
   type AskStatus,
   type ChainN,
   type ChainView,
@@ -38,7 +38,7 @@ const ANSWERED_BY_ITS_WORDS = "This session's last message is its answer. It is 
 /** What the Asks need of the service they are part of. */
 export type AsksHost = {
   readonly store: Store;
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status">;
   readonly now: () => Date;
   readonly log: (line: string) => void;
   readonly closed: () => boolean;

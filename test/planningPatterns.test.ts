@@ -8,7 +8,7 @@ import { analyse } from "../src/core/planning/analysis";
 import { parseEdits } from "../src/core/planning/repository";
 import type { FileChange, ItemId, Result, ReviewId, WireFiles } from "../src/core/types";
 import { startServer } from "../src/server/index";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
 afterAll(disposeTemps);
@@ -254,7 +254,7 @@ describe("one item for files that make the same edit", () => {
     const plan = await planOf(repo);
     const same = plan.sameEdits![0]!.files;
     expect(same).toHaveLength(12);
-    const bridge = new FakeBridge();
+    const bridge = new FakeRuntime();
     const server = await startServer({ home: tempDir("review-home-"), bridge, trackerMs: 0, log: () => {} });
     try {
       const { service } = server;

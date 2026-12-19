@@ -508,24 +508,6 @@ export type SessionActivity = {
   readonly error: string | null;
 };
 
-export interface AgentBridge {
-  models?(options?: { start?: boolean }): Promise<import("./bridge/models").ModelCatalog>;
-  defaultAgent?(): AgentChoice;
-  providerChoice?(provider: AgentChoice["provider"], model?: string, effort?: string): AgentChoice;
-  /** The last assistant response for precisely the idle run read from this thread. */
-  final?: import("./learning/types").PrivateSessions["final"];
-  answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
-  control?(thread: ThreadId, input: import("./bridge/session").SessionControl): Promise<Result<import("./bridge/session").ControlAck>>;
-  activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
-  start(input: StartInput): Promise<StartResult>;
-  /** Where the thread is: its page in T3 and its worktree. Null when T3 doesn't say. */
-  show(thread: ThreadId): Promise<Shown | null>;
-  /** One more message to a thread, which a busy thread takes as its next turn. It says when T3 no longer has the thread. */
-  send(thread: ThreadId, message: string): Promise<SendResult>;
-  /** One `thread show`, read for the thread's status alone. */
-  status(thread: ThreadId): Promise<StatusResult>;
-}
-
 // ---- git, read live ----
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed";

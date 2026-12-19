@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import type { AgentRuntime } from "../src/core/agentRuntime";
+import { FakeRuntime } from "./fakeRuntime";
 import { createPrivateRuntime } from "../src/core/bridge/private";
 import { safeText, type AgentOptions, type SessionControl } from "../src/core/bridge/session";
 import type { ModelCatalog } from "../src/core/bridge/models";
@@ -68,7 +70,7 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
     } else if (args[1] === "start") {
       if (refuse) { console.error(refuse); process.exit(1); }
       print({ threadId: ${JSON.stringify(THREAD)}, projectId: "p", runId: "run-1" });
-    } else if (args[1] === "send") print({ threadId: ${JSON.stringify(THREAD)}, runId: "run-9", delivery: "started" });
+    } else if (args[1] === "send") print({ threadId: ${JSON.stringify(THREAD)}, runId: "run-2", delivery: "started" });
     else if (args[1] === "show") print(${JSON.stringify(options.show ?? shown)});
     else if (args[1] === "control") {
       if (canned) { console.log(canned); process.exit(0); }
@@ -95,6 +97,52 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
   return { home, bridge, runtime, open, calls, start, startCall: () => calls().find((c) => c.args[1] === "start") };
 }
 const flag = (args: string[] | undefined, name: string) => args?.[args.indexOf(name) + 1];
+
+// The CLI fixture shows a completed first turn and a running second turn.
+// Move the in-memory implementation through those same states explicitly.
+describe.each(["CLI", "in memory"] as const)("AgentRuntime contract (%s)", implementation => {
+  it("keeps a previous answer separate from the active turn and controls only the addressed run", async () => {
+    const fake = implementation === "in memory" ? new FakeRuntime() : null;
+    const cli = fake ? null : fixture();
+    const runtime: AgentRuntime = fake ?? cli!.bridge;
+    const agent = runtime.providerChoice("codex", codex.model, codex.effort);
+    expect(agent).toEqual(codex);
+    expect(runtime.defaultAgent().provider).toBe("codex");
+    expect((await runtime.models()).providers).toBeInstanceOf(Array);
+    expect(cli?.calls() ?? []).toEqual([]);
+
+    const first = await runtime.start({ cwd: cli?.home ?? "/fixture", title: "Read", message: "first", worktree: null, agent });
+    if (first.kind !== "started" || !first.run) throw new Error("Expected the first run ID");
+    const { thread } = first;
+    fake?.finish(thread, false, "the answer");
+    const next = await runtime.send(thread, "next");
+    if (next.kind !== "sent" || !next.run) throw new Error("Expected the next run ID");
+    expect(next.run).not.toBe(first.run);
+    expect(await runtime.status(thread)).toMatchObject({ kind: "ok", status: { activeRunId: next.run } });
+    expect(await runtime.activity(thread)).toMatchObject({ ok: true, data: { thread: { model: agent.model, status: "running" } } });
+    expect(await runtime.answer(thread, next.run)).toEqual({ ok: true, data: null });
+    expect(await runtime.answer(thread, first.run)).toEqual({ ok: true, data: { kind: "text", text: "the answer" } });
+    expect(await runtime.answer(thread, "missing")).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(await runtime.control(thread, { action: "interrupt", run: first.run })).toMatchObject({ ok: false });
+    expect(await runtime.control(thread, { action: "interrupt", run: next.run })).toMatchObject({
+      ok: true, data: { action: "interrupt", run: next.run, status: "stopped" },
+    });
+  });
+});
+
+it("keeps a queued run pending even when a later turn has already been accepted", async () => {
+  const runtime = new FakeRuntime();
+  const first = await runtime.start({ cwd: "/fixture", title: "Read", message: "first", worktree: null });
+  if (first.kind !== "started") throw new Error("Expected a thread");
+  const { thread } = first;
+  const second = await runtime.send(thread, "second");
+  if (second.kind !== "sent" || !second.run) throw new Error("Expected a queued run");
+  await runtime.send(thread, "third");
+  expect(await runtime.answer(thread, second.run)).toEqual({ ok: true, data: null });
+  runtime.finish(thread, false, "one");
+  runtime.finish(thread, false, "two");
+  expect(await runtime.answer(thread, second.run)).toEqual({ ok: true, data: { kind: "text", text: "two" } });
+});
 
 describe("choosing an agent", () => {
   it.each([
@@ -200,7 +248,7 @@ describe("listing the models", () => {
       ],
     } });
     const catalog = await bridge.models({ start: true });
-    expect(bridge.defaultAgent?.()).toEqual({ provider: "codex", model: "future", effort: "deep" });
+    expect(bridge.defaultAgent()).toEqual({ provider: "codex", model: "future", effort: "deep" });
     expect(catalog.providers[0]?.models.map(m => m.efforts)).toEqual([[], [
       { id: "low", label: "Low", isDefault: false }, { id: "deep", label: "Deep", isDefault: true },
     ]]);
@@ -313,7 +361,7 @@ describe("following a session", () => {
   });
 
   it("names the run a message started", async () => {
-    expect(await fixture().bridge.send(THREAD, "next")).toEqual({ kind: "sent", run: "run-9" });
+    expect(await fixture().bridge.send(THREAD, "next")).toEqual({ kind: "sent", run: "run-2" });
   });
 
   it("hides credentials and cuts long text", () => {

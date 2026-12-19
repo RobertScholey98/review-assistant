@@ -47,7 +47,7 @@ const checks = [], files = [], errors = [], observations = [], followUps = [];
 const report = {
   checks, files, errors,
   simulatedProvider: {
-    description: "In-process FakeBridge. Scripted read-only responses. A scripted writer reply follows a commit in the disposable fixture. No providers or runtime processes launched.",
+    description: "In-process FakeRuntime. Scripted read-only responses. A scripted writer reply follows a commit in the disposable fixture. No providers or runtime processes launched.",
     observations, followUps,
   },
 };
@@ -637,7 +637,7 @@ async function citedQuestion(diff) {
     const ask = (await details(n)).entries[0];
     await linkReminder("waiting", n, ask);
     await find("[data-parked-reminder]").getByText(question, { exact: false }).waitFor();
-    check("The linked question is still waiting before FakeBridge answers",
+    check("The linked question is still waiting before FakeRuntime answers",
       [await find("[data-reminder-link]").innerText(), (await details(n)).entries.map(e => e.kind)], ["Open message", ["ask"]]);
   }
   await delivery(label, [question, "> " + quote, file], answer);

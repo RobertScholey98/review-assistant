@@ -1,3 +1,4 @@
+import type { AgentRuntime } from "../core/agentRuntime";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -8,7 +9,6 @@ import type { Git } from "../core/git";
 import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
-import type { AgentBridge } from "../core/types";
 import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
 import { openInVsCode, type OpenEditor } from "./editor";
 import { createHttpHandler } from "./http";
@@ -18,7 +18,7 @@ const TRACKER_MS = 3000;
 export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
   readonly home?: string;
-  readonly bridge?: AgentBridge;
+  readonly bridge?: AgentRuntime;
   /** How the service reads git, for tests that hold a reading back or fail one. */
   readonly git?: Git;
   /** How often the tracker asks git what moved; 0 turns it off, for tests that tick by hand. */

@@ -1,20 +1,14 @@
 // Bundled with the real server so production routes, SQLite and the session poller all run in-process.
-import { FakeBridge } from "../../../test/fakeBridge";
+import { FakeRuntime } from "../../../test/fakeRuntime";
 import { QUIET_POLLS } from "../../../src/core/machines";
 import type { ThreadId } from "../../../src/core/types";
 import { startServer } from "../../../src/server";
 
-class OfflineBridge extends FakeBridge {
-  readonly answers = new Map<ThreadId, string>();
-
-  defaultAgent() {
+class OfflineBridge extends FakeRuntime {
+  override defaultAgent() {
     return { provider: "codex" as const, model: "offline-fixture", effort: "low" as const };
   }
 
-  async final(thread: ThreadId) {
-    const text = this.answers.get(thread);
-    return text === undefined ? null : { kind: "text" as const, text };
-  }
 }
 
 export async function launch(home: string, bridge = new OfflineBridge()) {
@@ -25,8 +19,7 @@ export async function launch(home: string, bridge = new OfflineBridge()) {
     origin: new URL(server.url).origin,
     bridge,
     async respond(thread: ThreadId, answer: string | object) {
-      bridge.answers.set(thread, typeof answer === "string" ? answer : JSON.stringify(answer));
-      bridge.finish(thread);
+      bridge.finish(thread, false, typeof answer === "string" ? answer : JSON.stringify(answer));
       for (let i = 0; i <= QUIET_POLLS; i++) {
         await service.pollAsks();
         await service.idle();

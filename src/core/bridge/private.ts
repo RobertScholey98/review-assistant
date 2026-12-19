@@ -1,10 +1,11 @@
+import type { AgentRuntime } from "../agentRuntime";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { fail, ok, parseThreadId, type AgentBridge, type Result, type SendResult, type StartInput, type StartResult, type ThreadId } from "../types";
+import { fail, ok, parseThreadId, type Result, type StartInput, type StartResult, type ThreadId } from "../types";
 import { packageRoot } from "../packageRoot";
 import {
   agentOptionsShape, carriedOn, controlMessage, PROVIDERS, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
@@ -13,21 +14,6 @@ import {
 import { savedModels } from "./modelCache";
 import { EFFORT_OPTION, findModel, providerChoice, refreshedCatalog, supportsEffort, type ModelCatalog } from "./models";
 import { createThreadBridge, type Run } from "./threads";
-
-/** The private runtime supplies writer selection, session controls and the thread protocol. */
-export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
-  start(input: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult & { readonly run?: string }>;
-  send(thread: ThreadId, message: string): Promise<SendResult & { readonly run?: string }>;
-  activity(thread: ThreadId): Promise<Result<ControllableActivity>>;
-  control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>>;
-  /** The final text of a run that `start` or `send` named, or of the one that carried on from it after a restart. Null while it is under way. */
-  answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
-  /**
-   * A passive read never starts a process. A scheduled or manual refresh opens the
-   * runtime if needed and checks the providers without starting a model turn.
-   */
-  models(options?: { readonly start?: boolean }): Promise<ModelCatalog>;
-};
 
 /** The runtime starts the run that carries on just after it opens, so a cancelled run is read again after this long. */
 const RESUME_MS = 1500;
@@ -303,7 +289,7 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: [input.message, instructions, ...grants].join("\n") });
   }
 
-  const bridge: PrivateBridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models };
+  const bridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models } satisfies AgentRuntime;
 
   return {
     bridge, ready, register,

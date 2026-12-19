@@ -18,18 +18,6 @@ const status = thread => fixture.bridge.statuses.get(thread)?.status;
 const time = () => new Date().toISOString();
 
 function configure(bridge) {
-  const start = bridge.start.bind(bridge);
-  const send = bridge.send.bind(bridge);
-  bridge.start = async (input) => {
-    const result = await start(input);
-    if (result.thread) result.run = status(result.thread).latestRunId;
-    return result;
-  };
-  bridge.send = async (thread, message) => {
-    const result = await send(thread, message);
-    if (result.kind === "sent") result.run = status(thread).latestRunId;
-    return result;
-  };
   bridge.activity = async thread => {
     const reading = status(thread);
     if (!reading) return failed("No connection to the provider.");
@@ -183,8 +171,9 @@ try {
   ];
   check("The orchestrator can use two specific writer configurations", fixture.server.service.setPrefs({ settings: { allowedWriters } }).ok);
   const batch = (await view()).batchToken;
-  const final = bridge.final;
-  bridge.final = async thread => plans.has(thread) ? { kind: "text", text: '{"groups":[],"conflicts":[]}' } : final(thread);
+  const answer = bridge.answer.bind(bridge);
+  bridge.answer = async (thread, run) => plans.has(thread) && status(thread).latestRunId === run
+    ? ok({ kind: "text", text: '{"groups":[],"conflicts":[]}' }) : answer(thread, run);
   await open();
   await click("[data-send-changes]");
   await wait("[data-send-changes]:has-text('Retry')");
@@ -195,7 +184,7 @@ try {
     plans.size === 1 && writerCount() === 1 && (await view()).rounds.open.length === 4 && !(await assignments()).length);
   await shot("planning-failed", "Planning failed safely and the exact batch can be retried");
   await page.keyboard.press("Escape");
-  bridge.final = final;
+  bridge.answer = answer;
   await click("[data-send-changes]");
   await until(async () => (await assignments()).some(a => a.state === "working"), "Planning retry did not dispatch");
   await tick();

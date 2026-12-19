@@ -7,7 +7,7 @@ import type { ItemId, ReviewId, ThreadN } from "../src/core/types";
 import { checkReviewHome, dbFile, reviewHome } from "../src/server/appData";
 import { readV1Archive } from "../src/server/v1";
 import { startServer } from "../src/server/index";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, makeReviewedRepo, tempDir } from "./helpers";
 
 afterAll(disposeTemps);
@@ -337,13 +337,13 @@ function v4Home(): { home: string; dbPath: string } {
 const REVIEW_COLUMNS = "SELECT name FROM pragma_table_info('review') ORDER BY cid";
 
 /** A T3 that gives no thread's page until a test lets it, so a link read here is one the migration kept. */
-function quietT3(): FakeBridge {
-  const bridge = new FakeBridge();
+function quietT3(): FakeRuntime {
+  const bridge = new FakeRuntime();
   bridge.linkAnswers = false;
   return bridge;
 }
 
-const open = (home: string, bridge: FakeBridge = quietT3()) => Reviews.open({ dbPath: dbFile(home), blobsDir: join(home, "blobs"), bridge });
+const open = (home: string, bridge: FakeRuntime = quietT3()) => Reviews.open({ dbPath: dbFile(home), blobsDir: join(home, "blobs"), bridge });
 
 describe("v1 summaries on the v2 home screen", () => {
   function profiles() {

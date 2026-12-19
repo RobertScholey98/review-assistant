@@ -2,6 +2,7 @@
  * The `Reviews` service: everything the CLI and the window can ask, over the store, git and the T3 bridge. It holds the
  * rules that need more than one of those, and leaves the pure ones to `machines.ts`.
  */
+import type { AgentRuntime } from "./agentRuntime";
 import { authorGuide, guidance, advicePrompt, type Advice, type AdviceResult } from "./reading";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +38,7 @@ import type { CoordinationAction, ReplyOutcome } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
 import { agentSetup, comparisonKey, retryProblem, sessionBusy, withCurrentWriters } from "./bridge/choices";
 import { agentOptionsShape } from "./bridge/session";
-import { findModel, lightEffort, providerChoice } from "./bridge/models";
+import { findModel, lightEffort } from "./bridge/models";
 import { digest, fileIdentity, metadataFor } from "./decisions/ranges";
 import type { Project, ProjectInput } from "./verification/projects";
 import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
@@ -84,7 +85,6 @@ import {
   ok,
   parseBlobHash,
   REF_PATTERN,
-  type AgentBridge,
   type AgentContext,
   type AgentThread,
   type BlobHash,
@@ -175,7 +175,7 @@ export type ReviewsOptions = {
   readonly dbPath: string;
   /** The folder images are kept in, one file per hash. */
   readonly blobsDir: string;
-  readonly bridge: AgentBridge;
+  readonly bridge: AgentRuntime;
   readonly git?: Git;
   /** The `review` command's own path, named in a thread's first message; null leaves the line out. */
   readonly cli?: string | null;
@@ -285,7 +285,7 @@ export class Reviews {
   readonly #git: Git;
   readonly #coverage: Coverage;
   readonly #verification: Verification;
-  readonly #bridge: AgentBridge;
+  readonly #bridge: AgentRuntime;
   readonly #sessions: ReviewSessions;
   readonly #blobsDir: string;
   readonly #cli: string | null;
@@ -364,7 +364,6 @@ export class Reviews {
         const reads = input.source?.role === "question" || input.source?.role === "learn" || input.source?.role === "suggest";
         if (reads && input.cwd === undefined) return { kind: "failed", error: "A read-only question needs the committed files, and has none." };
         const cwd = input.cwd ?? await this.#git.checkoutOf(project.repoPath, review.tip) ?? project.repoPath;
-        if (input.agent?.access === "read-only" && !this.#bridge.final && !this.#bridge.answer) return { kind: "failed", error: "This provider can’t return a read-only answer. Check the private runtime." };
         return this.#sessions.start(review.id, { ...input, cwd });
       }) satisfies Starter,
     };
@@ -403,7 +402,7 @@ export class Reviews {
     const sessions: PrivateSessions = {
       agent: (role, id) => role === "suggest" ? ok(this.#textAgent(id)) : this.#agent(id),
       questionSession: (id, thread) => this.#sessions.questionSession(id, thread),
-      final: (thread, status, id) => this.#sessions.final(id, thread, status),
+      final: (thread, _status, id) => this.#sessions.final(id, thread),
       send: (id, thread, message) => this.#sessions.send(id, thread, message),
       stop: (id, thread) => this.#sessions.stop(id, thread),
       source: (request) => this.#source.prepare(request),
@@ -417,7 +416,7 @@ export class Reviews {
       tip: (review: ReviewSummary, project: ProjectRow) => this.#liveOf(review, project, true),
     };
     this.#asks = new Asks({ ...threads, item: (review, item) => this.#itemContent(review, item),
-      ...({ private: privateHost }),
+      private: privateHost,
     });
     this.#conversations = new Conversations({ chains: this.#chains, asks: this.#asks, chain: (id, n) => this.#store.chain(id, n) });
     this.#learn = new Learn({ ...threads, git: this.#git, sessions, item: (id, item) => this.#itemContent(id, item), tip: privateHost.tip });
@@ -793,7 +792,7 @@ export class Reviews {
     return threads.map(({ row, work, phase }) => ({
       n: row.n,
       scope: scopeOf(row),
-      ...(this.#bridge.activity ? { hasActivity: row.threadId !== null } : {}),
+      hasActivity: row.threadId !== null,
       thread: row.threadId,
       title: row.title,
       link: row.link,
@@ -1331,7 +1330,6 @@ export class Reviews {
 
   /** The model a suggested setup would come from, or why there can be none. The text model if one is set, else the app's default. */
   async setupModel(): Promise<Result<SetupModel>> {
-    if (!this.#bridge.answer) return fail("unavailable", "Suggestions need the private runtime.");
     const settings = this.#prefs().settings;
     const saved = settings.textProvider;
     let chosen: SetupModel;
@@ -1343,7 +1341,7 @@ export class Reviews {
       chosen = standard.data;
     }
     const { provider, model } = chosen;
-    const catalog = await this.#bridge.models?.().catch(() => null);
+    const catalog = await this.#bridge.models().catch(() => null);
     const levels = findModel(catalog?.providers.find((p) => p.provider === provider), model)?.efforts;
     return ok({ provider, model, effort: lightEffort(levels, chosen.effort) });
   }
@@ -1460,7 +1458,6 @@ export class Reviews {
     if (refusal) return fail("invalid_action", refusal);
     const input = this.#rounds.planningInput(id, action.only);
     if (!input?.requests.length) return fail("invalid_action", "There are no pending requests to plan.");
-    if (!this.#bridge.answer && !this.#bridge.final) return fail("unavailable", "This provider cannot return a plan.");
     const writer = this.#agent(id);
     if (!writer.ok) return writer;
     const agent = this.#orchestrator(id);
@@ -1601,7 +1598,7 @@ export class Reviews {
   #providerModel(settings: AppSettings, provider: keyof typeof modelDefaultKey, model?: string, effort?: string) {
     const pinned = settings[modelDefaultKey[provider]];
     if (!model && pinned) return { provider, model: pinned.model, effort: effort ?? pinned.effort };
-    return this.#bridge.providerChoice?.(provider, model, effort) ?? providerChoice(provider, undefined, model, effort);
+    return this.#bridge.providerChoice(provider, model, effort);
   }
 
   #textAgent(id: ReviewId) {
@@ -1614,7 +1611,6 @@ export class Reviews {
   }
 
   async models(start = false): Promise<Result<import("./bridge/models").ModelCatalog>> {
-    if (!this.#bridge.models) return fail("unavailable", "A model list is available only with the private runtime.");
     try {
       return ok(await this.#bridge.models({ start }));
     } catch {
@@ -1626,20 +1622,12 @@ export class Reviews {
     const settings = this.#prefs().settings;
     const selected = settings.defaultProvider;
     if (selected && selected !== "auto") return ok({ ...this.#providerModel(settings, selected), access: "ask" });
-    if (this.#bridge.defaultAgent) {
-      try {
-        const agent = this.#bridge.defaultAgent();
-        return ok({ ...agent, ...settings[modelDefaultKey[agent.provider]], access: "ask" });
-      }
-      catch (e) { return fail("invalid_action", reason(e)); }
+    try {
+      const agent = this.#bridge.defaultAgent();
+      return ok({ ...agent, ...settings[modelDefaultKey[agent.provider]], access: "ask" });
+    } catch (e) {
+      return fail("invalid_action", reason(e));
     }
-    const provider = process.env.REVIEW_PROVIDER ?? "codex";
-    if (provider !== "codex" && provider !== "claudeAgent") return fail("invalid_action", "Select Codex or Claude as the review provider.");
-    const choice = agentOptionsShape.safeParse({
-      ...providerChoice(provider, undefined, process.env.REVIEW_MODEL, process.env.REVIEW_EFFORT),
-      ...settings[modelDefaultKey[provider]], access: "ask",
-    });
-    return choice.success ? ok(choice.data) : fail("invalid_action", "Check REVIEW_MODEL and REVIEW_EFFORT.");
   }
 
   async verify(id: ReviewId, action?: VerificationAction): Promise<Result<Completion>> {
@@ -1732,8 +1720,6 @@ export class Reviews {
   /** Starts a suggestion only on request. No user draft, discussion or private reminder goes to the model. */
   suggestDraft(id: ReviewId, token: string): Promise<Result<Completion>> {
     return this.#inTurn(id, async (): Promise<Result<Completion>> => {
-      if ((!this.#bridge.answer && !this.#bridge.final))
-        return fail("unavailable", "Suggestions need the private runtime.");
       const current = await this.#completion(id);
       if (!current.ok) return current;
       const { head, ownership, textAgent: agent, verification, suggestion } = current.data;

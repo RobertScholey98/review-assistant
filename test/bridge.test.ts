@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { safeTitle } from "../src/core/bridge/threads";
 import { createFixtureBridge } from "./fixtureBridge";
-import type { AgentBridge, ThreadId } from "../src/core/types";
+import type { ThreadId } from "../src/core/types";
 import { disposeTemps, tempDir } from "./helpers";
 
 /** The id the fake gives the first thread it starts. */
@@ -18,7 +18,7 @@ const setFirst = (patch: Record<string, unknown>) => setState({ threads: { ...st
 const FIRST_LINK = "https://app.t3.codes/threads/fake/5a000000-0000-4000-8000-000000000001";
 const run = (ordinal: number) => `run:${FIRST}:ordinal:${ordinal}`;
 /** The link a `thread show` gives, or null when it gives none or fails. */
-const linkOf = async (bridge: AgentBridge, thread: ThreadId) => (await bridge.show(thread))?.link ?? null;
+const linkOf = async (bridge: ReturnType<typeof createFixtureBridge>, thread: ThreadId) => (await bridge.show(thread))?.link ?? null;
 
 beforeEach(() => {
   folder = tempDir("review-bridge-");

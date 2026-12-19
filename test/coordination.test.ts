@@ -1,3 +1,4 @@
+import type { AgentRuntime } from "../src/core/agentRuntime";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,13 +8,13 @@ import { Git } from "../src/core/git";
 import { Reviews } from "../src/core/reviews";
 import { Rounds } from "../src/core/rounds";
 import { Store, type ProjectRow } from "../src/core/store";
-import { NOT_WRITTEN, ok, type AgentBridge, type ChainAnchor, type ChainEntry, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type RoundN, type SendResult, type StartInput, type StartResult, type StoredImage, type ThreadId, type ThreadStatus } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { NOT_WRITTEN, ok, type ChainAnchor, type ChainEntry, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type RoundN, type StoredImage, type ThreadId, type ThreadStatus } from "../src/core/types";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
-class PrivateBridge extends FakeBridge {
+class CoordinationRuntime extends FakeRuntime {
   /** Whether a start and a send name the run they made, as the private runtime does. */
-  namesRuns = false;
+  override namesRuns = false;
   latest(thread: ThreadId): string {
     const read = this.statuses.get(thread);
     return (read?.kind === "ok" ? read.status.latestRunId : null) ?? "";
@@ -22,14 +23,7 @@ class PrivateBridge extends FakeBridge {
     const read = this.statuses.get(thread);
     if (read?.kind === "ok") this.statuses.set(thread, { kind: "ok", status: { ...read.status, ...change } });
   }
-  override async start(input: StartInput): Promise<StartResult> {
-    const done = await super.start(input);
-    return done.kind === "started" && this.namesRuns ? { ...done, run: this.latest(done.thread) } : done;
-  }
-  override async send(thread: ThreadId, message: string): Promise<SendResult> {
-    const done = await super.send(thread, message);
-    return done.kind === "sent" && this.namesRuns ? { ...done, run: this.latest(thread) } : done;
-  }
+
 }
 
 const FILES = { a: ["src/a.ts"], b: ["src/b.ts"], c: ["src/c.ts"] } as const;
@@ -38,7 +32,7 @@ const item = (id: keyof typeof FILES): ChainAnchor => ({ kind: "item", item: id 
 /** The app's rounds over a real store, real git in a scratch repo and a T3 that only remembers what it was sent. */
 class App {
   readonly repo: TestRepo;
-  readonly bridge: PrivateBridge;
+  readonly bridge: CoordinationRuntime;
   readonly dbPath: string;
   readonly logged: string[] = [];
   store!: Store;
@@ -48,7 +42,7 @@ class App {
 
   constructor(from?: App) {
     this.repo = from?.repo ?? makeRepo();
-    this.bridge = from?.bridge ?? new PrivateBridge();
+    this.bridge = from?.bridge ?? new CoordinationRuntime();
     this.dbPath = from?.dbPath ?? join(tempDir("review-coordination-"), "reviews.db");
     if (from === undefined) {
       for (const file of ["a", "b", "c"]) this.repo.write(`src/${file}.ts`, `export const ${file} = 1;\n`);
@@ -62,6 +56,7 @@ class App {
     this.rounds = new Rounds({
       store: this.store,
       bridge: this.bridge,
+      managed: this.bridge.writers,
       cli: null,
       agentHome: null,
       now: () => new Date(),
@@ -112,7 +107,7 @@ class App {
   }
 
   async send(review: ReviewId): Promise<void> {
-    good(await this.rounds.act(this.summary(review), this.project, { kind: "send_round" }));
+    good(await this.rounds.act(this.summary(review), this.project, { kind: "send_round" }, "local"));
     await this.idle();
   }
   async coordinate(review: ReviewId, action: AssignmentAction): Promise<string> {
@@ -237,7 +232,7 @@ describe("a private round", () => {
     const r = app.review("r1");
     app.ask(r, item("a"), "Rename the constant");
     app.bridge.startMode = "hang";
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
     await until(() => app.bridge.held === 1, "the start");
     const [a] = app.assignments(r);
     const head = app.repo.sha("feature");
@@ -693,7 +688,7 @@ describe("what changes while a message is on its way", () => {
     await app.poll();
     app.again(r, one, "Look again");
     app.bridge.statusHangs = true;
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
     await until(() => app.bridge.held === 1, "the reading before the send");
     app.store.setChainApproved(r, one, new Date().toISOString());
     app.bridge.statusHangs = false;
@@ -744,8 +739,8 @@ describe("two reviews in one checkout", () => {
     const [r, q] = [app.review("r1"), app.review("r2")];
     const one = app.ask(r, item("a"), "Rename the constant");
     const two = app.ask(q, item("a"), "Log the value");
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }));
-    good(await app.rounds.act(app.summary(q), app.project, { kind: "send_round" }));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
+    good(await app.rounds.act(app.summary(q), app.project, { kind: "send_round" }, "local"));
     await app.idle();
     expect([app.states(r), app.states(q), app.round(q)]).toEqual([["working"], ["queued"], "sending"]);
     expect(app.rounds.coordination(q)?.leases).toMatchObject([{ holder: { kind: "assignment", id: 1 }, reason: "round 1 of review r1", state: "active" }]);
@@ -866,7 +861,7 @@ describe("a crash", () => {
     const one = app.ask(r, item("a"), "Rename the constant");
     app.ask(q, item("b"), "Log the value");
     app.bridge.startMode = "hang";
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
     await until(() => app.bridge.held === 1, "the start");
     app = app.restart();
     app.bridge.startMode = "deliver";
@@ -935,7 +930,7 @@ describe("a send T3 gives no clear answer for", () => {
     app.bridge.finish(app.writer());
     await app.poll();
     app.again(r, one, "Look again");
-    const { send } = FakeBridge.prototype;
+    const { send } = FakeRuntime.prototype;
     app.bridge.send = async (thread, message) => {
       await send.call(app.bridge, thread, message);
       return { kind: "failed", error: "t3 did not answer within 30 s" };
@@ -1041,7 +1036,7 @@ describe("a checkout whose writer isn't known to have stopped", () => {
     await app.poll(1);
     expect(app.states(r)).toEqual(["working"]);
     expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toContain("still at work");
-    app.bridge.set(writer, { status: "completed", activeRunId: null });
+    app.bridge.finish(writer);
     await app.poll();
     expect([app.states(r), app.states(q)]).toEqual([["done"], ["working"]]);
   });
@@ -1173,8 +1168,8 @@ describe("the end of a writer's run", () => {
     const app = new App();
     app.bridge.namesRuns = true;
     const said: string[] = [];
-    let answer: Awaited<ReturnType<NonNullable<AgentBridge["answer"]>>> = ok(null);
-    (app.bridge as AgentBridge).answer = async (_, run) => {
+    let answer: Awaited<ReturnType<AgentRuntime["answer"]>> = ok(null);
+    app.bridge.answer = async (_, run) => {
       said.push(run);
       return answer;
     };
@@ -1537,9 +1532,7 @@ describe("the whole service", () => {
   it("sends, answers and finishes a private round through the routes the app already has", async () => {
     const repo = new App().repo;
     const home = tempDir("review-service-");
-    const bridge = Object.assign(new PrivateBridge(), {
-      final: async () => ({ kind: "text" as const, text: JSON.stringify({ groups: [["1.1"]], conflicts: [] }) }),
-    });
+    const bridge = new CoordinationRuntime();
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     try {
       const { review } = good(await service.createReview({ path: repo.root, title: "Scratch", base: "main", tip: "feature", instructions: "" }));
@@ -1549,7 +1542,7 @@ describe("the whole service", () => {
       await service.idle();
       expect(bridge.started).toHaveLength(2);
       expect(bridge.started[1]?.agent?.access).toBe("read-only");
-      bridge.finish(bridge.started[1]!.thread);
+      bridge.finish(bridge.started[1]!.thread, false, JSON.stringify({ groups: [["1.1"]], conflicts: [] }));
       bridge.finish(generator);
       await service.pollAsks();
       await service.pollRounds();

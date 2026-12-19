@@ -37,11 +37,11 @@ import type {
 } from "../src/core/types";
 import { NOTHING_WAITING, QUIET_POLLS, threadBranch, threadTitle } from "../src/core/machines";
 import type { UiPrefs } from "../src/core/prefs";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeReviewedRepo, png, sha256, tempDir, until, type TestRepo } from "./helpers";
 
 /** `logged` takes each line the service logs. */
-type Ctx = { repo: TestRepo; home: string; bridge: FakeBridge; logged: string[]; server: RunningServer; agentToken: string; url: string };
+type Ctx = { repo: TestRepo; home: string; bridge: FakeRuntime; logged: string[]; server: RunningServer; agentToken: string; url: string };
 
 /** What the window asked VS Code to open, in order. A test that runs no editor never starts one. */
 const edited: { folder: string; files: readonly string[] }[] = [];
@@ -199,7 +199,7 @@ class TestGit extends Git {
   trailed = 0;
 }
 
-async function setup(reader?: Git, bridge = new FakeBridge()): Promise<Ctx> {
+async function setup(reader?: Git, bridge = new FakeRuntime()): Promise<Ctx> {
   const repo = makeReviewedRepo();
   const home = tempDir("review-home-");
   // T3 makes a worktree's branch when it starts the thread; the fake does the same so git has something to read.
@@ -211,7 +211,7 @@ async function setup(reader?: Git, bridge = new FakeBridge()): Promise<Ctx> {
 }
 
 /** With no `logged`, the server is given no log and keeps its own, as the app does. */
-async function serve(home: string, bridge: FakeBridge, logged: string[] | null, reader?: Git): Promise<Pick<Ctx, "server" | "agentToken" | "url">> {
+async function serve(home: string, bridge: FakeRuntime, logged: string[] | null, reader?: Git): Promise<Pick<Ctx, "server" | "agentToken" | "url">> {
   const server = await startServer({ home, bridge, git: reader, trackerMs: 0, openEditor: editor, log: logged === null ? undefined : (line) => logged.push(line) });
   open.push(server);
   const api = readApi(home);
@@ -3012,12 +3012,9 @@ describe("history and dependency decisions", () => {
   });
 });
 
-class PrivateBridge extends FakeBridge {
-}
-
 describe("private learning and completion through the window", () => {
   it("reads a saved model list without starting a provider and requires an explicit UI request for discovery", async () => {
-    const ctx = await setup(undefined, new PrivateBridge());
+    const ctx = await setup(undefined, new FakeRuntime());
     const models = vi.fn(async ({ start }: { start: boolean }) => ({ providers: [], problem: start ? null : "No saved list" }));
     Object.assign(ctx.bridge, { models });
     const app = await restarted(ctx);
@@ -3033,12 +3030,8 @@ describe("private learning and completion through the window", () => {
     expect(app.bridge.started).toHaveLength(0);
   });
   async function privateExample() {
-    const ctx = await setup(undefined, new PrivateBridge());
+    const ctx = await setup(undefined, new FakeRuntime());
     const id = await seeded(ctx);
-    const answers = new Map<ThreadId, string>();
-    Object.assign(ctx.bridge, {
-      final: async (thread: ThreadId) => answers.has(thread) ? { kind: "text", text: answers.get(thread)! } : null,
-    });
     const isolated = await restarted(ctx);
     const respond = async (text: string) => {
       const bridge = isolated.bridge;
@@ -3046,8 +3039,7 @@ describe("private learning and completion through the window", () => {
       const session = bridge.started.at(-1)!;
       expect(session).toMatchObject({ agent: { access: "read-only" }, worktree: null });
       expect(session.message).not.toContain("my private reminder");
-      answers.set(session.thread, text);
-      bridge.finish(session.thread);
+      bridge.finish(session.thread, false, text);
       for (let n = 0; n < QUIET_POLLS + 1; ++n) {
         await isolated.server.service.pollAsks();
         await isolated.server.service.idle();
@@ -3280,7 +3272,7 @@ describe("private learning and completion through the window", () => {
 
 describe("private planning, session ownership and review guides", () => {
   async function isolated() {
-    const ctx = await setup(undefined, new PrivateBridge());
+    const ctx = await setup(undefined, new FakeRuntime());
     const original = ctx.bridge.start.bind(ctx.bridge);
     const send = ctx.bridge.send.bind(ctx.bridge);
     const controls: unknown[] = [];

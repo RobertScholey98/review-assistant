@@ -10,16 +10,15 @@ import { Store } from "../src/core/store";
 import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type StatusResult, type ThreadId } from "../src/core/types";
 import type { RunAnswer, SessionControl } from "../src/core/bridge/session";
 import { QUIET_POLLS } from "../src/core/machines";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
 const R = "r1" as ReviewId;
 const ask: AgentChoice = { provider: "codex", model: "example", effort: "low", access: "ask" };
 
 /** A private runtime that names the run of each start and send, and answers for one run at a time, as the real one does. */
-class PrivateBridge extends FakeBridge {
+class LeaseRuntime extends FakeRuntime {
   readonly over = new Set<string>();
-  namesRuns = true;
   refusal: string | null = null;
   latest(thread: ThreadId): string | null {
     const read = this.statuses.get(thread);
@@ -33,11 +32,7 @@ class PrivateBridge extends FakeBridge {
     if (this.refusal !== null) return { kind: "failed", error: this.refusal };
     const done = await super.start(input);
     if (done.kind === "started" && input.title === "Plan change requests") this.finish(done.thread);
-    return done.kind === "started" && this.namesRuns ? { ...done, run: this.latest(done.thread)! } : done;
-  }
-  override async send(thread: ThreadId, message: string): Promise<SendResult> {
-    const done = await super.send(thread, message);
-    return done.kind === "sent" && this.namesRuns ? { ...done, run: this.latest(thread)! } : done;
+    return done;
   }
   override finish(thread: ThreadId, failed = false): void {
     const read = this.statuses.get(thread);
@@ -46,7 +41,7 @@ class PrivateBridge extends FakeBridge {
   }
   /** What the runtime says of any run, in place of how it really came out. */
   told: Result<RunAnswer | null> | null = null;
-  async answer(_thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+  override async answer(_thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
     if (this.started.some(s => s.thread === _thread && s.title === "Plan change requests") && this.over.has(run))
       return ok({ kind: "text", text: JSON.stringify({ groups: [["1.1"]], conflicts: [] }) });
     if (this.told !== null) return this.told;
@@ -56,7 +51,7 @@ class PrivateBridge extends FakeBridge {
 
 class App {
   readonly repo: TestRepo;
-  readonly bridge: PrivateBridge;
+  readonly bridge: LeaseRuntime;
   readonly path: string;
   readonly store: Store;
   readonly sessions: ReviewSessions;
@@ -66,7 +61,7 @@ class App {
 
   constructor(from?: App) {
     this.repo = from?.repo ?? makeRepo();
-    this.bridge = from?.bridge ?? new PrivateBridge();
+    this.bridge = from?.bridge ?? new LeaseRuntime();
     this.path = from?.path ?? join(tempDir("review-leases-"), "reviews.db");
     if (!from) {
       this.repo.write("a.ts", "export const a = 1;\n");
@@ -643,7 +638,7 @@ describe("the whole service", () => {
     repo.write("a.ts", "export const a = 2;\n");
     repo.commit("feature work");
     const home = tempDir("review-service-");
-    const bridge = new PrivateBridge();
+    const bridge = new LeaseRuntime();
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
     try {
@@ -698,7 +693,7 @@ describe("the whole service", () => {
   it("asks for attention when a writer's result is lost, and starts the next one once the user releases it", async () => {
     const { repo } = new App();
     const home = tempDir("review-receipt-service-");
-    const bridge = new PrivateBridge();
+    const bridge = new LeaseRuntime();
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
     try {
@@ -735,7 +730,7 @@ describe("the whole service", () => {
     const { repo } = new App();
     const second = new App().repo;
     const home = tempDir("review-lost-service-");
-    const bridge = new PrivateBridge();
+    const bridge = new LeaseRuntime();
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
     try {

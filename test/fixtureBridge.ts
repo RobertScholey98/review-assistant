@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { packageRoot } from "../src/core/packageRoot";
-import type { AgentBridge } from "../src/core/types";
 import { createThreadBridge, type Run } from "../src/core/bridge/threads";
 
 const WINDOWS = process.platform === "win32";
@@ -45,7 +44,7 @@ function runThread(cli: string, args: readonly string[], stdin: string, timeoutM
   });
 }
 
-export function createFixtureBridge(options: { timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {}): AgentBridge {
+export function createFixtureBridge(options: { timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {}) {
   const cli = fileURLToPath(new URL(WINDOWS ? "test/fake-t3/t3.cmd" : "test/fake-t3/t3", packageRoot()));
   const invalid = WINDOWS && /["%\r\n]/.test(cli);
   const threads = createThreadBridge((...args) => runThread(cli, ...args), {
