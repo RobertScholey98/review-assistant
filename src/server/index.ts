@@ -103,6 +103,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     () => port,
   );
   const server: Server = createServer(http.listener);
+  // The app speaks plain HTTP only. A WebSocket handshake, whoever sent it, is dropped at the door.
+  server.on("upgrade", (_req, socket) => socket.destroy());
   await new Promise<void>((done, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => done());

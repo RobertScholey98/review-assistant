@@ -1,17 +1,20 @@
 import { Fragment, useRef, useState } from "react";
-import { ArrowUpRight, Play } from "lucide-react";
+import { ArrowUpRight, Globe, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { ItemListing } from "../../core/types";
 import { resolveRoute } from "../../core/verification/routes";
 import type { ServiceView, VerificationAction } from "../../core/verification/types";
 import { routeLabel } from "./status";
 import { localTimestamp } from "../time";
+import { PageLink, SystemBrowserLink, usePageLinks } from "../browser/links";
 
 type CheckProps = { service: ServiceView; route: string; busy: boolean; execute: (action: VerificationAction) => void };
 
 /** Only a reported loopback listener can supply an origin. Changing a field never makes a request. */
 function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "service" | "route"> & Partial<Pick<CheckProps, "execute" | "busy">> & { onRun?: () => void }) {
   const [params, set] = useState<Record<string, string>>({});
+  const pane = usePageLinks();
   if (service.state.kind !== "ready" || service.stale.length) return null;
   const { origin } = service.state;
   const pattern = resolveRoute(origin, route);
@@ -32,14 +35,17 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
         </label>
       ))}</div>}
       {resolved.kind === "ok" ? (
-        <a className="inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-          aria-label={"Open application in browser at " + resolved.url} data-service-link href={resolved.url} target="_blank" rel="noopener noreferrer">
-          <ArrowUpRight className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 font-mono text-xs wrap-anywhere">
-            {resolved.url.slice("http://".length).split("/").map((part, i) =>
-              <Fragment key={i}>{i > 0 && <>/<wbr /></>}{part}</Fragment>)}
-          </span>
-        </a>
+        <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+          <PageLink className="inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-sm text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            aria-label={(pane ? "Open application in the Browser pane at " : "Open application in browser at ") + resolved.url} data-service-link href={resolved.url}>
+            {pane ? <Globe className="size-4 shrink-0" aria-hidden /> : <ArrowUpRight className="size-4 shrink-0" aria-hidden />}
+            <span className="min-w-0 font-mono text-xs wrap-anywhere">
+              {resolved.url.slice("http://".length).split("/").map((part, i) =>
+                <Fragment key={i}>{i > 0 && <>/<wbr /></>}{part}</Fragment>)}
+            </span>
+          </PageLink>
+          <SystemBrowserLink href={resolved.url} />
+        </span>
       ) : <span className="text-xs text-fg-muted wrap-anywhere">{execute ? "Enter a value for " + resolved.params.join(", ") + "." : route}</span>}
       {execute && <Button data-check-route className="ml-auto" disabled={busy || resolved.kind !== "ok"}
         onClick={() => execute({ kind: "check_route", run: service.run, route, params })}>
@@ -56,7 +62,8 @@ function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "
           </span>
           {stale ? <p className="text-warning">This response is out of date. Recheck the page.</p>
             : result?.outcome === "working" ? <p className="text-xs text-fg-muted">
-              {execute ? "A single-page app can return its shell even for an unknown path. Open the link and test the behaviour in your browser." : "HTTP only. Test the behaviour in your browser."}
+              {execute ? "A single-page app can return its shell even for an unknown path. Open the link and test the behaviour " + (pane ? "in the Browser pane." : "in your browser.")
+                : pane ? "HTTP only. Open the link to test the behaviour." : "HTTP only. Test the behaviour in your browser."}
             </p>
             : result?.outcome === "redirected" ? <p className="wrap-anywhere">{execute && result.detail} Redirect not followed.</p>
             : execute && result && <p className="wrap-anywhere">{result.detail}</p>}
@@ -82,13 +89,35 @@ export function RouteLink({ service, route, onRun, head }: { service?: ServiceVi
   );
 }
 
-export function RouteChecks({ service, route, busy, execute }: CheckProps) {
+export function RouteChecks({ service, route, busy, execute, items }: CheckProps & { items?: readonly ItemListing[] }) {
+  const pages = items?.flatMap(item => item.route ? [{ id: item.id, title: item.title, route: item.route }] : []) ?? [];
+  const origin = service.state.kind === "ready" ? service.state.origin : null;
   const [path, edit] = useState(route);
   const input = useRef<HTMLInputElement>(null);
   const stale = service.stale.length > 0;
+  const pane = usePageLinks();
   return (
     <section className="grid min-w-0 gap-2">
       {!stale && <>
+        {!!pages.length && origin && <details data-project-routes className="border-b border-border pb-2">
+          <summary className="cursor-pointer text-sm font-medium">Pages in this review · {pages.length}</summary>
+          <div className="mt-1 grid max-h-meter gap-1 overflow-y-auto">
+            {pages.map(item => {
+              const page = resolveRoute(origin, item.route);
+              const label = <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-2 text-left wrap-anywhere">
+                <span>{item.title}</span><span className="font-mono text-xs text-fg-muted">{item.route}</span>
+              </span>;
+              return page.kind === "ok"
+                ? <div key={item.id} className="flex min-w-0 items-center gap-1" data-project-route>
+                    <PageLink href={page.url} className="flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-sm text-accent no-underline hover:bg-hover">
+                      {pane ? <Globe aria-hidden className="size-4 shrink-0" /> : <ArrowUpRight aria-hidden className="size-4 shrink-0" />}{label}
+                    </PageLink>
+                    <SystemBrowserLink href={page.url} />
+                  </div>
+                : <Button key={item.id} variant="ghost" size="choice" onClick={() => { edit(item.route); input.current?.focus(); }}>{label}</Button>;
+            })}
+          </div>
+        </details>}
         <label className="grid min-w-0 gap-1">
           <span className="font-medium">Page path <span className="text-xs font-normal text-fg-muted">· Check page sends a GET without browser cookies</span></span>
           <Input ref={input} data-route-path className="font-mono" value={path} maxLength={4096} disabled={busy}

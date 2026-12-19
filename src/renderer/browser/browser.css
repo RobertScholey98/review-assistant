@@ -1,0 +1,51 @@
+/* The browser pane. A guest page is never display:none, which would tear down its surface: a closed or covered pane
+   is parked off screen instead, as T3 Code parks its hidden previews. */
+[data-browser-pane] {
+  container-type: inline-size;
+  &[data-parked] {
+    position: absolute;
+    top: 0;
+    left: -100000px;
+    height: 100%;
+    visibility: hidden;
+  }
+  & [data-browser-guest] {
+    width: 100%;
+    height: 100%;
+    background-color: Canvas;
+    &[data-covered] { visibility: hidden; }
+    & > webview { display: flex; width: 100%; height: 100%; }
+  }
+  /* A tab behind the front one keeps its page alive and its size, out of sight. */
+  & [data-browser-tab-panel]:not([data-active]) { visibility: hidden; }
+  /* A device viewport sits on the canvas like a sheet of paper on a desk. */
+  & [data-browser-body][data-device] [data-browser-guest] { box-shadow: var(--shadow-sm); }
+  & [data-browser-title] { max-width: 40%; }
+  @container (width < 34rem) {
+    & [data-browser-title] { display: none; }
+  }
+}
+[data-browser-progress] {
+  position: relative;
+  z-index: 1;
+  height: 2px;
+  margin-bottom: -2px;
+  overflow: hidden;
+  &[data-loading]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: var(--accent);
+    transform-origin: left;
+    animation: browser-loading 5.3s cubic-bezier(0.2, 0.6, 0.2, 1) forwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &[data-loading]::after { animation: none; opacity: 0.6; }
+  }
+}
+@keyframes browser-loading {
+  from { transform: scaleX(0.04); }
+  to { transform: scaleX(0.9); }
+}
+/* While a divider is dragged the pointer must stay with the window, not the page. */
+body[data-resizing] [data-browser-guest] { pointer-events: none; }

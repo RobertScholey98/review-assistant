@@ -365,6 +365,18 @@ describe("the server's guards", () => {
     expect(await bad(ui(ctx, "GET", "/v1/ui/reviews/r_missing1"))).toMatchObject({ status: 404, code: "not_found" });
   });
 
+  it("serves the empty page a window of panes loads, under the app's own policy, with nothing in it to run or to find", async () => {
+    const ctx = await setup();
+    const [page, app] = await Promise.all([fetch(`${ctx.url}/pane`), fetch(`${ctx.url}/`)]);
+    expect([page.status, page.headers.get("content-type")]).toEqual([200, "text/html; charset=utf-8"]);
+    expect(page.headers.get("content-security-policy")).toBe(app.headers.get("content-security-policy"));
+    const body = await page.text();
+    expect(body).toMatch(/^<!doctype html>/i);
+    expect(body).not.toMatch(/<script|<link|<iframe/i);
+    for (const secret of [ctx.server.uiToken, ctx.agentToken]) expect(body).not.toContain(secret);
+    expect((await fetch(`${ctx.url}/pane`, { method: "POST" })).ok).toBe(false);
+  });
+
   it("refuses another Host and another Origin", async () => {
     const ctx = await setup();
     const withHeaders = (headers: Record<string, string>) =>
@@ -379,6 +391,21 @@ describe("the server's guards", () => {
     expect(await withHeaders({ host: "evil.example" })).toBe(401);
     expect(await withHeaders({ host: `127.0.0.1:${ctx.server.port}`, origin: "http://evil.example" })).toBe(401);
     expect(await withHeaders({ host: `localhost:${ctx.server.port}`, origin: `http://localhost:${ctx.server.port}` })).toBe(200);
+  });
+
+  it("drops a WebSocket handshake without answering it", async () => {
+    const ctx = await setup();
+    const outcome = await new Promise<string>((done) => {
+      const req = request({
+        host: "127.0.0.1", port: ctx.server.port, path: "/v1/ui/reviews",
+        headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", authorization: `Bearer ${ctx.server.uiToken}` },
+      });
+      req.on("upgrade", () => done("upgraded"));
+      req.on("response", (res) => { res.resume(); done("answered " + res.statusCode); });
+      req.on("error", () => done("dropped"));
+      req.end();
+    });
+    expect(outcome).toBe("dropped");
   });
 });
 

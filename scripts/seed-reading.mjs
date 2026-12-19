@@ -82,6 +82,8 @@ const passed = /(?:#|ℹ) pass (\d+)/.exec(tests.stdout)?.[1] ?? "?";
 // ---- the review, through the same service call as `review import` ----
 
 const { manifest, items } = reviewFiles({ commits: { validate, evaluate: tip } });
+// A walkthrough can give items a page of the running application, as an author would: {"item-id": "/path"}.
+for (const [id, route] of Object.entries(JSON.parse(process.env.REVIEW_SEED_ROUTES ?? "{}"))) if (items[id]) items[id].route = route;
 const files = { "review.json": { text: JSON.stringify({ ...manifest, review: "r_import" }) } };
 for (const [id, body] of Object.entries(items)) files[`items/${id}/item.json`] = { text: JSON.stringify(body) };
 
