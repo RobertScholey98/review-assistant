@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { RunAnswer, SessionControl } from "../src/core/bridge/session";
+import type { SessionControl } from "../src/core/bridge/session";
 import { lightEffort } from "../src/core/bridge/models";
 import { Reviews } from "../src/core/reviews";
 import { ok, fail, type Result, type ThreadId } from "../src/core/types";
@@ -148,17 +148,16 @@ it("asks at low or medium effort wherever the model has one", () => {
 });
 
 class Bridge extends FakeRuntime {
-  answers = new Map<ThreadId, Result<RunAnswer | null>>();
+  offline = false;
   readonly controls: { thread: ThreadId; input: SessionControl }[] = [];
   reads = 0;
-  override async start(input: Parameters<FakeRuntime["start"]>[0]) {
-    const started = await super.start(input);
-    return started.kind === "started" ? { ...started, run: `run:${started.thread}:ordinal:1` } : started;
+  override async answer(thread: ThreadId, run: string) {
+    this.reads += 1;
+    return this.offline ? fail("unavailable", "no server") : super.answer(thread, run);
   }
-  override async answer(thread: ThreadId) { this.reads += 1; return this.answers.get(thread) ?? ok(null); }
   override async control(thread: ThreadId, input: SessionControl) {
     this.controls.push({ thread, input });
-    return ok({ action: "interrupt" as const, run: "", status: "stopped" as const });
+    return super.control(thread, input);
   }
 }
 
@@ -194,7 +193,7 @@ describe("a suggestion from the service", () => {
     expect(started).toMatchObject({ cwd: repo.root, worktree: null, agent: { access: "read-only", model: "short-model" } });
     expect(started!.message).toContain('"dev":"vite"');
     expect((await read(service.readSetup(run.key))).state).toEqual({ kind: "working" });
-    bridge.answers.set(started!.thread, ok({ kind: "text", text: JSON.stringify(ANSWER) }));
+    bridge.finish(started!.thread, false, JSON.stringify(ANSWER));
     const done = await read(service.readSetup(run.key));
     expect(done.state).toEqual({ kind: "ready", suggestion: { environment: { setup: ANSWER.setup, command: ANSWER.command, previewUrl: "/" }, reason: ANSWER.reason } });
     const { reads } = bridge;
@@ -219,7 +218,7 @@ describe("a suggestion from the service", () => {
     await service.idle();
     expect((await read(service.suggestSetup(repo.root))).key).toBe(first.key);
     expect(bridge.started).toHaveLength(1);
-    bridge.answers.set(bridge.started[0]!.thread, ok({ kind: "text", text: "no" }));
+    bridge.finish(bridge.started[0]!.thread, false, "no");
     expect(error(await read(service.readSetup(first.key)))).toBe("The model didn't answer with a setup that can be used.");
     expect((await read(service.suggestSetup(repo.root))).key).not.toBe(first.key);
     await service.idle();
@@ -237,9 +236,10 @@ describe("a suggestion from the service", () => {
     await service.idle();
     const { thread } = bridge.started.at(-1)!;
     // A runtime that can't be reached for a moment says nothing of the run.
-    bridge.answers.set(thread, fail("unavailable", "no server"));
+    bridge.offline = true;
     expect(error(await read(service.readSetup(run.key)))).toBe("working");
-    bridge.answers.set(thread, ok({ kind: "failed", error: "The agent failed before it answered." }));
+    bridge.offline = false;
+    bridge.finish(thread, true);
     expect(error(await read(service.readSetup(run.key)))).toBe("No setup was suggested: The agent failed before it answered.");
   });
 

@@ -13,7 +13,7 @@ import {
   type SendResult, type SessionActivity, type StartInput, type StartResult, type StatusResult, type ThreadId, type ThreadStatus,
 } from "../types";
 import { accepted, ended, fromActivity, fromStatus, gone, readStored, same, type SessionLast, type SessionRecord } from "./record";
-import { carriedOn, safeText, type ControlAck, type ControllableActivity, type SessionControl } from "./session";
+import { carriedOn, runEnded, safeText, type ControlAck, type SessionControl } from "./session";
 
 // Keep provider identifiers separate from handles used by the window. In particular a provider
 // session from one review must never be addressable from a different one, even on the same repo.
@@ -374,7 +374,7 @@ export class ReviewSessions {
     const said = await bridge.answer(thread, run).catch(() => null);
     if (!said?.ok) return "lost";
     if (said.data === null) return "open";
-    return said.data.kind === "failed" && said.data.mayResume ? "lost" : "over";
+    return runEnded(said.data) ? "over" : "lost";
   }
 
   /** Whether `QUIET_POLLS` readings in a row have found the session stopped and its run not come out. */
@@ -601,7 +601,7 @@ export class ReviewSessions {
     const { bridge } = this.#host;
     const find = async (run: string) => {
       const read = await bridge.activity(row.thread).catch(() => null);
-      return carriedOn(read?.ok ? (read.data as ControllableActivity).session?.runs ?? [] : [], run);
+      return carriedOn(read?.ok ? read.data.session?.runs ?? [] : [], run);
     };
     let found = await find(row.run);
     if (found?.status === "cancelled") {

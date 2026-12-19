@@ -386,7 +386,7 @@ export class Rounds {
    * Each writes the round as waiting and answers, and the send goes on behind any other of the review's rounds still on
    * its way, whatever their kinds.
    */
-  async act(review: ReviewSummary, project: ProjectRow, action: RoundAction, routing?: Routing | "local"): Promise<Result<null>> {
+  async act(review: ReviewSummary, project: ProjectRow, action: RoundAction, routing?: Routing): Promise<Result<null>> {
     if (action.kind === "send_sync" || action.kind === "send_tighten") return this.#sendChore(review, project, action.kind === "send_sync" ? "sync" : "tighten");
     const id = review.id;
     if (action.kind === "send_round" && this.#store.openRequests(id) === 0) return fail("invalid_action", EMPTY);
@@ -395,7 +395,7 @@ export class Rounds {
       if (!routing) return fail("invalid_action", "Plan the requests before assigning them.");
       const { only, batchToken } = action;
       const plan = action.plan;
-      return this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan, routing === "local" ? undefined : routing);
+      return this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan, routing);
     }
     if (action.kind === "retry_round" && this.#delivery.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
     if (action.kind === "retry_round") {

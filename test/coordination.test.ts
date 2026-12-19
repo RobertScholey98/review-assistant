@@ -9,6 +9,7 @@ import { Reviews } from "../src/core/reviews";
 import { Rounds } from "../src/core/rounds";
 import { Store, type ProjectRow } from "../src/core/store";
 import { NOT_WRITTEN, ok, type ChainAnchor, type ChainEntry, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type RoundN, type StoredImage, type ThreadId, type ThreadStatus } from "../src/core/types";
+import { testRouting } from "./testRouting";
 import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
@@ -107,7 +108,7 @@ class App {
   }
 
   async send(review: ReviewId): Promise<void> {
-    good(await this.rounds.act(this.summary(review), this.project, { kind: "send_round" }, "local"));
+    good(await this.rounds.act(this.summary(review), this.project, { kind: "send_round" }, testRouting(this.rounds, review)));
     await this.idle();
   }
   async coordinate(review: ReviewId, action: AssignmentAction): Promise<string> {
@@ -194,7 +195,7 @@ describe("a private round", () => {
     const [one, two, three] = [app.ask(r, item("a"), "Rename the constant"), app.ask(r, item("b"), "Log the value"), app.ask(r, item("a"), "Explain the number")];
     await app.send(r);
 
-    expect(app.assignments(r).map((a) => [a.state, a.grouping, a.requests.map((q) => q.chain)])).toEqual([["working", "item a", [one, three]], ["queued", "independent request", [two]]]);
+    expect(app.assignments(r).map((a) => [a.state, a.grouping, a.requests.map((q) => q.chain)])).toEqual([["working", "grouped by the review orchestrator", [one, three]], ["queued", "independent request", [two]]]);
     expect(app.bridge.started.map((s) => s.cwd)).toEqual([app.repo.root]);
     const { message } = app.bridge.started[0]!;
     expect(message.split("\n")[0]).toBe("[review] review r1 · round 1");
@@ -232,7 +233,7 @@ describe("a private round", () => {
     const r = app.review("r1");
     app.ask(r, item("a"), "Rename the constant");
     app.bridge.startMode = "hang";
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, testRouting(app.rounds, r)));
     await until(() => app.bridge.held === 1, "the start");
     const [a] = app.assignments(r);
     const head = app.repo.sha("feature");
@@ -688,7 +689,7 @@ describe("what changes while a message is on its way", () => {
     await app.poll();
     app.again(r, one, "Look again");
     app.bridge.statusHangs = true;
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, testRouting(app.rounds, r)));
     await until(() => app.bridge.held === 1, "the reading before the send");
     app.store.setChainApproved(r, one, new Date().toISOString());
     app.bridge.statusHangs = false;
@@ -739,8 +740,8 @@ describe("two reviews in one checkout", () => {
     const [r, q] = [app.review("r1"), app.review("r2")];
     const one = app.ask(r, item("a"), "Rename the constant");
     const two = app.ask(q, item("a"), "Log the value");
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
-    good(await app.rounds.act(app.summary(q), app.project, { kind: "send_round" }, "local"));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, testRouting(app.rounds, r)));
+    good(await app.rounds.act(app.summary(q), app.project, { kind: "send_round" }, testRouting(app.rounds, q)));
     await app.idle();
     expect([app.states(r), app.states(q), app.round(q)]).toEqual([["working"], ["queued"], "sending"]);
     expect(app.rounds.coordination(q)?.leases).toMatchObject([{ holder: { kind: "assignment", id: 1 }, reason: "round 1 of review r1", state: "active" }]);
@@ -861,7 +862,7 @@ describe("a crash", () => {
     const one = app.ask(r, item("a"), "Rename the constant");
     app.ask(q, item("b"), "Log the value");
     app.bridge.startMode = "hang";
-    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, "local"));
+    good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, testRouting(app.rounds, r)));
     await until(() => app.bridge.held === 1, "the start");
     app = app.restart();
     app.bridge.startMode = "deliver";
@@ -1031,8 +1032,7 @@ describe("a checkout whose writer isn't known to have stopped", () => {
 
   it("goes on when the lost session comes back, and is freed by the end of its run", async () => {
     const { app, r, q, writer } = await vanished();
-    const run = "run:back";
-    app.bridge.statuses.set(writer, { kind: "ok", status: { status: "running", activeRunId: run, latestRunId: run, pending: 0, link: null, worktreePath: null } });
+    app.bridge.begin(writer, "run:back");
     await app.poll(1);
     expect(app.states(r)).toEqual(["working"]);
     expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toContain("still at work");
@@ -1162,6 +1162,29 @@ describe("the end of a writer's run", () => {
     app.bridge.set(writer, { status: "running", activeRunId: own, latestRunId: own });
     await app.poll(1);
     expect(app.states(r)).toEqual(["done", "working"]);
+  });
+
+  it("holds the checkout while a failed continuation may resume", async () => {
+    const app = new App();
+    app.bridge.namesRuns = true;
+    const review = app.review("r1");
+    const first = app.ask(review, item("a"), "Rename the constant");
+    app.ask(review, item("b"), "Fix the second file");
+    await app.send(review);
+    const writer = app.writer();
+    app.reply(review, first, "Not changed.");
+    app.bridge.finish(writer, true);
+    let resumable = true;
+    app.bridge.answer = async () => resumable
+      ? ok({ kind: "failed", error: "Continuation failed", mayResume: true })
+      : ok({ kind: "text", text: "Done" });
+    await app.poll(12);
+    expect(app.states(review)).toEqual(["unknown", "queued"]);
+    expect(app.book.leases()).toHaveLength(1);
+    expect(app.bridge.started).toHaveLength(1);
+    resumable = false;
+    await app.poll(1);
+    expect(app.states(review)).toEqual(["done", "working"]);
   });
 
   it("is T3's word on that very run where T3 gives one", async () => {

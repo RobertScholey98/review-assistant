@@ -40,7 +40,7 @@ const shown = {
 };
 
 /** A real child process standing in for the runtime's CLI. Requests keep their state on disk, so they outlive a restart. */
-function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: string; control?: string; models?: object; modelsMs?: number } = {}) {
+function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; offline?: "gone" | "unreachable"; refuse?: string; control?: string; models?: object; modelsMs?: number } = {}) {
   const home = tempDir("review provider ");
   const entry = join(home, "cli.mjs");
   const dir = join(home, "runtime", "userdata");
@@ -51,6 +51,12 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
     const args = process.argv.slice(2);
     const message = args[0] === "thread" ? readFileSync(0, "utf8") : "";
     appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, message, pid: process.pid, mode: process.env.REVIEW_RUNTIME }) + "\\n");
+    const offline = ${JSON.stringify(options.offline ?? null)};
+    if (offline && ["show", "control"].includes(args[1])) {
+      console.error(offline === "gone" ? "The session is no longer available." : "Could not reach the T3 Code server.");
+      process.exit(1);
+    }
+    const stopped = ${JSON.stringify(join(home, "interrupted"))};
     const print = (value) => console.log(JSON.stringify(value));
     const refuse = ${JSON.stringify(options.refuse ?? null)}, canned = ${JSON.stringify(options.control ?? null)};
     if (args[0] === "serve") {
@@ -71,10 +77,19 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
       if (refuse) { console.error(refuse); process.exit(1); }
       print({ threadId: ${JSON.stringify(THREAD)}, projectId: "p", runId: "run-1" });
     } else if (args[1] === "send") print({ threadId: ${JSON.stringify(THREAD)}, runId: "run-2", delivery: "started" });
-    else if (args[1] === "show") print(${JSON.stringify(options.show ?? shown)});
+    else if (args[1] === "show") {
+      const reading = ${JSON.stringify(options.show ?? shown)};
+      if (existsSync(stopped)) {
+        Object.assign(reading.thread, { status: "interrupted", activeRunId: null, pendingRequestCount: 0 });
+        reading.runs[0].status = "interrupted";
+        reading.requests = [];
+      }
+      print(reading);
+    }
     else if (args[1] === "control") {
       if (canned) { console.log(canned); process.exit(0); }
       const { action, requestId, runId, answers } = JSON.parse(message);
+      if (action === "interrupt" && runId === "run-2") writeFileSync(stopped, runId);
       if (action === "interrupt") { print({ runId, status: runId === "run-2" ? "stopped" : runId === "run-slow" ? "requested" : "stale", runStatus: "interrupted" }); process.exit(0); }
       const file = ${JSON.stringify(join(home, "decided-"))} + requestId;
       const kind = { "ask-1": "approval", "ask-2": "question" }[requestId];
@@ -101,17 +116,24 @@ const flag = (args: string[] | undefined, name: string) => args?.[args.indexOf(n
 // The CLI fixture shows a completed first turn and a running second turn.
 // Move the in-memory implementation through those same states explicitly.
 describe.each(["CLI", "in memory"] as const)("AgentRuntime contract (%s)", implementation => {
+  function subject(options?: Parameters<typeof fixture>[0]): { runtime: AgentRuntime; fake: FakeRuntime | null; cwd: string; calls: () => unknown[] } {
+    if (implementation === "in memory") {
+      const fake = new FakeRuntime();
+      return { runtime: fake, fake, cwd: "/fixture", calls: () => [] };
+    }
+    const cli = fixture(options);
+    return { runtime: cli.bridge, fake: null, cwd: cli.home, calls: cli.calls };
+  }
+
   it("keeps a previous answer separate from the active turn and controls only the addressed run", async () => {
-    const fake = implementation === "in memory" ? new FakeRuntime() : null;
-    const cli = fake ? null : fixture();
-    const runtime: AgentRuntime = fake ?? cli!.bridge;
+    const { runtime, fake, cwd, calls } = subject();
     const agent = runtime.providerChoice("codex", codex.model, codex.effort);
     expect(agent).toEqual(codex);
     expect(runtime.defaultAgent().provider).toBe("codex");
     expect((await runtime.models()).providers).toBeInstanceOf(Array);
-    expect(cli?.calls() ?? []).toEqual([]);
+    expect(calls()).toEqual([]);
 
-    const first = await runtime.start({ cwd: cli?.home ?? "/fixture", title: "Read", message: "first", worktree: null, agent });
+    const first = await runtime.start({ cwd, title: "Read", message: "first", worktree: null, agent });
     if (first.kind !== "started" || !first.run) throw new Error("Expected the first run ID");
     const { thread } = first;
     fake?.finish(thread, false, "the answer");
@@ -119,14 +141,52 @@ describe.each(["CLI", "in memory"] as const)("AgentRuntime contract (%s)", imple
     if (next.kind !== "sent" || !next.run) throw new Error("Expected the next run ID");
     expect(next.run).not.toBe(first.run);
     expect(await runtime.status(thread)).toMatchObject({ kind: "ok", status: { activeRunId: next.run } });
-    expect(await runtime.activity(thread)).toMatchObject({ ok: true, data: { thread: { model: agent.model, status: "running" } } });
+    expect(await runtime.activity(thread)).toMatchObject({ ok: true, data: {
+      thread: { model: agent.model, status: "running" },
+      session: { activeRun: next.run, runs: [
+        { id: next.run, status: "running" }, { id: first.run, status: "completed", answer: "the answer" },
+      ] },
+    } });
     expect(await runtime.answer(thread, next.run)).toEqual({ ok: true, data: null });
     expect(await runtime.answer(thread, first.run)).toEqual({ ok: true, data: { kind: "text", text: "the answer" } });
     expect(await runtime.answer(thread, "missing")).toMatchObject({ ok: false, error: { code: "not_found" } });
+    fake?.request(thread, 2);
     expect(await runtime.control(thread, { action: "interrupt", run: first.run })).toMatchObject({ ok: false });
     expect(await runtime.control(thread, { action: "interrupt", run: next.run })).toMatchObject({
       ok: true, data: { action: "interrupt", run: next.run, status: "stopped" },
     });
+    expect(await runtime.status(thread)).toMatchObject({ kind: "ok", status: { status: "interrupted", activeRunId: null, pending: 0 } });
+    expect(await runtime.answer(thread, next.run)).toMatchObject({ ok: true, data: { kind: "failed", error: "The session was stopped before it answered." } });
+  });
+
+  it.each(["gone", "unreachable"] as const)("reports an unavailable receipt and control when the session is %s", async offline => {
+    const { runtime, fake, cwd } = subject({ offline });
+    const start = await runtime.start({ cwd, title: "Read", message: "read", worktree: null, agent: codex });
+    if (start.kind !== "started" || !start.run) throw new Error("Expected a run");
+    const { thread, run } = start;
+    fake?.[offline](thread);
+    const unavailable = { ok: false, error: { code: "unavailable" } };
+    expect(await runtime.status(thread)).toMatchObject({ kind: offline });
+    expect(await runtime.activity(thread)).toMatchObject(unavailable);
+    expect(await runtime.answer(thread, run)).toMatchObject(unavailable);
+    expect(await runtime.control(thread, { action: "interrupt", run })).toMatchObject(unavailable);
+  });
+
+  it.each(["failed", "completed"] as const)("reads a %s continuation by the cancelled run ID", async status => {
+    const { runtime, fake, cwd } = subject({ show: {
+      ...shown, thread: { ...shown.thread, status, activeRunId: null, pendingRequestCount: 0 },
+      requests: [], runs: [{ ...shown.runs[0], status }, { ...shown.runs[1], status: "cancelled" }],
+      messages: [{ role: "assistant", runId: "run-2", text: "continued" }],
+    } });
+    const start = await runtime.start({ cwd, title: "Read", message: "read", worktree: null, agent: codex });
+    if (start.kind !== "started" || !start.run) throw new Error("Expected a run");
+    const { thread, run } = start;
+    fake?.end(thread, "cancelled");
+    fake?.begin(thread, "run-2");
+    fake?.end(thread, status, "continued");
+    expect(await runtime.answer(thread, run)).toEqual({ ok: true, data: status === "failed"
+      ? { kind: "failed", error: "The agent failed before it answered.", mayResume: true }
+      : { kind: "text", text: "continued" } });
   });
 });
 

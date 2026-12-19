@@ -477,10 +477,6 @@ export type UnaskedClass = "talk" | "tip";
 /** One asking for a thread's status. `gone` is a thread T3 no longer has, and `unreachable` a T3 that didn't answer. */
 export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus } | { readonly kind: "gone" } | { readonly kind: "unreachable"; readonly error: string };
 
-/**
- * The only way the app talks to T3: it starts a thread, asks where its page is, sends it a message, and asks a dive's
- * thread or the review's author for its status. `src/core/bridge/private.ts` uses the bundled runtime.
- */
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
 export type ReviewSession = {
   /** Recent local responses, newest first. These records cannot be used as controls. */

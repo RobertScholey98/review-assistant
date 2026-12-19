@@ -1,7 +1,7 @@
 import type { WriterSessions } from "../src/core/bridge/registry";
 import type { AgentRuntime } from "../src/core/agentRuntime";
 import { providerChoice, type ModelCatalog } from "../src/core/bridge/models";
-import type { ControlAck, RunAnswer, SessionControl } from "../src/core/bridge/session";
+import { readAnswer, RUNTIME_MODE, type ControlAck, type RunAnswer, type SessionControl, type SessionRun } from "../src/core/bridge/session";
 import { fail, ok, type AgentChoice, type Result, type SessionActivity } from "../src/core/types";
 import type { SendResult, Shown, StartInput, StartResult, StatusResult, ThreadId, ThreadStatus } from "../src/core/types";
 
@@ -24,7 +24,7 @@ export class FakeRuntime implements AgentRuntime {
 
   /** Simulate transports that accept a turn without returning its run ID. */
   namesRuns = true;
-  readonly #answers = new Map<string, { thread: ThreadId; answer: RunAnswer | null }>();
+  readonly #history = new Map<ThreadId, SessionRun[]>();
 
   defaultAgent(): AgentChoice {
     return this.providerChoice("codex");
@@ -41,29 +41,33 @@ export class FakeRuntime implements AgentRuntime {
   async activity(thread: ThreadId): Promise<Result<SessionActivity>> {
     const reading = this.statuses.get(thread);
     if (reading?.kind === "unreachable") return fail("unavailable", reading.error);
-    if (reading?.kind !== "ok") return fail("not_found", "Unknown session.");
+    if (reading?.kind !== "ok") return fail("unavailable", "The session is no longer available.");
     const { status, pending } = reading.status;
     const agent = this.started.find(s => s.thread === thread)?.agent ?? this.defaultAgent();
+    const access = agent.access ?? "ask";
     return ok({
+      session: {
+        agent: { ...agent, access, runtimeMode: RUNTIME_MODE[access] },
+        activeRun: reading.status.activeRunId, runs: (this.#history.get(thread) ?? []).slice(0, 10),
+        requests: [], events: [],
+      },
       thread: { status, model: agent.model, providerInstanceId: agent.provider, pendingRequestCount: pending },
       messages: [], error: null,
     });
   }
 
   async answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
-    const reading = this.statuses.get(thread);
-    if (reading?.kind === "unreachable") return fail("unavailable", reading.error);
-    if (reading?.kind !== "ok") return fail("not_found", "Unknown session.");
-    const entry = this.#answers.get(run);
-    if (entry?.thread === thread) return ok(entry.answer);
-    return fail("not_found", "Unknown run in this session.");
+    const read = await this.activity(thread);
+    return read.ok ? readAnswer(read.data, run) : read;
   }
 
   async control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
     const reading = this.statuses.get(thread);
-    if (reading?.kind !== "ok" || input.action !== "interrupt" || reading.status.activeRunId !== input.run)
+    if (reading?.kind !== "ok") return fail("unavailable", "The session could not be reached.");
+    if (input.action !== "interrupt" || reading.status.activeRunId !== input.run)
       return fail("invalid_action", "No matching active run.");
-    this.finish(thread, true);
+    this.end(thread, "interrupted");
+    this.request(thread, 0);
     return ok({ action: "interrupt", run: input.run, status: "stopped" });
   }
 
@@ -114,7 +118,7 @@ export class FakeRuntime implements AgentRuntime {
     for (const resolve of this.#held.splice(0)) resolve();
   }
 
-  #runId(thread: ThreadId, ordinal: number): string {
+  protected runId(thread: ThreadId, ordinal: number): string {
     return `run:${thread}:ordinal:${ordinal}`;
   }
 
@@ -135,8 +139,8 @@ export class FakeRuntime implements AgentRuntime {
     const thread = `f0000000-0000-4000-8000-${String(this.started.length + 1).padStart(12, "0")}` as ThreadId;
     this.started.push({ ...input, thread });
     this.#runs.set(thread, 1);
-    const run = this.#runId(thread, 1);
-    this.#answers.set(run, { thread, answer: null });
+    const run = this.runId(thread, 1);
+    this.#history.set(thread, [{ id: run, status: "preparing", answer: null, reroutedTo: null }]);
     const worktreePath = input.worktree !== null || this.everyThreadWorktree ? `/fake/worktrees/${thread}` : null;
     this.#worktrees.set(thread, worktreePath);
     this.statuses.set(thread, { kind: "ok", status: { status: "preparing", activeRunId: run, latestRunId: run, pending: 0, link: `https://app.t3.codes/threads/fake/${thread}`, worktreePath } });
@@ -157,8 +161,11 @@ export class FakeRuntime implements AgentRuntime {
     if (this.sendStartsRun) {
       const ordinal = (this.#runs.get(thread) ?? 0) + 1;
       this.#runs.set(thread, ordinal);
-      const run = this.#runId(thread, ordinal);
-      this.#answers.set(run, { thread, answer: null });
+      const run = this.runId(thread, ordinal);
+      const history = this.#history.get(thread);
+      const busy = this.statuses.get(thread);
+      const queued = busy?.kind === "ok" && busy.status.activeRunId !== null;
+      history?.unshift({ id: run, status: queued ? "queued" : "running", answer: null, reroutedTo: null });
       // T3 has made the run by the time send returns: active at once on an idle thread, queued behind the run on a busy one.
       this.#change(thread, (status) => (status.activeRunId === null ? { ...status, status: "running", activeRunId: run, latestRunId: run } : { ...status, latestRunId: run }));
     }
@@ -174,22 +181,36 @@ export class FakeRuntime implements AgentRuntime {
     return answer;
   }
 
-  /** The active run reads running, as a prepared run does. */
-  run(thread: ThreadId): void {
-    this.#change(thread, (status) => ({ ...status, status: "running" }));
+  /** Start another run, including the continuation of a cancelled turn. */
+  begin(thread: ThreadId, id: string): void {
+    this.#history.get(thread)?.unshift({ id, status: "running", answer: null, reroutedTo: null });
+    const before = this.statuses.get(thread);
+    const location = before?.kind === "ok" ? before.status : { link: null, worktreePath: this.#worktrees.get(thread) ?? null };
+    this.statuses.set(thread, { kind: "ok", status: { ...location, status: "running", activeRunId: id, latestRunId: id, pending: 0 } });
   }
 
-  /** The active run ends. A run queued behind it takes over and reads running. With none queued the thread is idle. */
+  run(thread: ThreadId): void {
+    this.#change(thread, status => {
+      this.#history.set(thread, (this.#history.get(thread) ?? []).map(r => r.id === status.activeRunId ? { ...r, status: "running" } : r));
+      return { ...status, status: "running" };
+    });
+  }
+
   finish(thread: ThreadId, failed = false, text?: string): void {
-    this.#change(thread, (status) => {
+    this.end(thread, failed ? "failed" : "completed", text ?? null);
+  }
+
+  /** Complete only the active run, then start the oldest waiting turn. */
+  end(thread: ThreadId, word = "completed", answer: string | null = "Done"): void {
+    this.#change(thread, status => {
       if (!status.activeRunId) return status;
-      const answer: RunAnswer = failed || !text
-        ? { kind: "failed", error: failed ? "Run failed." : "The run ended without an answer." }
-        : { kind: "text", text };
-      this.#answers.set(status.activeRunId, { thread, answer });
-      const next = Number(status.activeRunId.split(":").at(-1)) + 1;
-      const queued = Number(status.latestRunId?.split(":").at(-1)) >= next;
-      return queued ? { ...status, status: "running", activeRunId: this.#runId(thread, next) } : { ...status, status: failed ? "failed" : "completed", activeRunId: null };
+      const history = this.#history.get(thread) ?? [];
+      const next = history.findLast(r => r.status === "queued");
+      this.#history.set(thread, history.map(r => {
+        if (r.id === status.activeRunId) return { ...r, status: word, answer: word === "completed" ? answer : null };
+        return r === next ? { ...r, status: "running" } : r;
+      }));
+      return { ...status, status: next ? "running" : word, activeRunId: next?.id ?? null };
     });
   }
 

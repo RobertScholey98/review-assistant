@@ -18,17 +18,16 @@ const status = thread => fixture.bridge.statuses.get(thread)?.status;
 const time = () => new Date().toISOString();
 
 function configure(bridge) {
+  const activity = bridge.activity.bind(bridge);
   bridge.activity = async thread => {
-    const reading = status(thread);
-    if (!reading) return failed("No connection to the provider.");
-    const agent = bridge.started.find(s => s.thread === thread).agent;
+    const read = await activity(thread);
+    if (!read.ok) return read;
     const request = pending.get(thread);
-    const run = reading.latestRunId;
+    const run = status(thread).latestRunId;
     return ok({
-      thread: { status: reading.status, providerInstanceId: agent.provider, model: agent.model, pendingRequestCount: reading.pending },
+      ...read.data,
       session: {
-        agent: { ...agent, runtimeMode: "approval-required" }, activeRun: reading.activeRunId,
-        runs: [{ id: run, status: reading.status, answer: null, reroutedTo: null }],
+        ...read.data.session,
         requests: request ? [request] : [],
         events: [{ id: "event-1", kind: "plan", status: "completed", at: time(), run }],
       },
@@ -36,13 +35,13 @@ function configure(bridge) {
       error: null,
     });
   };
+  const control = bridge.control.bind(bridge);
   bridge.control = async (thread, command) => {
     const { action, request, run } = command;
     if (action === "interrupt") {
       if (!run || run !== status(thread)?.activeRunId) return failed("That run has ended.");
-      bridge.finish(thread, true);
       controls.push(command);
-      return ok({ action, run, status: "stopped" });
+      return control(thread, command);
     }
     if (pending.get(thread)?.id !== request) return failed("This request is no longer open.");
     pending.delete(thread);

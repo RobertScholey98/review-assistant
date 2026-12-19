@@ -2,7 +2,7 @@
  * What private questions and Learn need of the service that hosts them, and what they store. Nothing here talks to a
  * provider, git or the database.
  */
-import type { ChainAnchor, DiveN, Result, ReviewId, StartInput, ThreadId, ThreadStatus } from "../types";
+import type { ChainAnchor, DiveN, Result, ReviewId, StartInput, ThreadId } from "../types";
 
 // ---- the provider ----
 
@@ -84,7 +84,7 @@ export type PrivateSessions = {
    * What the acknowledged run ended with. It is asked only once that run is over. Null means the runtime has not written
    * it down yet, and it is asked again at the next poll.
    */
-  readonly final: (thread: ThreadId, status: ThreadStatus, review: ReviewId) => Promise<FinalAnswer | null>;
+  readonly final: (thread: ThreadId, review: ReviewId) => Promise<FinalAnswer | null>;
   readonly send: (review: ReviewId, thread: ThreadId, message: string) => Promise<import("../types").SendResult>;
   readonly stop?: (review: ReviewId, thread: ThreadId) => Promise<void>;
   /**

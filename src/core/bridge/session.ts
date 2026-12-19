@@ -254,6 +254,11 @@ export function readActivity(shown: z.infer<typeof shownShape>): ControllableAct
  */
 export type RunAnswer = { readonly kind: "text"; readonly text: string } | { readonly kind: "failed"; readonly error: string; readonly mayResume?: true };
 
+/** A failed continuation can still resume and write to the same checkout. */
+export function runEnded(answer: RunAnswer | null): boolean {
+  return answer !== null && !(answer.kind === "failed" && answer.mayResume);
+}
+
 const UNANSWERED: Record<string, string> = {
   failed: "The agent failed before it answered.",
   interrupted: "The session was stopped before it answered.",

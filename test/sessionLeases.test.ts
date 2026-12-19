@@ -18,7 +18,6 @@ const ask: AgentChoice = { provider: "codex", model: "example", effort: "low", a
 
 /** A private runtime that names the run of each start and send, and answers for one run at a time, as the real one does. */
 class LeaseRuntime extends FakeRuntime {
-  readonly over = new Set<string>();
   refusal: string | null = null;
   latest(thread: ThreadId): string | null {
     const read = this.statuses.get(thread);
@@ -31,21 +30,13 @@ class LeaseRuntime extends FakeRuntime {
   override async start(input: StartInput): Promise<StartResult> {
     if (this.refusal !== null) return { kind: "failed", error: this.refusal };
     const done = await super.start(input);
-    if (done.kind === "started" && input.title === "Plan change requests") this.finish(done.thread);
+    if (done.kind === "started" && input.title === "Plan change requests") this.finish(done.thread, false, JSON.stringify({ groups: [["1.1"]], conflicts: [] }));
     return done;
-  }
-  override finish(thread: ThreadId, failed = false): void {
-    const read = this.statuses.get(thread);
-    if (read?.kind === "ok" && read.status.activeRunId !== null) this.over.add(read.status.activeRunId);
-    super.finish(thread, failed);
   }
   /** What the runtime says of any run, in place of how it really came out. */
   told: Result<RunAnswer | null> | null = null;
-  override async answer(_thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
-    if (this.started.some(s => s.thread === _thread && s.title === "Plan change requests") && this.over.has(run))
-      return ok({ kind: "text", text: JSON.stringify({ groups: [["1.1"]], conflicts: [] }) });
-    if (this.told !== null) return this.told;
-    return ok(this.over.has(run) ? { kind: "text", text: "Done" } : null);
+  override async answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+    return this.told ?? super.answer(thread, run);
   }
 }
 
@@ -203,10 +194,11 @@ describe("sending more to a session", () => {
     await app.sessions.poll();
     expect(app.lease).toBeNull();
 
+    const previous = app.bridge.latest(thread);
     expect((await app.send(thread)).kind).toBe("sent");
     expect(app.lease?.state).toBe("active");
     // A reading from before the send says the thread is idle on the run before it.
-    app.bridge.set(thread, { status: "completed", activeRunId: null, latestRunId: [...app.bridge.over].at(-1) });
+    app.bridge.set(thread, { status: "completed", activeRunId: null, latestRunId: previous });
     await app.sessions.poll();
     expect(app.lease?.state).toBe("active");
   });
@@ -473,7 +465,7 @@ describe("a session that stopped without a result", () => {
   it("holds nothing when it only reads, but says that its result is lost", async () => {
     const app = new App();
     const thread = await app.started("read-only");
-    app.bridge.finish(thread);
+    app.bridge.finish(thread, false, "Done");
     app.bridge.told = missing;
     await app.poll(1);
     expect(app.row(thread).status).toBe("idle");
@@ -509,22 +501,23 @@ describe("controlling a session", () => {
     const app = new App();
     const thread = await app.started();
     const asked = app.bridge.latest(thread)!;
-    app.bridge.finish(thread);
+    app.bridge.finish(thread, false, "Which file?");
     app.bridge.set(thread, { pending: 1 });
     await app.poll(QUIET_POLLS + 1);
     expect([app.lease?.state, app.row(thread)]).toEqual(["active", expect.objectContaining({ status: "blocked", pending: 1 })]);
     Object.assign(app.bridge, { control: async (_: ThreadId, input: SessionControl) => {
-      app.bridge.set(thread, { pending: 0, status: "running", activeRunId: "next", latestRunId: "next" });
+      app.bridge.begin(thread, "next");
       return ok({ action: input.action, request: "q", status: "recorded" });
     } });
     const key = app.sessions.key(R, thread);
     expect((await app.sessions.control(R, key, { action: "answer", request: "q", answers: { a: "Blue" } })).ok).toBe(true);
-    expect(app.bridge.over).toEqual(new Set([asked]));
+    expect(await app.bridge.answer(thread, asked)).toEqual(ok({ kind: "text", text: "Which file?" }));
     // The first run's answer is known, and is not the end of the one at work.
     app.bridge.set(thread, { status: "completed", activeRunId: null });
     await app.poll(1);
     expect(app.lease?.state).toBe("active");
-    app.bridge.over.add("next");
+    app.bridge.set(thread, { activeRunId: "next" });
+    app.bridge.finish(thread);
     await app.poll(1);
     expect([app.lease, app.row(thread).status]).toEqual([null, "idle"]);
   });
@@ -711,6 +704,7 @@ describe("the whole service", () => {
       expect(stuck.attention?.filter(a => a.id.startsWith("session/"))).toEqual([]);
       const action = { kind: "release_session", operation: held.holder.id, confirmedStopped: true } as const;
       good(await service.coordinate(review, action));
+      bridge.told = null;
       const freed = good(await service.view(review));
       expect([freed.coordination?.leases, (freed.attention ?? []).filter((a) => a.id.startsWith("session/"))]).toEqual([[], []]);
       expect(await service.coordinate(review, action)).toMatchObject({ ok: false, error: { code: "not_found" } });

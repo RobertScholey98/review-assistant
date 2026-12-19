@@ -10,5 +10,6 @@ export function openService(home: string): Reviews {
   const inert = new FakeRuntime();
   inert.startMode = "fail";
   inert.sendMode = "fail";
+  inert.status = async () => ({ kind: "unreachable", error: "The reading seed starts no agents." });
   return Reviews.open({ dbPath: dbFile(home), blobsDir: blobsDir(home), bridge: inert, cli: null, agentHome: home, log: () => {} });
 }

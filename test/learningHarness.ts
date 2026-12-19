@@ -35,7 +35,10 @@ export class FakePrivate implements PrivateSessions {
     this.roles.push(role);
     return this.configured ? ok(LIGHT) : fail("unavailable", "No model is set up for questions. Choose one in Settings.");
   };
-  readonly final = async (_thread: ThreadId, status: { readonly latestRunId: string | null }) => this.finals.get(status.latestRunId ?? "") ?? null;
+  readonly final = async (thread: ThreadId) => {
+    const read = this.bridge.statuses.get(thread);
+    return read?.kind === "ok" ? this.finals.get(read.status.latestRunId ?? "") ?? null : null;
+  };
 
   /** Ends a thread's newest run on these words. */
   say(thread: ThreadId, text: string): void {

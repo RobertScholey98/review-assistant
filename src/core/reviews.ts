@@ -402,7 +402,7 @@ export class Reviews {
     const sessions: PrivateSessions = {
       agent: (role, id) => role === "suggest" ? ok(this.#textAgent(id)) : this.#agent(id),
       questionSession: (id, thread) => this.#sessions.questionSession(id, thread),
-      final: (thread, _status, id) => this.#sessions.final(id, thread),
+      final: (thread, id) => this.#sessions.final(id, thread),
       send: (id, thread, message) => this.#sessions.send(id, thread, message),
       stop: (id, thread) => this.#sessions.stop(id, thread),
       source: (request) => this.#source.prepare(request),

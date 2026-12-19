@@ -5,6 +5,7 @@
  * without the user's Retry.
  */
 import type { AgentRuntime } from "../agentRuntime";
+import { runEnded } from "../bridge/session";
 import { digest } from "../decisions/ranges";
 import type { TipReading } from "../tip";
 import { noTipCheckout, QUIET_POLLS, runState, threadTitle } from "../machines";
@@ -488,7 +489,7 @@ export class Delivery {
     if (run === null) return false;
     const { bridge } = this.#host;
     const said = await bridge.answer(thread, run).catch(() => null);
-    return said?.ok === true && said.data !== null;
+    return said?.ok === true && runEnded(said.data);
   }
 
   async #finish(a: Assignment, result: Ending["result"], stopped: boolean): Promise<void> {
