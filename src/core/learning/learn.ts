@@ -10,7 +10,8 @@
  *
  * The rows are private to the review and no agent's context reads them.
  */
-import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "../dives";
+import { SETTLED_REFUSAL, WORDS_MAX } from "../conversation";
+import { type TipReading } from "../tip";
 import { fingerprint, type Git } from "../git";
 import { CLOSED_BEFORE_START, Lanes, unfinished } from "../lanes";
 import { QUIET_POLLS, roundAtRest } from "../machines";

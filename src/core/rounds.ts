@@ -15,7 +15,8 @@
 import type { Routing, SendBatch } from "./coordination/orchestrator";
 import { accountedFor, Delivery, requestKey, type CoordinatedRequest, type AssignmentAction, type CoordinationView, type Coordinator, type ReplyOutcome } from "./coordination";
 import { chainItem, WORDS_USAGE, wordsOf } from "./chains";
-import { outsideThread, type TipReading } from "./dives";
+import { outsideThread } from "./conversation";
+import { type TipReading } from "./tip";
 import {
   anchorHeading,
   asksAbout,

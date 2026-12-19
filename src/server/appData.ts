@@ -50,13 +50,6 @@ export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = n
   if (!env.REVIEW_HOME) env.REVIEW_HOME = reviewHome(env) + "-" + id;
 }
 
-/** Only the legacy walkthroughs use the fake T3 CLI. Never discover a user's T3 installation. */
-export function reviewRuntime(env: NodeJS.ProcessEnv = process.env): AgentBridge["runtimeKind"] {
-  if (!env.REVIEW_RUNTIME || env.REVIEW_RUNTIME === "private") return "private";
-  if (env.REVIEW_RUNTIME === "fixture" && env.REVIEW_HOME) return "external";
-  throw new Error("Review Assistant uses its own runtime. Unset REVIEW_RUNTIME and try again.");
-}
-
 /** Unmarked databases and live servers predate private profiles. Never claim one on startup. */
 export function checkReviewHome(home: string, expected: AgentBridge["runtimeKind"], initialise = false): void {
   const marker = join(home, "runtime-mode");

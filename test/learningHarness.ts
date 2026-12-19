@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { Asks } from "../src/core/asks";
 import { Chains } from "../src/core/chains";
-import type { TipReading } from "../src/core/dives";
+import type { TipReading } from "../src/core/tip";
 import { Git } from "../src/core/git";
 import { Tells } from "../src/core/lanes";
 import { Conversations } from "../src/core/learning/conversation";

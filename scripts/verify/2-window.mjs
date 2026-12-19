@@ -14,6 +14,7 @@
 // from its card, reads it settled, brings it back, settles it again from its overview and deletes it, and last has a
 // card suggest settling a review whose tip the base holds. Screenshots go to test-results/verify-2/.
 // It prints VERIFIED, or exits non-zero with what failed. Any error or warning the window logs fails it.
+import { buildLegacy } from "../lib/legacyBuild.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,10 +30,11 @@ import { roundSteps, settledRounds } from "./rounds.mjs";
 import { cli, cliJson, commitOnBranch, git, OLD_START_ERROR, readJson, removeQuietly, requireBuilt, root, runEnv, storeOldThread, tempDir, write } from "../lib/harness.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js", "dist/electron/main.cjs", "dist/renderer/index.html");
+await buildLegacy({ electron: true });
 const out = join(root, "test-results", "verify-2");
 mkdirSync(out, { recursive: true });
 
-const seeded = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "scripts", "seed-demo.mjs"), "--no-open"], { encoding: "utf8" });
+const seeded = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "scripts", "legacy-seed.mjs"), "--no-open"], { encoding: "utf8" });
 const line = /^SEED (.+)$/m.exec(seeded.stdout ?? "");
 if (seeded.status !== 0 || line === null) {
   console.error(`the seed failed (exit ${seeded.status}):\n${seeded.stdout}${seeded.stderr}`);
@@ -50,7 +52,7 @@ const problems = [];
  */
 const expectedLogs = [];
 let step = "starting the app";
-const app = await electron.launch({ args: [root], env: { ...env, REVIEW_APP: "" }, cwd: root });
+const app = await electron.launch({ args: [join(root, "dist/legacy/electron/main.cjs")], env: { ...env, REVIEW_APP: "" }, cwd: root });
 let failed = null;
 try {
   const page = await app.firstWindow();

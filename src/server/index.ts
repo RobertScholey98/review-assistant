@@ -3,17 +3,14 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { packageRoot } from "../core/packageRoot";
 import type { SkillHost } from "../core/about";
-import { createPrivateRuntime } from "../core/bridge/private";
-import { createT3Bridge } from "../core/bridge/t3";
+import { createRuntime, reviewRuntime } from "./launchRuntime";
 import type { Git } from "../core/git";
 import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import type { AgentBridge } from "../core/types";
-import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, reviewRuntime, writeApi } from "./appData";
+import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
 import { openInVsCode, type OpenEditor } from "./editor";
 import { createHttpHandler } from "./http";
 
@@ -53,12 +50,6 @@ export type RunningServer = {
 
 const token = () => randomBytes(32).toString("base64url");
 
-/** A home other than the default, which an agent in a thread the app starts can't know, since T3 gives it its own environment. */
-function agentHomeOf(home: string): string | null {
-  const fallback = reviewHome({ ...process.env, REVIEW_HOME: "" });
-  return resolve(home).toLowerCase() === resolve(fallback).toLowerCase() ? null : resolve(home);
-}
-
 /**
  * The service's log when none is passed. Each line is appended to the home's `server.log`, so it is kept however the
  * app was started. A terminal on stderr gets the line too, for a developer who is watching one. The `review` CLI points
@@ -84,18 +75,14 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   checkReviewHome(home, kind, true);
   mkdirSync(blobsDir(home), { recursive: true });
   const cli = cliPath();
-  const runtime = !options.bridge && kind === "private" ? createPrivateRuntime({ home }) : null;
-  // The fixture executable lives only in a source checkout. Never search PATH for an external writer.
-  const bridge = options.bridge ?? runtime?.bridge ?? createT3Bridge({
-    cli: fileURLToPath(new URL(process.platform === "win32" ? "test/fake-t3/t3.cmd" : "test/fake-t3/t3", packageRoot())),
-  });
+  const runtime = options.bridge ? { bridge: options.bridge, close: undefined } : createRuntime({ home });
   const service = Reviews.open({
     dbPath: dbFile(home),
     blobsDir: blobsDir(home),
-    bridge,
+    bridge: runtime.bridge,
     git: options.git,
     cli,
-    agentHome: kind === "private" ? resolve(home) : agentHomeOf(home),
+    agentHome: resolve(home),
     log: options.log ?? logTo(home),
   });
   const agentToken = token();
@@ -120,10 +107,10 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString() });
 
   const trackerMs = options.trackerMs ?? TRACKER_MS;
-  // The tracker reads git, and the dives', the rounds' and the Asks' pollers read T3. Each has its own in-flight flag, so none waits for another.
+  // Independent pollers keep a slow Git or session read from blocking other updates.
   const beat = (): void => {
     void service.tick().catch(() => {});
-    void service.pollDives().catch(() => {});
+    if (!service.privateRuntime) void service.pollDives().catch(() => {});
     void service.pollRounds().catch(() => {});
     void service.pollAsks().catch(() => {});
   };
@@ -142,7 +129,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         server.closeAllConnections();
       });
       await service.close();
-      await runtime?.close();
+      await runtime.close?.();
     },
   };
 }

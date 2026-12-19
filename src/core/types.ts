@@ -479,7 +479,7 @@ export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus 
 
 /**
  * The only way the app talks to T3: it starts a thread, asks where its page is, sends it a message, and asks a dive's
- * thread or the review's author for its status. `src/core/bridge/t3.ts` implements it over the `t3` CLI.
+ * thread or the review's author for its status. `src/core/bridge/private.ts` uses the bundled runtime.
  */
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
 export type ReviewSession = {
@@ -1381,7 +1381,7 @@ export type AgentItem = {
 };
 
 /** Where a dive's agent reads the tip's code. T3 runs the thread in the project's folder, which may have another branch out. */
-export type DiveReadIn =
+export type TipLocation =
   /** A checkout has the tip out. */
   | { readonly kind: "checkout"; readonly path: string }
   /** No checkout has it. The agent reads through git, by the tip's full sha. */
@@ -1411,7 +1411,7 @@ export type AgentDive = {
   readonly heard: boolean;
   /** The dive's own topic, once it has landed. */
   readonly topic: string | null;
-  readonly readIn: DiveReadIn;
+  readonly readIn: TipLocation;
 };
 
 export type ChainReply = "owed" | "replied" | "approved";
@@ -1439,7 +1439,7 @@ export type AgentChain = {
 export type AgentDiscuss = Pick<AgentChain, "n" | "about" | "itemTitle" | "sectionHeading" | "entries"> & {
   /** Whether the chain's item was removed from the review, which leaves an Ask's thread nothing to answer. */
   readonly gone: boolean;
-  readonly readIn: DiveReadIn;
+  readonly readIn: TipLocation;
 };
 
 /** The chain the calling thread answers Asks in, when it is a chain's Ask thread. */

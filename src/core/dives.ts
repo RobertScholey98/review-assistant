@@ -6,6 +6,8 @@
  * A dive's rows store facts only. Its phase is derived on every read from those facts and the poller's last reading of
  * T3, which lives in memory here and is never written down.
  */
+import { readInOf, type TipReading } from "./tip";
+import { SETTLED_REFUSAL, WORDS_MAX, outsideThread } from "./conversation";
 import { fingerprint, type Git } from "./git";
 import { CLOSED_BEFORE_START, CLOSED_MID_SEND, Lanes, Tells } from "./lanes";
 import {
@@ -39,13 +41,10 @@ import {
   type DiveFrom,
   type DiveN,
   type DivePhase,
-  type DiveReadIn,
   type DiveResult,
   type DiveSpot,
   type DiveTurn,
   type DiveView,
-  type FileChange,
-  type GitState,
   type Issue,
   type ItemContent,
   type ItemId,
@@ -65,22 +64,15 @@ import { diveIssues } from "./voice";
 import { T3Watch, type Watched } from "./watch";
 import { DIVE_FILE, diveHash, parseDive } from "./workingCopy";
 
-/** The most characters of the user's words that a dive or a chain takes at once. */
-export const WORDS_MAX = 4000;
-// The limits of `review ask`. The skill's loop reference states them, so its lint reads them here.
-export const QUESTION_MAX = 300;
-export const OPTIONS_MAX = 4;
-export const OPTION_MAX = 80;
+const QUESTION_MAX = 300;
+const OPTIONS_MAX = 4;
+const OPTION_MAX = 80;
 
-/** What the user is told when they would change a settled review. */
-export const SETTLED_REFUSAL = "This review is settled. Bring it back first.";
 /** What a dive's agent is told on a settled review, whatever state its dive is in. */
 const SETTLED_TO_DIVE = "This review is settled, so its dives take nothing more. Settle this T3 thread and stop.";
 const DROPPED_TO_DIVE = "The user dropped this dive. Settle this T3 thread and stop.";
 const LANDED_TO_DIVE = "This dive has landed. Settle this T3 thread and stop.";
 const ITEM_GONE_TO_DIVE = "This dive's item was removed from the review, so there is nothing to write. Say so in your reply.";
-/** What a command that runs inside a thread of one kind says when it is given no thread, as in `outsideThread("review ask", "a dive's T3 thread")`. */
-export const outsideThread = (command: string, thread: string): string => `${command} runs inside ${thread}. $T3CODE_THREAD_ID is not set, so pass --thread <id>`;
 const DIVE_THREAD = "a dive's T3 thread";
 
 /** Why a phase that takes no words takes none, as the user is told. */
@@ -90,19 +82,6 @@ const NO_WORDS: Partial<Readonly<Record<DivePhase["kind"], string>>> = {
   start_failed: "This dive's thread never started. Retry it first.",
   lost: "T3 no longer has this dive's thread. Discard it and ask again.",
 };
-
-/** What git says of a review's tip right now, as `Reviews` reads it. */
-export type TipReading = {
-  readonly git: GitState;
-  /** The files the review's diff changes. */
-  readonly files: readonly FileChange[];
-  readonly tipBlobs: ReadonlyMap<string, string> | null;
-  readonly tipCheckout: string | null;
-};
-
-/** Where a thread with no worktree reads the tip's code: the checkout that has the tip out, else git by the tip's commit. */
-export const readInOf = (tip: TipReading): DiveReadIn =>
-  tip.tipCheckout !== null ? { kind: "checkout", path: tip.tipCheckout } : tip.git.kind === "ok" ? { kind: "git", tipSha: tip.git.tipSha } : { kind: "unknown", reason: tip.git.reason };
 
 /** What the dives need of the service they are part of. */
 export type DivesHost = {

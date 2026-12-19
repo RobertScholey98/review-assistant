@@ -1,3 +1,4 @@
+import { reviewRuntime } from "../server/launchRuntime";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { REPLY_OUTCOMES } from "../core/coordination/types";
 import { HANDOFF_CONTEXT_MAX_BYTES, type HandoffResult } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
-import { checkReviewHome, logFile, reviewHome, reviewRuntime, readApi, configureLaunch, type ApiInfo } from "../server/appData";
+import { checkReviewHome, logFile, reviewHome, readApi, configureLaunch, type ApiInfo } from "../server/appData";
 import { asksForJson, parseCommandArgs, type ArgsSpec, type Flags, type Parsed } from "./args";
 import { askLines, commitLines, contextLines, diveLines, failureLines, issueLine, plural, replyLines } from "./lines";
 import {
@@ -48,21 +49,20 @@ const UPLOADS_AT_ONCE = 4;
 const EXIT = { ok: 0, rejected: 1, usage: 2, unavailable: 3 } as const;
 
 const USAGE = `usage:
-  review new      --title <t> --base <ref> --tip <ref> [--thread <id>] [--project <path>]
   review handoff  --title <t> --base <ref> --tip <ref> [--project <path>] [--context-file <file|->]
+  review new      --title <t> --base <ref> --tip <ref> [--project <path>]
   review list     [--project <path>]
   review context  <review> [--item <id>] [--thread <id>]
   review pull     <review> [--item <id>]... [--out <dir>]
   review validate <review> [--from <dir>] [--thread <id>]
   review commit   <review> [--from <dir>] [--thread <id>] [--note <text>]
   review remove   <review> <item>... [--thread <id>]
-  review ask      <review> <question> [--option <text>]... [--thread <id>]
-  review dive     <review> --from <dive.json> [--thread <id>]
   review reply    <review> <chain> [--thread <id>] [--assignment <number>] [--outcome changed|unchanged|question] -- <text>
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
-Every command takes --json. --thread defaults to $T3CODE_THREAD_ID; --out and --from default to .review/<review>;
---project defaults to this folder. review dive's --from names one file and has no default.
-review handoff starts an independent writer for the review. --context-file - reads stdin.`;
+Use review handoff to start an independent writer. --context-file - reads stdin.
+review new creates an empty review outside an agent session. It cannot attach an external author.
+Every command takes --json. --project defaults to this folder. --out and --from default to .review/<review>.
+Writer commands use the session ID supplied by Review Assistant in $T3CODE_THREAD_ID.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
@@ -96,7 +96,7 @@ function launch(home: string): void {
   const root = repoRoot();
   const log = openSync(logFile(home), "a");
   const headless = process.env.REVIEW_APP === "headless";
-  const [command, args] = headless ? [process.execPath, ["--disable-warning=ExperimentalWarning", join(root, "dist", "server", "headless.js")]] : app(root);
+  const [command, args] = headless ? [process.execPath, ["--disable-warning=ExperimentalWarning", fileURLToPath(new URL("../server/headless.js", import.meta.url))]] : app(root);
   // An agent running inside an Electron host such as T3 can inherit this, which would make electron run as plain node.
   // The app outlives the thread that launched it and starts threads of its own, so it must not pass for that thread.
   const { ELECTRON_RUN_AS_NODE: _, T3CODE_THREAD_ID: __, ...env } = process.env;
@@ -320,7 +320,7 @@ const strs = (flags: Flags, name: string): readonly string[] => {
   return v === undefined || typeof v === "string" || typeof v === "boolean" ? [] : v;
 };
 
-/** --thread, else the thread the agent is in. Null outside T3, where a write is credited to no thread. */
+/** --thread, else the thread the agent is in. A standalone command has no session. */
 function threadFrom(flags: Flags): ThreadId | null | Failure {
   const raw = str(flags, "thread") ?? process.env.T3CODE_THREAD_ID;
   if (raw === undefined || raw === "") return null;
@@ -453,7 +453,7 @@ const COMMANDS: Record<string, Command> = {
         lines: !result.ok
           ? []
           : result.data.length === 0
-            ? ["no reviews in this project; make one with review new"]
+            ? ["no reviews in this project. Start one with review handoff"]
             : result.data.map(
                 (r) =>
                   `${r.id}  "${r.title}"  ${r.tip} against ${r.base}  ${r.tally.approved} of ${plural(r.tally.total, "item")} approved${r.threads.open > 0 ? `  ${plural(r.threads.open, "open thread")}` : ""}${r.settledAt === null ? "" : "  (settled)"}`,

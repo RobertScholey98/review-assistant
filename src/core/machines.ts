@@ -31,7 +31,7 @@ import {
   type DiveQuestion,
   type DiscussFacts,
   type DisposableThread,
-  type DiveReadIn,
+  type TipLocation,
   type DiveSpot,
   type DiveTurn,
   type Freshness,
@@ -1133,7 +1133,7 @@ export function disposableThread(facts: DiscussFacts): DisposableThread {
 export const discussTitle = (words: string): string => chainThreadTitle("DISP - ", words);
 
 /** Where an agent that changes nothing reads the tip's code. T3 runs its thread in the project's folder, which may have another branch out. */
-export function readInText(readIn: DiveReadIn, tip: string): string {
+export function readInText(readIn: TipLocation, tip: string): string {
   switch (readIn.kind) {
     case "checkout":
       return `Read in ${readIn.path}, which has ${tip} out. Change no file.`;

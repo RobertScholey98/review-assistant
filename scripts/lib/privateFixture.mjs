@@ -25,8 +25,8 @@ export async function privateFixture(home, configure = () => {}) {
       const server = await startServer({ home, bridge, trackerMs: 0 });
       const origin = new URL(server.url).origin;
       const ui = uiClient({ ...server, origin });
-      const create = async (repo, title, ownership = "mine") => {
-        const input = { path: repo, base: "main", tip: "feature" };
+      const create = async (repo, title, ownership = "mine", tip = "feature") => {
+        const input = { path: repo, base: "main", tip };
         const inspected = await ui.call("POST", "/v1/ui/plans", input);
         const { review } = await ui.call("POST", "/v1/ui/plans/create", {
           input, token: inspected.token, choice: { kind: "skip" }, title, ownership,

@@ -47,7 +47,8 @@ import type { SetupModel, SetupRun } from "./verification/suggest";
 import { checkoutOf } from "./coordination/checkout";
 import { checkoutHold, outstandingWork } from "./verification/work";
 import { readiness, type DraftSuggestion, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
-import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
+import { Dives } from "./dives";
+import { SETTLED_REFUSAL, WORDS_MAX } from "./conversation";
 import { Disposables } from "./disposables";
 import { fingerprint, Git } from "./git";
 import { CLOSED_BEFORE_START, Lanes, Tells } from "./lanes";
@@ -495,15 +496,16 @@ export class Reviews {
     for (const row of service.#store.threadsInState("closed")) {
       if (row.threadId === null && row.error === null) service.#store.updateThread(row.review, row.n, { error: CLOSED_BEFORE_START });
     }
-    service.#dives.reopen();
     service.#rounds.reopen();
     service.#asks.reopen();
     if (service.privateRuntime) {
       service.#learn.reopen();
       service.#track(service.#source.sweep().catch((e: unknown) => service.#log(`old source copies weren't cleared: ${reason(e)}`)));
+    } else {
+      service.#dives.reopen();
+      service.#disposables.reopen();
+      service.#askForLinks();
     }
-    service.#disposables.reopen();
-    service.#askForLinks();
     return service;
   }
 
@@ -2109,7 +2111,7 @@ export class Reviews {
     return ok({ project, title });
   }
 
-  /** `review new`: an empty review, with the calling thread recorded as the one writing it. */
+  /** `review new`: an empty review. Only historical fixtures attach a caller as its author. */
   async newReview(input: { title: string; base: string; tip: string; thread: ThreadId | null; path: string }): Promise<Result<NewReviewResult>> {
     if (this.privateRuntime && input.thread !== null) {
       return fail("invalid_action", "Use review handoff to start an independent writer. External thread ids cannot be attached to private reviews.");
@@ -2254,7 +2256,7 @@ export class Reviews {
   #launch(id: ReviewId, n: ThreadN): void {
     const key = startKey(id, n);
     this.#starting.add(key);
-    const run = this.#startInT3(id, n).catch((e: unknown) => {
+    const run = this.#startSession(id, n).catch((e: unknown) => {
       // Only a start T3 never answered for has failed. A thread T3 answered for keeps its id. One the user closed, or a settle
       // did, stays closed, and keeps the reason so that reopening it shows why it has no thread.
       const thread = this.#closed ? null : this.#store.thread(id, n);
@@ -2267,7 +2269,7 @@ export class Reviews {
     this.#track(run.finally(() => this.#starting.delete(key)));
   }
 
-  async #startInT3(id: ReviewId, n: ThreadN): Promise<void> {
+  async #startSession(id: ReviewId, n: ThreadN): Promise<void> {
     const found = this.#found(id);
     const row = this.#store.thread(id, n);
     if (found === null || row === null) return;
@@ -2351,6 +2353,7 @@ export class Reviews {
    * the thread as it was.
    */
   async #storeLink(id: ReviewId, n: ThreadN, thread: ThreadId): Promise<void> {
+    if (this.privateRuntime) return;
     const shown = await this.#bridge.show(thread);
     if (shown === null || this.#closed) return;
     const row = this.#store.thread(id, n);
@@ -3177,11 +3180,13 @@ export class Reviews {
 
   /** `review ask`: a dive's agent asks the user a question. It waits in no queue. */
   ask(id: ReviewId, input: { thread: ThreadId | null; question: string; options: readonly string[] }): Result<AskResult> {
+    if (this.privateRuntime) return fail("invalid_action", "Use Learn for questions about a selection.");
     return this.#refused("ask", this.#caller(id, input.thread), true) ?? this.#dives.ask(id, input);
   }
 
   /** `review dive`: a dive's agent lands its answer. It waits in no queue. */
   landDive(id: ReviewId, input: { thread: ThreadId | null; text: string }): Promise<Result<DiveResult>> {
+    if (this.privateRuntime) return Promise.resolve(fail("invalid_action", "Use Learn for explanations in this review."));
     const refused = this.#refused("dive", this.#caller(id, input.thread), true);
     return refused !== null ? Promise.resolve(refused) : this.#dives.land(id, input);
   }

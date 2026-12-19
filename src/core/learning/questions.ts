@@ -9,7 +9,7 @@
  * A session reads the committed files of one commit, in a folder it can't leave. Once the code moves, the next question
  * starts another session on the new files, which is given the whole conversation and told what each answer was read at.
  */
-import type { TipReading } from "../dives";
+import type { TipReading } from "../tip";
 import { askDelivery, askTitle, roundAtRest } from "../machines";
 import type { ChainRow, ProjectRow, Store } from "../store";
 import {

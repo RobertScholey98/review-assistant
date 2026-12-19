@@ -105,7 +105,7 @@ const LATER = "2026-01-02T00:00:00.000Z";
 const NOON = "2026-01-01T12:00:00.000Z";
 const START_ERROR = "t3 did not answer within 15 s";
 /** What a start reads once the app has closed before T3 answered it. */
-const UNANSWERED = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
+const UNANSWERED = "Review Assistant closed before it could confirm the session started. Check Activity before retrying.";
 const CONTENT = JSON.stringify({
   chapter: 1,
   title: "Constants grow a fourth",
@@ -418,7 +418,7 @@ describe("a database from v0.1", () => {
       [7, "A snapshot whose link isn't words", T3(7), null, { kind: "started" }],
       [6, "A snapshot with an empty link", T3(6), null, { kind: "started" }],
       [5, "A snapshot with no link", T3(5), null, { kind: "started" }],
-      [4, "Still starting when the app closed", null, null, { kind: "start_failed", error: "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start." }],
+      [4, "Still starting when the app closed", null, null, { kind: "start_failed", error: "Review Assistant closed before it could confirm the session started. Check Activity before retrying." }],
       [3, "Lost, with a snapshot that isn't JSON", T3(3), null, { kind: "closed" }],
       [2, "Never checked", T3(2), null, { kind: "started" }],
       [1, "Checked by the old tracker", T3(1), LINK, { kind: "started" }],

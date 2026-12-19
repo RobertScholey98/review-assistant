@@ -46,7 +46,8 @@ export function runEnv(home, statePath, extra = {}) {
 
 /** Runs the built `review` CLI, of this checkout or of the checkout `options.app`. */
 export function cli(env, args, options = {}) {
-  const bin = options.app === undefined ? cliPath : join(options.app, "bin", "review.mjs");
+  const app = options.app ?? root;
+  const bin = app === root && env.REVIEW_RUNTIME === "fixture" ? join(root, "dist/legacy/cli/main.js") : join(app, "bin/review.mjs");
   const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", bin, ...args], { env, cwd: options.cwd ?? root, encoding: "utf8" });
   return { code: out.status, stdout: out.stdout ?? "", stderr: out.stderr ?? "" };
 }
@@ -67,7 +68,8 @@ export function cliJson(env, args, options) {
  */
 export function startHeadless(env, app = root) {
   return new Promise((done, reject) => {
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const dist = app === root && env.REVIEW_RUNTIME === "fixture" ? "dist/legacy" : "dist";
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, dist, "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     const timer = setTimeout(() => reject(new Error(`the headless server printed no URL within 20 s: ${out}${err}`)), 20_000);
@@ -139,7 +141,7 @@ export function uiClient(server) {
 const PURPOSE_TITLE = { generate: "Write the review", cover: "Cover new changes", tighten: "Tighten the review", general: "Review", rounds: "Make the requested changes" };
 
 /** Why an old thread's start failed: the app closed while T3 had yet to answer, as an earlier version recorded it. */
-export const OLD_START_ERROR = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
+export const OLD_START_ERROR = "Review Assistant closed before it could confirm the session started. Check Activity before retrying.";
 
 /**
  * Stores a thread as an earlier version started it from the overview, an item or Update all, which nothing in the

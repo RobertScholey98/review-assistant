@@ -12,9 +12,9 @@ import {
 } from "./session";
 import { savedModels } from "./modelCache";
 import { EFFORT_OPTION, findModel, providerChoice, refreshedCatalog, supportsEffort, type ModelCatalog } from "./models";
-import { createThreadBridge, type Run } from "./t3";
+import { createThreadBridge, type Run } from "./threads";
 
-/** The bridge the private runtime gives the service: the external one, plus choosing an agent and controlling it. */
+/** The private runtime supplies writer selection, session controls and the thread protocol. */
 export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
   start(input: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult & { readonly run?: string }>;
   send(thread: ThreadId, message: string): Promise<SendResult & { readonly run?: string }>;

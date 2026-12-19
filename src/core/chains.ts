@@ -4,7 +4,8 @@
  * hands them in. Nothing here talks to T3: a request goes in a round (`rounds.ts`), and an Ask to the chain's own thread
  * (`asks.ts`), and Discuss in T3 starts a disposable thread (`disposables.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
  */
-import { readInOf, SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "./dives";
+import { SETTLED_REFUSAL, WORDS_MAX } from "./conversation";
+import { readInOf, type TipReading } from "./tip";
 import { originOf, seenAt } from "./learning/origin";
 import { ORIGIN } from "./learning/questions";
 import type { Origin, Seen } from "./learning/types";

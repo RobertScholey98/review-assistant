@@ -1,3 +1,4 @@
+import { reviewRuntime } from "../server/launchRuntime";
 import { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell, type BrowserWindowConstructorOptions, type WebContents } from "electron";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -7,7 +8,7 @@ import { OPENABLE, type Openable } from "../core/about";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { windowColours } from "../renderer/appearance/reviewTheme";
 import { chosenTheme, nativeThemeSource, type AppearanceSettings } from "../renderer/appearance/themeChoice";
-import { checkReviewHome, reviewHome, reviewRuntime, configureLaunch } from "../server/appData";
+import { checkReviewHome, reviewHome, configureLaunch } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
 import { createUpdater } from "./updater";
 import { registerDictation } from "./dictation";

@@ -5,7 +5,7 @@
  * without the user's Retry.
  */
 import { digest } from "../decisions/ranges";
-import type { TipReading } from "../dives";
+import type { TipReading } from "../tip";
 import { noTipCheckout, QUIET_POLLS, runState, SETTLED_POLLS, threadTitle } from "../machines";
 import type { ChainRow, ProjectRow, Store } from "../store";
 import {

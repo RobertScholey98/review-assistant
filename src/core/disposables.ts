@@ -8,7 +8,7 @@
  * thread the app ever started for talk stays one, and the chain shows its latest.
  */
 import { agentChainOf, ITEM_GONE, WORDS_USAGE, wordsOf } from "./chains";
-import { readInOf, type TipReading } from "./dives";
+import { readInOf, type TipReading } from "./tip";
 import { CLOSED_BEFORE_START } from "./lanes";
 import { discussTitle, disposableThread, formatDiscussMessage, readInText } from "./machines";
 import type { ChainRow, ProjectRow, Store } from "./store";

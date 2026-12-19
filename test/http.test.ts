@@ -1782,7 +1782,7 @@ describe("a thread from an item", () => {
 
     const reopened = await act(ctx, id, { kind: "reopen_thread", thread: 1 as never });
     expect(reopened.threads.map((t) => [t.n, t.thread, t.phase])).toEqual([
-      [1, null, { kind: "start_failed", error: "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start." }],
+      [1, null, { kind: "start_failed", error: "Review Assistant closed before it could confirm the session started. Check Activity before retrying." }],
     ]);
     expect(reopened.items[1]).toMatchObject({ id: "rename-helper", status: "failed" });
 
@@ -4697,11 +4697,11 @@ describe("dive deeper", () => {
       await holds(ctx, 2);
 
       const again = await restarted(ctx);
-      const sendNote = "Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.";
+      const sendNote = "Review Assistant closed while sending this. The message may have arrived. Check Activity before retrying.";
       expect((await divesOf(again, id)).map((d) => (d.state === "open" ? d.phase : null))).toEqual([
         { kind: "unsent", error: sendNote },
         { kind: "working", step: "unread" },
-        { kind: "start_failed", error: "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start." },
+        { kind: "start_failed", error: "Review Assistant closed before it could confirm the session started. Check Activity before retrying." },
       ]);
       expect(await turnsOf(again, id, 1)).toEqual([{ kind: "words", seq: 1, text: "Hello", replyTo: null, delivery: { state: "failed", error: sendNote } }]);
 
@@ -5274,7 +5274,7 @@ describe("rounds", () => {
   /** The first thread the fake T3 starts. */
   const STARTED = "f0000000-0000-4000-8000-000000000001" as ThreadId;
   const SETTLED = { status: 409, code: "invalid_action", message: "This review is settled. Bring it back first." };
-  const CLOSED_MID_SEND = "Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying.";
+  const CLOSED_MID_SEND = "Review Assistant closed while sending this. The message may have arrived. Check Activity before retrying.";
   const T3_ERROR = "t3 did not answer within 15 s";
 
   /** `seeded` with the author attached, which T3 has, idle. */
@@ -5484,7 +5484,7 @@ describe("rounds", () => {
       throw new Error("the bridge broke");
     };
     await send(ctx, id);
-    const unsent = { kind: "unsent", error: "Review Assistant couldn't finish sending this (the bridge broke). T3 may already have it. Look in T3 before retrying." };
+    const unsent = { kind: "unsent", error: "Review Assistant couldn't finish sending this (the bridge broke). The message may have arrived. Check Activity before retrying." };
     expect([await statusOf(ctx, id), await chainStates(ctx, id)]).toEqual([[[1, unsent]], [[1, "open", { n: 1, status: unsent }]]]);
 
     ctx.bridge.send = deliver;
@@ -6419,7 +6419,7 @@ describe("Asks", () => {
       throw new Error("the bridge broke");
     };
     await askAgain(ctx, id, 1, "Why 20?");
-    const unsent = { kind: "unsent", error: "Review Assistant couldn't finish sending this (the bridge broke). T3 may already have it. Look in T3 before retrying." };
+    const unsent = { kind: "unsent", error: "Review Assistant couldn't finish sending this (the bridge broke). The message may have arrived. Check Activity before retrying." };
     expect([await askOf(ctx, id), ctx.logged]).toEqual([["open", { status: unsent, link: LINK(STARTED) }], [`an Ask in chain 1 of review ${id} was not sent: the bridge broke`]]);
 
     ctx.bridge.send = deliver;
@@ -6646,8 +6646,8 @@ describe("Asks", () => {
     ctx.bridge.release();
     await ctx.server.service.idle();
     expect([await askOf(ctx, id, 1), await askOf(ctx, id, 2)]).toEqual([
-      ["open", { status: { kind: "unsent", error: "Review Assistant closed while sending this. T3 may already have it. Look in T3 before retrying." }, link: LINK(STARTED) }],
-      ["open", { status: { kind: "unsent", error: "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start." }, link: null }],
+      ["open", { status: { kind: "unsent", error: "Review Assistant closed while sending this. The message may have arrived. Check Activity before retrying." }, link: LINK(STARTED) }],
+      ["open", { status: { kind: "unsent", error: "Review Assistant closed before it could confirm the session started. Check Activity before retrying." }, link: null }],
     ]);
     // T3 did take both. The app that asked is gone, and the one running now sends neither again.
     expect([ctx.bridge.sent.length, ctx.bridge.started.length]).toEqual([1, 2]);
@@ -6727,7 +6727,7 @@ describe("disposable threads", () => {
   const ABOUT: ChainAnchor = { kind: "section", item: ITEM, section: "summary", quote: "What changed." };
   const SETTLED = { status: 409, code: "invalid_action", message: "This review is settled. Bring it back first." };
   const TALK = { status: 409, code: "invalid_action", message: "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant." };
-  const CLOSED = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
+  const CLOSED = "Review Assistant closed before it could confirm the session started. Check Activity before retrying.";
   const STARTING = { status: 409, code: "invalid_action", message: "A thread is still starting in T3 for this chain. Press again once it has started or failed." };
 
   const startDiscuss = (ctx: Ctx, id: ReviewId, text = "Is 20 the right limit?", about: ChainAnchor = ABOUT) => ui<{ chain: number }>(ctx, "POST", `/v1/ui/reviews/${id}/discuss`, { about, text });

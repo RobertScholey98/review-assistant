@@ -1,16 +1,32 @@
 /** Simulate upgrading a machine with v1 installed. No live provider or personal profile. */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium } from "playwright";
-import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
+import { cliPath, commit, git, initRepo, removeQuietly, root as checkout, tempDir, write } from "../lib/harness.mjs";
 import { privateFixture } from "../lib/privateFixture.mjs";
 
 const dir = tempDir("upgrade-v1-");
 const browser = await chromium.launch();
 let app;
 try {
+  // Exercise the built entry points separately from the injected bridge below.
+  for (const mode of ["external", "fixture"]) {
+    const profile = join(dir, mode);
+    mkdirSync(profile);
+    for (const args of [[cliPath, "list", "--json"], [join(checkout, "dist/server/headless.js")]]) {
+      const result = spawnSync(process.execPath, args, {
+        encoding: "utf8", timeout: 10_000,
+        env: { ...process.env, REVIEW_APP: "headless", REVIEW_HOME: profile, REVIEW_RUNTIME: mode, REVIEW_FAKE_T3_STATE: join(profile, "state") },
+      });
+      assert.ifError(result.error);
+      assert.ok(result.status > 0);
+      assert.match(result.stdout + result.stderr, /Unset REVIEW_RUNTIME/);
+      assert.deepEqual(readdirSync(profile), []);
+    }
+  }
   delete process.env.REVIEW_HOME;
   Object.assign(process.env, { HOME: dir, APPDATA: dir, XDG_CONFIG_HOME: dir });
   const root = process.platform === "darwin" ? join(dir, "Library", "Application Support") : dir;

@@ -1,64 +1,14 @@
-import { spawn } from "node:child_process";
-import { homedir } from "node:os";
-import { posix, win32 } from "node:path";
 import { z } from "zod";
 import { zBranded } from "../parse";
 import { parseThreadId, REF_PATTERN, type AgentBridge, type SendResult, type Shown, type StartResult, type StatusResult } from "../types";
 
 const TIMEOUT_MS = 15_000;
-/** A status reading is asked for every 3 s while a dive is in progress, so one that takes longer than this is given up on. */
+/** Polling has a shorter timeout than sending or starting a thread. */
 const STATUS_TIMEOUT_MS = 5000;
 /** A start that makes a worktree checks the repo out first, which a large repo takes a while over. */
 const START_TIMEOUT_MS = 120_000;
 
-const WINDOWS = process.platform === "win32";
-
-export function resolveT3Cli(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  const fallback =
-    platform === "win32" ? win32.join(env.USERPROFILE ?? homedir(), ".t3", "bin", "t3.cmd") : posix.join(env.HOME ?? homedir(), ".t3", "bin", "t3");
-  return env.REVIEW_T3_CLI || env.T3CODE_CLI_PATH || fallback;
-}
-
 export type Run = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
-
-/**
- * Runs `t3 thread <args>`. On Windows that goes through cmd.exe, which a .cmd needs, with every argument quoted; each
- * one is a fixed token, an id or a ref checked against its pattern, or a thread title cut down by `safeTitle`, so none
- * holds a quote or a `%`. Elsewhere the CLI runs directly, with no shell. Messages travel on stdin and the project is
- * named by the folder the CLI runs in, so no other user-written text reaches the command line.
- */
-function runThread(cli: string, args: readonly string[], stdin: string, timeoutMs: number, cwd?: string): Promise<Run> {
-  return new Promise((resolve) => {
-    const child = WINDOWS
-      ? spawn("cmd.exe", ["/d", "/s", "/c", `""${cli}" thread ${args.map((a) => `"${a}"`).join(" ")}"`], {
-          windowsVerbatimArguments: true,
-          windowsHide: true,
-          stdio: ["pipe", "pipe", "pipe"],
-          cwd,
-        })
-      : spawn(cli, ["thread", ...args], { stdio: ["pipe", "pipe", "pipe"], cwd });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      if (!WINDOWS) child.kill("SIGKILL");
-      else if (child.pid !== undefined) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    }, timeoutMs);
-    child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-    child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      resolve({ code: null, stdout, stderr: stderr + e.message, timedOut });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
-    });
-    child.stdin.on("error", () => {});
-    child.stdin.end(stdin, "utf8");
-  });
-}
 
 const startShape = z.object({ threadId: zBranded(z.string(), parseThreadId, "thread id"), runId: z.string().nullish() });
 const sentShape = z.object({ runId: z.string() });
@@ -120,15 +70,6 @@ const describeFailure = (run: Run, timeoutMs: number): string =>
     ? `t3 did not answer within ${timeoutMs / 1000} s`
     : run.stderr.trim() || run.stdout.trim() || `t3 exited with code ${run.code ?? "unknown"}`;
 
-export function createT3Bridge(options: { cli?: string; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {}): AgentBridge {
-  const cli = options.cli ?? resolveT3Cli();
-  const invalid = WINDOWS && /["%\r\n]/.test(cli);
-  return createThreadBridge((...args) => runThread(cli, ...args), {
-    ...options,
-    unavailable: invalid ? `the t3 CLI path ${JSON.stringify(cli)} contains characters cmd.exe would misread` : undefined,
-  });
-}
-
 export type ThreadRunner = (args: readonly string[], stdin: string, timeoutMs: number, cwd?: string) => Promise<Run>;
 
 /**
@@ -138,7 +79,7 @@ export type ThreadRunner = (args: readonly string[], stdin: string, timeoutMs: n
 export function createThreadBridge(
   invoke: ThreadRunner,
   options: { unavailable?: string; links?: boolean; runs?: boolean; timeoutMs?: number; startTimeoutMs?: number; statusTimeoutMs?: number } = {},
-): AgentBridge {
+): Pick<AgentBridge, "start" | "show" | "send" | "status"> {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
   const statusTimeoutMs = options.statusTimeoutMs ?? STATUS_TIMEOUT_MS;
@@ -146,7 +87,6 @@ export function createThreadBridge(
   const usable = !unusable;
 
   return {
-    runtimeKind: "external",
     async start({ cwd, title, message, worktree }): Promise<StartResult> {
       if (!usable) return { kind: "failed", error: unusable };
       if (worktree !== null && !(REF_PATTERN.test(worktree.base) && REF_PATTERN.test(worktree.branch))) {

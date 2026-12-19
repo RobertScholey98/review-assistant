@@ -11,7 +11,7 @@
  * a read-only session. Without them an agent answers with `review reply`, as before.
  */
 import { agentChainOf, ITEM_GONE, WORDS_USAGE, wordsOf } from "./chains";
-import type { TipReading } from "./dives";
+import type { TipReading } from "./tip";
 import { Questions, type PrivateQuestions } from "./learning/questions";
 import type { Starter } from "./learning/session";
 import type { Clarification, Delivered } from "./learning/types";

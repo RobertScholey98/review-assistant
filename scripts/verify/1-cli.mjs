@@ -7,6 +7,7 @@
 //   --out <dir>     save each item-fields lane's transcript there as <lane>.txt, and the timings as perf.txt
 //   --trunk <dir>   a built checkout of the commit before, whose seed, CLI and server the old-item lane and the timing
 //                   also run, to compare with this one
+import { buildLegacy } from "../lib/legacyBuild.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -15,6 +16,7 @@ import { cli, cliJson, commit, commitOnBranch, git, initRepo, mockPng, oldThread
 import { median } from "../lib/reading.mjs";
 
 requireBuilt("dist/cli/main.js", "dist/server/headless.js");
+await buildLegacy();
 const option = (name) => {
   const at = process.argv.indexOf(name);
   return at === -1 ? null : resolve(process.argv[at + 1] ?? "");
@@ -1360,7 +1362,7 @@ try {
   };
   /** The demo review, seeded in a new home by `app`'s own seed. */
   const seedAt = (app) => {
-    const out = spawnSync(process.execPath, [join(app, "scripts", "seed-demo.mjs"), "--no-open", scratch("review-fields-home-")], { encoding: "utf8" });
+    const out = spawnSync(process.execPath, [join(app, "scripts", app === root ? "legacy-seed.mjs" : "seed-demo.mjs"), "--no-open", scratch("review-fields-home-")], { encoding: "utf8" });
     const line = out.stdout.split("\n").find((l) => l.startsWith("SEED "));
     if (out.status !== 0 || line === undefined) throw new Error(`the seed of ${app} failed: ${out.stdout}${out.stderr}`);
     const seeded = JSON.parse(line.slice("SEED ".length));

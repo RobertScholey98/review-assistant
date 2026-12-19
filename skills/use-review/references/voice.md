@@ -62,24 +62,6 @@ Put code and an exact UI string in backticks, as in `describeSaveFailure` and `C
 
 The checks also skip the user's own words in a quote's `answer`, which you copy exactly, and every `before` and `after`.
 
-## A dive
-
-A dive answers one question the user asked about words they selected on an item's page. They read it in a fold under those words, so write it shorter than an item.
-
-| Part of a dive | Limit |
-|---|---|
-| `topic` | 6 words |
-| `answer` | 2 sentences |
-| `detail` | 150 words |
-| `snippets` | 2 snippets |
-
-- The `topic` is the fold's title. Name the thing the user asked about, as in "No-reason failures".
-- The `answer` answers outright in its first sentence. The user may read nothing else.
-- The `detail` is optional. Use it for the steps or the cases behind the answer. A code block in it counts toward no limit.
-- A snippet shows the lines the answer rests on. Copy whole lines that sit next to each other in the file, with no ellipsis, and say in the `caption` what they show.
-
-The voice rules above hold for the `topic`, the `answer`, the `detail` and each `caption`. The checks skip a snippet's `code`, a code block in the `detail`, and what sits between a pair of backticks.
-
 ## What validate warns about
 
 `review validate` and `review commit` print two warnings for these rules:
@@ -88,7 +70,6 @@ The voice rules above hold for the `topic`, the `answer`, the `detail` and each 
 - `style` says a field holds an em dash, an en dash used as a dash, a curly quote, a banned word or a bold label that opens a line. The message names what it found, and the pointer names the field. A field draws one `style` warning for each rule it breaks, and the warning names the first break. Fix it and validate again to see the next.
 - `style` also says the `why` or an added section repeats a sentence of the summary, the `why` or a section before it. It compares each sentence of four words or more, and finds a repeat only when the two are the same once lower-cased and with the closing mark dropped, so it misses a reworded sentence. Titles and table cells are left out. Say each thing once, in the place it belongs, reworded or not.
 
-`review dive` prints the same two warnings for a dive, with `over_limit` for a part past its limit in **A dive** above. A warning never blocks a landing either. Fix the file and run `review dive` again, which replaces the dive.
 
 When several files in one chapter make the same edit for the same reason, you may give them one item. Read each file in context. Quote every file's own edit. The three-excerpt limit applies per file when the before and after examples are identical or differ only by the name of each file. Give any difference in behaviour or intent a separate item.
 

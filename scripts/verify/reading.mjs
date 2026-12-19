@@ -13,6 +13,7 @@
 // --app     another checkout whose build and seed run in place of this one's, so this script can measure an older page.
 //
 // A scenario whose own check fails, such as a panel that never opens, fails the run either way.
+import { buildLegacy } from "../lib/legacyBuild.mjs";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -39,6 +40,7 @@ const assert = !args.includes("--report");
 const only = option("--only")?.split(",") ?? null;
 const app = resolve(option("--app") ?? root);
 requireBuiltIn(app, "dist/server/headless.js", "dist/cli/main.js", "dist/renderer/index.html");
+if (app === root) await buildLegacy();
 
 /** The user's window: 2560 by 1440 at 150%, less the window's frame. */
 const WINDOW = { width: 1707, height: 920, scheme: "dark", scale: 1.5 };
@@ -2387,7 +2389,7 @@ async function timeNext(page, itemCount) {
 
 const shown = (file) => relative(process.cwd(), file).replaceAll("\\", "/");
 mkdirSync(out, { recursive: true });
-const seeded = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, "scripts", "seed-demo.mjs"), "--no-open"], { cwd: app, encoding: "utf8" });
+const seeded = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, "scripts", app === root ? "legacy-seed.mjs" : "seed-demo.mjs"), "--no-open"], { cwd: app, encoding: "utf8" });
 const seedLine = /^SEED (.+)$/m.exec(seeded.stdout ?? "");
 if (seeded.status !== 0 || seedLine === null) {
   console.error(`the seed failed (exit ${seeded.status}):\n${seeded.stdout}${seeded.stderr}`);

@@ -271,7 +271,7 @@ For an isolated, unpacked build use `REVIEW_PREVIEW_ID=hc-$(git rev-parse --shor
 
 ### Offline checks
 
-After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary profiles and fixture processes. For the full offline run on macOS or Linux, install Chromium once with `npx playwright install chromium`, then run `npm run verify:v2`. It builds the app and tests startup, v1 settlement and regeneration, handoff, writer recovery, interruption after a commit, a 304-file comparison and workspace restoration. Neither command requires a runtime build or provider clients.
+After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary profiles and fixture processes. For the full offline run on macOS or Linux, install Chromium once with `npx playwright install chromium`, then run `npm run verify:v2`. It builds the app and tests startup, v1 settlement and regeneration, handoff, writer recovery, interruption after a commit, a 304-file comparison, workspace restoration, source inspection and workspace navigation. Neither command requires a runtime build or provider clients.
 
 ### Checks with the built runtime
 

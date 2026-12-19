@@ -1,9 +1,10 @@
+import { reviewRuntime } from "../src/server/launchRuntime";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parseThreadId } from "../src/core/types";
 import { createPrivateRuntime } from "../src/core/bridge/private";
-import { apiFile, checkReviewHome, dbFile, readApi, reviewHome, reviewRuntime } from "../src/server/appData";
+import { apiFile, checkReviewHome, dbFile, readApi, reviewHome } from "../src/server/appData";
 import { startServer } from "../src/server/index";
 import { disposeTemps, git, makeReviewedRepo, tempDir, until } from "./helpers";
 
@@ -92,8 +93,8 @@ describe("private runtime", () => {
   it("keeps even an explicit fake runtime separate from a marked v1 profile", () => {
     const home = tempDir("marked-v1-");
     writeFileSync(join(home, "runtime-mode"), "external");
-    const fixture = reviewRuntime({ REVIEW_HOME: home, REVIEW_RUNTIME: "fixture" });
-    expect(() => checkReviewHome(home, fixture, true)).toThrow("different runtime");
+    expect(() => reviewRuntime({ REVIEW_HOME: home, REVIEW_RUNTIME: "fixture" })).toThrow("REVIEW_RUNTIME");
+    expect(() => checkReviewHome(home, "external", true)).toThrow("different runtime");
     expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe("external");
   });
 
@@ -124,7 +125,8 @@ describe("private runtime", () => {
     }
     expect(actions[2]?.args).toEqual(expect.arrayContaining(["codex", "gpt-6.3-astra", "reasoningEffort=low"]));
     expect(actions[2]?.message).toMatch(/^inspect\n.*use-review/);
-    expect(actions[2]?.message).toContain("review.mjs");
+    expect(actions[2]?.message).toContain(JSON.stringify(resolve("skills/use-review/SKILL.md")));
+    expect(actions[2]?.message).toContain("Use node " + JSON.stringify(resolve("bin/review.mjs")));
     expect(actions[2]?.message).not.toContain("REVIEW_RUNTIME=");
     expect(actions[5]?.message).toBe("reply");
     await runtime.close();
@@ -146,6 +148,7 @@ describe("private runtime", () => {
       expect(created.ok).toBe(true);
       await server.service.idle();
       const call = calls().find((c) => c.args[1] === "start");
+      expect(calls().filter(c => c.args[1] === "show")).toEqual([]);
       expect(call?.cwd).toBe(path);
       expect(call?.args).not.toContain("--worktree");
       expect(call?.args).toEqual(expect.arrayContaining(["claudeAgent", "claude-opus-5-5", "effort=low", "approval-required"]));
