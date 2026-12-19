@@ -1,4 +1,5 @@
 import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
+import { CHAT_BYTES, CHAT_FILES } from "../core/learning/chat";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -11,8 +12,11 @@ import { agentOptionsShape, sessionControlShape } from "../core/bridge/session";
 import { REPLY_OUTCOMES } from "../core/coordination/types";
 import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
+import { PANE_PAGE } from "../core/panes/window";
 import type { OpenEditor } from "./editor";
 import { zBranded } from "../core/parse";
+import { saveProject } from "../core/verification/projects";
+import { suggestSetup } from "../core/verification/suggest";
 import { uiPrefsPatch, type AppSettings } from "../core/prefs";
 import type { Reviews, ReviewsEvent } from "../core/reviews";
 import {
@@ -44,6 +48,8 @@ const MAX_BLOB_BYTES = 33 * 1024 * 1024;
 /** The window shows images as object URLs made from fetched bytes, hence `blob:`. */
 const RENDERER_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+/** What a window of panes loads. The main window's page draws everything in it, so it holds nothing and runs nothing. */
+const PANE_DOCUMENT = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>Review Assistant</title></head>\n<body></body>\n</html>\n';
 /** An image answered on its own can do nothing: an SVG opened directly runs no script and loads nothing. */
 const BLOB_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const ASSET_TYPES: Record<string, string> = {
@@ -196,6 +202,25 @@ const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]
 const conversation = z.union([
   z.strictObject({ ...words, about: chainAnchor, seen }),
   z.strictObject({ ...words, chain: chainN }),
+]);
+const chatPart = z.union([z.strictObject({ text: z.string().max(32000) }), z.strictObject({
+  source: z.enum(["review","diff","chat"]), quote: z.string().min(1).max(8000), note: z.string().max(4000),
+  file: z.string().min(1).max(4096).optional(), line: z.number().int().positive().optional(),
+  turn: z.number().int().positive().optional(), tip: z.string().regex(/^[0-9a-f]{40,64}$/).optional(),
+})]);
+const chatAction: z.ZodType<import("../core/learning/chat").ChatAction> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("attach"), item: itemId.nullable(), file: z.strictObject({
+    id: z.uuid(), name: z.string().trim().min(1).max(255).regex(/^[^/\\\x00-\x1f]+$/),
+    mimeType: z.string().max(100).regex(/^[\w.+-]+\/[\w.+-]+$/), type: z.enum(["image","file"]),
+    sizeBytes: z.number().int().positive().max(CHAT_BYTES), data: z.base64().max(Math.ceil(CHAT_BYTES / 3) * 4),
+  }) }),
+  z.strictObject({ kind: z.literal("detach"), item: itemId.nullable(), id: z.uuid() }),
+  z.strictObject({ kind: z.literal("send"), item: itemId.nullable(), key: z.string().min(1).max(128), parts: z.array(chatPart).max(100),
+    model: z.strictObject({ provider: z.enum(["codex", "claudeAgent"]), model: z.string().regex(adviceModel), effort: z.string().regex(EFFORT) }).optional(),
+    files: z.array(z.uuid()).max(CHAT_FILES).optional(),
+  }),
+  z.strictObject({ kind: z.enum(["retry", "stop"]), item: itemId.nullable(), turn: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("comment"), item: itemId.nullable(), turn: z.number().int().positive(), target: itemId, text: z.string().trim().min(1).max(4000) }),
 ]);
 const learnStart = z.union([z.strictObject({ about: chainAnchor, seen }), z.strictObject({ dive: diveN })]);
 const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.discriminatedUnion("kind", [
@@ -474,6 +499,17 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
 
     // ---- window ----
+    {
+      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/chat-files\/([a-f0-9-]{36})$/, auth: "ui",
+      handle: withReview(async (id, { params }) => service.chatFile(id, params[1]!)),
+    },
+    {
+      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/chat$/, auth: "ui",
+      handle: withReview(async (id, { body }) => {
+        const parsed = parseBody(chatAction, body);
+        return parsed.ok ? service.chat(id, parsed.data) : parsed;
+      }),
+    },
     {
       method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/conversation$/, auth: "ui",
       handle: withReview(async (id, { body }) => {
@@ -808,6 +844,24 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return { ok: true, data: { path: await pick() } };
       },
     },
+    { method: "GET", path: /^\/v1\/ui\/projects$/, auth: "ui", handle: async () => service.projects() },
+    {
+      method: "POST", path: /^\/v1\/ui\/projects$/, auth: "ui",
+      handle: async ({ body }) => {
+        const input = parseBody(saveProject, body);
+        return input.ok ? service.saveProject(input.data) : input;
+      },
+    },
+    { method: "GET", path: /^\/v1\/ui\/projects\/setup$/, auth: "ui", handle: async () => service.setupModel() },
+    {
+      method: "POST", path: /^\/v1\/ui\/projects\/setup$/, auth: "ui",
+      handle: async ({ body }) => {
+        const input = parseBody(suggestSetup, body);
+        return input.ok ? service.suggestSetup(input.data.path) : input;
+      },
+    },
+    { method: "GET", path: /^\/v1\/ui\/projects\/setup\/([0-9a-f]{32})$/, auth: "ui", handle: async ({ params }) => service.readSetup(params[0]!) },
+    { method: "DELETE", path: /^\/v1\/ui\/projects\/setup\/([0-9a-f]{32})$/, auth: "ui", handle: async ({ params }) => service.cancelSetup(params[0]!) },
     { method: "GET", path: /^\/v1\/ui\/prefs$/, auth: "ui", handle: async () => service.prefs() },
     {
       method: "POST",
@@ -949,6 +1003,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
 
   async function listener(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
+      if (req.headers.upgrade !== undefined) return refuse(res, "upgrades are refused");
       if (!allowedHosts().includes(req.headers.host ?? "")) return refuse(res, "unexpected Host header");
       const origin = req.headers.origin;
       if (origin !== undefined && !allowedHosts().some((h) => origin === `http://${h}`)) return refuse(res, "cross-origin requests are refused");
@@ -958,6 +1013,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return authorized(req, "ui") ? openEvents(req, res) : refuse(res, "a UI token is required");
       }
       if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) return serveRenderer(res, url.pathname);
+      if (req.method === "GET" && url.pathname === PANE_PAGE) return sendPage(res, "text/html; charset=utf-8", Buffer.from(PANE_DOCUMENT), "no-store");
 
       for (const route of routes) {
         const match = route.path.exec(url.pathname);
@@ -998,11 +1054,16 @@ function serveRenderer(res: ServerResponse, pathname: string): void {
     res.end(pathname === "/" ? "The renderer isn't built; run npm run build." : "Not found.");
     return;
   }
+  sendPage(res, type, body, name === "index.html" ? "no-store" : "max-age=31536000, immutable");
+}
+
+/** Everything the app's windows load of the renderer goes out under the one policy. */
+function sendPage(res: ServerResponse, type: string, body: Buffer, cache: string): void {
   res.writeHead(200, {
     "content-type": type,
     "content-security-policy": RENDERER_CSP,
     "x-content-type-options": "nosniff",
-    "cache-control": name === "index.html" ? "no-store" : "max-age=31536000, immutable",
+    "cache-control": cache,
   });
   res.end(body);
 }

@@ -59,8 +59,8 @@ const overload = (response: ServerResponse) =>
   void response.writeHead(529, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }));
 const usage = { input_tokens: 1, output_tokens: 1 };
 
-/** The window sends real review prompts, so it supplies fixed moves in request order instead of embedding MOCK lines. */
-export async function startMockModel({ script, trace }: { script?: readonly string[]; trace?: string } = {}) {
+/** The window sends real review prompts, so it supplies fixed moves in request order, or picks each from the conversation, instead of embedding MOCK lines. */
+export async function startMockModel({ script, trace }: { script?: readonly string[] | ((conversation: string) => string | Promise<string>); trace?: string } = {}) {
   const requests: { path: string; tools: string[]; body: string; model: string }[] = [];
   /** Hosts a child tried to reach. Every proxied connection is refused, so nothing leaves this machine. */
   const refusedHosts = new Set<string>();
@@ -87,8 +87,8 @@ export async function startMockModel({ script, trace }: { script?: readonly stri
     return "";
   };
 
-  const respond = (provider: Provider, conversation: string, tools: string[], answered: boolean) =>
-    script ? move(provider, script[requests.length - 1] ?? "MOCK fail", tools, false) : move(provider, conversation, tools, answered);
+  const respond = async (provider: Provider, conversation: string, tools: string[], answered: boolean) =>
+    typeof script === "function" ? move(provider, await script(conversation), tools, false) : script ? move(provider, script[requests.length - 1] ?? "MOCK fail", tools, false) : move(provider, conversation, tools, answered);
 
   let serial = 0;
   const model = createServer(async (request, response) => {
@@ -107,7 +107,7 @@ export async function startMockModel({ script, trace }: { script?: readonly stri
       requests.push({ path, tools, body, model: parsed.model ?? "" });
       if (trace) writeFileSync(join(trace, `codex-${n}.json`), body);
       const input = parsed.input ?? [];
-      const next = respond("codex", JSON.stringify(input), tools, !!input.at(-1)?.type?.endsWith("_output"));
+      const next = await respond("codex", JSON.stringify(input), tools, !!input.at(-1)?.type?.endsWith("_output"));
       if ("fail" in next) return refuse(response);
       if ("overload" in next) return overload(response);
       const created = { type: "response.created", response: { id: `resp_${n}` } };
@@ -129,7 +129,7 @@ export async function startMockModel({ script, trace }: { script?: readonly stri
       if (trace) writeFileSync(join(trace, `claude-${n}.json`), body);
       const last = parsed.messages?.at(-1);
       const answered = Array.isArray(last?.content) && last.content.some((part: { type?: string }) => part.type === "tool_result");
-      const next = respond("claudeAgent", JSON.stringify(parsed.messages), tools, answered);
+      const next = await respond("claudeAgent", JSON.stringify(parsed.messages), tools, answered);
       if ("fail" in next) return refuse(response);
       if ("overload" in next) return overload(response);
       const start = {

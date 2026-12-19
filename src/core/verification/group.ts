@@ -39,7 +39,7 @@ process.once("message", ({ steps, cwd, env }) => {
     const end = (code, signal, error) => {
       if (ended) return;
       ended = true;
-      if (code === 0 && !last) run(i + 1);
+      if (code === 0 && !last) { if (process.connected) process.send({ next: steps[i + 1].name }, () => {}); run(i + 1); }
       else report({ code, signal, error, step: step.name });
     };
     child.on("error", (error) => end(null, null, error.message));
@@ -70,7 +70,8 @@ export class Group {
   /** Resolves once every process of the group is gone. It never rejects. */
   readonly ended: Promise<Ended>;
 
-  constructor(job: Job, log: Log, graceMs: number) {
+  /** `onStep` hears the name of each step after the first as it begins, once the one before it has succeeded. */
+  constructor(job: Job, log: Log, graceMs: number, onStep?: (name: string) => void) {
     this.#graceMs = graceMs;
     const env: NodeJS.ProcessEnv = { ...job.env };
     if (process.versions.electron !== undefined) env.ELECTRON_RUN_AS_NODE = "1";
@@ -85,6 +86,7 @@ export class Group {
       });
     }
     leader.on("message", (message) => {
+      if (typeof message === "object" && message !== null && "next" in message) return void onStep?.(String(message.next));
       this.#report = message as Ended;
       if (this.#open === 0) this.#kill();
       else if (!this.#stopping) this.#killIn(LEFTOVER_MS);

@@ -7,6 +7,9 @@ export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
 // Option ids are opaque provider values. Labels are for display only.
 export const EFFORT = /^[A-Za-z][A-Za-z0-9_.-]{0,47}$/;
 export const EFFORT_OPTION = { codex: "reasoningEffort", claudeAgent: "effort" } as const;
+/** A delegated model never controls access to the checkout. */
+export type WriterModel = { readonly provider: Provider; readonly model: string; readonly effort: string };
+export const writerKey = ({ provider, model, effort }: WriterModel) => JSON.stringify([provider, model, effort]);
 export type EffortOption = { readonly id: string; readonly label: string; readonly isDefault: boolean };
 
 /** Keep old settings working when the runtime has not reported a model's capabilities yet. */
@@ -14,6 +17,12 @@ export function supportsEffort(levels: readonly EffortOption[] | undefined, effo
   if (!levels) return ["low", "medium", "high"].includes(effort);
   if (!levels.length) return effort === "default" || effort === "low";
   return levels.some(level => level.id === effort);
+}
+
+/** Low or medium for a short task: the saved level if it is one of them, then medium, then low, then whatever the model has. */
+export function lightEffort(levels: readonly EffortOption[] | undefined, saved: string): string {
+  const offered = [saved, "medium", "low"].find(level => (level === "low" || level === "medium") && supportsEffort(levels, level));
+  return offered ?? levels?.find(level => level.isDefault)?.id ?? levels?.[0]?.id ?? "low";
 }
 
 export type ModelOption = {
@@ -48,6 +57,38 @@ export type ModelCatalog = {
   /** Why the lists couldn't be checked now. What was saved earlier is still given. */
   readonly problem: string | null;
 };
+
+/** Failed checks can return a built-in list without the account's models or effort settings. */
+export function refreshedCatalog(previous: ModelCatalog | undefined, next: ModelCatalog): ModelCatalog {
+  if (!previous) return next;
+  const providers = next.providers.map(entry => {
+    if (!entry.problem && (entry.models.length || (entry.complete && !next.problem))) return entry;
+    const saved = previous.providers.find(old => old.provider === entry.provider);
+    return saved?.models.length ? { ...saved, source: "saved" as const, complete: false, problem: entry.problem } : entry;
+  });
+  for (const old of previous.providers) {
+    if (old.models.length && !providers.some(row => row.provider === old.provider)) {
+      providers.push({ ...old, source: "saved", complete: false });
+    }
+  }
+  return { ...next, providers };
+}
+
+// The bundled T3 manifest's chat defaults, used only until a provider reports its own list.
+export const fallbackModels = { codex: "gpt-6.3-astra", claudeAgent: "claude-opus-5-5" } as const;
+
+export function providerChoice(provider: Provider, list?: ProviderModels, model?: string, effort?: string) {
+  const available = list?.provider === provider ? list : undefined;
+  const models = available?.models ?? [];
+  const option = model ? findModel(available, model)
+    : models.find(m => m.isDefault) ?? models.find(m => !m.legacy) ?? models[0];
+  const levels = option?.efforts;
+  return {
+    provider,
+    model: model || option?.id || fallbackModels[provider],
+    effort: effort || levels?.find(level => level.isDefault)?.id || levels?.[0]?.id || (levels ? "default" : "low"),
+  };
+}
 
 export type ModelCheck =
   | { readonly kind: "listed" }

@@ -10,9 +10,10 @@ import { readCheckout, realFolder, type Checkout } from "./checkout";
 import { Group, type Ended } from "./group";
 import { problemsOf, routeCheck } from "./health";
 import { RunHistory, type Choice, type Finish, type StoredRun } from "./history";
-import { chooseAddress, freePort, listenersOf, probe, type Answer } from "./listen";
+import { chooseAddress, findPage, freePort, isPage, listenersOf, NO_ANSWER, ownAddress, portTaken, probe, saysPortInUse, usable, type Address, type Found, type Listener } from "./listen";
 import { Log, secretsOf } from "./log";
 import { commandDigest, environment, inherited, plansOf, settings, type Plan } from "./plans";
+import { previewTarget, type ProjectEnvironment } from "./projects";
 import { resolveRoute } from "./routes";
 import type {
   CheckoutView,
@@ -42,9 +43,17 @@ const POLL_MS = 150;
 const PRINT_MS = 1000;
 /** How long one page the user asks about may take. A development server may build it first. */
 const ROUTE_MS = 10_000;
+/** How long what an application listens on must stay the same before one of its other ports is taken for the page. */
+const SETTLE_MS = 5000;
 const KEPT_CHECKS = 20;
+const SILENT = "Nothing it started listens on this machine.";
+
+const previewOf = (plan: Plan) => "previewUrl" in plan.source ? previewTarget(plan.source.previewUrl) : null;
+
+const portWords = (usual: number | null): string => usual === null ? "<dynamic>" : `${usual}, or a free port if ${usual} is taken`;
 
 export type VerificationOptions = {
+  readonly project?: (id: ReviewId) => ProjectEnvironment | undefined;
   /** The environment scripts get their share of, and whose secrets the log hides. The app's own by default. */
   readonly env?: NodeJS.ProcessEnv;
   /**
@@ -58,6 +67,7 @@ export type VerificationOptions = {
   readonly graceMs?: number;
   /** How often a ready application is looked up, to see that its own processes still listen. */
   readonly watchMs?: number;
+  readonly settleMs?: number;
 };
 
 type ActiveTest = {
@@ -75,11 +85,17 @@ type Service = {
   readonly run: string;
   readonly review: ReviewId;
   readonly plan: Plan;
-  readonly revision: Revision;
+  /** The code the main step started on. Steps before it, such as an install, may have changed the checkout. */
+  revision: Revision;
   readonly startedAt: string;
   readonly log: Log;
   readonly group: Group;
+  /** The `PORT` it was given. */
   readonly port: number;
+  /** The port the project names, and whether another program held it at the start. */
+  readonly usual: { readonly port: number; readonly taken: boolean } | null;
+  /** Its output said that the usual port is in use. */
+  blocked: boolean;
   /** Addresses on this machine the application printed, newest last. */
   readonly printed: URL[];
   /** Aborted once the application ends or is asked to, which ends the wait for it to answer. */
@@ -126,6 +142,22 @@ function failure(end: Ended): string {
   return end.code === null ? `${what} was ended by ${end.signal ?? "a signal"}.` : `${what} exited with code ${end.code}.`;
 }
 
+/** `why` an application never got ready, with what the taken port had to do with it. */
+function startFailure({ usual, blocked }: Service, why: string, ended: boolean): string {
+  if (!usual?.taken || !(blocked || ended)) return why;
+  const fix = "Make the command read PORT, or stop the other program.";
+  return blocked ? `Port ${usual.port} is in use by another program, and the start command did not move to another port. ${fix}`
+    : `${why} Port ${usual.port} is in use by another program, which may be why. ${fix}`;
+}
+
+/** What to say while none of the group's listeners is the page. */
+function unfound(listeners: readonly Listener[] | null, usual: Service["usual"]): string {
+  if (usual === null || listeners?.length === 0) return SILENT;
+  if (listeners === null) return `Could not verify the project is listening on port ${usual.port}.`;
+  if (listeners.some((l) => l.port === usual.port)) return `It listens on port ${usual.port}, but not at this machine's own address.`;
+  return `It listens on port ${[...new Set(listeners.map((l) => l.port))].join(", ")}, not on port ${usual.port}.`;
+}
+
 /** A pass that answers an earlier failure: on a whole commit that didn't change meanwhile. */
 const clean = (run: StoredRun): boolean => run.outcome === "passed" && !run.changedDuringRun && run.revision.uncommitted === 0;
 
@@ -140,13 +172,15 @@ function failureOf(runs: readonly StoredRun[]): UnresolvedFailure | null {
 
 export class Verification {
   readonly #history: RunHistory;
+  readonly #project: VerificationOptions["project"];
   readonly #tell: (id: ReviewId) => void;
   readonly #env: NodeJS.ProcessEnv;
   readonly #claim: (folder: string) => (() => void) | null;
-  readonly #startupMs: number;
+  readonly #startupMs: number | undefined;
   readonly #testMs: number;
   readonly #graceMs: number;
   readonly #watchMs: number;
+  readonly #settleMs: number;
   /** Signs each plan shown, so only one this process showed, and whose facts still hold, can run. */
   readonly #key = randomBytes(32);
   readonly #tests = new Map<string, ActiveTest>();
@@ -159,13 +193,15 @@ export class Verification {
 
   constructor(db: DatabaseSync, changed: (id: ReviewId) => void, options: VerificationOptions = {}) {
     this.#history = new RunHistory(db);
+    this.#project = options.project;
     this.#tell = changed;
     this.#env = options.env ?? process.env;
     this.#claim = options.claim ?? (() => () => {});
-    this.#startupMs = options.startupMs ?? 60_000;
+    this.#startupMs = options.startupMs;
     this.#testMs = options.testMs ?? 20 * 60_000;
     this.#graceMs = options.graceMs ?? 5000;
     this.#watchMs = options.watchMs ?? 10_000;
+    this.#settleMs = options.settleMs ?? SETTLE_MS;
   }
 
   /** When a checkout moves or disappears the reviewer can still stop an active process. */
@@ -196,7 +232,8 @@ export class Verification {
     }
     // The app may have closed, and its database with it, while git was read.
     this.#mustBeOpen();
-    const { plans, problem } = found === null ? { plans: [], problem: null } : plansOf(found);
+    const local = this.#project?.(target.id);
+    const { plans, problem, projectProblem } = found === null ? { plans: [], problem: null } : plansOf(found, local);
     const revision = found?.revision ?? null;
     const runnable = checkout.kind === "ok" && checkout.reason === null;
     return {
@@ -209,11 +246,13 @@ export class Verification {
         steps: plan.steps,
         source: plan.source,
         folder: revision?.folder ?? target.folder,
-        sets: { ...plan.package, ...settings(plan.purpose, "<dynamic>") },
+        sets: { ...plan.package, ...settings(plan.purpose, portWords(previewOf(plan)?.port ?? null)) },
         inherits: inherited(this.#env),
         token: revision !== null && runnable ? this.#sign(target, revision, plan) : null,
       })),
       planProblem: problem,
+      ...(local && { environment: local }),
+      ...(projectProblem && { projectProblem }),
       tests: this.#standings(target.id, revision, plans),
       service: this.#serviceView(target.id, revision, plans),
     };
@@ -266,8 +305,8 @@ export class Verification {
     let state = service.state;
     if (state.kind === "ready") {
       const { origin, port } = state;
-      const page = service.printed.findLast((url) => url.port === String(port) && url.pathname !== "/") ?? service.printed.findLast((url) => url.port === String(port));
-      const link = page === undefined ? null : resolveRoute(origin, page.pathname + page.search + page.hash);
+      const path = this.#printedPage(service, port);
+      const link = path === null ? null : resolveRoute(origin, path);
       state = { ...state, printed: link?.kind === "ok" ? link.url : null };
     }
     const troubled = state.kind === "failed" || service.lost !== null || service.checks.some((c) => c.outcome === "error" || c.outcome === "unreachable");
@@ -332,7 +371,7 @@ export class Verification {
     const { revision } = checkout;
     const wrong = mismatch(target, revision);
     if (wrong !== null) return fail("invalid_action", wrong);
-    const plan = plansOf(checkout).plans.find((p) => p.id === id && p.purpose === purpose);
+    const plan = plansOf(checkout, this.#project?.(target.id)).plans.find((p) => p.id === id && p.purpose === purpose);
     if (plan === undefined) return fail("invalid_action", `The project has no "${id}" script to run as ${purpose === "test" ? "tests" : "the application"}.`);
     const expected = Buffer.from(this.#sign(target, revision, plan));
     const given = Buffer.from(token);
@@ -450,7 +489,7 @@ export class Verification {
       return fail("git_unavailable", reason(e));
     }
     if (this.#closing !== null) return fail("unavailable", CLOSING);
-    const plan = plansOf(checkout).plans.find((p) => p.id === id && p.purpose === "test");
+    const plan = plansOf(checkout, this.#project?.(target.id)).plans.find((p) => p.id === id && p.purpose === "test");
     let choice: Choice = { required, setAside: null };
     if (required && plan === undefined) return fail("invalid_action", `The project has no "${id}" script to run as tests.`);
     if (!required) {
@@ -477,13 +516,16 @@ export class Verification {
   }
 
   async #beginService(review: ReviewId, { plan, revision }: Ready, release: () => void): Promise<Result<null>> {
-    const port = await freePort();
+    const named = previewOf(plan)?.port ?? null;
+    const usual = named === null ? null : { port: named, taken: await portTaken(named) };
+    const port = usual === null || usual.taken ? await freePort() : usual.port;
     if (this.#closing !== null) return fail("unavailable", CLOSING);
     // Two starts for one review, from two checkouts, hold different places until here.
     const current = this.#services.get(review);
     if (current !== undefined && live(current)) return fail("invalid_action", "The application is already running for this review.");
     const printed: URL[] = [];
     const log = new Log(secretsOf(this.#env, revision.folder), (line) => {
+      if (usual?.taken && saysPortInUse(line, usual.port)) service.blocked = true;
       for (const [text] of line.matchAll(/\bhttp:\/\/(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]):\d{1,5}(?:\/[^\s"'<>`)\]]*)?/g)) {
         if (!URL.canParse(text)) continue;
         printed.push(new URL(text.replace(/[.,;:!]+$/, "")));
@@ -491,15 +533,31 @@ export class Verification {
       }
       this.#tellSoon(review);
     });
-    const group = new Group({ steps: plan.steps, cwd: revision.folder, env: environment(this.#env, plan, revision.folder, String(port)) }, log, this.#graceMs);
-    const service: Service = { run: randomUUID(), review, plan, revision, startedAt: now(), log, group, port, printed, over: new AbortController(), earlier: this.#firstFailure(current), checks: [], lost: null, state: { kind: "starting" }, done: Promise.resolve() };
+    // The application runs on the files as its setup left them, so they are read again when the main step begins.
+    // Otherwise an install on a fresh checkout makes the first start look outdated at once.
+    const main = plan.steps.find((s) => s.role === "main")?.name;
+    const settled = (step: string): void => {
+      if (step !== main) return;
+      void readCheckout(revision.folder).then(({ revision: after }) => {
+        if (!live(service) || after.head !== revision.head || after.branch !== revision.branch || after.folder !== revision.folder) return;
+        service.revision = after;
+        this.#tellNow(review);
+      }, () => {});
+    };
+    const group = new Group({ steps: plan.steps, cwd: revision.folder, env: environment(this.#env, plan, revision.folder, String(port)) }, log, this.#graceMs, settled);
+    const service: Service = { run: randomUUID(), review, plan, revision, startedAt: now(), log, group, port, usual, blocked: false, printed, over: new AbortController(), earlier: this.#firstFailure(current), checks: [], lost: null, state: { kind: "starting" }, done: Promise.resolve() };
     this.#services.set(review, service);
+    if (usual?.taken) log.say(`[Review Assistant] Port ${usual.port} is in use by another program, so PORT is ${port} for this run.`);
     service.done = group.ended.then((end) => {
       service.over.abort();
       release();
       // A failure to start has already said why.
       if (service.state.kind === "stopping") service.state = { kind: "stopped", at: now() };
-      else if (live(service)) service.state = { kind: "failed", at: now(), reason: end.code === 0 ? "The application ended by itself." : failure(end), exitCode: end.code };
+      else if (live(service)) {
+        const why = end.code === 0 ? "The application ended by itself." : failure(end);
+        const started = service.state.kind === "ready" || service.lost !== null;
+        service.state = { kind: "failed", at: now(), reason: started ? why : startFailure(service, why, true), exitCode: end.code };
+      }
       this.#tellNow(review);
     });
     void this.#follow(service).catch((e: unknown) => this.#giveUp(service, reason(e)));
@@ -557,10 +615,12 @@ export class Verification {
     }
   }
 
-  /** The page the application printed for `port`, as a path, or null. */
-  #printedPage({ printed }: Service, port: number): string | null {
+  /** An explicit project page takes precedence over URLs in development server logs. */
+  #printedPage({ printed, plan }: Service, port: number): string | null {
+    const configured = previewOf(plan);
+    if (configured) return configured.path;
     const url = printed.findLast((u) => u.port === String(port) && u.pathname !== "/") ?? printed.findLast((u) => u.port === String(port));
-    return url === undefined ? null : url.pathname + url.search;
+    return url === undefined ? null : url.pathname + url.search + url.hash;
   }
 
   /** One page of the ready application, or null when it is over. Another program that has its port now is never asked. */
@@ -568,34 +628,57 @@ export class Verification {
     if (service.state.kind !== "ready" || service.group.id === null) return null;
     const { origin, port } = service.state;
     const listeners = await listenersOf(service.group.id);
-    const own = listeners === null || listeners.some((l) => l.port === port);
-    const none: Answer = { status: null, location: null, timedOut: false };
-    const answer = own ? await probe({ host: new URL(origin).hostname, port }, path.replace(/#.*$/s, ""), signal, timeout) : none;
+    const own = listeners === null ? !previewOf(service.plan)?.port : listeners.some((l) => l.port === port);
+    const answer = own ? await probe({ host: new URL(origin).hostname, port }, path.replace(/#.*$/s, ""), signal, timeout) : NO_ANSWER;
     return signal.aborted ? null : routeCheck(origin + path, answer, now(), stale);
   }
 
   /** Waits for the application's own processes to answer HTTP, and says whether they did. Whatever else may answer on its port doesn't count. */
   async #awaitReady(service: Service): Promise<boolean> {
-    const { group, port, printed, over } = service;
-    const deadline = Date.now() + this.#startupMs;
+    const { group, port, usual, printed, over } = service;
+    // A local setup step may need to install dependencies before the server starts.
+    const setup = !service.lost && service.plan.source.kind === "project" && service.plan.steps.some(s => s.role === "pre");
+    const startupMs = this.#startupMs ?? (setup ? 5 * 60_000 : 60_000);
+    const deadline = Date.now() + startupMs;
     // The first thing to go wrong is often the cause of the last.
     let first: string | null = null;
-    let last = "Nothing it started listens on this machine.";
+    let last = SILENT;
+    let steady = { listeners: "", since: Date.now() };
     while (!over.signal.aborted && Date.now() < deadline) {
       const id = group.id;
-      const address = id === null ? null : chooseAddress(await listenersOf(id), port, printed.map((url) => Number(url.port)));
-      if (address === null) last = "Nothing it started listens on this machine.";
+      const listeners = id === null ? null : await listenersOf(id);
+      const ports = printed.map((url) => Number(url.port));
+      const pageAt = (at: number): string => this.#printedPage(service, at) ?? "/";
+      // Only the group's own listeners are asked, and only where a connection reaches them and not another program.
+      const ask = async (address: Address): Promise<Found> => {
+        const own = id === null ? null : await ownAddress(id, address);
+        return own === null ? { address, answer: NO_ANSWER } : { address: own, answer: await probe(own, pageAt(own.port).split("#")[0]!, over.signal) };
+      };
+      const seen = (listeners ?? []).map((l) => l.host + ":" + l.port).sort().join(" ");
+      if (seen !== steady.listeners) steady = { listeners: seen, since: Date.now() };
+      const settled = Date.now() - steady.since >= this.#settleMs;
+      let found: Found | null = null;
+      if (usual === null) {
+        const address = id === null ? null : chooseAddress(listeners, port, ports);
+        const answer = address === null ? null : await ask(address);
+        // On another port than the one it got, anything but a page may be an API that started first.
+        if (answer !== null && (address?.port === port || settled || isPage(answer))) found = answer;
+      } else if (listeners !== null) {
+        found = await findPage(listeners, { usual: usual.port, offered: port, taken: usual.taken, printed: ports, settled }, ask);
+      }
+      if (over.signal.aborted) return false;
+      if (found === null) last = unfound(listeners, usual);
       else {
-        const path = this.#printedPage(service, address.port) ?? "/";
-        const answer = await probe(address, path, over.signal);
-        if (over.signal.aborted) return false;
-        if (answer.status !== null && answer.status < 500) {
+        const { address, answer } = found;
+        const path = pageAt(address.port);
+        if (usable(answer)) {
           const origin = `http://${address.host}:${address.port}`;
           service.log.forgetCause();
           service.lost = null;
           service.earlier = null;
           service.checks = [routeCheck(origin + path, answer, now(), [])];
-          service.state = { kind: "ready", origin, port: address.port, readyAt: now(), printed: null, exposure: address.exposure };
+          service.state = { kind: "ready", origin, port: address.port, readyAt: now(), printed: null, exposure: address.exposure,
+            moved: usual === null || address.port === usual.port ? null : { from: usual.port, taken: usual.taken } };
           this.#tellNow(service.review);
           return true;
         }
@@ -606,7 +689,8 @@ export class Verification {
     }
     if (!over.signal.aborted) {
       const seen = first === null || first === last ? last : `At first: ${first} At last: ${last}`;
-      this.#giveUp(service, `${service.lost === null ? "" : `${service.lost} `}The application wasn't ready within ${Math.ceil(this.#startupMs / 1000)} s. ${seen}`);
+      const why = `The application wasn't ready within ${Math.ceil(startupMs / 1000)} s. ${seen}`;
+      this.#giveUp(service, service.lost === null ? startFailure(service, why, false) : `${service.lost} ${why}`);
     }
     return false;
   }
@@ -620,7 +704,7 @@ export class Verification {
     if (link.kind === "refused") return fail("invalid_action", link.reason);
     if (link.kind === "needs") return fail("invalid_action", `The route needs a value for ${link.params.join(", ")}.`);
     const checkout = await readCheckout(target.folder).catch(() => null);
-    const offered = checkout === null ? undefined : plansOf(checkout).plans.find((plan) => plan.id === service.plan.id);
+    const offered = checkout === null ? undefined : plansOf(checkout, this.#project?.(target.id)).plans.find((plan) => plan.id === service.plan.id);
     const stale = staleness(service.revision, checkout?.revision ?? null, offered !== undefined && commandDigest(offered) === commandDigest(service.plan));
     const check = await this.#ask(service, link.url.slice(origin.length), service.over.signal, stale, ROUTE_MS);
     if (check === null) return fail("invalid_action", "The application stopped before it answered.");

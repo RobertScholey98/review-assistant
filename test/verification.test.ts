@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readiness, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
+import { previewTarget } from "../src/core/verification/projects";
 import type { ReviewId } from "../src/core/types";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
@@ -624,6 +625,205 @@ describe("the application", () => {
     expect(await fails(`import { createServer } from "node:http"; createServer((q, r) => { r.statusCode = 503; r.end(); }).listen(process.env.PORT, "127.0.0.1");`)).toContain("HTTP 503");
     expect(await fails(`import { createServer } from "node:net"; createServer((s) => s.end("hello\\n")).listen(process.env.PORT, "127.0.0.1");`)).toContain("doesn't answer HTTP");
     expect(await fails("setInterval(() => {}, 1000);")).toContain("Nothing it started listens");
+  });
+
+  it("accepts only concrete launch paths and loopback HTTP addresses with explicit ports", () => {
+    expect(previewTarget("/home?q=1#tab")).toEqual({ port: null, path: "/home?q=1#tab" });
+    expect(previewTarget("http://localhost:5123/home")).toEqual({ port: 5123, path: "/home" });
+    for (const path of ["//example.org", "/orders/:id", "/\\example.org", "http://localhost", "http://localhost:0", "http://localhost:123@remote.test", "http://example.org:123", "https://localhost:123", "file:///tmp/app"]) {
+      expect(previewTarget(path), path).toBeNull();
+    }
+  });
+
+  it.runIf(posix)("runs a shared preview from the checkout and keeps the review item's page separate from the start page", async () => {
+    const scripts = [
+      { name: "Web", command: "node server.mjs", previewUrl: ROUTE + "#preview", autoOpenPreview: true },
+      { name: "Hook", command: "exit 1", previewUrl: "/", runOnWorktreeCreate: true },
+      { name: "Cleanup", command: "exit 1", previewUrl: "/", runOnSettle: true },
+      { name: "No page", command: "exit 1" },
+      { name: "Remote", command: "exit 1", previewUrl: "http://remote.test:3000/" },
+    ];
+    repo.write("t3.json", JSON.stringify({ scripts }));
+    repo.commit("share the project");
+    const v = service();
+    const { plans, projectProblem } = await v.view(target());
+    expect(plans.filter(p => p.purpose === "service").map(p => [p.id, p.primary])).toEqual([["T3 · Web", true], ["dev", false]]);
+    expect(plans[0]?.source).toMatchObject({ kind: "t3", state: "committed" });
+    expect(standing(await v.view(target())).requiredBy).toBe("project");
+    expect(projectProblem).toMatch(/skipped/);
+    expect(existsSync(sign("server.pid"))).toBe(false);
+    await accepted(v, await consent(v, "start_service", "T3 · Web"));
+    const { state, checks } = await serviceIn(v, "ready");
+    if (state.kind !== "ready") throw new Error();
+    expect(state.printed).toBe(state.origin + ROUTE + "#preview");
+    expect(checks[0]).toMatchObject({ outcome: "working" });
+  });
+
+  it.runIf(posix)("requires fresh consent when a local project changes and runs setup before starting without package.json", async () => {
+    rmSync(join(repo.root, "package.json"));
+    repo.commit("no package scripts");
+    const project = { setup: 'touch "$TMPDIR/prepared"', command: 'test -f "$TMPDIR/prepared" && node server.mjs', previewUrl: "/old" };
+    const v = service({ project: () => project });
+    const old = await consent(v, "start_service", "Project default");
+    project.previewUrl = ROUTE + "?view=one#tab";
+    expect(await refusal(v, old)).toMatch(/changed/);
+    expect(existsSync(sign("prepared"))).toBe(false);
+    await accepted(v, await consent(v, "start_service", "Project default"));
+    const { state } = await serviceIn(v, "ready");
+    if (state.kind !== "ready") throw new Error();
+    expect(state.printed).toBe(state.origin + project.previewUrl);
+    expect(existsSync(sign("prepared"))).toBe(true);
+    project.previewUrl = "/other";
+    expect((await v.view(target())).service?.stale.length).toBeGreaterThan(0);
+  });
+
+  it.runIf(posix)("counts what setup installs as the code the application started on", async () => {
+    repo.write(".gitignore", "node_modules\n");
+    repo.commit("ignore dependencies");
+    const project = { setup: 'mkdir -p node_modules && echo installed > node_modules/.package-lock.json', command: "node server.mjs", previewUrl: ROUTE };
+    const v = service({ project: () => project });
+    await accepted(v, await consent(v, "start_service", "Project default"));
+    await serviceIn(v, "ready");
+    await expect.poll(async () => (await v.view(target())).service?.stale).toEqual([]);
+    // A change after the start still counts.
+    writeFileSync(join(repo.root, "node_modules/.package-lock.json"), "other");
+    expect((await v.view(target())).service?.stale).toEqual(["files"]);
+  });
+
+  it.runIf(posix)("never asks a stranger on the usual port, and gives up when nothing settles", async () => {
+    let hits = 0;
+    const stranger = createServer((_, res) => { hits++; res.end("wrong server"); });
+    servers.push(stranger);
+    await new Promise<void>((done) => stranger.listen(0, "127.0.0.1", done));
+    const { port } = stranger.address() as { port: number };
+    const command = "node -e \"const s=require('http').createServer((q,r)=>r.end('api'));const go=()=>s.listen(0,'127.0.0.1',()=>setTimeout(()=>{s.closeAllConnections();s.close(go)},300));go()\"";
+    const v = service({ startupMs: 2000, graceMs: 300, project: () => ({ command, previewUrl: "http://localhost:" + port + "/review" }) });
+    await accepted(v, await consent(v, "start_service", "Project default"));
+    expect((await serviceIn(v, "failed")).state).toMatchObject({ reason: expect.stringContaining("port " + port) });
+    expect(hits).toBe(0);
+  });
+
+  describe.runIf(posix)("with only a path to open", () => {
+    const open = async (code: string, options: VerificationOptions = {}) => {
+      repo.write("server.mjs", `import { createServer } from "node:http";
+const page = createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<h1>page"); });
+const api = createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end("{}"); });
+const say = (s) => () => console.log("http://127.0.0.1:" + s.address().port + "/");
+${code}`);
+      repo.commit("a page at a path");
+      const v = service({ ...options, project: () => ({ command: "node server.mjs", previewUrl: "/" }) });
+      await accepted(v, await consent(v, "start_service", "Project default"));
+      const { state } = await serviceIn(v, "ready");
+      if (state.kind !== "ready") throw new Error();
+      return (await fetch(state.origin)).text();
+    };
+
+    it("waits for the page on its PORT when an API on a port of its own answers first", async () => {
+      expect(await open(`api.listen(0, "127.0.0.1", () => { say(api)(); setTimeout(() => page.listen(process.env.PORT, "127.0.0.1"), 1200); });`)).toBe("<h1>page");
+    });
+
+    it("opens a page that ignores PORT at once, and anything else there once it has settled", async () => {
+      expect(await open(`page.listen(0, "127.0.0.1", say(page));`, { settleMs: 60_000 })).toBe("<h1>page");
+      expect(await open(`api.listen(0, "127.0.0.1", say(api));`, { settleMs: 500 })).toBe("{}");
+    });
+  });
+
+  describe.runIf(posix)("with a usual port", () => {
+    let hits = 0;
+    const stranger = async (host = "127.0.0.1"): Promise<number> => {
+      hits = 0;
+      const server = createServer((_, res) => { hits++; res.end("wrong copy"); });
+      servers.push(server);
+      await new Promise<void>((done) => server.listen(0, host, done));
+      return (server.address() as { port: number }).port;
+    };
+    const page = `(q, r) => { r.setHeader("content-type", "text/html"); r.end("<h1>own " + q.url); }`;
+    const run = async (port: number, code: string, options: VerificationOptions = {}) => {
+      repo.write("server.mjs", `import { createServer } from "node:http";\n${code}`);
+      repo.commit("usual port " + port);
+      const v = service({ ...options, project: () => ({ command: "node server.mjs", previewUrl: `http://localhost:${port}/review?a=1` }) });
+      const before = await v.view(target());
+      expect(before.plans[0]!.sets.PORT).toBe(`${port}, or a free port if ${port} is taken`);
+      await accepted(v, await consent(v, "start_service", "Project default"));
+      return v;
+    };
+    const settled = async (v: Verification) => {
+      const found = await serviceIn(v, "ready");
+      if (found.state.kind !== "ready") throw new Error();
+      return { ...found, state: found.state };
+    };
+
+    it("runs on that port when it is free, and has not moved", async () => {
+      const port = await stranger();
+      await new Promise((done) => servers.pop()!.close(done));
+      const v = await run(port, `createServer(${page}).listen(process.env.PORT, "127.0.0.1");`);
+      const { state, log } = await settled(v);
+      expect(state).toMatchObject({ port, moved: null, origin: `http://127.0.0.1:${port}`, printed: `http://127.0.0.1:${port}/review?a=1` });
+      expect(log).not.toContain("in use by another program");
+    });
+
+    it("offers a free PORT when it is taken, says so, and checks and opens pages there", async () => {
+      const port = await stranger();
+      const v = await run(port, `createServer(${page}).listen(process.env.PORT, "127.0.0.1");`);
+      const { run: id, state, log, checks } = await settled(v);
+      expect(state.port).not.toBe(port);
+      expect(state.moved).toEqual({ from: port, taken: true });
+      expect(log).toContain(`Port ${port} is in use by another program, so PORT is ${state.port} for this run.`);
+      expect(state.printed).toBe(`${state.origin}/review?a=1`);
+      expect(checks).toMatchObject([{ url: state.printed, outcome: "working" }]);
+      const asked = await accepted(v, { kind: "check_route", run: id, route: "/orders" });
+      expect(asked.service?.checks[0]).toMatchObject({ url: `${state.origin}/orders`, outcome: "working" });
+      expect(hits).toBe(0);
+    });
+
+    it("follows a server that counts up from the taken port, past an API that started first", async () => {
+      const port = await stranger();
+      const v = await run(port, `createServer((q, r) => { r.statusCode = 404; r.end("{}"); }).listen(0, "127.0.0.1", () => setTimeout(() => {
+  const page = createServer(${page}); let at = ${port};
+  page.on("error", () => page.listen(++at, "127.0.0.1")).listen(at, "127.0.0.1");
+}, 700));`);
+      const from = Date.now();
+      const { state } = await settled(v);
+      expect(state.port).toBeGreaterThan(port);
+      expect(state.port).toBeLessThanOrEqual(port + 100);
+      expect(Date.now() - from).toBeLessThan(4500);
+      expect(await (await fetch(state.origin + "/a")).text()).toContain("own /a");
+      expect(hits).toBe(0);
+    });
+
+    it("finds the page on a port nobody named, once what it listens on has settled", async () => {
+      const port = await stranger();
+      await new Promise((done) => servers.pop()!.close(done));
+      const v = await run(port, `createServer((q, r) => { r.statusCode = 404; r.end("{}"); }).listen(0, "127.0.0.1", () => setTimeout(() => createServer(${page}).listen(0, "127.0.0.1"), 300));`, { settleMs: 1000 });
+      const { state } = await settled(v);
+      expect(state.moved).toEqual({ from: port, taken: false });
+      expect(await (await fetch(state.origin + "/a")).text()).toContain("own /a");
+    });
+
+    it("opens its own side of a port it shares with another program", async () => {
+      const port = await stranger();
+      const v = await run(port, `createServer(${page}).listen(${port});`);
+      const { state } = await settled(v);
+      expect(state).toMatchObject({ port, origin: `http://[::1]:${port}`, moved: null });
+      expect(await (await fetch(state.origin + "/a")).text()).toContain("own /a");
+      expect(hits).toBe(0);
+    });
+
+    it("says that the port is why when the command insists on it, and only suspects it otherwise", async () => {
+      const port = await stranger();
+      const strict = await run(port, `createServer(${page}).listen(${port}, "127.0.0.1");`);
+      expect((await serviceIn(strict, "failed")).state).toMatchObject({ exitCode: 1,
+        reason: `Port ${port} is in use by another program, and the start command did not move to another port. Make the command read PORT, or stop the other program.` });
+      await strict.close();
+
+      const lingers = await run(port, `process.on("uncaughtException", (e) => console.error(String(e))); setInterval(() => {}, 1000); createServer(${page}).listen(${port}, "127.0.0.1");`, { startupMs: 1500, graceMs: 300 });
+      expect((await serviceIn(lingers, "failed")).state).toMatchObject({ reason: expect.stringContaining("did not move to another port") });
+      await lingers.close();
+
+      const other = await run(port, `throw new Error("no database");`);
+      expect((await serviceIn(other, "failed")).state).toMatchObject({ reason: `"Start" exited with code 1. Port ${port} is in use by another program, which may be why. Make the command read PORT, or stop the other program.` });
+      expect(hits).toBe(0);
+    });
   });
 
   it.runIf(posix)("trusts only what its own processes listen on: not another server it names, and a port it chose itself", async () => {

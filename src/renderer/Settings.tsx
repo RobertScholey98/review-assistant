@@ -5,33 +5,32 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { openFolderPath, type AppAbout, type Openable } from "../core/about";
-import type { AppUpdateState } from "../core/appUpdate";
 import type { AppSettings, NotifyChoice, PaletteChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { textAgent } from "../core/verification/drafts";
+import { MODEL_GUIDANCE_LIMIT, modelDefaultKey, preferredModel } from "../core/prefs";
+import { useProviders } from "./planning/providerCache";
 import { ModelPicker } from "./planning/ModelPicker";
-import type { ReadModels } from "./planning/modelCatalog";
+import { providerName, type ReadModels } from "./planning/modelCatalog";
 import { onlyAppearance, ThemeFileError } from "./appearance/reviewTheme";
 import { chosenTheme, paletteNames, readThemeFile } from "./appearance/themeChoice";
-import { askShortcut, backShortcut, confirmShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
+import { askShortcut, backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
-import { updateMove, updateStatus } from "./Update";
+import { updateMove, updateStatus, type UpdateActions } from "./Update";
 
-type PageId = "reading" | "general" | "appearance" | "agent" | "files" | "updates" | "shortcuts";
+export type SettingsPage = "reading" | "general" | "appearance" | "agent" | "files" | "updates" | "shortcuts";
 
 const RELEASES = "https://github.com/RobertScholey98/review-assistant/releases";
 
-/** Where updating stands, and the user's three moves on it, which the sidebar's update button makes too. */
-type Updates = { readonly state: AppUpdateState | null; readonly now: number; readonly onCheck: () => void; readonly onDownload: () => void; readonly onInstall: () => void };
-
 /** A setting: what it is, what it does, and its control at the row's end. */
 type Row = { readonly id: string; readonly title: string; readonly description: string; readonly control?: ReactNode; readonly detail?: ReactNode };
-type Page = { readonly id: PageId; readonly label: string; readonly icon: LucideIcon; readonly heading: string; readonly rows: readonly Row[] };
+type Page = { readonly id: SettingsPage; readonly label: string; readonly icon: LucideIcon; readonly heading: string; readonly rows: readonly Row[] };
 
 const NOTIFY: Record<NotifyChoice, string> = { off: "Off", silent: "Notifications", sound: "Notifications with sound" };
 
@@ -52,7 +51,7 @@ const SHORTCUTS: readonly { readonly keys: string; readonly title: string; reado
 ];
 
 const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
-  { keys: "?", title: "Keyboard shortcuts", description: "Show the keys for the current workspace." },
+  { keys: "/", title: "Search reviews", description: "Focus the search field on Home." },
   { keys: settingsShortcut, title: "Settings", description: "Open these settings." },
   { keys: sidebarShortcut, title: "Toggle the sidebar", description: "Hide or show the review guide." },
   { keys: "F6  " + previousPaneShortcut, title: "Switch panes", description: "Move focus to the next or previous pane." },
@@ -61,11 +60,12 @@ const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
   { keys: "N", title: "Next unreviewed", description: "Jump to the next item that still needs a decision." },
   { keys: backShortcut, title: "Back", description: "Return to your previous place in the review." },
   { keys: "C", title: "Comment", description: "Start a conversation about the selection or the open item." },
-  { keys: "D", title: "Learn", description: "Explain the selected passage." },
+  { keys: "D", title: "Cite in Chat", description: "Quote selected text or code and add an optional comment." },
   { keys: noteShortcut, title: "Private note", description: "Attach a note to the selected passage or code." },
   { keys: importShortcut, title: "Follow an import", description: "Find an imported JavaScript or TypeScript definition from the code pane." },
   { keys: confirmShortcut, title: "Send", description: "Submit a question or add a change to the pending batch." },
-  { keys: askShortcut, title: "Ask read-only", description: "Send a question without granting access to edit files." },
+  { keys: "Enter", title: "Chat", description: "Send a message or save a citation. Shift+Enter adds a line." },
+  { keys: dictationShortcut, title: "Dictation", description: "Start or finish dictation in Chat." },
   ...SHORTCUTS.slice(9),
 ];
 
@@ -113,7 +113,72 @@ function ImportTheme({ onFile }: { onFile: (file: File) => void }) {
 /** The last theme import: why it failed, or null, and the two moves on it. */
 type Theming = { readonly failure: string | null; readonly onFile: (file: File) => void; readonly onReset: () => void };
 
-function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: Updates, theming: Theming, readModels?: ReadModels): readonly Page[] {
+function ProviderModel({ provider, settings, read, save }: {
+  provider: keyof typeof modelDefaultKey;
+  settings: AppSettings;
+  read?: ReadModels;
+  save: (value: AppSettings["codexDefault"]) => void;
+}) {
+  const { catalog } = useProviders(read);
+  const choice = preferredModel(settings, provider, catalog?.providers.find(p => p.provider === provider));
+  return <ModelPicker scope="default" read={read} agent={choice}
+    automatic={!settings[modelDefaultKey[provider]]} reset={() => save(null)}
+    choose={({ model, effort }) => save({ model, effort })} />;
+}
+
+function ModelGuidance({ value, save }: { value: string; save: (text: string) => void }) {
+  const [edit, setEdit] = useState<string>();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
+  const text = edit ?? value;
+  const dirty = text !== value;
+  useEffect(() => {
+    if (dirty) actions.current?.scrollIntoView({ block: "nearest" });
+  }, [dirty]);
+  const close = () => {
+    setEdit(undefined);
+    field.current?.focus({ preventScroll: true });
+  };
+  const submit = () => {
+    save(text.trim() ? text : "");
+    close();
+  };
+  return (
+    <div className="mt-2 grid min-w-0 gap-2">
+      <Textarea ref={field} data-model-guidance aria-label="Model guidance" value={text} maxLength={MODEL_GUIDANCE_LIMIT}
+        className="min-h-shot max-h-popover-sm resize-y"
+        placeholder={"Use Opus 5.5 High for most code.\nUse Astra 6.3 High for UI work.\nUse Fable for complex or interconnected changes."}
+        onChange={e => setEdit(e.currentTarget.value)}
+        onKeyDown={e => {
+          if (dirty && !e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            submit();
+          }
+        }} />
+      {dirty && <div ref={actions} className="flex scroll-mb-3 items-center justify-end gap-2">
+        <span className="mr-auto text-xs text-fg-muted tabular-nums">{text.length} / {MODEL_GUIDANCE_LIMIT}</span>
+        <Button variant="ghost" onClick={close}>Cancel</Button>
+        <Button variant="accent" data-save-model-guidance onClick={submit}>Save guidance</Button>
+      </div>}
+    </div>
+  );
+}
+
+function ShortWritingModel({ settings, read, save }: {
+  settings: AppSettings;
+  read?: ReadModels;
+  save: (value: NonNullable<AppSettings["textProvider"]>) => void;
+}) {
+  const { catalog } = useProviders(read);
+  const value = settings.textProvider;
+  const selected = !value || value === "review" ? null : typeof value === "string"
+    ? preferredModel(settings, value, catalog?.providers.find(p => p.provider === value)) : value;
+  return <ModelPicker scope="text" read={read} agent={selected && textAgent(selected)}
+    choose={choice => save(choice ?? "review")} />;
+}
+
+function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: UpdateActions & { now: number }, theming: Theming, readModels?: ReadModels): readonly Page[] {
   const s = prefs.settings;
   const setting = <K extends keyof AppSettings>(name: K, value: AppSettings[K]) => save({ settings: { [name]: value } });
   const move = updateMove(updates.state);
@@ -191,6 +256,24 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
                 { value: "standard", label: "100%" },
                 { value: "medium", label: "110%" },
                 { value: "large", label: "125%" },
+              ]}
+            />
+          ),
+        },
+        {
+          id: "sidebarMode",
+          title: "Review sidebar",
+          description: "Overlay keeps the page full width. Use the left tab or swipe right to open the sidebar.",
+          control: (
+            <Segmented
+              aria-label="Review sidebar"
+              fit
+              itemData="sidebar-mode"
+              value={s.sidebarMode ?? "docked"}
+              onValueChange={(value) => setting("sidebarMode", value)}
+              options={[
+                { value: "docked", label: "Docked" },
+                { value: "overlay", label: "Overlay" },
               ]}
             />
           ),
@@ -274,14 +357,62 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       heading: about?.privateRuntime ? "Agents" : "The /use-review skill",
       rows: [
         ...(about?.privateRuntime ? [{
-          id: "textProvider",
-          title: "Short writing tasks",
-          description: "Model and reasoning for read-only tasks in Learn, feedback and Finish drafts.",
+          id: "defaultProvider",
+          title: "Default provider",
+          description: "For new reviews and chats. Auto follows the review writer in Chat.",
+          control: (
+            <div className="w-popover-sm max-w-full">
+              <Segmented aria-label="Default provider" itemData="default-provider"
+                value={s.defaultProvider ?? "auto"} onValueChange={value => setting("defaultProvider", value)}
+                options={[{ value: "auto", label: "Auto" }, { value: "codex", label: "Codex" }, { value: "claudeAgent", label: "Claude" }]} />
+            </div>
+          ),
+        }, ...(["codex", "claudeAgent"] as const).map(provider => {
+          const key = modelDefaultKey[provider];
+          return {
+            id: key,
+            title: providerName[provider] + " model",
+            description: s[key] ? "Custom default" : "Provider recommendation",
+            control: (
+              <div className="grid w-popover-sm max-w-full grid-cols-1 gap-1">
+                <ProviderModel provider={provider} settings={s} read={readModels} save={value => setting(key, value)} />
+              </div>
+            ),
+          };
+        }), {
+          id: "orchestratorModel",
+          title: "Review orchestrator",
+          description: "Groups requests, checks for conflicts with open work and orders assignments.",
           control: (
             <div className="grid w-popover-sm max-w-full grid-cols-1 gap-1">
-              <ModelPicker scope="text" read={readModels}
-                agent={s.textProvider && s.textProvider !== "review" ? textAgent(s.textProvider) : null}
-                choose={choice => setting("textProvider", choice ?? "review")} />
+              <ModelPicker scope="orchestrator" read={readModels} agent={s.orchestratorModel ? textAgent(s.orchestratorModel) : null}
+                choose={choice => setting("orchestratorModel", choice)} />
+            </div>
+          ),
+        }, {
+          id: "allowedWriters",
+          title: "Allowed writers",
+          description: "Choose which models and reasoning levels can handle assignments across reviews. Writers inherit the review’s access.",
+          control: (
+            <div className="grid w-popover-sm max-w-full grid-cols-1 gap-1">
+              <ModelPicker scope="writers" read={readModels} choices={s.allowedWriters ?? []}
+                choose={choices => setting("allowedWriters", choices)} />
+            </div>
+          ),
+        }, {
+          id: "modelGuidance",
+          title: "Model guidance",
+          description: (s.allowedWriters?.length ?? 0) > 1
+            ? "Tell the orchestrator when to use each allowed model or reasoning level. Only the orchestrator receives this text."
+            : "Tell the orchestrator when to use each model. This applies once you allow more than one model or reasoning level.",
+          detail: <ModelGuidance value={s.modelGuidance ?? ""} save={text => setting("modelGuidance", text)} />,
+        }, {
+          id: "textProvider",
+          title: "Short writing tasks",
+          description: "Read-only suggestions for feedback, Finish drafts and project setup.",
+          control: (
+            <div className="grid w-popover-sm max-w-full grid-cols-1 gap-1">
+              <ShortWritingModel read={readModels} settings={s} save={choice => setting("textProvider", choice)} />
             </div>
           ),
         }] : []),
@@ -353,7 +484,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
             move === null ? undefined : (
               <Button
                 variant={move === "check" ? "outline" : "accent"}
-                onClick={move === "check" ? updates.onCheck : move === "download" ? updates.onDownload : updates.onInstall}
+                onClick={updates[move]}
                 data-update-action={move}
               >
                 {move === "check" ? "Check for updates" : move === "download" ? "Download" : "Restart to update"}
@@ -391,15 +522,15 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
 
 function SettingRow({ row }: { row: Row }) {
   return (
-    <div className="group/setting flex min-w-0 flex-wrap items-center has-[[data-text-model]]:items-end gap-x-5 gap-y-2 border-b border-border py-3 last:border-b-0" data-setting={row.id}>
+    <div className="group/setting flex min-w-0 flex-wrap items-center has-[[data-settings-model]]:items-end gap-x-5 gap-y-2 border-b border-border py-3 last:border-b-0" data-setting={row.id}>
       <div className="grid min-w-path flex-1 gap-0.5 wrap-anywhere">
         <span className="text-sm font-medium">{row.title}</span>
         <p className="text-sm text-fg-muted">{row.description}</p>
         {row.detail}
       </div>
       {row.control !== undefined && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{row.control}</div>}
-      {row.id === "textProvider" && (
-        <div data-model-space className="hidden h-thumb basis-full group-has-[[data-text-model][aria-expanded=true]]/setting:block" />
+      {(row.id === "orchestratorModel" || row.id === "allowedWriters" || row.id === "textProvider" || row.id === "codexDefault" || row.id === "claudeDefault") && (
+        <div data-model-space className="hidden h-thumb basis-full group-has-[[data-settings-model][aria-expanded=true]]/setting:block" />
       )}
     </div>
   );
@@ -419,18 +550,19 @@ function matchingPages(all: readonly Page[], query: string) {
 
 export function SettingsDialog({
   open,
+  pageId,
+  setPageId,
   readModels,
   onOpenChange,
   prefs,
   save,
   about,
   onSkill,
-  update,
-  onCheck,
-  onDownload,
-  onInstall,
+  updates,
 }: {
   open: boolean;
+  pageId: SettingsPage;
+  setPageId: (id: SettingsPage) => void;
   readModels?: ReadModels;
   onOpenChange: (open: boolean) => void;
   prefs: UiPrefs;
@@ -438,12 +570,8 @@ export function SettingsDialog({
   about: AppAbout | null;
   /** Reinstalls the skill and resolves to a line saying what happened, or null when it failed and a notice said so. */
   onSkill: () => Promise<string | null>;
-  update: AppUpdateState | null;
-  onCheck: () => void;
-  onDownload: () => void;
-  onInstall: () => void;
+  updates: UpdateActions;
 }) {
-  const [pageId, setPageId] = useState<PageId>("appearance");
   const [search, setSearch] = useState("");
   const query = search.trim();
   useEffect(() => { if (!open) setSearch(""); }, [open]);
@@ -466,7 +594,7 @@ export function SettingsDialog({
     save({ settings: { palette: "review", customTheme: null } });
   };
   const now = useNow();
-  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { state: update, now, onCheck, onDownload, onInstall }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme }, readModels);
+  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { ...updates, now }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme }, readModels);
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
   const sections = query ? matchingPages(all, query) : [page];
   const matches = sections.reduce((count, section) => count + section.rows.length, 0);
@@ -506,7 +634,7 @@ export function SettingsDialog({
               </button>
             ))}
           </nav>
-          <ScrollPane key={query ? "search:" + query : page.id} inset={6} className="grid min-w-0 content-start gap-4 py-4 has-[[data-model-space]]:pt-3 has-[[data-text-model][aria-expanded=true]]:overflow-y-hidden" data-settings-body>
+          <ScrollPane key={query ? "search:" + query : page.id} inset={6} className="grid min-w-0 content-start gap-4 py-4 has-[[data-model-space]]:pt-3 has-[[data-settings-model][aria-expanded=true]]:overflow-y-hidden" data-settings-body>
             {query && <p role="status" className="text-sm text-fg-muted">
               {matches ? `${matches} matching ${matches === 1 ? "setting" : "settings"}`
                 : "No settings found. Try a different search."}

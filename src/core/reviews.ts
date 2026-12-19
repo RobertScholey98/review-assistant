@@ -12,6 +12,7 @@ import { ReviewSessions } from "./bridge/registry";
 import type { SessionControl } from "./bridge/session";
 import { Asks } from "./asks";
 import { Conversations, type Said } from "./learning/conversation";
+import type { ChatAction } from "./learning/chat";
 import { Learn } from "./learning/learn";
 import type { Starter } from "./learning/session";
 import { Adaptations } from "./adaptation/adaptations";
@@ -29,13 +30,20 @@ import { scanImpacts } from "./history/impacts";
 import { importIndex } from "./history/definitions";
 import type { ImportIndex } from "./history/types";
 import type { ChangeHistory, HistoryQuery } from "./history/types";
-import { pendingToken } from "./coordination/delivery";
+import { pendingToken, PLAN_LIMIT, sendAloneRefusal } from "./coordination/delivery";
+import { parseRouting, routingPrompt, type PlanningInput, type SendBatch } from "./coordination/orchestrator";
 import type { CoordinationAction, ReplyOutcome } from "./coordination/types";
 import { commitSource, openSource, type Source } from "./decisions/editor";
 import { agentSetup, comparisonKey, retryProblem, sessionBusy, withCurrentWriters } from "./bridge/choices";
 import { agentOptionsShape } from "./bridge/session";
+import { findModel, lightEffort, providerChoice } from "./bridge/models";
 import { digest, fileIdentity, metadataFor } from "./decisions/ranges";
+import type { Project, ProjectInput } from "./verification/projects";
 import { draftMessage, localDraft, parseDraft, textAgent } from "./verification/drafts";
+import { readSetupFacts } from "./verification/setupFacts";
+import { SetupRuns } from "./verification/setupRuns";
+import type { SetupModel, SetupRun } from "./verification/suggest";
+import { checkoutOf } from "./coordination/checkout";
 import { checkoutHold, outstandingWork } from "./verification/work";
 import { readiness, type DraftSuggestion, type Completion, type Verification, type VerificationAction, type VerificationTarget, type VerificationView } from "./verification";
 import { Dives, SETTLED_REFUSAL, WORDS_MAX } from "./dives";
@@ -67,7 +75,7 @@ import {
   reviewThreadKind,
   type AgentCommand,
 } from "./machines";
-import { applyPrefs, prefRows, readPrefs, type UiPrefs, type UiPrefsPatch } from "./prefs";
+import { applyPrefs, modelDefaultKey, prefRows, readPrefs, writerSettings, type AppSettings, type UiPrefs, type UiPrefsPatch } from "./prefs";
 import { Rounds } from "./rounds";
 import { Store, type ChainRow, type DiveRow, type ItemRow, type ProjectRow, type ThreadRow } from "./store";
 import {
@@ -128,6 +136,7 @@ import {
   type StartResult,
   type StoredImage,
   type SyncWork,
+  type PlanningState,
   type ThreadId,
   type ThreadMode,
   type ThreadN,
@@ -188,6 +197,16 @@ export type ReviewsOptions = {
   readonly now?: () => Date;
   /** Takes a line for the server log. The server passes one that writes `server.log`. With none, the line goes to stderr. */
   readonly log?: (line: string) => void;
+};
+
+type PendingPlan = {
+  action: SendBatch;
+  input: PlanningInput;
+  agent: PlanningState["agent"];
+  writer: string;
+  started: number;
+  thread?: ThreadId;
+  reading?: boolean;
 };
 
 type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
@@ -287,6 +306,7 @@ export class Reviews {
   readonly #agentHome: string | null;
   /** The committed files private questions and Learn read, in a folder beside the database that may be deleted. */
   readonly #source: SourceCache;
+  readonly #planning = new Map<ReviewId, PendingPlan>();
   #feedbackFolder?: ReturnType<typeof emptyFolder>;
   readonly #now: () => Date;
   readonly #log: (line: string) => void;
@@ -321,6 +341,8 @@ export class Reviews {
   readonly #learn: Learn;
   /** Suggested wording after a saved writing preference. Private runtime only. */
   readonly #adapt: Adaptations | null;
+  /** The runs that suggest how a project starts. They belong to no review. */
+  readonly #setups: SetupRuns;
   /** The disposable threads Discuss in T3 starts on a chain, for the user to talk it through. */
   readonly #disposables: Disposables;
   /**
@@ -340,6 +362,10 @@ export class Reviews {
     this.#bridge = options.bridge;
     this.#sessions = new ReviewSessions({
       bridge: this.#bridge, store: this.#store, closed: () => this.#closed, changed: (id) => this.#changed(id),
+      writerSettings: () => {
+        const { allowedWriters, modelGuidance } = this.#prefs().settings;
+        return { allowedWriters, modelGuidance };
+      },
       agent: (id) => this.#agent(id), at: () => this.#at(),
     });
     this.#blobsDir = options.blobsDir;
@@ -447,6 +473,7 @@ export class Reviews {
       now: () => this.#at(),
       log: (line) => this.#log(line),
     }) : null;
+    this.#setups = new SetupRuns({ bridge: this.#bridge, closed: () => this.#closed, track: (work) => this.#track(work), now: () => this.#now().getTime() });
     this.#disposables = new Disposables({
       ...threads,
       tip: (review, project) => this.#liveUnlessSettled(review, project),
@@ -485,7 +512,7 @@ export class Reviews {
     this.#tells.close();
     this.#dives.close();
     this.#listeners.clear();
-    const ended = Promise.all([this.#verification.close(), this.#source.close(), this.#feedbackFolder?.then(folder => folder.remove()).catch(() => {})]).then(() => {});
+    const ended = Promise.all([this.#verification.close(), this.#setups.close(), this.#source.close(), this.#feedbackFolder?.then(folder => folder.remove()).catch(() => {})]).then(() => {});
     this.#store.close();
     return ended;
   }
@@ -784,6 +811,7 @@ export class Reviews {
         id: row.id,
         decisionToken: expected,
         ...(reviewCheck && { reviewCheck }),
+        ...(this.privateRuntime && content.route && { route: content.route }),
         ...(this.privateRuntime && content.open.length > 0 && { writerQuestions: content.open }),
         chapter: content.chapter,
         title: content.title,
@@ -978,7 +1006,7 @@ export class Reviews {
         id: "release/" + held.holder.id, kind: "request", title: "Check this session",
         target: { kind: "release", operation: held.holder.id, sessionKey: session?.key },
         detail: session?.error ? session.title + " · " + session.error
-          : "A writer may still have access to this checkout. Check that it stopped, then release it in Status.",
+          : "A writer may still have access to this checkout. Check that it stopped, then release it in Activity.",
         at: held.since,
       });
     }
@@ -1025,11 +1053,15 @@ export class Reviews {
     }
     // The overview's chains list the items their commits touched, which git is asked for only when the review has one.
     const whole = chains.some((chain) => chain.anchor.kind === "review") ? (await this.#touched(id, project.repoPath, live, items, chains)).touched : new Map<ChainN, readonly ItemId[]>();
+    const orchestrator = this.privateRuntime ? this.#orchestrator(id) : null;
+    const planning = this.privateRuntime && this.#store.openRequests(id) ? this.#planningState(id) : null;
     const view: ReviewView = {
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
       ...(this.privateRuntime ? {
-        privateRuntime: true, sessions, agentSetup: setup, batchToken: pendingToken(id, live, chains), ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live),
+        ...(orchestrator?.ok && { orchestrator: orchestrator.data }),
+        ...(planning && { batchPlanning: planning }),
+        privateRuntime: true, sessions, agentSetup: setup, batchToken: pendingToken(id, live, chains), ...(agent.ok ? { agent: agent.data } : {}), learning: this.#learn.list(review, live), chats: this.#learn.chats(review),
       } : {}),
       ...(this.#adapt ? { adaptation: { stand: this.#adapt.stand(id), suggestions: this.#adapt.suggestions(id).filter(s => this.#prefs().settings.insights?.some(entry => entry.at === s.insight)) } } : {}),
       ownership: this.#store.local<"mine" | "peer">(id, "settings", "ownership") ?? "mine",
@@ -1318,6 +1350,69 @@ export class Reviews {
     }
   }
 
+  projects(): Result<Project[]> {
+    return ok(this.#store.projects().map(({ id, name, repoPath: path }) => ({ id, name, path, environment: this.#store.environment(id) })));
+  }
+
+  async saveProject({ id, path, environment }: ProjectInput): Promise<Result<Project>> {
+    const repo = existsSync(path) ? await this.#git.repoOf(path) : null;
+    if (!repo) return fail("not_found", "Choose a folder inside a Git repository.");
+    const key = projectIdOf(repo.gitDir);
+    if (id && key !== id) return fail("invalid_action", "The repository at this path has changed. Reopen Projects.");
+    if (!id && this.#store.project(key)) return fail("invalid_action", "This repository is already in Projects. Select it to edit its setup.");
+    this.#store.upsertProject({ id: key, name: repo.name, repoGit: repo.gitDir, repoPath: repo.root }, this.#at());
+    this.#store.setPref("environment:" + key, environment);
+    for (const review of this.#store.reviews()) if (review.projectId === key) this.#changed(review.id);
+    return ok({ id: key, name: repo.name, path: repo.root, environment });
+  }
+
+  /** The model a suggested setup would come from, or why there can be none. The text model if one is set, else the app's default. */
+  async setupModel(): Promise<Result<SetupModel>> {
+    if (!this.privateRuntime || !this.#bridge.answer) return fail("unavailable", "Suggestions need the private runtime.");
+    const settings = this.#prefs().settings;
+    const saved = settings.textProvider;
+    let chosen: SetupModel;
+    if (saved && typeof saved !== "string") chosen = { ...saved, effort: saved.effort ?? "low" };
+    else if (saved && saved !== "review") chosen = this.#providerModel(settings, saved);
+    else {
+      const standard = this.agentDefaults();
+      if (!standard.ok) return standard;
+      chosen = standard.data;
+    }
+    const { provider, model } = chosen;
+    const catalog = await this.#bridge.models?.().catch(() => null);
+    const levels = findModel(catalog?.providers.find((p) => p.provider === provider), model)?.efforts;
+    return ok({ provider, model, effort: lightEffort(levels, chosen.effort) });
+  }
+
+  /** Asks a model, read-only in the repository's checkout, how the project starts. Nothing is saved and nothing runs. */
+  async suggestSetup(path: string): Promise<Result<SetupRun>> {
+    const agent = await this.setupModel();
+    if (!agent.ok) return agent;
+    const repo = existsSync(path) ? await this.#git.repoOf(path) : null;
+    if (!repo) return fail("not_found", "Choose a folder inside a Git repository.");
+    // A bare repository has no files of its own, so one of its worktrees is read.
+    const folder = await checkoutOf(path).catch(async () => {
+      for (const tree of await this.#git.worktrees(repo.root)) {
+        const found = await checkoutOf(tree.path).catch(() => null);
+        if (found) return found;
+      }
+      return null;
+    });
+    if (!folder) return fail("not_found", "This repository has no checkout to read.");
+    if (this.#closed) return fail("unavailable", "Review Assistant is closing.");
+    return ok(this.#setups.start(folder, agent.data, () => readSetupFacts(folder)));
+  }
+
+  readSetup(key: string): Promise<Result<SetupRun>> {
+    return this.#setups.read(key);
+  }
+
+  cancelSetup(key: string): Result<null> {
+    this.#setups.cancel(key);
+    return ok(null);
+  }
+
   async repo(path: string): Promise<Result<RepoInfo>> {
     const info = existsSync(path) ? await this.#git.info(path) : null;
     return info === null ? fail("not_found", `${path} is not inside a git repository`) : ok(info);
@@ -1370,6 +1465,110 @@ export class Reviews {
     });
   }
 
+  #orchestrator(id: ReviewId): Result<PlanningState["agent"]> {
+    const pinned = this.#prefs().settings.orchestratorModel;
+    if (pinned) return ok(textAgent(pinned));
+    const writer = this.#agent(id);
+    return writer.ok ? ok({ ...writer.data, access: "read-only" }) : writer;
+  }
+
+  #planningState(id: ReviewId): PlanningState | null {
+    const state = this.#store.local<PlanningState>(id, "orchestration", "batch");
+    if (state?.state === "planning" && !this.#planning.has(id))
+      return { ...state, state: "failed", problem: "Planning was interrupted. Check the pending requests and send again." };
+    return state;
+  }
+
+  // Keep requests pending while the model runs. Only re-enter the review queue
+  // to commit a validated plan against the exact work the user sent.
+  async #planBatch(review: ReviewSummary, project: ProjectRow, action: SendBatch): Promise<Result<null>> {
+    const { id } = review;
+    if (this.#planning.has(id)) return fail("invalid_action", "The review orchestrator is already planning these requests.");
+    if ((action.plan?.trim().length ?? 0) > PLAN_LIMIT) return fail("invalid_action", "Shorten the plan before sending.");
+    const live = await this.#liveOf(review, project, true);
+    if (this.#closed) return fail("unavailable", "Review Assistant is closing.");
+    if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+    if (!live.tipCheckout) return fail("invalid_action", "Check out the reviewed branch before sending changes.");
+    const chains = this.#store.reviewChains(id);
+    const batchToken = pendingToken(id, live, chains);
+    if (action.batchToken !== undefined && action.batchToken !== batchToken)
+      return fail("invalid_action", "The pending requests changed. Review the batch before sending.");
+    const refusal = action.only && sendAloneRefusal(chains, action.only);
+    if (refusal) return fail("invalid_action", refusal);
+    const input = this.#rounds.planningInput(id, action.only);
+    if (!input?.requests.length) return fail("invalid_action", "There are no pending requests to plan.");
+    if (!this.#bridge.answer && !this.#bridge.final) return fail("unavailable", "This provider cannot return a plan.");
+    const writer = this.#agent(id);
+    if (!writer.ok) return writer;
+    const agent = this.#orchestrator(id);
+    if (!agent.ok) return agent;
+    const message = routingPrompt(review.title, input, action.plan);
+    if (message.length > 160000) return fail("invalid_action", "Too much open work for one plan. Reduce the pending requests and try again.");
+    const job: PendingPlan = { action: { ...action, batchToken }, input, agent: agent.data, writer: JSON.stringify(writer.data), started: Date.now() };
+    this.#store.setLocal(id, "orchestration", "batch", { state: "planning", agent: job.agent, batch: job.action });
+    this.#planning.set(id, job);
+    this.#changed(id);
+    this.#track(this.#startPlan(id, job, message).catch(e => this.#endPlan(id, job, reason(e))));
+    return ok(null);
+  }
+
+  async #startPlan(id: ReviewId, job: PendingPlan, message: string): Promise<void> {
+    const folder = await (this.#feedbackFolder ??= emptyFolder());
+    if (this.#closed || this.#planning.get(id) !== job) return;
+    if (this.#store.review(id)?.settledAt !== null)
+      return this.#endPlan(id, job, "This review is no longer open for changes.");
+    const result = await this.#sessions.start(id, {
+      agent: job.agent, source: { role: "planner" }, title: "Plan change requests",
+      cwd: folder.path, message, worktree: null,
+    });
+    if (result.kind === "failed") return this.#endPlan(id, job, result.error);
+    job.thread = result.thread;
+    await this.#sessions.poll();
+    await this.#readPlan(id, job);
+  }
+
+  #endPlan(id: ReviewId, job: PendingPlan, problem?: string): void {
+    if (this.#closed || this.#planning.get(id) !== job) return;
+    this.#planning.delete(id);
+    if (!this.#store.review(id)) return;
+    const state: PlanningState | null = problem === undefined ? null :
+      { state: "failed", agent: job.agent, batch: job.action, problem: problem.slice(0, 600) || "No plan was returned." };
+    this.#store.setLocal(id, "orchestration", "batch", state);
+    this.#changed(id);
+  }
+
+  async #readPlan(id: ReviewId, job: PendingPlan): Promise<void> {
+    if (this.#closed || this.#planning.get(id) !== job) return;
+    if (Date.now() - job.started > 300000 && !job.reading)
+      return this.#endPlan(id, job, "Planning timed out. Your requests are still pending.");
+    if (!job.thread || job.reading) return;
+    job.reading = true;
+    try {
+      const result = await this.#sessions.result(id, job.thread);
+      if (!result) return;
+      if (result.kind === "failed") return this.#endPlan(id, job, result.error);
+      const routing = parseRouting(result.text, job.input, id);
+      if (!routing) return this.#endPlan(id, job, job.input.writers.length > 1
+        ? "The plan needs one allowed writer per group and each request exactly once. Check the batch and retry."
+        : "The plan did not account for the exact requests. Check the batch and retry.");
+      await this.#inTurn(id, async () => {
+        if (this.#closed || this.#planning.get(id) !== job) return;
+        const found = this.#found(id);
+        if (!found || found.review.settledAt || this.#store.local(id, "settings", "ownership") === "peer")
+          return this.#endPlan(id, job, "This review is no longer open for changes.");
+        const writer = this.#agent(id);
+        if (!writer.ok || JSON.stringify(writer.data) !== job.writer)
+          return this.#endPlan(id, job, "The writer changed. Check the requests and send again.");
+        const sent = await this.#rounds.act(found.review, found.project, job.action, routing);
+        this.#endPlan(id, job, sent.ok ? undefined : sent.error.message);
+      });
+    } catch (e) {
+      this.#endPlan(id, job, reason(e));
+    } finally {
+      job.reading = false;
+    }
+  }
+
   async advice(id: ReviewId, job: Advice | { key: string }): Promise<Result<AdviceResult>> {
     const found = this.#found(id);
     if (!found) return this.#missing(id);
@@ -1399,8 +1598,9 @@ export class Reviews {
       for (const r of v.data.rounds.open) if (r.item) wanted.push(...(this.#itemContent(id,r.item.id)?.files ?? []));
       context = {review: review.title, requests, files:[...new Set(wanted)].slice(0,100)};
       title = "Plan requested changes";
-      const configured = this.#agent(id);
-      if (configured.ok) agent = {...configured.data, access:"read-only"};
+      const configured = this.#orchestrator(id);
+      if (!configured.ok) return configured;
+      agent = configured.data;
     } else if (job.kind === "feedback") {
       const item = this.#itemContent(id, job.item);
       if (!item) return fail("not_found", "This item was removed.");
@@ -1408,9 +1608,7 @@ export class Reviews {
     } else {
       const current = this.#agent(id);
       const provider = job.provider ?? (current.ok && current.data.provider === "codex" ? "claudeAgent" : "codex");
-      agent = textAgent(provider);
-      if (job.model) agent = {...agent, model:job.model};
-      if (job.effort) agent = {...agent, effort:job.effort};
+      agent = textAgent(this.#providerModel(this.#prefs().settings, provider, job.model, job.effort));
       title = "Independent second opinion";
       context = {question:job.text, file:job.file};
       if (job.file) wanted = [job.file];
@@ -1437,11 +1635,19 @@ export class Reviews {
     return ok({key,model:agent.model});
   }
 
+  #providerModel(settings: AppSettings, provider: keyof typeof modelDefaultKey, model?: string, effort?: string) {
+    const pinned = settings[modelDefaultKey[provider]];
+    if (!model && pinned) return { provider, model: pinned.model, effort: effort ?? pinned.effort };
+    return this.#bridge.providerChoice?.(provider, model, effort) ?? providerChoice(provider, undefined, model, effort);
+  }
+
   #textAgent(id: ReviewId) {
-    const choice = this.#prefs().settings.textProvider;
-    if (choice && choice !== "review") return textAgent(choice);
+    const settings = this.#prefs().settings;
+    const choice = settings.textProvider;
+    if (choice && typeof choice !== "string") return textAgent(choice);
     const writer = this.#agent(id);
-    return textAgent(writer.ok ? writer.data.provider : "codex");
+    const provider = choice && choice !== "review" ? choice : writer.ok ? writer.data.provider : "codex";
+    return textAgent(this.#providerModel(settings, provider));
   }
 
   async models(start = false): Promise<Result<import("./bridge/models").ModelCatalog>> {
@@ -1454,14 +1660,22 @@ export class Reviews {
   }
 
   agentDefaults(): Result<import("./types").AgentChoice> {
+    const settings = this.#prefs().settings;
+    const selected = settings.defaultProvider;
+    if (selected && selected !== "auto") return ok({ ...this.#providerModel(settings, selected), access: "ask" });
     if (this.#bridge.defaultAgent) {
-      try { return ok({ ...this.#bridge.defaultAgent(), access: "ask" }); }
+      try {
+        const agent = this.#bridge.defaultAgent();
+        return ok({ ...agent, ...settings[modelDefaultKey[agent.provider]], access: "ask" });
+      }
       catch (e) { return fail("invalid_action", reason(e)); }
     }
     const provider = process.env.REVIEW_PROVIDER ?? "codex";
     if (provider !== "codex" && provider !== "claudeAgent") return fail("invalid_action", "Select Codex or Claude as the review provider.");
-    const model = process.env.REVIEW_MODEL || (provider === "codex" ? "gpt-6.1-terra" : "claude-sonnet-5-5");
-    const choice = agentOptionsShape.safeParse({ provider, model, effort: process.env.REVIEW_EFFORT || "low", access: "ask" });
+    const choice = agentOptionsShape.safeParse({
+      ...providerChoice(provider, undefined, process.env.REVIEW_MODEL, process.env.REVIEW_EFFORT),
+      ...settings[modelDefaultKey[provider]], access: "ask",
+    });
     return choice.success ? ok(choice.data) : fail("invalid_action", "Check REVIEW_MODEL and REVIEW_EFFORT.");
   }
 
@@ -1840,6 +2054,11 @@ export class Reviews {
     return ok(this.#prefs());
   }
   setPrefs(patch: UiPrefsPatch): Result<UiPrefs> {
+    const { allowedWriters, modelGuidance } = patch.settings ?? {};
+    if (allowedWriters !== undefined && !writerSettings.allowedWriters.safeParse(allowedWriters).success)
+      return fail("invalid_action", "Choose distinct writer models and reasoning levels or use the review writer.");
+    if (modelGuidance !== undefined && !writerSettings.modelGuidance.safeParse(modelGuidance).success)
+      return fail("invalid_action", "Shorten the model guidance before saving.");
     return this.#store.transaction(() => {
       const current = this.#prefs();
       if (patch.settings?.insights && JSON.stringify(patch.previousInsights) !== JSON.stringify(current.settings.insights ?? [])) {
@@ -2213,6 +2432,7 @@ export class Reviews {
   /** The Asks' poller, which reads each chain's Ask thread while it owes an answer. It reads T3 alone. */
   async pollAsks(): Promise<void> {
     await Promise.all([this.#asks.poll(), ...(this.privateRuntime ? [this.#learn.poll(), this.#sessions.poll()] : []), ...(this.#adapt ? [this.#adapt.poll()] : [])]);
+    await Promise.all(Array.from(this.#planning, ([id, job]) => this.#readPlan(id, job)));
   }
 
   async #watchGit(id: ReviewId, now: number): Promise<void> {
@@ -2604,6 +2824,7 @@ export class Reviews {
       case "send_tighten":
         if (this.#store.local(id, "settings", "ownership") === "peer" && (action.kind === "send_round" || action.kind === "retry_round"))
           return fail("invalid_action", "This review is read-only. Copy your proposed feedback for the author.");
+        if (this.privateRuntime && action.kind === "send_round") return this.#planBatch(review, project, action);
         return this.#rounds.act(review, project, action);
       case "ask_chain":
       case "retry_ask":
@@ -2631,6 +2852,40 @@ export class Reviews {
       const result = "chain" in words ? this.#conversations.say(review, words) : await this.#conversations.start(review, project, words);
       if (result.ok && result.data.route.kind === "change") await this.#rounds.noteRequests(review, project);
       return result;
+    });
+  }
+
+  chatFile(id: ReviewId, key: string): Result<string> {
+    const data = this.privateRuntime && this.#store.local<string>(id, "chat-bytes", key);
+    return data ? ok(data) : fail("not_found", "This attachment is unavailable.");
+  }
+
+  /** Chat has no write authority. Only a separate window action can create a pending request. */
+  chat(id: ReviewId, action: ChatAction): Promise<Result<null>> {
+    return this.#inTurn(id, async () => {
+      const found = this.#found(id);
+      if (!found) return this.#missing(id);
+      const { review, project } = found;
+      if (!this.privateRuntime) return fail("unavailable", "Chat needs the private runtime.");
+      if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      if (action.kind !== "comment") return this.#learn.chat(review, action);
+      if (this.#store.local(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can request changes here.");
+      const { item, target, text } = action;
+      const last = this.#learn.chats(review).find(thread => thread.item === item)?.turns.at(-1);
+      if (!last?.answer || last.n !== action.turn || (item !== null && item !== target)) return fail("invalid_action", "Check the latest answer before adding a comment.");
+      if (last.comment) return last.comment.item === target && last.comment.text === text
+        ? ok(null) : fail("invalid_action", "That answer already has a comment.");
+      const { git } = await this.#liveOf(review, project, true);
+      if (git.kind !== "ok" || git.tipSha !== last.read?.tip || git.mergeBase !== last.read.base ||
+          (item !== null && this.#store.item(id, item)?.revision !== last.itemRevision)) {
+        return fail("invalid_action", "The comparison changed. Ask Chat to recheck the suggestion before adding it.");
+      }
+      const added = await this.#chains.start(review, project, {
+        about: { kind: "item", item: target }, text, seen: { tip: git.tipSha, base: git.mergeBase },
+      }, "request", chain => this.#learn.recordComment(id, item, last.n, { chain, text, item: target }));
+      if (!added.ok) return added;
+      await this.#rounds.noteRequests(review, project);
+      return ok(null);
     });
   }
 

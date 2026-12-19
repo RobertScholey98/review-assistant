@@ -1,3 +1,5 @@
+import type { Project, ProjectInput } from "../core/verification/projects";
+import type { SetupModel, SetupRun } from "../core/verification/suggest";
 import type { LearnAction, LearnN, LearnStart, LearnView, Words, Route } from "../core/learning/types";
 import type { AppAbout, SkillInstall } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
@@ -35,6 +37,8 @@ export type Api = {
   control(id: ReviewId, key: string | ThreadN, action: import("../core/bridge/session").SessionControl): Promise<Result<import("../core/bridge/session").ControlAck>>;
   journal(id: ReviewId, before?: number): Promise<Result<{ older?: number; effects: import("../core/coordination/types").FileEffect[]; events: import("../core/coordination/types").JournalEntry[] }>>;
   activity(id: ReviewId, thread: ThreadN): Promise<Result<SessionActivity>>;
+  chat(id: ReviewId, input: import("../core/learning/chat").ChatAction): Promise<Result<null>>;
+  chatFile(id: ReviewId, key: string): Promise<Result<string>>;
   converse(id: ReviewId, input: Words & (ChainFrom | { chain: ChainN })): Promise<Result<{ chain: ChainN; route: Route }>>;
   openLearn(id: ReviewId, input: LearnStart): Promise<Result<{ learn: LearnN }>>;
   learn(id: ReviewId, n: LearnN, action?: LearnAction): Promise<Result<LearnView>>;
@@ -82,6 +86,14 @@ export type Api = {
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>>;
   /** An image as an object URL, cached by hash for the life of the window. Null when it can't be fetched. */
   blobUrl(hash: BlobHash): Promise<string | null>;
+  projects(): Promise<Result<Project[]>>;
+  saveProject(input: ProjectInput): Promise<Result<Project>>;
+  /** The model that would suggest a project's setup, or why none can. */
+  setupModel(): Promise<Result<SetupModel>>;
+  /** Asks it about the repository at `path`, or joins the run at work there. Read its answer by the key until it isn't working. */
+  suggestSetup(path: string): Promise<Result<SetupRun>>;
+  readSetup(key: string): Promise<Result<SetupRun>>;
+  cancelSetup(key: string): Promise<Result<null>>;
   /** What the New review dialog needs to know about a folder. */
   repo(path: string): Promise<Result<RepoInfo>>;
   /** Opens the app's native folder dialog; `path` is null when the user cancels it. */
@@ -181,6 +193,8 @@ export function createApi(token: string): Api {
     control: (id, key, action) => call("POST", `/v1/ui/reviews/${id}/session/${key}/control`, action),
     journal: (id, before) => call("GET", `/v1/ui/reviews/${id}/journal` + (before === undefined ? "" : "?before=" + before)),
     activity: (id, thread) => call("GET", `/v1/ui/reviews/${id}/threads/${thread}/activity`),
+    chat: (id, input) => call("POST", `/v1/ui/reviews/${id}/chat`, input),
+    chatFile: (id, key) => call("GET", `/v1/ui/reviews/${id}/chat-files/${key}`),
     converse: (id, input) => call("POST", `/v1/ui/reviews/${id}/conversation`, input),
     openLearn: (id, input) => call("POST", `/v1/ui/reviews/${id}/learn`, input),
     learn: (id, n, action) => action === undefined ? call("GET", `/v1/ui/reviews/${id}/learn/${n}`) : call("POST", `/v1/ui/reviews/${id}/learn/${n}`, action),
@@ -225,6 +239,12 @@ export function createApi(token: string): Api {
     startDiscuss: (id, from) => call("POST", `/v1/ui/reviews/${id}/discuss`, from),
     deleteReview: (id) => call("DELETE", `/v1/ui/reviews/${id}`),
     blobUrl,
+    projects: () => call("GET", "/v1/ui/projects"),
+    saveProject: input => call("POST", "/v1/ui/projects", input),
+    setupModel: () => call("GET", "/v1/ui/projects/setup"),
+    suggestSetup: path => call("POST", "/v1/ui/projects/setup", { path }),
+    readSetup: key => call("GET", "/v1/ui/projects/setup/" + key),
+    cancelSetup: key => call("DELETE", "/v1/ui/projects/setup/" + key),
     repo: (path) => call("GET", `/v1/ui/repo?${new URLSearchParams({ path }).toString()}`),
     pickFolder: () => call("POST", "/v1/ui/pick-folder"),
     prefs: () => call("GET", "/v1/ui/prefs"),

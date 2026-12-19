@@ -32,6 +32,8 @@ export type Purpose = "test" | "service";
 export type PlanStep = { readonly role: "pre" | "main" | "post"; readonly name: string; readonly command: string };
 
 export type PlanSource =
+  | { readonly kind: "project"; readonly previewUrl: string }
+  | { readonly kind: "t3"; readonly previewUrl: string; readonly state: "committed" | "modified" | "untracked" }
   /** `state` says whether the manifest that names the command is the committed one. */
   | { readonly kind: "manifest"; readonly file: "package.json"; readonly digest: string; readonly state: "committed" | "modified" | "untracked" }
   /** The project has no manifest, so the app offers Node's own test runner for the test files it has. */
@@ -47,7 +49,7 @@ export type RunPlan = {
   readonly steps: readonly PlanStep[];
   readonly source: PlanSource;
   readonly folder: string;
-  /** Variables the app sets, with `PORT` as `<dynamic>`. */
+  /** Variables the app sets. `PORT` is `<dynamic>`, or says what happens when the project's usual port is taken. */
   readonly sets: Readonly<Record<string, string>>;
   /** Names of the variables passed on from the app's own environment. No others are. */
   readonly inherits: readonly string[];
@@ -116,6 +118,9 @@ export type TestStanding = {
 
 // ---- the running application ----
 
+/** The application listens on another port than `from`, the one its project names. `taken` says another program held that one when it started. */
+export type ServiceMove = { readonly from: number; readonly taken: boolean };
+
 export type ServiceState =
   | { readonly kind: "starting" }
   | {
@@ -128,6 +133,8 @@ export type ServiceState =
       readonly printed: string | null;
       /** `network` means the app listens on every interface, not only this machine. `unknown` when the platform can't say. */
       readonly exposure: "loopback" | "network" | "unknown";
+      /** Null when it is on the usual port, and for a project that names none. */
+      readonly moved: ServiceMove | null;
     }
   | { readonly kind: "stopping" }
   | { readonly kind: "stopped"; readonly at: string }
@@ -204,6 +211,8 @@ export type VerificationView = {
   readonly plans: readonly RunPlan[];
   /** Why no command is offered, when the manifest can't be used. */
   readonly planProblem: string | null;
+  readonly projectProblem?: string;
+  readonly environment?: import("./projects").ProjectEnvironment;
   readonly tests: readonly TestStanding[];
   /** The review's service since the app started, or null before its first. */
   readonly service: ServiceView | null;

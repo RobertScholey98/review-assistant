@@ -159,6 +159,13 @@ export function verifySummary(review: ReviewView, marks: readonly WorkspaceMark[
     running: !!running, warning: !!(failed || unresolved || unhealthy) } as const;
 }
 
+/** Where the review's copy runs when it isn't on the project's usual port. */
+export function movedWords({ port, moved }: Extract<ServiceView["state"], { kind: "ready" }>): string | null {
+  if (!moved) return null;
+  return (moved.taken ? `Port ${moved.from} is in use by another program, so this review's copy runs on port ${port}.`
+    : `The project setup names port ${moved.from}, but this copy listens on ${port}.`) + " Links in this review open this copy.";
+}
+
 export function routeLabel(check: RouteCheck, service: ServiceView) {
   const label = { working: "Responded", redirected: "Redirected", not_found: "Page not found",
     rejected: "Request rejected", error: "Server error", unreachable: "Unreachable" }[check.outcome];

@@ -38,7 +38,7 @@ it("keeps the complete local destination through wrapping and withdraws it when 
   const service: ServiceView = {
     run: "run", plan: "dev", steps: [], startedAt: at, stale: [], problems: [], checks: [], log: "",
     revision: { head, folder: "/fixture", branch: "main", inputs: "clean", uncommitted: 0 },
-    state: { kind: "ready", exposure: "loopback", origin, port: 8123, readyAt: at, printed: null },
+    state: { kind: "ready", exposure: "loopback", origin, port: 8123, readyAt: at, printed: null, moved: null },
     earlierFailure: null, cause: null,
   };
   const onRun = vi.fn();

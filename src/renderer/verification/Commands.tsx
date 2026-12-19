@@ -1,5 +1,6 @@
 import { ArrowRight, Check, CircleAlert, CircleDashed, CircleX, LockKeyhole, Play, RefreshCw, RotateCw, Square, Terminal } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ItemListing } from "../../core/types";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,7 +11,7 @@ import { localTimestamp } from "../time";
 import { failureLine, failureOffset, testReport } from "./diagnostic";
 import { Commit } from "./Revision";
 import { RouteChecks } from "./RouteLink";
-import { nextBlockedSuite, outcomeLabel, selectedTest, staleReasons, testLabel, testReasons } from "./status";
+import { movedWords, nextBlockedSuite, outcomeLabel, selectedTest, staleReasons, testLabel, testReasons } from "./status";
 import "./output.css";
 
 type Execute = (action: VerificationAction) => void;
@@ -21,6 +22,9 @@ function Command({ plan }: { plan: RunPlan }) {
       {plan.source.kind === "manifest" && plan.source.state !== "committed" && (
         <div role="alert" className="text-warning">The script in package.json is {plan.source.state}. This runs your local copy.</div>
       )}
+      {"previewUrl" in plan.source && <p className="text-sm text-fg-muted wrap-anywhere" data-project-source>
+        {plan.source.kind === "t3" ? "t3.json · " + plan.source.state : "Local project setup"} · <span className="font-mono">{plan.source.previewUrl}</span>
+      </p>}
       <Steps steps={plan.steps} />
       <details className="text-xs text-fg-muted">
         <summary className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring">Folder and environment</summary>
@@ -287,14 +291,17 @@ function ServiceHealth({ service }: { service: ServiceView }) {
   );
 }
 
-export function ServiceCommands({ data, busy, execute, route }: CommandProps & { route?: string }) {
+export function ServiceCommands({ data, busy, execute, route, setup, items }: CommandProps & {
+  route?: string; setup?: ReactNode; items?: readonly ItemListing[];
+}) {
   const plans = data.plans.filter((p) => p.purpose === "service");
   const [selected, set] = useState<string>();
   const service = data.service && { ...data.service, stale: staleReasons(data.service, data) };
   const state = service?.state;
   const active = state && ["starting", "ready", "stopping"].includes(state.kind);
   const last = plans.find((p) => p.id === service?.plan);
-  const plan = active ? last : plans.find((p) => p.id === selected) ?? last ?? plans.find((p) => p.primary) ?? plans[0];
+  const moved = state?.kind === "ready" ? movedWords(state) : null;
+  const plan = active ? last : plans.find((p) => p.id === selected) ?? plans.find(p => p.source.kind === "project") ?? last ?? plans.find((p) => p.primary) ?? plans[0];
   const phase = state ? { starting: "Starting…", ready: "Running", stopped: "Stopped", stopping: "Stopping…", failed: "Failed to run" }[state.kind] : "Not running";
   const launch = () => {
     if (!plan?.token) return;
@@ -304,7 +311,7 @@ export function ServiceCommands({ data, busy, execute, route }: CommandProps & {
   return (
     <>
       <section className="grid min-w-0 gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-semibold">{active ? "Restart command" : "Start command"}</h3>
           {plans.length > 1 && plan && (
             <Select value={plan.id} disabled={!!active || busy} items={plans.map((p) => ({ value: p.id, label: p.id }))} onValueChange={(p) => set(p ?? undefined)}>
@@ -312,11 +319,13 @@ export function ServiceCommands({ data, busy, execute, route }: CommandProps & {
               <SelectContent>{plans.map((p) => <SelectItem key={p.id} value={p.id}>{p.id}</SelectItem>)}</SelectContent>
             </Select>
           )}
+          {setup && <div className="ml-auto">{setup}</div>}
         </div>
+        {data.projectProblem && <p role="alert" className="text-sm text-warning">{data.projectProblem}</p>}
         {plan ? <>
           <Command plan={plan} />
-          {!active && <p className="text-xs text-fg-muted">Runs local project code. Startup checks only the reported address or site root.</p>}
-        </> : <p className="text-fg-muted">{data.planProblem ?? (active ? "The running script is missing. Stop the app to choose another command." : "Add a dev, start or serve script to package.json to run the application.")}</p>}
+          {!active && <p className="text-xs text-fg-muted">Runs local project code. Startup checks the preview page or site root.</p>}
+        </> : <p className="text-fg-muted">{active ? "The running script is missing. Stop the app to choose another command." : setup ? "Set a start command in Project setup or add a preview script to t3.json." : data.planProblem ?? "Add a dev, start or serve script to package.json to run the application."}</p>}
       </section>
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
         <div role="status" className="mr-auto flex flex-wrap items-center gap-1.5 font-medium" data-service-state={state?.kind ?? "idle"}>
@@ -333,11 +342,12 @@ export function ServiceCommands({ data, busy, execute, route }: CommandProps & {
         {plan && <Button key={plan.token} variant={active ? "outline" : "accent"} disabled={busy || !plan.token || state?.kind === "stopping"} onClick={launch}
           data-run-service={active ? "restart" : "start"}>{active ? <RotateCw aria-hidden /> : <Play aria-hidden />}{active ? "Restart" : state?.kind === "failed" ? "Try again" : "Run application"}</Button>}
       </div>
+      {moved && <p data-service-moved role="status" className="text-sm text-fg-muted wrap-anywhere">{moved}</p>}
       {service && <ServiceHealth service={service} />}
       {active && service && !!service.stale.length && !service.problems.some(p => p.code === "outdated") &&
         <p role="status" className="text-warning">Application out of date. It started on {staleWords(service.stale)}. Restart to check this revision.</p>}
       {service && state?.kind === "ready" && !data.checkout.reason && <RouteChecks key={service.run} service={service} busy={busy} execute={execute}
-        route={route ?? (state.printed?.slice(state.origin.length) || "/")} />}
+        items={items} route={route ?? (state.printed?.slice(state.origin.length) || "/")} />}
       {service && <Log key={"log/" + service.run} text={service.log} active={!!active} diagnostic={service.cause ?? undefined}
         steps={service.steps} plan={plan} />}
     </>

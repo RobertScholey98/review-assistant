@@ -1,9 +1,10 @@
 import { writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveRoute } from "../src/core/verification";
 import { routeCheck } from "../src/core/verification/health";
-import { chooseAddress } from "../src/core/verification/listen";
+import { chooseAddress, findPage, NO_ANSWER, ownHost, portTaken, saysPortInUse, type Answer, type Found, type Listener } from "../src/core/verification/listen";
 import { Log, secretsOf } from "../src/core/verification/log";
 import { disposeTemps, tempDir } from "./helpers";
 
@@ -39,7 +40,7 @@ describe("resolveRoute", () => {
 });
 
 describe("routeCheck", () => {
-  const check = (status: number | null, location: string | null = null, timedOut = false) => routeCheck("http://127.0.0.1:4100/vehicles?tab=1", { status, location, timedOut }, "now", []);
+  const check = (status: number | null, location: string | null = null, timedOut = false) => routeCheck("http://127.0.0.1:4100/vehicles?tab=1", { status, location, type: null, timedOut }, "now", []);
 
   it("calls only an actual page working", () => {
     const outcomes = [200, 204, 304, 302, 404, 410, 401, 500, 503, null].map((status) => check(status).outcome);
@@ -66,6 +67,120 @@ describe("chooseAddress", () => {
     expect(chooseAddress([at("192.168.1.4", 4000)], 4000, [])).toBeNull();
     expect(chooseAddress([], 4000, [4000])).toBeNull();
     expect(chooseAddress(null, 4000, [])).toEqual({ host: "127.0.0.1", port: 4000, exposure: "unknown" });
+  });
+});
+
+describe("where a project with a usual port listens", () => {
+  const HTML: Partial<Answer> = { status: 200, type: "text/html; charset=utf-8" };
+  const JSON_OK: Partial<Answer> = { status: 200, type: "application/json" };
+  const MISSING: Partial<Answer> = { status: 404, type: "application/json" };
+  /** Which port is chosen and what it answered, and every port that was asked. */
+  const choose = async (answers: Record<number, Partial<Answer>>, over: { taken?: boolean; settled?: boolean; printed?: number[]; offered?: number; hosts?: Record<number, string> } = {}) => {
+    const { taken = true, settled = false, printed = [], offered = taken ? 51234 : 3000, hosts = {} } = over;
+    const listeners: Listener[] = Object.keys(answers).map((port) => ({ host: hosts[Number(port)] ?? "127.0.0.1", port: Number(port) }));
+    const asked: number[] = [];
+    const ask = (address: Found["address"]): Promise<Found> => {
+      asked.push(address.port);
+      return Promise.resolve({ address, answer: { ...NO_ANSWER, ...answers[address.port] } });
+    };
+    const found = await findPage(listeners, { usual: 3000, offered, taken, printed, settled }, ask);
+    return { port: found?.address.port ?? null, status: found?.answer.status ?? null, asked };
+  };
+
+  it("keeps to the usual port once the project listens there, whatever else it opens or answers", async () => {
+    expect(await choose({ 3000: HTML, 3001: HTML, 4000: JSON_OK }, { taken: false })).toEqual({ port: 3000, status: 200, asked: [3000] });
+    expect(await choose({ 3000: { status: 503 }, 4000: HTML }, { taken: false, settled: true })).toMatchObject({ port: 3000, status: 503, asked: [3000] });
+  });
+
+  it("takes the PORT it offered at once, before any port above the usual one, and waits for it while it fails", async () => {
+    expect(await choose({ 3001: HTML, 51234: MISSING })).toEqual({ port: 51234, status: 404, asked: [51234] });
+    expect(await choose({ 3001: HTML, 51234: { status: 500 } }, { settled: true })).toMatchObject({ port: 51234, status: 500 });
+  });
+
+  it("takes a page that counted up from a taken port at once, the nearest first", async () => {
+    expect(await choose({ 3002: HTML, 3001: HTML })).toMatchObject({ port: 3001 });
+    expect(await choose({ 3100: HTML })).toMatchObject({ port: 3100 });
+    expect(await choose({ 3101: HTML })).toEqual({ port: null, status: null, asked: [] });
+    expect(await choose({ 2999: HTML })).toMatchObject({ port: null });
+  });
+
+  it("doesn't take an API just above the usual port for the page, whether or not that port was taken", async () => {
+    expect(await choose({ 3001: MISSING })).toEqual({ port: null, status: null, asked: [3001] });
+    expect(await choose({ 3001: JSON_OK })).toMatchObject({ port: null });
+    expect(await choose({ 3001: MISSING, 3002: HTML })).toMatchObject({ port: 3002 });
+    expect(await choose({ 3001: HTML }, { taken: false })).toEqual({ port: null, status: null, asked: [] });
+  });
+
+  it("takes the best answer once the listeners have settled: a page, then any good answer, then one without this page", async () => {
+    const all = { 4000: MISSING, 4001: JSON_OK, 5173: HTML, 9229: {} };
+    expect(await choose(all, { taken: false })).toMatchObject({ port: null, asked: [] });
+    expect(await choose(all, { taken: false, settled: true })).toMatchObject({ port: 5173 });
+    expect(await choose({ 4000: MISSING, 4001: JSON_OK }, { settled: true })).toMatchObject({ port: 4001 });
+    expect(await choose({ 4000: MISSING }, { settled: true })).toMatchObject({ port: 4000, status: 404 });
+    expect(await choose({ 5173: HTML }, { taken: false, settled: true })).toMatchObject({ port: 5173 });
+    expect(await choose({ 5173: { status: 307 }, 4000: MISSING }, { settled: true })).toMatchObject({ port: 5173, status: 307 });
+  });
+
+  it("breaks a tie by the port printed last, then the lowest", async () => {
+    const both = { 5173: HTML, 6006: HTML };
+    expect(await choose(both, { settled: true })).toMatchObject({ port: 5173 });
+    expect(await choose(both, { settled: true, printed: [6006] })).toMatchObject({ port: 6006 });
+    expect(await choose(both, { settled: true, printed: [5173, 6006, 5173] })).toMatchObject({ port: 5173 });
+  });
+
+  it("has only a failure to report when nothing answers, and nothing at all without a listener on this machine", async () => {
+    expect(await choose({ 4000: { status: 500 } }, { settled: true })).toMatchObject({ port: 4000, status: 500 });
+    expect(await choose({}, { settled: true })).toMatchObject({ port: null });
+    expect(await choose({ 4000: HTML }, { settled: true, hosts: { 4000: "192.168.1.4" } })).toEqual({ port: null, status: null, asked: [] });
+  });
+});
+
+describe("ownHost", () => {
+  /** Each is a process group, the address family and the host it listens on, as lsof lists them. */
+  const on = (...rows: [number, string, string][]) => ownHost(rows.map(([group, family, host]) => `p${group}\ng${group}\nf12\nt${family}\nn${host}:3000`).join("\n"), 7);
+
+  it("finds the address that leads to the group when another program shares the port", () => {
+    expect(on([7, "IPv4", "127.0.0.1"])).toBe("127.0.0.1");
+    expect(on([7, "IPv6", "*"])).toBe("127.0.0.1");
+    expect(on([7, "IPv6", "*"], [8, "IPv4", "127.0.0.1"])).toBe("[::1]");
+    expect(on([7, "IPv6", "*"], [8, "IPv4", "*"])).toBe("[::1]");
+    expect(on([7, "IPv6", "*"], [8, "IPv6", "[::1]"])).toBe("127.0.0.1");
+    expect(on([7, "IPv4", "127.0.0.1"], [8, "IPv6", "*"])).toBe("127.0.0.1");
+    expect(on([7, "IPv4", "*"], [8, "IPv4", "127.0.0.1"])).toBeNull();
+    expect(on([7, "IPv6", "*"], [8, "IPv4", "127.0.0.1"], [8, "IPv6", "[::1]"])).toBeNull();
+    expect(on()).toBeNull();
+  });
+});
+
+describe("portTaken", () => {
+  const listen = (host: string, port = 0) => new Promise<{ server: Server; port: number }>((done, failed) => {
+    const server = createServer((socket) => socket.destroy());
+    server.once("error", failed).listen(port, host, () => done({ server, port: (server.address() as { port: number }).port }));
+  });
+
+  it("sees a listener on either loopback address, and waits for one that is letting go", async () => {
+    const { server, port } = await listen("127.0.0.1");
+    expect(await portTaken(port, 200)).toBe(true);
+    setTimeout(() => server.close(), 300);
+    const from = Date.now();
+    expect(await portTaken(port, 5000)).toBe(false);
+    expect(Date.now() - from).toBeLessThan(2500);
+    const six = await listen("::1").catch(() => null);
+    if (six === null) return;
+    expect(await portTaken(six.port, 0)).toBe(true);
+    await new Promise((done) => six.server.close(done));
+    expect(await portTaken(six.port, 0)).toBe(false);
+  });
+});
+
+describe("saysPortInUse", () => {
+  it("knows the ways a server says it, and tells the usual port from another one and from a server that moved on", () => {
+    for (const line of ["Error: listen EADDRINUSE: address already in use 127.0.0.1:3000", "Error: listen EADDRINUSE: address already in use :::3000", "Error: Port 3000 is already in use", "OSError: [Errno 48] Address already in use", "Error: That port is already in use.", "Something is already running on port 3000."]) {
+      expect(saysPortInUse(line, 3000), line).toBe(true);
+    }
+    for (const line of ["Error: listen EADDRINUSE: address already in use :::8080", "Port 3000 is in use, trying another one...", "Port 3000 is already in use, trying 3001 instead.", "ready on http://localhost:3000", "[Review Assistant] Port 3000 is in use by another program, so PORT is 51234 for this run."]) {
+      expect(saysPortInUse(line, 3000), line).toBe(false);
+    }
   });
 });
 
