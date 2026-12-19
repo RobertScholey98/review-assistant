@@ -3,6 +3,7 @@
  * it reads anchors, files and a few opposite words, and holds only what it can show the user a reason for. The writer is
  * told to look for the conflicts this misses.
  */
+import type { Routing } from "./orchestrator";
 import { addsUp, clash, compatibleQuantities } from "./intent";
 import { requestKey, type Conflict, type PlannedRequest, type RequestRef } from "./types";
 import { alike, isPunctuation, isValue, meant, partsIn, tokensIn, wordsIn, type Token } from "./words";
@@ -146,10 +147,11 @@ export function relationOf(a: PlannedRequest, b: PlannedRequest): string | null 
 }
 
 /**
- * Splits `requests`, oldest first, into groups in the order they will run. `open` is every request the checkout still
- * has in hand, which a new one may repeat or contradict. Every request is in exactly one group.
+ * The planner supplies group membership and dispatch order. Check for duplicates in
+ * submission order and separate conflicts from otherwise runnable groups. Older
+ * rounds without a plan retain local grouping.
  */
-export function plan<R extends PlannedRequest>(requests: readonly R[], open: readonly PlannedRequest[]): Plan<R> {
+export function plan<R extends PlannedRequest>(requests: readonly R[], open: readonly PlannedRequest[], routing?: Routing): Plan<R> {
   const duplicates = new Map<string, RequestRef>();
   const earlier: PlannedRequest[] = [...open];
   for (const request of requests) {
@@ -165,9 +167,20 @@ export function plan<R extends PlannedRequest>(requests: readonly R[], open: rea
     if (mine === undefined) chains.push([request]);
     else mine.push(request);
   }
+  const rank = (r: R) => routing?.order.get(r.chain + "." + r.seq) ?? 0;
+  const relation = (a: R, b: R) => {
+    if (!routing) return relationOf(a, b);
+    return rank(a) === rank(b) ? "grouped by the review orchestrator" : null;
+  };
+  const conflicts = new Map<string, string>();
+  const pair = (a: RequestRef, b: RequestRef) => [requestKey(a), requestKey(b)].sort().join("|");
+  if (routing) {
+    chains.sort((a, b) => rank(a[0]!) - rank(b[0]!));
+    for (const { a, b, why } of routing.conflicts) conflicts.set(pair(a, b), why);
+  }
   const conflictsOf = (chain: readonly R[], others: readonly PlannedRequest[]): Conflict[] =>
     chain.flatMap((a) => others.flatMap((b): Conflict[] => {
-      const why = conflictOf(a, b);
+      const why = conflicts.get(pair(a, b)) ?? conflictOf(a, b);
       return why === null ? [] : [{ a, b, why }];
     }));
 
@@ -193,7 +206,7 @@ export function plan<R extends PlannedRequest>(requests: readonly R[], open: rea
     const size = chain.length;
     const near = groups
       .filter((group) => group.conflicts.length === 0 && group.chains.flat().length + size <= GROUP_MAX)
-      .map((group) => ({ group, why: group.chains.flat().map((other) => relationOf(other, chain[0]!)).find((why) => why !== null) }))
+      .map((group) => ({ group, why: group.chains.flat().map((other) => relation(other, chain[0]!)).find((why) => why !== null) }))
       .find(({ why }) => why !== undefined);
     if (near === undefined) groups.push({ chains: [chain], reasons: new Set(), conflicts: [] });
     else {

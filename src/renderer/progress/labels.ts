@@ -6,7 +6,7 @@ import { displayModel, effortLabel } from "../planning/modelCatalog";
 import { plainLabel, privateLabel } from "../navigation/copy";
 
 export const roles: Record<ReviewSession["role"], string> = {
-  writer: "Writer", fix: "Fix writer", question: "Question", learn: "Learn", suggest: "Suggestions", summary: "Summary", other: "Session",
+  writer: "Writer", planner: "Review orchestrator", fix: "Fix writer", question: "Question", learn: "Learn", suggest: "Suggestions", summary: "Summary", other: "Session",
 };
 
 export function providerName(provider: string) {

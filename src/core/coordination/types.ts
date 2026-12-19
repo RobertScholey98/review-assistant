@@ -1,4 +1,5 @@
 /** What the coordinator stores and what it answers with. Nothing here talks to git, T3 or the database. */
+import type { WriterModel } from "../bridge/models";
 import type { ChainAnchor, ChainN, ItemId, ReviewId, RoundN, ThreadId, ThreadN } from "../types";
 
 /** One of the user's requests: an entry of a chain's log. */
@@ -100,6 +101,8 @@ export type Assignment = {
   readonly guidance: string | null;
   /** The plan the user reviewed for the batch this came in, which its writer is told as guidance. Null or absent for none. */
   readonly plan?: string | null;
+  /** The choice for this assignment, retained across queueing, retries and restarts. */
+  readonly writerModel?: WriterModel;
   /** Retry in a new session, whatever the last one was. */
   readonly fresh: boolean;
   readonly createdAt: string;

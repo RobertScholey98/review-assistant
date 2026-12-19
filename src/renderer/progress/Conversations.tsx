@@ -2,13 +2,13 @@ import { useState } from "react";
 import { ArrowRight, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { roundWords } from "../../core/machines";
-import { progressLabel } from "./labels";
+import { agentLabel, progressLabel } from "./labels";
 import { chainCounts, FILTER_LABEL, type ChainFilter } from "../commentsPage";
 import { returnedWork } from "../navigation/handback";
 import { roundGroups } from "../chainPage";
 import { BatchSharing } from "../feedback/SharedQuestions";
 import type { Progress } from "./Changes";
-import { pendingEntries } from "./model";
+import { pendingEntries, retryPlanning } from "./model";
 import { commentLabel } from "./work";
 import { checkBatch, useBatch } from "./useBatch";
 
@@ -19,6 +19,8 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
   const [notice, setNotice] = useState("");
   const pending = pendingEntries(review);
   const count = pending.length;
+  const retry = retryPlanning(review);
+  const retryAll = retry && !retry.only && !retry.plan;
   if (!count && !notice && !error) return null;
   const send = () => batch.send(async (key) => {
     if (!api) return false;
@@ -32,7 +34,7 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
       }
       const r = await api.act(review.review.id, { kind: "send_round", batchToken: review.batchToken });
       if (!r.ok) { setError(progressLabel(review, r.error.message)); return false; }
-      setNotice("Requests submitted. You can follow them in Activity.");
+      setNotice("Follow the requests in Activity.");
       return true;
     } catch {
       setError("Couldn’t confirm the send. Check Activity before trying again.");
@@ -47,12 +49,14 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">Pending requests · {count}</h3>
           {api && <Button onClick={() => void send()} disabled={batch.busy || !!batch.blocked} data-status-send>
-            <Send aria-hidden />Send changes
+            <Send aria-hidden />{review.batchPlanning?.state === "planning" ? "Planning…" : retryAll ? "Retry planning" : "Send changes"}
           </Button>}
         </div>
         {review.privateRuntime && review.ownership !== "peer" && <p className="text-xs text-fg-muted">
+          {review.orchestrator && <>Planning with {agentLabel(review.orchestrator)}. </>}
           The writer can commit fixes locally on <code>{review.review.tip}</code>. Later requests stay pending.
         </p>}
+        {review.batchPlanning?.state === "failed" && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(review, review.batchPlanning.problem)}</p>}
         <BatchSharing review={review} requests={pending} />
         {batch.blocked && <p className="text-warning">{batch.blocked}</p>}
         <details open={!compact && count <= 4}>

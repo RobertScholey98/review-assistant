@@ -10,7 +10,7 @@ import type { ReviewSession } from "../../core/types";
 import { Effects, type Progress } from "./Changes";
 import { FileList, FilteredList } from "./FileList";
 import { interruption, pendingNow } from "./session";
-import { progressLabel, sessionStatus } from "./labels";
+import { agentLabel, progressLabel, sessionStatus } from "./labels";
 import { forThread, leaseText } from "./model";
 import { commentLabel, conflictChoices, conflictImpact, conflictLabel, conflictOrder, matchesRequest, recoveredResponse, replyCount, requestOutcome, requestReply, retryAction, retryDescription, retryPlan, retryStep, workTitle } from "./work";
 
@@ -263,6 +263,9 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
           <h3 className="min-w-0 grow basis-picker text-lg font-semibold tracking-tight">{title}</h3>
           {active && <Button variant={linked && pendingNow(linked) ? "accent" : "outline"} onClick={() => p.activity(active)}>{linked && pendingNow(linked) ? "Respond in session" : "View session"}</Button>}
         </div>
+        {a.writerModel && <p className="text-xs text-fg-muted" data-assigned-writer>
+          Assigned writer · {agentLabel({ ...a.writerModel, access: linked?.agent?.access ?? p.review.agent?.access })}
+        </p>}
         {stopped && <p className="text-fg-muted" data-attempt-interruption>{stopped} · Attempt {latest?.n}</p>}
         {reason && !(inPlan?.retry === "reply" && reason === "Committed with no reply for the request.") && <p className="font-medium text-warning">{reason}</p>}
         {a.state === "queued" && <p>The next attempt will start automatically when the checkout is free.</p>}

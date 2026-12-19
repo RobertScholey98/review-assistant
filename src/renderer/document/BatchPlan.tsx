@@ -25,12 +25,13 @@ export function BatchPlan({ api, review, batch, close, send, busy, returnTo }: {
   const plan = useAdvice(api, review, { kind: "plan", batch });
   const words = edited ?? plan.text ?? "";
   const stale = batch !== review.batchToken;
-  const provider = review.agent ? providerName(review.agent.provider) : "Review";
+  const planner = review.orchestrator ?? review.agent;
+  const provider = planner ? providerName(planner.provider) : "Review";
   return <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
     <DialogContent size="form" data-batch-plan initialFocus={field} finalFocus={returnTo}>
       <DialogHeader heading="Plan changes" />
       <DialogBody>
-        <DialogDescription className="text-fg-muted">{provider} drafts a read-only plan from pending requests and committed code. Send with plan starts work and shares your edited plan with every writer in this batch.</DialogDescription>
+        <DialogDescription className="text-fg-muted">{provider} drafts a read-only plan from pending requests and committed code. Send with plan uses your guidance to group the requests and shares it with every writer in this batch.</DialogDescription>
         <section className="grid min-w-0 gap-2" data-plan-scope>
           <h3 className="font-semibold">{requests.length} pending {requests.length === 1 ? "request" : "requests"}</h3>
           <div className="grid max-h-inspector min-w-0 gap-2 overflow-auto wrap-anywhere">

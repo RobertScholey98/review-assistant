@@ -55,11 +55,15 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; refuse?: str
       writeFileSync(${JSON.stringify(join(dir, "server-runtime.json"))}, JSON.stringify({ pid: process.pid, origin: "http://127.0.0.1:1234" }));
       // The real one saves each provider's check shortly after it opens.
       const models = ${JSON.stringify(options.models ?? null)};
-      if (models) setTimeout(() => {
+      function publish() {
         mkdirSync(${JSON.stringify(join(home, "runtime", "caches"))}, { recursive: true });
         for (const provider of ["codex", "claudeAgent"]) writeFileSync(${JSON.stringify(join(home, "runtime", "caches"))} + "/" + provider + ".json", JSON.stringify({
           instanceId: provider, driver: provider, enabled: true, installed: true, status: "ready", auth: { status: "unknown" }, checkedAt: new Date().toISOString(), models: models[provider] }));
-      }, 200);
+      }
+      if (models) setTimeout(publish, 200);
+      process.on("message", message => {
+        if (models && message === "review:refresh-providers") publish();
+      });
       setInterval(() => {}, 1000);
     } else if (args[1] === "start") {
       if (refuse) { console.error(refuse); process.exit(1); }
@@ -189,13 +193,14 @@ describe("listing the models", () => {
     const { bridge, start, startCall } = fixture({ models: {
       ...models, codex: [
         { ...models.codex[0], capabilities: { optionDescriptors: [] } },
-        { slug: "future", name: "Future", capabilities: { optionDescriptors: [{
+        { slug: "future", name: "Future", isDefault: true, capabilities: { optionDescriptors: [{
           type: "select", id: "reasoningEffort", currentValue: "low",
           options: [{ id: "low", label: "Low" }, { id: "deep", label: "Deep", isDefault: true }],
         }] } },
       ],
     } });
     const catalog = await bridge.models({ start: true });
+    expect(bridge.defaultAgent?.()).toEqual({ provider: "codex", model: "future", effort: "deep" });
     expect(catalog.providers[0]?.models.map(m => m.efforts)).toEqual([[], [
       { id: "low", label: "Low", isDefault: false }, { id: "deep", label: "Deep", isDefault: true },
     ]]);
@@ -204,18 +209,44 @@ describe("listing the models", () => {
     expect(startCall()?.args).not.toContain("--option");
   });
 
-  it("starts nothing until a person asks, and then no thread", async () => {
+  it("reads passively across restarts and coalesces concurrent checks without starting a thread", async () => {
     const { bridge, runtime, open, calls } = fixture({ models });
     expect(await bridge.models()).toMatchObject({ problem: null, providers: [{ provider: "codex", source: "none", checkedAt: null, models: [] }, { provider: "claudeAgent", source: "none" }] });
     expect(calls()).toEqual([]);
     const [live, again] = await Promise.all([bridge.models({ start: true }), bridge.models({ start: true })]);
     expect([ids(live), live.problem]).toEqual([[["live", "gpt-6.1-terra"], ["live", "claude-sonnet-5-5"]], null]);
     expect(again).toEqual(live);
+    const fresh = bridge.models({ start: true });
+    expect(bridge.models({ start: true })).toBe(fresh);
+    const updated = await fresh;
+    expect(updated.problem).toBeNull();
+    expect(updated.providers.map(p => p.checkedAt)).not.toEqual(live.providers.map(p => p.checkedAt));
     expect(calls().map((c) => c.args[0])).toEqual(["serve"]);
     await runtime.close();
     const later = await open().bridge.models();
     expect(ids(later)).toEqual([["saved", "gpt-6.1-terra"], ["saved", "claude-sonnet-5-5"]]);
     expect(calls()).toHaveLength(1);
+  });
+
+  it("retains the provider's reasoning choices across window reloads after a failed refresh, until a successful replacement", async () => {
+    const { bridge, home } = fixture();
+    const dir = join(home, "runtime", "caches");
+    mkdirSync(dir, { recursive: true });
+    const write = (status: string, models: unknown[]) => writeFileSync(join(dir, "codex.json"), JSON.stringify({
+      instanceId: "codex", driver: "codex", enabled: true, installed: true, status, auth: { status: "unknown" },
+      checkedAt: new Date().toISOString(), models,
+    }));
+    write("ready", [{ slug: "workhorse", name: "Workhorse", capabilities: { optionDescriptors: [
+      { type: "select", id: "reasoningEffort", options: [{ id: "high", label: "High" }, { id: "max", label: "Max" }] },
+    ] } }]);
+    expect((await bridge.models()).providers[0]?.models[0]?.id).toBe("workhorse");
+    write("error", [{ slug: "preset", name: "Preset" }]);
+    expect((await bridge.models()).providers[0]).toMatchObject({
+      source: "saved", complete: false, problem: "check_failed",
+      models: [{ id: "workhorse", efforts: [{ id: "high" }, { id: "max" }] }],
+    });
+    write("ready", []);
+    expect((await bridge.models()).providers[0]?.models).toEqual([]);
   });
 
   it("gives what was saved, and says why, when the check can't be made", async () => {

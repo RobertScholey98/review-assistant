@@ -1,23 +1,11 @@
 import { localTimestamp } from "../time";
-import { models } from "./choices";
 import type { AgentChoice, Result } from "../../core/types";
-import { checkModel, findModel, supportsEffort, type EffortOption, type ModelCatalog, type ModelOption } from "../../core/bridge/models";
+import { checkModel, fallbackModels, findModel, supportsEffort, type EffortOption, type ModelCatalog, type ModelOption } from "../../core/bridge/models";
 
 export type { ModelCatalog };
 export type ReadModels = (start?: boolean) => Promise<Result<ModelCatalog>>;
 
-/** A failed provider can return an empty list alongside another provider's successful refresh. */
-export function refreshedCatalog(previous: ModelCatalog | undefined, next: ModelCatalog): ModelCatalog {
-  if (!previous) return next;
-  return {
-    ...next,
-    providers: next.providers.map(entry => {
-      if (entry.models.length || !(entry.problem || next.problem)) return entry;
-      const saved = previous.providers.find(old => old.provider === entry.provider);
-      return saved?.models.length ? { ...saved, problem: entry.problem } : entry;
-    }),
-  };
-}
+export { refreshedCatalog } from "../../core/bridge/models";
 
 const problems = {
   not_installed: "The provider isn’t installed.",
@@ -103,16 +91,17 @@ export function modelListHeight(count: number, row: number, controls: number, av
 export type ModelRow = Choice & { label: string; detail: string; favorite: boolean; selected: boolean };
 
 /** Browsing a provider never selects it. A search spans both providers, including their aliases. */
-export function pickerRows(catalog: ModelCatalog | undefined, agent: Choice | null, favorites: readonly Choice[], source: Source, query: string, suggestion?: ModelOption) {
+export function pickerRows(catalog: ModelCatalog | undefined, agent: Choice | null, favorites: readonly Choice[], source: Source, query: string, suggestion?: ModelOption, only?: Choice["provider"]) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const result: ModelRow[] = [];
   for (const provider of ["codex", "claudeAgent"] as const) {
+    if (only && provider !== only) continue;
     if (!words.length && source !== "favorites" && provider !== source) continue;
     const entry = catalog?.providers.find(entry => entry.provider === provider);
     const list = entry?.models ?? [];
     const current = agent?.provider === provider ? agent.model.trim() : null;
     const byId = new Map<string, ModelOption | undefined>(list.map(m => [m.id, m]));
-    if (!list.length) byId.set(models[provider], undefined);
+    if (!list.length) byId.set(fallbackModels[provider], undefined);
     for (const item of favorites) if (item.provider === provider && !byId.has(item.model)) byId.set(item.model, undefined);
     if (current && !byId.has(current)) byId.set(current, undefined);
     for (const [model, option] of byId) {
@@ -123,7 +112,7 @@ export function pickerRows(catalog: ModelCatalog | undefined, agent: Choice | nu
       if (!words.every(w => searchable.includes(w))) continue;
       const alias = !option && list.some(item => item.aliases.some(name => name.toLowerCase() === model.toLowerCase()));
       const detail = option ? option.legacy ? "Legacy" : option.isDefault ? "Default" : ""
-        : alias ? "Alias" : list.length && entry?.complete ? "Unlisted" : model === models[provider] ? "Preset" : "Custom";
+        : alias ? "Alias" : list.length && entry?.complete ? "Unlisted" : model === fallbackModels[provider] ? "Preset" : "Custom";
       result.push({ provider, model, label, detail, favorite, selected: model === current });
     }
   }

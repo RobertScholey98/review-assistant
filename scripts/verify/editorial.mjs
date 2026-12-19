@@ -1,3 +1,4 @@
+import { scriptPlanner } from "../lib/scriptPlanner.mjs";
 // The editorial walk: the reading seed's review in Chromium, served by the integrated server with a FakeBridge, checking
 // what the reader can do with an item's story without anything being sent.
 //
@@ -173,7 +174,9 @@ async function draftOnly(page, button, words) {
   need((await box.inputValue()).endsWith("Edited by the reader."), "the draft kept no edit");
   const send = dialog.locator("[data-send-now]");
   const pending = dialog.locator("[data-add-pending]");
-  const controls = { send: await send.count(), pending: await pending.count(), hint: (await dialog.locator("[data-comment-hint]").innerText()).trim() };
+  const hint = await box.evaluate(el => el.ariaDescribedByElements?.map(node => node.textContent).join(" ").trim());
+  need(hint, "the suggested comment has no action hint");
+  const controls = { send: await send.count(), pending: await pending.count(), hint };
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await dialog.waitFor({ state: "detached" });
   await sleep(300);
@@ -367,6 +370,7 @@ await walk("literal-markup", async ({ page, openItem }) => {
 // The lightweight agent is scripted. Drive actual starts, polls, storage and item overlays.
 const responses = new Map();
 bridge.final = async thread => responses.get(thread) ?? null;
+scriptPlanner(bridge);
 async function complete(index, text) {
   const started = await until(async () => bridge.started[index], Boolean, "read-only start");
   need(started.agent.access === "read-only", "an advisory session could write");
@@ -435,7 +439,9 @@ await walk("plan-before-sending", async ({ page, openItem, shot }) => {
   await shot("proposal");
   need(bridge.started.length === index + 1, "planning started a writer");
   await dialog.getByRole("button", {name:"Send with plan"}).click();
-  const writer = await until(async () => bridge.started[index + 1], Boolean, "writer");
+  const assignmentPlan = await until(async () => bridge.started[index + 1], Boolean, "orchestrator");
+  need(assignmentPlan.agent.access === "read-only" && assignmentPlan.message.includes(edited), "orchestrator missed guidance");
+  const writer = await until(async () => bridge.started[index + 2], Boolean, "writer");
   need(writer.message.includes(edited), "the writer did not get the edited plan");
   return {pending:(await outbound()).pending};
 });

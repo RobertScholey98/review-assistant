@@ -1568,7 +1568,9 @@ describe("the whole service", () => {
   it("sends, answers and finishes a private round through the routes the app already has", async () => {
     const repo = new App().repo;
     const home = tempDir("review-service-");
-    const bridge = new PrivateBridge();
+    const bridge = Object.assign(new PrivateBridge(), {
+      final: async () => ({ kind: "text" as const, text: JSON.stringify({ groups: [["1.1"]], conflicts: [] }) }),
+    });
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     try {
       const { review } = good(await service.createReview({ path: repo.root, title: "Scratch", base: "main", tip: "feature", instructions: "" }));
@@ -1576,13 +1578,15 @@ describe("the whole service", () => {
       const { chain } = good(await service.startChain(review, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
       good(await service.act(review, { kind: "send_round" }));
       await service.idle();
-      expect(bridge.started).toHaveLength(1);
+      expect(bridge.started).toHaveLength(2);
+      expect(bridge.started[1]?.agent?.access).toBe("read-only");
+      bridge.finish(bridge.started[1]!.thread);
       bridge.finish(generator);
       await service.pollAsks();
       await service.pollRounds();
       await service.idle();
-      expect(bridge.started).toHaveLength(2);
-      const writer = bridge.started[1]!;
+      expect(bridge.started).toHaveLength(3);
+      const writer = bridge.started[2]!;
       expect(writer.thread).not.toBe(generator);
       const context = good(await service.context(review, { thread: writer.thread, item: null }));
       expect(context.thread).toMatchObject({ author: true, roundsSent: true });

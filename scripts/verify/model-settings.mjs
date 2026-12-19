@@ -30,14 +30,17 @@ async function verify(browser, width, height, theme, textSize) {
   const press = key => page.keyboard.press(key);
   const picker = find("[data-model-picker]");
   const reads = [], overflow = [];
+  let retire = false;
+  const initial = Promise.withResolvers();
   let app;
   try {
     app = await privateFixture(home, bridge => {
       bridge.models = async ({ start } = {}) => {
         reads.push(start ? "refresh" : "saved");
+        if (start) await initial.promise;
         const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
         // The refreshed list no longer offers the saved effort, but still has the same model.
-        if (start) levels.splice(levels.indexOf("xhigh"), 1);
+        if (retire) levels.splice(levels.indexOf("xhigh"), 1);
         return {
           problem: null,
           providers: [
@@ -80,6 +83,9 @@ async function verify(browser, width, height, theme, textSize) {
     await show();
     await click('[data-text-provider="claudeAgent"]');
     await wait('[data-model-option="' + fable + '"]');
+    check("Saved models are usable while the background check is pending",
+      reads.join() === "saved,refresh", reads.slice());
+    initial.resolve();
     await bounds("provider");
     await find("[data-model-search]").fill("Astra");
     await press("ArrowDown");
@@ -107,7 +113,8 @@ async function verify(browser, width, height, theme, textSize) {
     await show();
     await wait('[data-effort-level="xhigh"][aria-checked="true"]');
     check("Reopened with Extra High selected and Medium separately identified as the default",
-      (await find('[data-effort-level="medium"]').innerText()).includes("Default") && !reads.includes("refresh"), reads.slice());
+      (await find('[data-effort-level="medium"]').innerText()).includes("Default") && reads.join() === "saved,refresh,saved,refresh", reads.slice());
+    retire = true;
     await click("[data-check-models]");
     await find("[data-model-picker-effort]").getByText(/unavailable/i).waitFor();
     check("Refreshing cannot quietly replace a retired level", saved().effort === "xhigh"
@@ -127,11 +134,120 @@ async function verify(browser, width, height, theme, textSize) {
     await picker.waitFor({ state: "hidden" });
     await wait("[data-text-model]:focus");
     check("Enter resumes Follow review and returns focus", (await followed).ok() && saved() === "review", saved());
-    check("Only the explicit refresh requests a check", reads.filter(r => r === "refresh").length === 1, reads);
+    const setting = async (selector, matches) => {
+      const saved = page.waitForResponse(response => response.url() === app.origin + "/v1/ui/prefs"
+        && response.request().method() === "POST" && matches(response.request().postDataJSON().settings ?? {}));
+      await click(selector);
+      assert((await saved).ok());
+    };
+    const defaults = () => app.server.service.prefs().data.settings;
+    const control = key => '[data-setting="' + key + '"] [data-default-model]';
+    await setting('[data-default-provider="claudeAgent"]', s => s.defaultProvider === "claudeAgent");
+    await click(control("codexDefault"));
+    await wait("[data-model-search]:focus");
+    await bounds("Codex default");
+    await find("[data-model-search]").fill("fable");
+    check("Searching the Codex default cannot select a Claude model", !await page.locator("[data-model-option]").count());
+    await find("[data-model-search]").fill("");
+    await setting('[data-effort-level="ultra"]', s => s.codexDefault?.effort === "ultra");
+    await click("[data-model-done]");
+    await click(control("claudeDefault"));
+    await wait("[data-model-search]:focus");
+    await bounds("Claude default");
+    await setting('[data-effort-level="max"]', s => s.claudeDefault?.effort === "max");
+    await click("[data-model-done]");
+    await picker.waitFor({ state: "hidden" });
+    await click("[data-orchestrator-model]");
+    await wait("[data-model-search]:focus");
+    await click('[data-orchestrator-provider="codex"]');
+    await click('[data-model-option="' + astra + '"]');
+    await setting('[data-effort-level="high"]', s => s.orchestratorModel?.effort === "high");
+    await bounds("Review orchestrator");
+    await click("[data-model-done]");
+    await picker.waitFor({ state: "hidden" });
+    check("The orchestrator has its own model and effort", defaults().orchestratorModel?.model === astra
+      && defaults().orchestratorModel?.provider === "codex" && defaults().codexDefault.effort === "ultra", defaults());
+    await click("[data-writers-model]");
+    await wait("[data-model-search]:focus");
+    await click('[data-writers-provider="codex"]');
+    await click('[data-model-option="' + astra + '"]');
+    await click('[data-effort-level="high"]');
+    await click('[data-effort-level="ultra"]');
+    await bounds("Allowed writers");
+    await click('[data-model-option="' + fixed + '"]');
+    check("A fixed model only offers its own default", (await options()).join() === "default");
+    await click('[data-writers-provider="claudeAgent"]');
+    await click('[data-model-option="' + fable + '"]');
+    await wait('[data-effort-level="low"]:focus');
+    await press("ArrowDown");
+    await press("ArrowDown");
+    await press("ArrowDown");
+    await wait('[data-effort-level="max"]:focus');
+    await press("Space");
+    await setting("[data-model-done]", s => s.allowedWriters?.length === 3);
+    await picker.waitFor({ state: "hidden" });
+    const expected = [[astra, "high"], [astra, "ultra"], [fable, "max"]];
+    check("Only the checked model and level combinations are saved", JSON.stringify(defaults().allowedWriters.map(w => [w.model, w.effort])) === JSON.stringify(expected));
+    const guidance = "- Use Astra High for UI work.\n- Use Fable for interconnected changes.";
+    await find("[data-model-guidance]").fill(guidance);
+    await find("[data-save-model-guidance]").waitFor();
+    await page.waitForFunction(() => {
+      const button = document.querySelector("[data-save-model-guidance]").getBoundingClientRect();
+      return button.bottom <= document.querySelector("[data-settings-body]").getBoundingClientRect().bottom + 1;
+    });
+    await setting("[data-save-model-guidance]", s => s.modelGuidance === guidance);
+    await wait("[data-model-guidance]:focus");
+    await click('[data-settings-page="reading"]');
+    await click('[data-settings-page="agent"]');
+    check("Model guidance keeps its original lines across pages", await find("[data-model-guidance]").inputValue() === guidance);
+    await find("[data-model-guidance]").scrollIntoViewIfNeeded();
+    await shot("guidance", "The saved rules for routing work between allowed writers");
+    await click("[data-writers-model]");
+    await wait("[data-model-search]:focus");
+    await click('[data-writers-provider="favorites"]');
+    check("Allowed shows both saved models", await page.locator("[data-model-option]").count() === 2);
+    await click('[data-model-option="' + astra + '"]');
+    await wait('[data-effort-level="high"][aria-checked="true"]');
+    await click('[data-effort-level="ultra"]');
+    await press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    check("Escape discards changes to allowed levels", defaults().allowedWriters.length === 3);
+    await click("[data-writers-model]");
+    await wait("[data-model-search]:focus");
+    await setting("[data-use-writer]", s => s.allowedWriters === null);
+    await picker.waitFor({ state: "hidden" });
+    check("Returning to the review writer leaves the planner unchanged", defaults().allowedWriters === null && defaults().orchestratorModel.effort === "high");
+    check("Returning to a single writer preserves the guidance", defaults().modelGuidance === guidance);
+    await find("[data-model-guidance]").fill("");
+    await setting("[data-save-model-guidance]", s => s.modelGuidance === "");
+    check("Guidance can be cleared independently", defaults().modelGuidance === "");
+    await shot("defaults", "Separate default model and reasoning choices for Codex and Claude");
+    check("The two defaults are independent of the short writing preference", defaults().codexDefault.model === astra
+      && defaults().claudeDefault.model === fable && saved() === "review", defaults());
+    await press("Escape");
+    await page.locator("[data-new-review]").first().click();
+    await wait('[data-plan-model="' + fable + '"] [data-plan-effort="max"]');
+    check("New review uses the chosen provider, model and level with Ask first access",
+      app.server.service.agentDefaults().data.access === "ask");
+    await press("Escape");
+    await find("[data-new-review-dialog]").waitFor({ state: "hidden" });
+    await press("ControlOrMeta+Comma");
+    await click('[data-settings-page="agent"]');
+    await click(control("claudeDefault"));
+    await setting("[data-use-recommended]", s => s.claudeDefault === null);
+    await click("[data-orchestrator-model]");
+    await setting("[data-follow-review]", s => s.orchestratorModel === null);
+    check("Follow writer restores the review model without changing provider defaults", defaults().codexDefault.effort === "ultra");
+    await wait(control("claudeDefault") + ' [data-default-effort="high"]');
+    check("Restoring Claude recommendations preserves the Codex default", defaults().codexDefault.effort === "ultra");
+    await setting('[data-default-provider="auto"]', s => s.defaultProvider === "auto");
+    check("One check per window plus one manual refresh, independent of picker opens",
+      reads.join() === "saved,refresh,saved,refresh,refresh", reads);
     check("No starts, sends, renderer errors or external calls",
       app.bridge.started.length === 0 && app.bridge.sent.length === 0 && errors.length === 0, errors);
     check("Picker stays within Settings for each provider and after refresh", overflow.length === 0, overflow);
   } finally {
+    initial.resolve();
     report({ reads });
     await page.close();
     await app?.server.close();

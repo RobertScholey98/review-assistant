@@ -81,7 +81,14 @@ export function writeBlocked(review: ReviewView, own?: number) {
   return null;
 }
 
+/** Retry must never turn a single follow-up into a full batch, or lose the user's guidance. */
+export function retryPlanning(review: ReviewView) {
+  const state = review.batchPlanning;
+  return state?.state === "failed" && state.batch.batchToken === review.batchToken ? state.batch : undefined;
+}
+
 export function batchBlocked(review: ReviewView) {
+  if (review.batchPlanning?.state === "planning") return "Planning is in progress. Writers will start once the plan is ready.";
   if (review.privateRuntime && !review.review.settledAt && !review.rounds.open.length) {
     return review.ownership === "peer" ? "Feedback stays in this review. Copy it from Messages when ready." : "No pending changes. Choose Add to pending in a comment to start a batch.";
   }

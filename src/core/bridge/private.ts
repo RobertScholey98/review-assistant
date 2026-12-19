@@ -11,7 +11,7 @@ import {
   type AgentOptions, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl,
 } from "./session";
 import { savedModels } from "./modelCache";
-import { EFFORT_OPTION, findModel, supportsEffort, type ModelCatalog } from "./models";
+import { EFFORT_OPTION, findModel, providerChoice, refreshedCatalog, supportsEffort, type ModelCatalog } from "./models";
 import { createThreadBridge, type Run } from "./t3";
 
 /** The bridge the private runtime gives the service: the external one, plus choosing an agent and controlling it. */
@@ -23,13 +23,12 @@ export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
   /** The final text of a run that `start` or `send` named, or of the one that carried on from it after a restart. Null while it is under way. */
   answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
   /**
-   * The models each provider lists, with no agent turn. It reads what was saved and starts nothing, unless `start` is
-   * set, which is for a person who asks: that opens the runtime and waits for its check. It never throws.
+   * A passive read never starts a process. A scheduled or manual refresh opens the
+   * runtime if needed and checks the providers without starting a model turn.
    */
   models(options?: { readonly start?: boolean }): Promise<ModelCatalog>;
 };
 
-const DEFAULT_MODEL = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5" };
 /** The runtime starts the run that carries on just after it opens, so a cancelled run is read again after this long. */
 const RESUME_MS = 1500;
 /** How long a person who asks for the models waits for the check the runtime makes as it opens. */
@@ -160,11 +159,13 @@ export function createPrivateRuntime(options: Options) {
     }
   }
 
-  /** What a start without its own choice runs: REVIEW_PROVIDER, REVIEW_MODEL and REVIEW_EFFORT, or the defaults. */
+  const choiceFor = (provider: AgentOptions["provider"], model?: string, effort?: string) =>
+    providerChoice(provider, savedModels(dir, provider, null), model, effort);
+
   function defaultAgent(): AgentOptions {
     const provider = env.REVIEW_PROVIDER || "codex";
     if (provider !== "codex" && provider !== "claudeAgent") throw new Error("Choose codex or claudeAgent as REVIEW_PROVIDER.");
-    const chosen = agentOptionsShape.safeParse({ provider, model: env.REVIEW_MODEL || DEFAULT_MODEL[provider], effort: env.REVIEW_EFFORT || "low" });
+    const chosen = agentOptionsShape.safeParse(choiceFor(provider, env.REVIEW_MODEL, env.REVIEW_EFFORT));
     if (!chosen.success) throw new Error(`Check REVIEW_MODEL and REVIEW_EFFORT. ${issues(chosen.error)}`);
     return chosen.data;
   }
@@ -205,23 +206,41 @@ export function createPrivateRuntime(options: Options) {
     }
   }
 
-  async function models({ start = false }: { readonly start?: boolean } = {}): Promise<ModelCatalog> {
-    const read = (): ModelCatalog["providers"] => {
-      const open = active !== undefined && ownsState(state, active);
-      return PROVIDERS.map((provider) => savedModels(dir, provider, open ? openedAt : null));
-    };
-    if (!start) return { providers: read(), problem: null };
+  const readModels = () => {
+    const open = active !== undefined && ownsState(state, active);
+    return PROVIDERS.map(provider => savedModels(dir, provider, open ? openedAt : null));
+  };
+  // A failed probe can replace the runtime files with an empty list or presets.
+  // Keep the last usable catalogue across window reloads. Execution still checks
+  // the runtime directly, and a successful empty list clears the saved models.
+  let lastCatalog: ModelCatalog | undefined;
+  const remember = (next: ModelCatalog) => lastCatalog = refreshedCatalog(lastCatalog, next);
+  let checking: Promise<ModelCatalog> | undefined;
+  function models({ start = false }: { readonly start?: boolean } = {}): Promise<ModelCatalog> {
+    if (start && checking) return checking;
+    const saved = remember({ providers: readModels(), problem: null });
+    if (!start) return Promise.resolve(saved);
+    checking = refreshModels().then(remember).finally(() => { checking = undefined; });
+    return checking;
+  }
+
+  async function refreshModels(): Promise<ModelCatalog> {
     try {
+      // Boot already schedules a probe. An existing runtime must actually run a
+      // new one, even if its previous snapshot was written during this session.
+      const previous = active && ownsState(state, active) ? readModels() : undefined;
       await ready();
+      if (previous && active?.connected) active.send("review:refresh-providers", () => {});
       const deadline = Date.now() + (options.modelsMs ?? MODELS_MS);
-      let providers = read();
-      while (providers.some((p) => p.source !== "live") && Date.now() < deadline) {
+      let providers = readModels();
+      const fresh = () => providers.every((p, i) => p.source === "live" && p.checkedAt !== previous?.[i]?.checkedAt);
+      while (!fresh() && Date.now() < deadline) {
         await delay(100, undefined, { signal: shutdown.signal });
-        providers = read();
+        providers = readModels();
       }
-      return { providers, problem: providers.every((p) => p.source === "live") ? null : "The runtime hasn't finished checking every provider. Try again in a moment." };
+      return { providers, problem: fresh() ? null : "The runtime hasn't finished checking every provider. Try again in a moment." };
     } catch (error) {
-      return { providers: read(), problem: shutdown.signal.aborted ? "Review Assistant is closing." : safeText(errorText(error), 300) };
+      return { providers: readModels(), problem: shutdown.signal.aborted ? "Review Assistant is closing." : safeText(errorText(error), 300) };
     }
   }
 
@@ -237,7 +256,7 @@ export function createPrivateRuntime(options: Options) {
   const threads = createThreadBridge(invoke, settings);
 
   /** The runtime refuses a model or effort the provider does not list, so a start never runs on another one. */
-  async function start({ agent, ...input }: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult> {
+  async function start({ agent, attachments, ...input }: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult> {
     let chosen: AgentOptions;
     let option: string[] = [];
     try {
@@ -257,6 +276,7 @@ export function createPrivateRuntime(options: Options) {
       return { kind: "failed", error: safeText(errorText(e)) };
     }
     const { provider, model, access } = chosen;
+    if (attachments?.length && access !== "read-only") return { kind: "failed", error: "Chat files require read-only access." };
     const flags = [
       "--provider", provider, "--model", model, ...option,
       ...(access === undefined ? [] : ["--runtime-mode", RUNTIME_MODE[access]]),
@@ -276,12 +296,14 @@ export function createPrivateRuntime(options: Options) {
       : `Read the bundled use-review instructions at ${JSON.stringify(skill)} before starting.` +
         `\nUse REVIEW_RUNTIME=private and node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
     return createThreadBridge(
-      ([command = "start", ...args], message, timeoutMs, cwd) => invoke([command, ...flags, ...args], message, timeoutMs, cwd),
+      ([command = "start", ...args], message, timeoutMs, cwd) => command === "start" && attachments?.length
+        ? invoke([command, ...flags, "--review-files", ...args], JSON.stringify({ message, attachments }), timeoutMs, cwd)
+        : invoke([command, ...flags, ...args], message, timeoutMs, cwd),
       settings,
     ).start({ ...input, message: [input.message, instructions, ...grants].join("\n") });
   }
 
-  const bridge: PrivateBridge = { ...threads, defaultAgent, start, activity, answer, control, models, registersCheckout: true };
+  const bridge: PrivateBridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models, registersCheckout: true };
 
   return {
     bridge, ready, register,

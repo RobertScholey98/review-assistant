@@ -12,6 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ChainN, ReviewId, RoundN, ThreadId, ThreadN } from "../types";
 import { checkoutOf, commitsBetween, readCheckout, type CheckoutState, type Commit } from "./checkout";
 import { claimOf } from "./claim";
+import { routingId, type Routing } from "./orchestrator";
 import { plan } from "./plan";
 import { createTables } from "./schema";
 import {
@@ -83,6 +84,7 @@ function outcomeOf(request: CoordinatedRequest, commits: readonly string[], appr
 const refOf = ({ review, chain, seq }: RequestRef): RequestRef => ({ review, chain, seq });
 
 export type Enrolment = {
+  readonly routing?: Routing;
   readonly review: ReviewId;
   readonly round: RoundN;
   readonly checkout: string;
@@ -310,13 +312,24 @@ export class Coordinator {
     return this.#requests("review_id = ? AND chain_n = ? AND seq = ?", ref.review, ref.chain, ref.seq)[0]?.basis ?? null;
   }
 
+  /** Earlier sent work in this review only. Pending entries never enter this set. */
+  openForPlanning(review: ReviewId) {
+    return this.#requests(`review_id = ? AND passed_over = 0 AND text <> '' AND assignment_id IN
+      (SELECT id FROM coordination_assignment WHERE state IN ${OPEN})`, review)
+      .filter(r => !accountedFor(r.outcome));
+  }
+
   /** Groups a round's requests and queues each group for the checkout. A request already in a group stays there. */
   enrol(input: Enrolment): void {
     this.#tx(() => {
       for (const request of input.requests) this.noteRequest(request, request.basis);
       const fresh = input.requests.filter((r) => this.#get("SELECT 1 FROM coordination_request WHERE review_id = ? AND chain_n = ? AND seq = ? AND assignment_id IS NULL", r.review, r.chain, r.seq) !== undefined);
-      const open = this.#requests(`assignment_id IN (SELECT id FROM coordination_assignment WHERE checkout = ? AND state IN ${OPEN})`, input.checkout).filter((r) => !accountedFor(r.outcome));
-      const { groups, duplicates } = plan(fresh, open);
+      // Keep local checkout safeguards across reviews. A review can also have
+      // unfinished requests in a previous checkout that the planner considered.
+      const open = this.#requests(`assignment_id IN (SELECT id FROM coordination_assignment
+        WHERE (checkout = ? OR review_id = ?) AND state IN ${OPEN})`, input.checkout, input.routing ? input.review : null)
+        .filter((r) => !accountedFor(r.outcome));
+      const { groups, duplicates } = plan(fresh, open, input.routing);
       const at = this.#at();
       for (const group of groups) {
         const held = group.conflicts.length > 0;
@@ -339,6 +352,7 @@ export class Coordinator {
         this.#event("assigned", { checkout: input.checkout, review: input.review, assignment: id }, {
           requests, grouping: group.grouping, head: input.head, versions, duplicates: group.requests.flatMap((r) => duplicates.get(requestKey(r)) ?? []),
           ...(input.plan ? { plan: input.plan } : {}),
+          writerModel: input.routing?.writers.get(routingId(group.requests[0]!)),
         });
         if (held) this.#hold(id, "conflict", conflictMessage(group.conflicts), conflictDetail(group.conflicts));
       }
@@ -982,12 +996,17 @@ export class Coordinator {
   }
 
   #assignments(where: string, ...args: Value[]): Assignment[] {
-    const plan = "(SELECT json_extract(e.detail_json, '$.plan') FROM coordination_event e WHERE e.assignment_id = coordination_assignment.id AND e.kind = 'assigned' ORDER BY e.seq DESC LIMIT 1) AS plan_text";
-    return this.#all(`SELECT *, ${plan} FROM coordination_assignment WHERE ${where}`, ...args).map((r) => ({
-      id: Number(r.id), review: str(r.review_id) as ReviewId, round: Number(r.round_n) as RoundN, checkout: str(r.checkout), branch: str(r.branch), state: str(r.state) as AssignmentState,
-      grouping: str(r.grouping), head: str(r.head), versions: json(r.versions_json), sentHead: strOrNull(r.sent_head), problem: strOrNull(r.problem), guidance: strOrNull(r.guidance),
-      plan: strOrNull(r.plan_text), fresh: Number(r.fresh) === 1, createdAt: str(r.created_at), endedAt: strOrNull(r.ended_at),
-    }));
+    const assigned = "(SELECT e.detail_json FROM coordination_event e WHERE e.assignment_id = coordination_assignment.id AND e.kind = 'assigned' ORDER BY e.seq DESC LIMIT 1)";
+    const details = `json_extract(COALESCE(${assigned}, '{}'), '$.plan', '$.writerModel')`;
+    return this.#all(`SELECT *, ${details} AS details FROM coordination_assignment WHERE ${where}`, ...args).map((r) => {
+      const [plan, writerModel] = json<[string | null, Assignment["writerModel"] | null]>(r.details);
+      return {
+        id: Number(r.id), review: str(r.review_id) as ReviewId, round: Number(r.round_n) as RoundN, checkout: str(r.checkout), branch: str(r.branch), state: str(r.state) as AssignmentState,
+        grouping: str(r.grouping), head: str(r.head), versions: json<Assignment["versions"]>(r.versions_json), sentHead: strOrNull(r.sent_head), problem: strOrNull(r.problem), guidance: strOrNull(r.guidance),
+        plan, ...(writerModel && { writerModel }),
+        fresh: Number(r.fresh) === 1, createdAt: str(r.created_at), endedAt: strOrNull(r.ended_at),
+      };
+    });
   }
 
   #requests(where: string, ...args: Value[]): CoordinatedRequest[] {

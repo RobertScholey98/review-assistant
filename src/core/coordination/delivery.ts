@@ -30,6 +30,7 @@ import {
 import { readingOf, type Since } from "../watch";
 import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, versionsAt, type CheckoutState, type Commit } from "./checkout";
 import type { Coordinator, Ending } from "./coordinator";
+import { planningInput, type Routing, type SendBatch } from "./orchestrator";
 import { writerPrompt } from "./prompt";
 import { recoveredReply, recoveryOf } from "./recovery";
 import { accountedFor, neverSent, requestKey, type Assignment, type AssignmentAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
@@ -143,6 +144,12 @@ export class Delivery {
     );
   }
 
+  planningInput(id: ReviewId, only: SendBatch["only"]) {
+    const pending = this.#requests(id, null, this.#store.reviewChains(id));
+    const outgoing = only ? pending.filter(r => r.chain === only.chain && r.seq === only.seq) : pending;
+    return planningInput(id, outgoing, this.#book.openForPlanning(id), this.#host.managed?.writerSettings());
+  }
+
   /** The files a chain is about: the one selected in, or its item's. Null when nothing says, as for the whole review. */
   #filesOf({ review, anchor, goneAt }: ChainRow): readonly string[] | null {
     if (anchor.kind === "diff") return [anchor.diff.file];
@@ -175,6 +182,7 @@ export class Delivery {
     only?: { readonly chain: ChainN; readonly seq: number },
     batchToken?: string,
     plan?: string,
+    routing?: Routing,
   ): Promise<Result<null>> {
     const { id } = review;
     const guidance = plan?.trim() || null;
@@ -207,6 +215,8 @@ export class Delivery {
       // we assign the round, including any extra request subsequently made on the same chain.
       const alone = only === undefined ? null : sendAloneRefusal(chains, only);
       if (alone !== null) return alone;
+      if (routing && this.planningInput(id, only).snapshot !== routing.snapshot)
+        return "The requests, open work or writer settings changed during planning. Check the batch and send again.";
       const round = take();
       const requests = this.#requests(id, round, this.#store.reviewChains(id)).map((r) => ({
         ...r,
@@ -215,7 +225,7 @@ export class Delivery {
       }));
       // Send now never carries another request along. The transaction undoes the round if `take` took more.
       if (only !== undefined && requests.some((r) => r.chain !== only.chain || r.seq !== only.seq)) throw new Error("Send now took more than the one request it was given.");
-      this.#book.enrol({ review: id, round, checkout, branch: review.tip, head, versions, requests, plan: guidance });
+      this.#book.enrol({ review: id, round, checkout, branch: review.tip, head, versions, requests, routing, plan: guidance });
       return null;
     });
     if (refused !== null) return fail("invalid_action", refused);
