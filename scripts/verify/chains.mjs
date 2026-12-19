@@ -378,6 +378,8 @@ async function marginSteps({ app, page, shot, say, at, same, openItem, reads, fo
     });
   /** Selects `words` inside the summary and starts a chain on them with C. */
   const comment = async (words, text) => {
+    // Reopening an item can restore a scroll position below its summary.
+    await itemPage.locator("[data-item-summary]").scrollIntoViewIfNeeded();
     await inSummary(words, true);
     await page.locator("[data-dive-pill]").waitFor({ timeout: 5000 });
     await page.keyboard.press("c");

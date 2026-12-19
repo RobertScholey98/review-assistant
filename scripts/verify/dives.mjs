@@ -229,16 +229,15 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await reads(async () => firstLine((await sentTo(spareThread, 2))[1]), `[review] review ${seed.review} · dive ${spare} · dropped`, "what Discard sent the dive's thread");
   await say("words sent before T3 answers the start wait for the thread and reach it first, and Discard drops the dive and tells its thread");
 
-  at("a dive started from a test inside a file's row");
-  const testFile = itemPage.locator('[data-file="test/button.test.ts"]');
-  if ((await testFile.getAttribute("data-file-row")) !== "open") await testFile.locator("[data-file-toggle]").click();
-  await testFile.locator('[data-test="0"]').waitFor({ timeout: 5000 });
-  await select('[data-file="test/button.test.ts"] [data-test="0"]');
-  same(await pillFor(), ["tests", null], "a selection in a test inside a file's row");
+  at("a dive started from a cited test");
+  const coverage = itemPage.locator("[data-reading-coverage]");
+  if (!(await coverage.evaluate(el => el.open))) await coverage.locator("summary").click();
+  await select('[data-reading-coverage] [data-test="0"]');
+  same(await pillFor(), ["tests", null], "a selection in Tests and coverage");
   const beforeTest = t3.started().length;
   await pill.locator("[data-pill-dive]").click();
   await chat.waitFor({ timeout: 5000 });
-  // A row can be shut, so the dives of the tests it holds sit at the foot of the files.
+  // The dive stays at the foot of the files when Tests and coverage closes.
   const testDive = itemPage.locator('[data-section-holds] > [data-section="tests"] [data-dive-row]');
   await testDive.waitFor({ timeout: 10_000 });
   const fromTest = Number(await testDive.getAttribute("data-dive-row"));
@@ -247,9 +246,9 @@ export async function diveSteps({ page, t3, seed, env, shot, say: tell, at, same
   await chat.locator("[data-chat-discard]").click();
   await row(fromTest).waitFor({ state: "detached", timeout: 10_000 });
   await chat.waitFor({ state: "detached" });
-  await testFile.locator("[data-file-toggle]").click();
-  await reads(() => testFile.getAttribute("data-file-row"), "shut", "the test's row shut again");
-  await say("words of a test inside a file's open row start a dive under Tests, whose row waits at the foot of the files");
+  await coverage.locator("summary").click();
+  await reads(() => coverage.evaluate(el => el.open), false, "Tests and coverage shut again");
+  await say("selecting a cited test starts a dive under Tests at the foot of the files");
 
   // ---- 3. the chat, from the click to T3's answer ----
   at("the chat before T3 has answered the start");

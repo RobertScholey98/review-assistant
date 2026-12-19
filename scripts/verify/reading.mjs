@@ -133,8 +133,11 @@ async function noPictureItem(w) {
   const next = top[top.findIndex((b) => b.id === "summary") + 1];
   need(next !== undefined && top.some((b) => b.id === "summary"), "the measures name no block after the summary");
   const rows = await fileRows(w.page);
-  const open = rows.filter((row) => row.open);
-  need(open.length === 1 && (open[0].tests > 0 || open[0].excerpts > 0), `the file rows read ${JSON.stringify(rows)}, not the lead test's row open alone`);
+  const coverage = w.page.locator("[data-item-page] [data-reading-coverage]");
+  const { content } = await w.ui.item(w.review, NO_PICTURE);
+  need(rows.length === content.files.length && rows.every(row => !row.open && !row.tests), "unexpected file rows for a test-led item");
+  need(await coverage.isVisible() && !(await coverage.evaluate(el => el.open)), "Tests and coverage should start collapsed");
+  need(await coverage.locator("[data-test]").count() === content.tests.length, "missing test citations in Tests and coverage");
   const pictures = await w.page.locator("[data-item-page] [data-shot]").count();
   need(pictures === 0, `the page draws ${pictures} picture blocks`);
   return { ...m, afterSummary: next.id, rows };
@@ -2417,11 +2420,18 @@ async function openWalk(row, file = null) {
   page.on("console", (m) => (m.type() === "error" || m.type() === "warning") && logged.push(`${m.type()}: ${m.text()}`));
   page.on("pageerror", (e) => logged.push(`threw: ${String(e)}`));
   await page.goto(server.url);
-  const toReview = async () => {
+  const toReview = async (startOnOverview = false) => {
     await page.locator(`[data-review-card="${seed.review}"] [data-card-open]`).click({ timeout: 30_000 });
-    await page.locator("[data-page-scroll] [data-overview]").waitFor();
+    // A new browser context can still resume the last page saved by the server.
+    const overview = page.locator("[data-page-scroll] [data-overview]");
+    await page.locator("[data-review-page]").first().waitFor();
+    if (startOnOverview) {
+      const entry = page.locator("[data-overview-entry]");
+      if (await entry.getAttribute("aria-current") !== "page") await entry.click();
+      await overview.waitFor();
+    }
   };
-  await toReview();
+  await toReview(true);
   // Loads the window again from the server's URL, since the token the page was opened with is spent once it is read. The
   // window opens on the review it last showed, or on the list of reviews.
   const reload = async () => {

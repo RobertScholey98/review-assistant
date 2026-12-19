@@ -324,7 +324,7 @@ try {
   await openItem("colour-tokens");
   // The item's agent added three sections: a BeforeAfter, a Costs that names two of the three costs, and a Ruling. They
   // follow Needs you, and the costs the Costs leaves out stay in Also on file, in a row that is the section risk too.
-  same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "threads"], "the item's sections, top to bottom");
+  same(await sections(), ["summary", "why", "evidence", "shot", "shots", "steps", "files", "excerpts", "tests", "needs", "page:change", "risk", "ruling", "risk", "weigh", "tests", "threads"], "the item's sections, top to bottom");
   same(await itemPage.locator("[data-section-heading]").allInnerTexts(), ["What it does", "Why", "Evidence", "Needs you", "The dark theme", "What it costs", "What you ruled", "Further context", "Comments", "Threads"], "the item's blocks, top to bottom");
   same(await itemPage.locator("section[data-why-source]").count(), 0, "legacy content with no source remains unattributed");
   if (!(await itemPage.locator("[data-item-summary]").innerText()).startsWith("On main the stylesheet had a variable per colour")) throw new Error(`the summary reads "${await itemPage.locator("[data-item-summary]").innerText()}"`);
@@ -378,17 +378,24 @@ try {
     "the item's rows of Also on file on first sight, with What you ruled and two costs drawn in the sections the agent added",
   );
   if ((await section("arch").count()) + (await section("history").count()) !== 0) throw new Error("a row with nothing in it shows");
-  if ((await itemPage.locator('[data-section][data-fold] li, [data-section][data-fold] [data-quote], [data-test], [data-excerpt]').count()) !== 0) throw new Error("a shut row or file shows its body");
+  if ((await itemPage.locator('[data-section][data-fold] li, [data-section][data-fold] [data-quote], [data-file] [data-test], [data-excerpt]').count()) !== 0) throw new Error("a shut row or file shows its body");
   same(
     await itemPage.locator("[data-file]").evaluateAll((all) => all.map((li) => [li.dataset.file, li.dataset.fileRow, li.querySelector("[data-lines]")?.textContent ?? null])),
     [
       ["src/theme/colors.css", "shut", linesOf("src/theme/colors.css")],
       ["src/theme/tokens.ts", "shut", linesOf("src/theme/tokens.ts")],
-      ["test/button.test.ts", "shut", null],
     ],
     "the item's file rows, with the lines git counts",
   );
   say("every row of Also on file starts shut and says in one line what it holds, a row with nothing in it is absent, and each file's row gives git's line counts");
+
+  // Test citations have their own disclosure, including tests outside the item's file list.
+  const coverage = itemPage.locator("[data-reading-coverage]");
+  const cited = coverage.locator("[data-test]");
+  same([await coverage.getAttribute("open"), await cited.count(), await cited.first().isVisible()], [null, 1, false], "one cited test, initially collapsed");
+  await coverage.locator("summary").click();
+  await cited.getByText("renders a label", { exact: true }).waitFor();
+  await coverage.getByRole("button", { name: "test/button.test.ts", exact: true }).waitFor();
 
   step = "a row that stays open";
   await toggle("risk");
@@ -419,17 +426,21 @@ try {
   say("a row opened on one item is open on the next, and its button names the body it opens");
 
   step = "an item with no screenshot, and a banner";
-  same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "risk", "weigh", "ruling"], "the sections of an item with no screenshot and no question, whose lead is a test");
+  same(await sections(), ["summary", "why", "evidence", "files", "excerpts", "tests", "shot", "steps", "risk", "weigh", "ruling", "tests"], "the sections of an item with no screenshot and no question, whose lead is a test");
   same(await section("shot").locator("[data-no-shots]").innerText(), "The buttons show in every other item's screenshots.", "the reason in place of the pictures");
   same(await itemPage.locator("[data-shot]").count(), 0, "the picture blocks on an item with no screenshot");
   same(
     await itemPage.locator("[data-file]").evaluateAll((all) => all.map((li) => [li.dataset.file, li.dataset.fileRow, li.querySelectorAll("[data-test]").length])),
     [
       ["src/components/Button.tsx", "shut", 0],
-      ["test/button.test.ts", "open", 2],
+      ["test/button.test.ts", "shut", 0],
     ],
-    "the file rows, with the lead test's file open",
+    "both changed files, without duplicate test citations",
   );
+  same([await coverage.getAttribute("open"), await cited.count()], [null, 2], "the next item starts with its own two tests collapsed");
+  await coverage.locator("summary").click();
+  await cited.first().getByText("is 36px tall by default", { exact: true }).waitFor();
+  await cited.last().getByText("shows a spinner and is disabled while busy", { exact: true }).waitFor();
   const cost = section("risk").locator("li").first();
   same([await cost.innerText(), await cost.locator("code").allInnerTexts()], ["Callers that passed outline now fail to compile until they drop it.", ["outline"]], "a cost that names code");
   const bannerPlaced = await itemPage.evaluate((el) => {
@@ -441,7 +452,7 @@ try {
   });
   if (!bannerPlaced) throw new Error("the stale approval's banner isn't between the item's purpose and the evidence");
   await shot("3c-item-no-shot");
-  say("an item with no screenshot says why where the pictures go, opens the file of its lead test, leaves out Needs you, draws what sits between backticks as code, and shows the approval warning between its purpose and the evidence");
+  say("an item with no screenshot says why where the pictures go, keeps both cited tests in Tests and coverage, leaves out Needs you, draws what sits between backticks as code, and shows the approval warning between its purpose and the evidence");
 
   step = "the open row after a reload";
   await page.reload();
@@ -962,7 +973,7 @@ try {
 
   step = "a settled item's layout";
   await openItem("spinner-busy-state");
-  same(await sections(), ["summary", "why", "evidence", "files", "tests", "excerpts", "tests", "shot", "steps", "needs", "risk", "weigh", "ruling", "threads"], "a settled item's sections");
+  same(await sections(), ["summary", "why", "evidence", "files", "excerpts", "tests", "shot", "steps", "needs", "risk", "weigh", "ruling", "tests", "threads"], "a settled item's sections");
   same(
     [await section("needs").locator("[data-question]").count(), await section("needs").locator("[data-chain-words]").count(), await page.locator("[data-item-bar] [data-needs-chip]").count()],
     [1, 0, 1],
