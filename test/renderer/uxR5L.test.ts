@@ -7,19 +7,25 @@ import { LearnContext, LearnTools } from "../../src/renderer/learning/Learning";
 import { FollowUp } from "../../src/renderer/learning/FollowUp";
 import { askAction, type Draft } from "../../src/renderer/learning/model";
 
-it("discloses automatic suggestions before opening Learn and leaves settled reviews in library mode", () => {
+it("keeps earlier explanations accessible without offering automatic Learn sessions alongside Chat", () => {
   const open = vi.fn();
-  const render = (settledAt: string | null) => {
-    const review = { privateRuntime: true, review: { id: "one", settledAt } } as unknown as ReviewView;
+  const render = (settledAt: string | null, saved: boolean) => {
+    // An explanation on a different item still makes the review-wide library useful.
+    const learning = saved ? [{ source: { about: { kind: "item", item: "xls" } } }] : [];
+    const review = { privateRuntime: true, review: { id: "one", settledAt }, learning } as unknown as ReviewView;
     return renderToStaticMarkup(createElement(LearnContext.Provider, { value: { review, open } },
       createElement(LearnTools, { about: { kind: "review" } })));
   };
-  const available = render(null);
-  expect(available).toMatch(/aria-description="[^"]*private, read-only session to suggest questions[^"]*Explain starts another/);
-  expect(available).toContain("Suggest questions");
-  const settled = render("2026-12-18");
-  expect(settled).not.toContain("data-learn-new");
-  expect(settled).toContain("data-learn-library");
+  for (const settledAt of [null, "2026-12-18"]) {
+    const fresh = render(settledAt, false);
+    const previous = render(settledAt, true);
+    expect(fresh).not.toContain("data-learn-library");
+    expect(previous).toContain("data-learn-library");
+    for (const html of [fresh, previous]) {
+      expect(html).not.toContain("data-learn-new");
+      expect(html).not.toContain("Suggest questions");
+    }
+  }
   expect(open).not.toHaveBeenCalled();
 });
 

@@ -1,4 +1,4 @@
-import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, FileQuestion, History, MessageCircle, MessageCircleQuestionMark, MessageCircleWarning, MessageSquareMore, MessageSquareReply, MessageSquareText, type LucideIcon } from "lucide-react";
+import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, Contrast, FileQuestion, History, MessageCircle, MessageCircleQuestionMark, MessageCircleWarning, MessageSquareMore, MessageSquareReply, MessageSquareText, type LucideIcon } from "lucide-react";
 import { cn } from "cn";
 import { CHAIN_STATE_LABEL } from "../core/machines";
 import type { ChainState, ItemListing, ItemStatus } from "../core/types";
@@ -98,7 +98,7 @@ export function ReplyMark({ className }: { className?: string }) {
 /** A changed file's standing, from the items that cover it. */
 export const FILE_STATE: Record<FileState, { readonly label: string; readonly tone: Tone; readonly icon: LucideIcon }> = {
   approved: { label: "Every item approved", tone: "success", icon: CircleCheck },
-  partial: { label: "Some items approved", tone: "success", icon: CircleDashed },
+  partial: { label: "Some items approved", tone: "warning", icon: Contrast },
   thread: { label: "An item is in a thread", tone: "accent", icon: CircleDot },
   stale: { label: "An item changed since you approved", tone: "warning", icon: CircleDashed },
   commented: { label: "An item is commented on", tone: "accent", icon: MessageCircle },
@@ -106,9 +106,22 @@ export const FILE_STATE: Record<FileState, { readonly label: string; readonly to
   none: { label: "Not reviewed", tone: "muted", icon: Circle },
 };
 
-export function FileMark({ state, className }: { state: FileState; className?: string }) {
+export function fileApproval(state: FileState | undefined, covered = 0): {
+  label: string; mark: "approved" | "partial" | undefined;
+} {
+  if (state === "approved") return { label: "File approved", mark: state };
+  if (state === "partial") return { label: "Partly approved", mark: state };
+  if (state === "stale") return covered
+    ? { label: "Changed since approval · Some blocks still approved", mark: "partial" }
+    : { label: "Changed since approval", mark: undefined };
+  return { label: "File not approved", mark: undefined };
+}
+
+export function FileMark({ state }: { state: FileState | undefined }) {
+  // Keep filenames aligned when approving or undoing a block.
+  if (!state || state === "none") return <span aria-hidden className="size-3.5 shrink-0" />;
   const s = FILE_STATE[state];
-  return <s.icon aria-hidden className={cn("size-3.5 shrink-0", TONE_TEXT[s.tone], state === "none" && "opacity-60", className)} data-file-mark={state} />;
+  return <s.icon aria-hidden className={cn("size-3.5 shrink-0", TONE_TEXT[s.tone], state === "partial" && "[&_path]:fill-current")} data-file-mark={state} />;
 }
 
 /** A status tag beside a title: a hue's tint with its own ink, for the two or three words that say where something stands. */

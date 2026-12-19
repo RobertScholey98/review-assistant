@@ -11,13 +11,6 @@ export function defaultViewerWidth(room: number) {
   return Math.min(room * 0.55, Math.max(room / 2, room - 640));
 }
 
-/** Centre the sheet closer to the window centre beside the guide. Borrow
- * only the spare gutter outside the 720px sheet and its two 24px insets,
- * up to half the reply track (320px less the existing marker strip). */
-export function guideOffset(room: number) {
-  return Math.max(0, Math.min(144, Math.floor((room - 768) / 2)));
-}
-
 export function choiceOf(value: unknown): Choice {
   return value === "flow" || value === "single" ? value : "auto";
 }

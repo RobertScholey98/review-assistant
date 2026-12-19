@@ -9,6 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import type { ChatAttachment } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -17,6 +18,21 @@ import { attachmentFileExtension, resolveAttachmentPath } from "../attachmentSto
 import * as ServerConfig from "../config.ts";
 
 const extensions = new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "epub", "ipynb"]);
+
+// The read-only tools can only open the committed source tree. Give the model
+// text from the selected upload without granting it access to the upload store.
+export const excerpt = (fs: FileSystem.FileSystem) => (path: string, limit: number) =>
+  fs.stream(path, { bytesToRead: limit * 4 + 1 }).pipe(
+    Stream.runCollect,
+    Effect.map((chunks) => {
+      const bytes = Buffer.concat(chunks);
+      if (bytes.includes(0)) return undefined;
+      const text = bytes.toString("utf8");
+      if (text.slice(0, -1).includes("\ufffd")) return undefined;
+      return { text: text.slice(0, limit), truncated: text.length > limit };
+    }),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 class DocumentTextError extends Schema.TaggedError<DocumentTextError>()("DocumentTextError", {
   operation: Schema.Literal("extract"),

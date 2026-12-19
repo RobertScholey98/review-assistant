@@ -30,6 +30,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -745,6 +746,21 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
     const codex = yield* CodexInstallation.CodexInstallation;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const providers = yield* ProviderRegistry.ProviderRegistry;
+    // Review Assistant has no T3 web client to lease provider-status work.
+    // The owning window requests checks over the existing private parent pipe.
+    if ((yield* HostProcess.Environment).REVIEW_PARENT_IPC === "1" && process.connected) {
+      const requests = yield* Queue.sliding<void>(1);
+      const request = (message: unknown) => {
+        if (message === "review:refresh-providers") Queue.offerUnsafe(requests, undefined);
+      };
+      process.on("message", request);
+      yield* Effect.addFinalizer(() => Effect.sync(() => { process.off("message", request); }));
+      yield* Queue.take(requests).pipe(
+        Effect.andThen(providers.refresh()),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+    }
     yield* Stream.merge(
       antigravity.changes.pipe(
         Stream.changesWith((a, b) => a.installedVersion === b.installedVersion),

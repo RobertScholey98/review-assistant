@@ -20,7 +20,7 @@ describe("Model recovery", () => {
       { model: agent.model, selected: true, detail: "Unlisted" },
     ]);
     expect(pickerRows(catalog, agent, [], "codex", "a", suggestion).map(row => row.model))
-      .toEqual(["gpt-6.1-terra", "gpt-6.3-astra", agent.model, "claude-sonnet-5-5"]);
+      .toEqual(["gpt-6.1-terra", "gpt-6.3-astra", agent.model, "claude-opus-5-5"]);
     expect(pickerRows(catalog, agent, [], "claudeAgent", "", suggestion).some(row => row.selected)).toBe(false);
   });
 

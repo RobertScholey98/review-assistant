@@ -3,6 +3,7 @@ import { sectionIdOf } from "../core/addedSections";
 import { EVIDENCE_KINDS, FOLD_SECTIONS, HAS_EVIDENCE, NO_EVIDENCE, SECTION_IDS, sectionHeading, type AddedSection, type ChainN, type EvidenceKind, type Excerpt, type FileChange, type FixedSectionId, type FoldId, type ItemView, type SectionId, type Shot, type Steps, type StoredImage, type TestRef } from "../core/types";
 import { plainProse } from "../core/voice";
 import { aboutWhole, chainSection } from "./chainPage";
+import { opensQuestion } from "./needsPage";
 import { diveCounts } from "./divePage";
 
 /**
@@ -146,12 +147,15 @@ function leadOf(item: ItemView): EvidenceKind | null {
   return EVIDENCE_KINDS.find((kind) => HAS_EVIDENCE[kind](c)) ?? null;
 }
 
-/** One row per file the item names, then one per file only an excerpt or a test names, in the order they first show. */
+/** The item and its sidebar use the same order, including paths only an excerpt or test names. */
+export function evidencePaths(c: Pick<ItemView["content"], "files" | "excerpts" | "tests">) {
+  return [...new Set([...c.files, ...c.excerpts.map(x => x.file), ...c.tests.map(t => t.file)])];
+}
+
 function fileRows(item: ItemView): FileRow[] {
   const c = item.content;
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
-  const shown = [...c.excerpts, ...c.tests].map((x) => x.file).filter((path) => !c.files.includes(path));
-  return [...new Set([...c.files, ...shown])].map((path) => {
+  return evidencePaths(c).map((path) => {
     const excerpts = c.excerpts.filter((x) => x.file === path);
     const tests = c.tests.filter((t) => t.file === path);
     const by = [counted(excerpts.length, "an excerpt", "excerpts"), counted(tests.length, "a test", "tests")].filter((x) => x !== null);
@@ -220,7 +224,7 @@ function costsOf(c: ItemView["content"]): Costs {
  * Also on file is always there, since it holds the tags and who wrote the item. Comments shows while the review is open
  * or a chain sits in it, and Threads while the item has any.
  */
-export function pageOf(item: ItemView, settled: boolean): ItemPageView {
+export function pageOf(item: ItemView, settled: boolean, questionsInComments = false): ItemPageView {
   const c = item.content;
   const diving = new Set(item.dives.map((dive) => dive.section));
   const has = (id: SectionId) => diving.has(id);
@@ -244,8 +248,9 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
   const drawn = new Set([...drawnOf(evidence, needs, added, onFile), ...story.map(s => s.id)]);
   const gone = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || drawn.has(chainSection(chain.anchor)) ? [] : [chain.n]));
   const goneDives = [...diving].filter((id) => !drawn.has(id));
-  const comments = !settled || gone.length > 0 || goneDives.length > 0 || item.chains.some((chain) => aboutWhole(chain.anchor));
-  const said = item.chains.reduce((sum, chain) => sum + (aboutWhole(chain.anchor) ? chain.entries.length : 0), 0);
+  const comments = !settled || gone.length > 0 || goneDives.length > 0 || (questionsInComments && needs !== null) || item.chains.some((chain) => aboutWhole(chain.anchor));
+  const said = item.chains.reduce((sum, chain) => sum + (aboutWhole(chain.anchor) || (questionsInComments && opensQuestion(chain.anchor, item)) ? chain.entries.length : 0),
+    questionsInComments ? c.open.length : 0);
   const block = (id: SectionId, label = sectionHeading(id, c.sections)): OutlineEntry => ({ target: `[data-section="${id}"]`, label: plainProse(label) });
   return {
     why: c.why,
@@ -262,7 +267,7 @@ export function pageOf(item: ItemView, settled: boolean): ItemPageView {
       block("why", "Why"),
       ...story.filter(s => s.block.kind === "detail" || s.block.kind === "example").map(s => block(s.id,storyHeading(s.block))),
       block("evidence"),
-      ...(needs === null ? [] : [block("needs")]),
+      ...(needs === null || questionsInComments ? [] : [block("needs")]),
       ...added.map((view) => block(view.id, view.heading)),
       { target: "[data-on-file]", label: "Also on file" },
       ...(comments ? [{ target: "[data-comments]", label: said === 0 ? "Comments" : `Comments · ${said}` }] : []),

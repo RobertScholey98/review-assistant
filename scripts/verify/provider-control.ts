@@ -523,9 +523,15 @@ async function recovers(provider: Provider) {
     assert.deepEqual([checkModel(listed, MODEL[provider]), checkModel(listed, "my-own-model").kind], [{ kind: "listed" }, listed.complete ? "unlisted" : "unknown"]);
     const near = checkModel(listed, `${MODEL[provider]}x`);
     assert.ok(near.kind === "unlisted" && near.suggestions[0] === MODEL[provider], JSON.stringify(near));
-    assert.equal(requests.length, before, "listing the models reached a model");
+    const refreshed = await app.bridge.models({ start: true });
+    assert.equal(refreshed.problem, null);
+    for (const p of catalog.providers) {
+      const current = refreshed.providers.find(row => row.provider === p.provider)!;
+      assert.ok(Date.parse(current.checkedAt!) > Date.parse(p.checkedAt!), p.provider + " skipped the new check");
+    }
+    assert.equal(requests.length, before, "listing or refreshing the models reached a model");
     console.log(`      lists${listed.complete ? "" : " (incomplete)"}: ${listed.models.map((m) => m.id).join(", ")}`);
-    passed("the models are listed on request alone, with no model call, and a typo is told from a listed name");
+    passed("the running server rechecks both lists without a model turn and distinguishes typos from listed names");
 
     // ---- a connection that breaks while a run is under way ----
     const working = await start("read-only", "MOCK hang");

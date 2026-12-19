@@ -39,13 +39,13 @@ describe("reflow beside code or a review sheet", () => {
 });
 
 describe("private review margin", () => {
-  const at = (column: number, chains = false) => chainLayout({ column, page: 720, card: 224, gap: 16, chains, reserve: true });
+  const at = (column: number, chains = false) => chainLayout({ column, page: 720, card: 320, gap: 0, chains, leftInset: 40 });
 
-  it("keeps a readable left margin at the first full card and holds the same measure on reply", () => {
-    expect(at(1079)).toEqual({ layout: "markers", shift: 60 });
-    expect(at(1080)).toEqual({ layout: "margin", shift: 60 });
-    expect(at(1088)).toEqual({ layout: "margin", shift: 56 });
-    expect(at(1088, true)).toEqual(at(1088));
-    expect(at(1200, true)).toEqual({ layout: "margin", shift: 0 });
+  it("keeps markers centred and a readable left margin at the first full card", () => {
+    expect(at(1079, true)).toEqual({ layout: "markers", shift: 0 });
+    expect(at(1080, true)).toEqual({ layout: "margin", shift: 140 });
+    expect(at(1088)).toEqual({ layout: "margin", shift: 0 });
+    expect(at(1088, true)).toEqual({ layout: "margin", shift: 136 });
+    expect(at(1360, true)).toEqual({ layout: "margin", shift: 0 });
   });
 });

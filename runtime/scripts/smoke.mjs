@@ -42,8 +42,12 @@ const env = {
   ELECTRON_RUN_AS_NODE: "1",
 };
 // Async, because the mock model answers from this process while a command waits.
-const cli = async (...args) =>
-  (await promisify(execFile)(exec, [bin, ...args], { env, cwd: repo, timeout: 120_000 })).stdout;
+const cli = async (...args) => {
+  const input = typeof args.at(-1) === "object" ? args.pop() : undefined;
+  const result = promisify(execFile)(exec, [bin, ...args], { env, cwd: repo, timeout: 120_000 });
+  if (input) result.child.stdin.end(JSON.stringify(input));
+  return (await result).stdout;
+};
 const freePort = () =>
   new Promise((resolve, reject) => {
     const probe = createTcpServer().once("error", reject);
@@ -169,6 +173,22 @@ try {
         const sent = requests.slice(before).map((entry) => entry.body).join("\n");
         assert.match(sent, /delegate_task/, `${provider} was not offered the delegation tools`);
         console.log(`${provider} turn completed with delegation tools attached`);
+        const data = Buffer.from("A private file with sample code 328941.");
+        const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+        const start = requests.length;
+        const answer = await cli("thread", "start", repo, "-", "--provider", provider, "--model", model,
+          "--review-files", "--runtime-mode", "read-only", "--wait", "--json", {
+            message: "Describe both files.",
+            attachments: [
+              { name: "test.txt", type: "file", mimeType: "text/plain", sizeBytes: data.length, data: data.toString("base64") },
+              { name: "test.png", type: "image", mimeType: "image/png", sizeBytes: image.length, data: image.toString("base64") },
+            ],
+          });
+        assert.match(answer, new RegExp(REPLY), answer);
+        const payload = requests.slice(start).map(entry => entry.body).join("\n");
+        assert.match(payload, /328941/);
+        assert.match(payload, /iVBOR/);
+        console.log(`${provider} received both private attachments`);
       }
     }
 

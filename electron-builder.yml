@@ -38,6 +38,8 @@ nsis:
 
 # The .dmg is the first install. The .zip is the update an installed app downloads (src/electron/macUpdater.ts).
 mac:
+  extendInfo:
+    NSMicrophoneUsageDescription: Dictate text into private chat. Audio is transcribed on this Mac.
   category: public.app-category.developer-tools
   target:
     - target: dmg

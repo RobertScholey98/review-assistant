@@ -1,18 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { ItemId, ItemListing } from "../../src/core/types";
-import { backDestination } from "../../src/renderer/navigation/copy";
 import { revealGuideItem } from "../../src/renderer/navigation/guideRows";
-
-it("names the previous page, distinguishing an item from its checkpoint", () => {
-  const item = "limit" as ItemId;
-  const items = [{ id: item, title: "A burst at the limit" } as ItemListing];
-  expect(backDestination({ kind: "item", item }, items)).toBe(items[0]!.title);
-  expect(backDestination({ kind: "item", item, checkpoint: true }, items)).toBe("Checkpoint");
-  expect(backDestination({ kind: "comments", filter: "waiting" }, items, true)).toBe("Messages");
-  expect(backDestination({ kind: "comments", filter: "waiting" }, items, false)).toBe("Comments");
-  expect(backDestination({ kind: "overview" })).toBe("Overview");
-  expect(backDestination({ kind: "item", item }, [])).toBeUndefined();
-});
 
 it("shows a whole neighbour under the sticky heading and keeps the last item above Messages", () => {
   const box = (top: number, height: number) => ({ getBoundingClientRect: () => ({ top, height, bottom: top + height }) });

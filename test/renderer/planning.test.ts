@@ -40,8 +40,8 @@ describe("new review", () => {
   it("honours configured writer defaults and switches models when changing provider", () => {
     const configured: AgentChoice = { provider: "claudeAgent", model: "custom", effort: "medium", access: "read-only" };
     expect(writer("claudeAgent", configured)).toEqual(configured);
-    expect(writer("codex", configured)).toEqual({ provider: "codex", model: "gpt-6.1-terra", effort: "low" });
-    expect(writer("claudeAgent")).toEqual({ provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "low" });
+    expect(writer("codex", configured)).toEqual({ provider: "codex", model: "gpt-6.3-astra", effort: "low" });
+    expect(writer("claudeAgent")).toEqual({ provider: "claudeAgent", model: "claude-opus-5-5", effort: "low" });
   });
 
   it("skips planning without copying PR claims, excluded files or suggested answers into instructions", () => {

@@ -160,7 +160,7 @@ export class Chains {
    * sends, or as a plain comment that a disposable thread then discusses. `Reviews` runs it in the review's queue. A
    * start posted twice makes two chains. The exact selection and the commit it was made at are kept beside the chain.
    */
-  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom & { readonly seen?: Seen }, kind: "request" | "ask" | "comment"): Promise<Result<{ readonly chain: ChainN }>> {
+  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom & { readonly seen?: Seen }, kind: "request" | "ask" | "comment", onInsert?: (chain: ChainN) => void): Promise<Result<{ readonly chain: ChainN }>> {
     const id = review.id;
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
     const text = wordsOf(from.text);
@@ -177,6 +177,7 @@ export class Chains {
     const n = this.#store.transaction(() => {
       const made = this.#store.insertChain(id, anchor.data, { kind, text }, at);
       this.#store.setLocal(id, ORIGIN, String(made), origin);
+      onInsert?.(made);
       return made;
     });
     this.#host.changed(id);

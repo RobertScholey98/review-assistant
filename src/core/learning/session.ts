@@ -1,7 +1,7 @@
 /**
  * One read-only run on the private provider: what it reads, how it starts, when it is over, and what it said. Questions
  * and Learn share it. Every session here is started read-only with no worktree, in a copy of the committed files, so
- * nothing it is told can make it write and nothing uncommitted can reach it.
+ * its file tools cannot change the project. Chat can also receive files the reviewer explicitly attaches.
  */
 import { QUIET_POLLS, runState } from "../machines";
 import type { ProjectRow } from "../store";
@@ -46,12 +46,13 @@ export async function startReadOnly(
   project: ProjectRow,
   role: PrivateRole,
   source: Source,
-  words: { readonly title: string; readonly message: string; readonly chain?: import("../types").ChainN; readonly learn?: number },
+  words: { readonly title: string; readonly message: string; readonly chain?: import("../types").ChainN; readonly learn?: number;
+    model?: import("./chat").ChatModel; attachments?: StartInput["attachments"] },
 ): Promise<StartResult> {
-  const agent = sessions.agent(role, review.id);
+  const { title, message, model, attachments, ...origin } = words;
+  const agent = model ? { ok: true as const, data: model } : sessions.agent(role, review.id);
   if (!agent.ok) return { kind: "failed", error: agent.error.message };
-  const { title, message, ...origin } = words;
-  const input: PrivateStart = { title, message, source: { role, ...origin }, cwd: source.cwd, worktree: null, agent: { ...agent.data, access: "read-only" } };
+  const input: PrivateStart = { title, message, ...(attachments?.length ? { attachments } : {}), source: { role, ...origin }, cwd: source.cwd, worktree: null, agent: { ...agent.data, access: "read-only" } };
   return start(review, project, input).catch((e: unknown): StartResult => ({ kind: "failed", error: reason(e) }));
 }
 

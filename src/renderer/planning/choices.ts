@@ -1,11 +1,10 @@
 import type { AgentChoice, PlannedReview } from "../../core/types";
 import type { Plan, PlanChoice, PlanInput } from "../../core/planning/types";
-
-export const models = { codex: "gpt-6.1-terra", claudeAgent: "claude-sonnet-5-5" };
+import { providerChoice } from "../../core/bridge/models";
 
 export function writer(provider: AgentChoice["provider"], defaults?: AgentChoice): AgentChoice {
   const configured = defaults?.provider === provider ? defaults : undefined;
-  return { ...configured, provider, model: configured?.model || models[provider], effort: configured?.effort ?? "low" };
+  return configured ?? providerChoice(provider);
 }
 
 export function comparison(path: string, base: string, tip: string, url: string | null): PlanInput | null {

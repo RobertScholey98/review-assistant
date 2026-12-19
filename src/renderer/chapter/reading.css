@@ -9,7 +9,7 @@
     gap: var(--spacing-2);
     flex-wrap: wrap;
   }
-  & [data-item-place] > span:first-child { max-width: max(4rem, calc(100cqi - 12rem)); }
+  & [data-item-place] > [data-slot="truncate"]:first-child { max-width: max(4rem, calc(100cqi - 12rem)); }
   & [data-changed-files] { max-width: 100%; }
   & [data-return-place] { flex: 1 1 9rem; }
 }
@@ -163,83 +163,58 @@
 }
 [data-reference-results][data-long-list] button:focus-visible { background: var(--selected); }
 
-/* The second line belongs to the approval target. The scope follows that
-   target in every layout, including when the reading actions move above it. */
-[data-verdict-bar] [data-verdict-controls] {
-  flex-wrap: nowrap;
-  justify-content: space-between;
-  & [data-reading-actions] { flex: none; }
-  & [data-previous] + [data-reading-action] { min-width: 5rem; }
-  & [data-verdict-decisions] {
-    flex: none;
-    max-width: 100%;
-    gap: var(--spacing-2);
-    align-items: stretch;
+/* The scroller ends above the floating controls. Only the bar itself
+   draws an edge, with room below it for the shadow and focus rings. */
+[data-review-page="item"] [data-page-scroll] { border-bottom-color: transparent; }
+[data-verdict-column] { container: verdict / inline-size; }
+[data-verdict-column] [data-slot="action-bar"] {
+  & [data-parked-reminder], & [role="alert"] {
+    contain: inline-size;
+    padding: var(--spacing-1) var(--spacing-2);
   }
-  & :is([data-approve], [data-approved]) {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-    height: 100%;
-    flex-shrink: 0;
-    width: 13.25rem;
-    min-width: 0;
-    max-width: 100%;
-    padding-block: var(--spacing-1);
-    padding-inline: var(--spacing-1);
+  & [data-previous] { margin-right: var(--spacing-2); }
+  & [data-reading-actions] {
+    position: relative;
+    &::before {
+      content: "";
+      position: absolute;
+      left: var(--spacing-8);
+      height: var(--spacing-5);
+      width: 1px;
+      background: var(--border-strong);
+    }
   }
-  & [data-approval-scope] { max-width: 100%; text-wrap: pretty; }
-  & [data-next] { flex: none; width: 7.75rem; }
-  & [data-next-title] { text-align: center; }
+  & [data-approval-scope] { text-wrap: balance; }
+
+  /* Equal tracks fit the longest labels without changing the kit's
+     button height, padding or type. BlockedHint wraps a disabled button. */
+  & [data-verdict-decisions] { grid-template-columns: repeat(2, 7.5rem); }
+  /* Match Approve's frame so the accent fill stops at the same inset. */
+  & [data-verdict-decisions] [data-next] { border-color: var(--border-strong); }
+  & [data-verdict-blocked] button { width: 100%; }
 }
-@container verdict (max-width: 43rem) {
-  [data-verdict-bar] [data-verdict-controls] {
-    & [data-reading-action] { padding-inline: var(--spacing-1); }
-    & [data-reading-action] svg { display: none; }
-    & [data-previous] + [data-reading-action] { min-width: 3.5rem; }
-  }
+
+/* Leave the two decision targets and their scope visible as panes narrow. */
+@container verdict (width >= 45rem) {
+  [data-reading-action] { padding-inline: var(--spacing-1\.5); gap: var(--spacing-1); }
+  [data-previous] + [data-reading-action] { min-width: 5rem; }
 }
-/* Leave the actions in one row beside code whenever all five touch
-   targets fit. Each keeps its keyboard label and hover hint. */
-@container verdict (min-width: 30rem) and (max-width: calc(32rem + 76px)) {
-  [data-verdict-bar] [data-verdict-controls] {
-    & [data-reading-action], & [data-previous] + [data-reading-action] { min-width: var(--spacing-7); }
-    & [data-reading-action] svg { display: block; }
+@container verdict (width < 45rem) {
+  [data-verdict-controls] [data-reading-actions] {
+    & [data-reading-action] { width: var(--spacing-7); padding: 0; }
     & [data-reading-action] > span { display: none; }
-    & [data-next] { width: 6.5rem; }
-    & [data-next] svg { display: none; }
   }
 }
-@container verdict (min-width: 32.5rem) and (max-width: calc(32rem + 76px)) {
-  [data-verdict-bar] [data-verdict-controls] [data-learn-new] > span { display: inline; }
-}
-@container verdict (width < 30rem) {
-  [data-verdict-bar] [data-verdict-controls] {
-    flex-direction: column;
-    gap: var(--spacing-1);
-    align-items: stretch;
-    & [data-reading-actions] { justify-content: space-between; max-width: none; }
-    & [data-reading-action] svg { display: block; }
-    & [data-verdict-decisions] { flex: none; }
-    & :is([data-approve], [data-approved], [data-verdict-settled]) { flex: 1.5; min-width: 13.25rem; max-width: none; }
-    & [data-verdict-settled] button { width: 100%; }
-    & [data-next] { flex: 1; width: auto; }
+@container verdict (width < 35rem) {
+  [data-verdict-column] [data-slot="action-bar"] { width: 20rem; }
+  [data-verdict-controls] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--spacing-1);
+    & [data-verdict-decisions] { grid-column: 1 / -1; justify-content: center; }
   }
 }
-@container verdict (max-width: 23rem) {
-  [data-verdict-bar] [data-verdict-controls] {
-    & [data-reading-action] svg, & :is([data-approve], [data-approved]) svg { display: none; }
-    & :is([data-approve], [data-approved]) { padding-inline: var(--spacing-1); }
-    & [data-verdict-decisions] { flex-wrap: nowrap; }
-  }
-}
-@container verdict (max-width: 19rem) {
-  [data-verdict-bar] [data-verdict-controls] {
-    & [data-previous] + [data-reading-action] { min-width: 0; }
-    & [data-reading-action] > span { display: none; }
-    & [data-reading-action] svg { display: block; }
-    & [data-verdict-decisions] { flex-wrap: wrap; }
-    & :is([data-approve], [data-approved], [data-verdict-settled]) { min-width: 0; }
-    & [data-next] { flex-basis: 100%; }
-  }
+@container verdict (width < 20rem) {
+  [data-verdict-item] { display: block; }
+  [data-scope-divider] { display: none; }
 }

@@ -1,4 +1,5 @@
 import {
+  AttachmentCreateUploadUrlResult,
   ModelSelection,
   NonNegativeInt,
   OrchestratorMcpFailure,
@@ -224,6 +225,7 @@ const makeThreadTools = (session: McpToolSession, origin: string) => {
       detail: `The server sent an unexpected ${tool} result. Update the t3 CLI to match the server.`,
     });
   return {
+    origin,
     call: Effect.fn("cli.thread.callTool")(function* <S extends Schema.Decoder<unknown>>(
       tool: string,
       args: Readonly<Record<string, unknown>>,
@@ -1040,8 +1042,22 @@ const threadListCommand = Command.make("list", {
   ),
 );
 
+// Review Assistant frames private files on stdin. The short-lived upload tokens and
+// the launch belong to the same MCP session. No local path is passed to a provider.
+const reviewEnvelope = Schema.fromJsonString(Schema.Struct({
+  message: Schema.String,
+  attachments: Schema.Array(Schema.Struct({
+    type: Schema.Literals(["file", "image"]),
+    name: Schema.String,
+    mimeType: Schema.String,
+    sizeBytes: Schema.Number,
+    data: Schema.String,
+  })),
+}));
+
 const threadStartCommand = Command.make("start", {
   ...projectLocationFlags,
+  reviewFiles: Flag.Boolean("review-files").pipe(Flag.withDefault(false)),
   project: Argument.String("project").pipe(
     Argument.withDescription("Project id or a path inside the project, such as ."),
   ),
@@ -1085,7 +1101,16 @@ const threadStartCommand = Command.make("start", {
   Command.withDescription("Start a thread in a project and print its id."),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
-      const message = yield* readMessageArgument(flags.message);
+      if (flags.reviewFiles && (flags.message !== "-" || Option.getOrUndefined(flags.runtimeMode) !== "read-only")) {
+        return yield* new ThreadUsageError({ detail: "Review files require read-only mode and stdin." });
+      }
+      const raw = yield* readMessageArgument(flags.message);
+      const envelope = flags.reviewFiles
+        ? yield* Schema.decodeUnknownEffect(reviewEnvelope)(raw).pipe(
+            Effect.mapError(() => new ThreadUsageError({ detail: "Invalid review attachments." })),
+          )
+        : undefined;
+      const message = envelope?.message ?? raw;
       const output = yield* readOutputSchema(flags.outputSchema);
       const workspaceStrategy = yield* launchWorkspaceStrategy(flags);
       const modelSelection = yield* launchModelSelection(flags);
@@ -1097,6 +1122,29 @@ const threadStartCommand = Command.make("start", {
         flags,
         Effect.fn("cli.thread.start")(function* (tools) {
           const project = yield* resolveProject(tools, flags.project);
+          const attachments = yield* Effect.forEach(envelope?.attachments ?? [], (file) =>
+            Effect.gen(function* () {
+              const { data, ...upload } = file;
+              const pending = yield* tools.call(
+                "t3_attachment_prepare_upload", { upload }, AttachmentCreateUploadUrlResult,
+              );
+              yield* Effect.tryPromise({
+                try: async (signal) => {
+                  const response = await fetch(new URL(pending.relativeUrl, tools.origin), {
+                    method: "POST",
+                    headers: { "content-type": upload.mimeType },
+                    redirect: "error",
+                    body: Buffer.from(data, "base64"),
+                    signal,
+                  });
+                  await response.arrayBuffer();
+                  if (!response.ok) throw new Error("Upload failed");
+                },
+                catch: () => new ThreadUsageError({ detail: "Could not upload the review attachment." }),
+              });
+              return { ...upload, id: pending.attachmentId };
+            }),
+          );
           const launched = yield* tools.call(
             "t3_thread_launch",
             {
@@ -1104,6 +1152,7 @@ const threadStartCommand = Command.make("start", {
               title,
               ...(flags.generateTitle || launch.generateTitle ? { generateTitle: true } : {}),
               message,
+              ...(attachments.length ? { attachments } : {}),
               ...output,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               ...(modelSelection === undefined ? {} : { modelSelection }),

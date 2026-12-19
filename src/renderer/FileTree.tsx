@@ -9,7 +9,7 @@ import type { ItemId, ItemListing } from "../core/types";
 import { plainProse } from "../core/voice";
 import type { fileProgress } from "./navigation/fileProgress";
 import { Lines } from "./page";
-import { FILE_STATE, FileMark, StatusMark } from "./status";
+import { FILE_STATE, FileMark, fileApproval, StatusMark } from "./status";
 import { ancestors, fileHasGaps, type TreeDir, type TreeFile, type TreeFilter } from "./tree";
 
 const ROW = "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -31,11 +31,9 @@ function FileRow({
   onItem: (item: ItemId) => void;
 }) {
   const { file } = entry;
-  const decision = file.coverage ? {
-    approved: "File approved", partial: "Partly approved", stale: "Changed since approval",
-    none: "File not approved", uncovered: "File not approved",
-    thread: FILE_STATE.thread.label, commented: FILE_STATE.commented.label,
-  }[entry.state] : FILE_STATE[entry.state].label;
+  const approval = fileApproval(entry.state, file.coverage?.covered);
+  const decision = file.coverage && entry.state !== "thread" && entry.state !== "commented"
+    ? approval.label : FILE_STATE[entry.state].label;
   const gap = fileHasGaps(file);
   const summary = [
     decision,
@@ -49,9 +47,9 @@ function FileRow({
         <span className="block font-medium">{summary}</span>
       </span>}>
         <button type="button" className={cn(ROW, "aria-pressed:bg-selected aria-pressed:font-semibold")} aria-pressed={selected} onClick={() => onFile(selected ? null : file.path)} data-tree-file={file.path} data-state={entry.state}>
-          <FileMark state={entry.state} />
+          <FileMark state={approval.mark ?? entry.state} />
           <span className="sr-only">{summary}:</span>
-          <Truncate className="flex-1 font-mono text-xs">{entry.name}</Truncate>
+          <Truncate className="flex-1 font-mono text-xs text-fg-muted">{entry.name}</Truncate>
           {gap && <span aria-hidden className="shrink-0 text-xs text-fg-muted">{file.items.length ? "Gap" : "No item"}</span>}
           <Lines change={file} />
         </button>

@@ -18,15 +18,17 @@ export function usePresentation(positions: Positions, state: ViewerState, compar
   const saved = positions.current.get(key);
   const stored = MODES[saved?.[0] ?? positions.current.get("layout")?.[0] ?? MODES.indexOf(defaultLayout)] ?? "file";
   // Compact diffs can omit the entire cited passage. A fresh citation needs full context.
-  const initial = focusLine && stored !== "plain" ? "file" : stored;
+  const changes = state.kind === "diff" && state.showChanges && request && seen?.[0] !== request;
+  const initial = changes ? (stored === "split" ? "split" : "unified") : focusLine && stored !== "plain" ? "file" : stored;
   const address = JSON.stringify([comparison, line, request]);
   const [choice, setChoice] = useState<{ address: string; mode: Mode; previous: Mode; line?: number }>();
   const current = choice?.address === address ? choice : undefined;
   const mode = shared ? "plain" : current?.mode ?? initial;
 
   useLayoutEffect(() => {
+    if (changes) positions.current.set(focusKey, [request, 0]);
     if (state.kind === "diff" && saved?.[0] !== MODES.indexOf(mode)) positions.current.set(key, [MODES.indexOf(mode), 0]);
-  }, [positions, key, mode, saved, state.kind]);
+  }, [positions, key, mode, saved, state.kind, changes, focusKey, request]);
 
   function choose(next: Mode, line?: number) {
     if (next !== "plain") positions.current.set("layout", [MODES.indexOf(next), 0]);

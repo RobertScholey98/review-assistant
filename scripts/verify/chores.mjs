@@ -40,7 +40,7 @@ export async function choreSteps({ page, t3, seed, env, shot, say, at, same, ope
   const syncButton = page.locator("[data-sync]");
   const banner = overview.locator('[data-banner="tighten"]');
   const goOverview = async () => {
-    await page.locator("[data-review-title]").click();
+    await page.locator("[data-overview-entry]").click();
     await overview.waitFor();
   };
   const openMenu = async () => {

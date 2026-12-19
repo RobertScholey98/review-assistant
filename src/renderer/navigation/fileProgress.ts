@@ -1,5 +1,5 @@
 import type { ReviewView, WorkspaceMark } from "../../core/types";
-import { buildTree, type FileState, type TreeFilter } from "../tree";
+import { buildTree, fileDecisionState, type TreeFilter } from "../tree";
 
 type FileDecision = Extract<WorkspaceMark, { kind: "file" }>;
 
@@ -11,12 +11,8 @@ export function fileProgress(
   filter: TreeFilter,
 ) {
   const items = new Map(review.items.map(item => [item.id, item]));
-  const treeFor = (which: TreeFilter) => buildTree(review.files, id => items.get(id)?.status, which, (file): FileState | undefined => {
-    const decision = decisions.get(file.path);
-    if (!decision) return undefined;
-    if (decision.fingerprint !== file.fingerprint || file.coverage?.changed) return "stale";
-    return decision.value === "all" ? "approved" : "partial";
-  });
+  const treeFor = (which: TreeFilter) => buildTree(review.files, id => items.get(id)?.status, which,
+    file => fileDecisionState(file, decisions.get(file.path)));
   const all = treeFor("all");
   return {
     items,

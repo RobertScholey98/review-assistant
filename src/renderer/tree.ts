@@ -1,9 +1,6 @@
-import type { FileView, ItemId, ItemStatus } from "../core/types";
+import type { FileView, ItemId, ItemStatus, WorkspaceMark } from "../core/types";
 
-/**
- * Where a changed file stands, from the items that cover it. A file no item lists is `uncovered`; one with an item in a
- * thread is `thread`; `approved` needs every item approved, and `partial` only some.
- */
+/** Use code decisions where available. Older reviews inherit the state of linked items. */
 export type FileState = "approved" | "partial" | "thread" | "stale" | "commented" | "uncovered" | "none";
 
 export type TreeFile = { readonly name: string; readonly file: FileView; readonly state: FileState };
@@ -26,6 +23,15 @@ export type TreeFilter = "all" | "open" | "uncovered";
 export function fileHasGaps(file: FileView): boolean {
   if (file.coverage) return file.coverage.unmapped || file.coverage.gaps.length > 0;
   return file.items.length === 0;
+}
+
+/** A saved block or file decision can reach the window before the next review snapshot. */
+export function fileDecisionState(file: FileView, mark?: Extract<WorkspaceMark, { kind: "file" }>) {
+  if (file.coverage?.changed || (mark && mark.fingerprint !== file.fingerprint)) return "stale";
+  if (mark) return mark.value === "all" ? "approved" : mark.value.length ? "partial" : "none";
+  if (file.coverage?.approved) return "approved";
+  if (file.coverage?.covered) return "partial";
+  return undefined;
 }
 
 const IN_THREAD: ReadonlySet<ItemStatus> = new Set<ItemStatus>(["failed", "thread"]);
@@ -72,14 +78,18 @@ function seal(draft: Draft): TreeDir {
 }
 
 /** The changed files as a tree of folders, each rolled up, holding only what `filter` lets through. */
-export function buildTree(files: readonly FileView[], statusOf: (item: ItemId) => ItemStatus | undefined, filter: TreeFilter = "all", decision?: (file: FileView) => FileState | undefined): TreeDir {
+export function buildTree(
+  files: readonly FileView[],
+  statusOf: (item: ItemId) => ItemStatus | undefined,
+  filter: TreeFilter = "all",
+  decision: (file: FileView) => FileState | undefined = fileDecisionState,
+): TreeDir {
   const root: Draft = { name: "", path: "", dirs: new Map(), files: [] };
   for (const file of files) {
     const inherited = fileState(file.items, statusOf);
-    const evidence = file.coverage;
-    const state = decision?.(file) ?? (!evidence ? inherited
-      : evidence.approved ? "approved" : evidence.changed ? "stale" : evidence.covered ? "partial"
-      : inherited === "approved" ? (fileHasGaps(file) ? "uncovered" : "none") : inherited);
+    const state = decision(file)
+      ?? (file.coverage && (inherited === "approved" || inherited === "partial")
+        ? (fileHasGaps(file) ? "uncovered" : "none") : inherited);
     if (filter === "uncovered" && !fileHasGaps(file)) continue;
     if (filter === "open" && state === "approved") continue;
     const parts = file.path.split("/");

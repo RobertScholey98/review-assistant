@@ -74,7 +74,7 @@ describe("private runtime", () => {
       expect(env).toMatchObject({ REVIEW_HOME: home, T3CODE_HOME: join(home, "runtime"), T3CODE_LAN: "false" });
       expect(env.T3CODE_THREAD_ID ?? env.T3CODE_CLI_PATH ?? env.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
     }
-    expect(actions[2]?.args).toEqual(expect.arrayContaining(["codex", "gpt-6.1-terra", "reasoningEffort=low"]));
+    expect(actions[2]?.args).toEqual(expect.arrayContaining(["codex", "gpt-6.3-astra", "reasoningEffort=low"]));
     expect(actions[2]?.message).toMatch(/^inspect\n.*use-review/);
     expect(actions[5]?.message).toBe("reply");
     await runtime.close();
@@ -98,7 +98,7 @@ describe("private runtime", () => {
       const call = calls().find((c) => c.args[1] === "start");
       expect(call?.cwd).toBe(path);
       expect(call?.args).not.toContain("--worktree");
-      expect(call?.args).toEqual(expect.arrayContaining(["claudeAgent", "claude-sonnet-5-5", "effort=low", "approval-required"]));
+      expect(call?.args).toEqual(expect.arrayContaining(["claudeAgent", "claude-opus-5-5", "effort=low", "approval-required"]));
       if (!created.ok) throw new Error("Missing review");
       const fetchActivity = (n: number, token = server.uiToken) => fetch(
         `http://127.0.0.1:${server.port}/v1/ui/reviews/${created.data.review}/threads/${n}/activity`,

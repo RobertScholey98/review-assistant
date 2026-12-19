@@ -7,7 +7,7 @@ import { approvalLabel } from "../../src/renderer/document/coverage";
 import { ReadingContext } from "../../src/renderer/readingState";
 import { VerdictBar } from "../../src/renderer/VerdictBar";
 
-it("keeps a stale decision and its three-digit target in a single phrase above the scope", () => {
+it("keeps the three-digit target and scope beside the compact reapproval button", () => {
   const props = {
     item: { id: "retry", decisionToken: "now", content: { title: "Retry timing" }, approval: { state: "stale" } },
     review: { privateRuntime: true, review: { settledAt: null }, git: { kind: "ok" }, items: [{ id: "retry", decisionToken: "now" }], files: [] },
@@ -17,7 +17,8 @@ it("keeps a stale decision and its three-digit target in a single phrase above t
     value: { notes: new Map(), reminders: new Map(), noteSources: new Map(), decisions: new Map(),
       read: new Set<ItemId>(), parked: new Set<ItemId>(), ready: true, save: vi.fn() },
   }, createElement(VerdictBar, props)));
-  expect(html).toContain('data-verdict-item="retry">Approve again · Item 303</span>');
+  expect(html).toContain('data-verdict-item="retry">Item 303</span>');
+  expect(html).toContain(">Approve again</button>");
   expect(html).toContain("Explanation only");
   expect(html).not.toContain("No code");
   expect(html).toContain("Final checkpoint");

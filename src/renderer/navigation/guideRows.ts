@@ -83,3 +83,17 @@ export function revealGuideItem(panel: HTMLElement, head: Element, row: HTMLElem
   if (needed !== extra) list.style.marginBottom = needed ? needed + "px" : "";
   panel.scrollTop = target;
 }
+
+/** A reading order can repeat one rationale across many different chapters. Only
+ * use the chapter's name when the group contains that whole chapter and nothing else. */
+export function outlineNames(review: Pick<ReviewView, "chapters" | "items">, groups: readonly ContentsGroup[]) {
+  const names = new Map(review.chapters.map(chapter => [chapter.n, chapter.title]));
+  const sizes = new Map<number, number>();
+  for (const item of review.items) sizes.set(item.chapter, (sizes.get(item.chapter) ?? 0) + 1);
+  return groups.map(group => {
+    const chapter = group.items[0]?.chapter;
+    if (group.kind === "path" && chapter !== undefined && group.items.length === sizes.get(chapter)
+      && group.items.every(item => item.chapter === chapter)) return names.get(chapter) ?? group.title;
+    return group.title;
+  });
+}

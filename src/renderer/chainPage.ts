@@ -92,22 +92,12 @@ export type ChainPlace = { readonly layout: ChainLayout; readonly shift: number 
 export type PageShift = { readonly px: number; readonly glide: boolean };
 
 /** Use the spare width on the right for comments without narrowing the document. */
-export function chainLayout({ column, page, card, gap, chains, reserve = false }: {
-  column: number; page: number; card: number; gap: number; chains: boolean; reserve?: boolean;
+export function chainLayout({ column, page, card, gap, chains, leftInset = 0 }: {
+  column: number; page: number; card: number; gap: number; chains: boolean; leftInset?: number;
 }): ChainPlace {
   const spare = column - page;
   const margin = card + gap;
-  if (reserve) {
-    // Keep at least half a card on the left before showing full replies
-    // on the right. Both layouts meet at a quarter-card shift, independent
-    // of whether the first reply has arrived.
-    const gutter = spare / 2;
-    if (gutter < margin * 0.75) {
-      return { layout: "markers", shift: Math.max(0, Math.round(gutter - margin * 0.5)) };
-    }
-    return { layout: "margin", shift: Math.max(0, Math.ceil(margin - gutter)) };
-  }
-  if (spare < margin) return { layout: "markers", shift: 0 };
+  if (spare < margin + leftInset) return { layout: "markers", shift: 0 };
   return { layout: "margin", shift: chains ? Math.max(0, Math.ceil(margin - spare / 2)) : 0 };
 }
 
@@ -277,8 +267,12 @@ const at = (entry: ChainEntry): number => Date.parse(entry.at);
  * A chain with no entries has nothing here. The store writes a chain with its first entry, so none reaches the page.
  */
 export function conversationOf(chains: readonly Pick<ChainView, "n" | "anchor" | "entries">[]): readonly Said[] {
+  return commentEntries(chains.filter((chain) => aboutWhole(chain.anchor)));
+}
+
+/** A scoped conversation, including entries anchored to a writer's opening question. */
+export function commentEntries(chains: readonly Pick<ChainView, "n" | "entries">[]): readonly Said[] {
   const all = chains
-    .filter((chain) => aboutWhole(chain.anchor))
     .flatMap((chain) => {
       let asked: RoundN | null = null;
       return chain.entries.map((entry, i) => {

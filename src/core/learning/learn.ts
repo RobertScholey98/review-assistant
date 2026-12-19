@@ -36,7 +36,8 @@ import {
 import { T3Watch, type Watched } from "../watch";
 import { cite, fromDive, LEARN_MAX, leftBehind, nearQuotes, readEdits, readSuggestions, readWritten, revised, written, type At, type Change, type Draft, type Edit } from "./document";
 import { originOf, seenAt } from "./origin";
-import { learnPrompt, suggestPrompt, type LearnJob, type Refused, type Subject } from "./prompt";
+import { CHAT_BYTES, CHAT_FILES, CHAT_IMAGE_BYTES, chatAnswer, chatWords, isChatImage, type ChatFile, type ChatUpload, type ChatMessage, type ChatAction, type ChatThread } from "./chat";
+import { chatPrompt, learnPrompt, suggestPrompt, type LearnJob, type Refused, type Subject } from "./prompt";
 import { answerOf, deliveredOf, NO_ANSWER, runStand, sourceFor, startReadOnly, type Starter } from "./session";
 import type { LearnAction, LearnDocument, LearnN, LearnQuestion, LearnQuote, LearnRevision, LearnSource, LearnStart, LearnView, PrivateSessions, QuestionState, RevisionCause, Source, Suggestions } from "./types";
 
@@ -60,12 +61,15 @@ export type LearnHost = {
 type Question = Omit<LearnQuestion, "state"> & {
   readonly state: Exclude<QuestionState, { readonly kind: "blocked" }>;
   /** The version it was asked to revise, once it is sent. */
+  readonly chat?: ChatMessage;
   readonly base: number | null;
   /** Its one answer that couldn't be used, which a second session is shown. */
   readonly refused: Refused | null;
 };
 type StoredSuggestions = Exclude<Suggestions, { readonly kind: "working" }> | { readonly kind: "working"; readonly thread: ThreadId | null };
 type Row = {
+  /** Chat uses the same private read-only queue, without generating a document or suggestions. */
+  readonly chat?: true;
   readonly n: LearnN;
   readonly source: LearnSource;
   readonly suggestions: StoredSuggestions;
@@ -179,12 +183,95 @@ export class Learn {
   /** A document as its dialog draws it, or null when the review has none by that number. `tip` null leaves `stale` unknown. */
   view(review: ReviewSummary, n: LearnN, tip: TipReading | null): LearnView | null {
     const row = this.#row(review.id, n);
-    return row === null ? null : this.#viewOf(review, row, tip, true);
+    return row === null || row.chat ? null : this.#viewOf(review, row, tip, true);
   }
 
   /** Every document of a review, by number, to reopen or to link from the words it began with. */
   list(review: ReviewSummary, tip: TipReading | null): LearnView[] {
-    return this.#rows(review.id).map((row) => this.#viewOf(review, row, tip));
+    return this.#rows(review.id).filter(row => !row.chat).map((row) => this.#viewOf(review, row, tip));
+  }
+
+  chats(review: ReviewSummary): ChatThread[] {
+    return this.#rows(review.id).filter(row => row.chat).map(row => ({
+      item: row.source.about.kind === "review" ? null : row.source.about.item,
+      turns: row.questions.map(q => {
+        const blocked = q.state.kind === "working" && q.state.thread && runStand(this.#watch.reading(`${keyOf(review.id, row.n)}:${q.n}`), null) === "blocked" ? q.state.thread : null;
+        return { ...q.chat!, n: q.n, read: q.read, state: blocked ? { kind: "blocked", thread: blocked } : q.state };
+      }),
+    }));
+  }
+
+  #chat(id: ReviewId, item: ItemId | null) {
+    return this.#rows(id).find(row => row.chat && (row.source.about.kind === "review" ? null : row.source.about.item) === item);
+  }
+
+  /** Called inside the transaction which adds the pending request. */
+  recordComment(id: ReviewId, item: ItemId | null, turn: number, comment: NonNullable<ChatMessage["comment"]>) {
+    const row = this.#chat(id, item)!;
+    const question = row.questions.find(q => q.n === turn)!;
+    this.#setQuestion(id, row.n, turn, { chat: { ...question.chat!, comment } });
+  }
+
+  chat(review: ReviewSummary, action: Exclude<ChatAction, { kind: "comment" }>): Result<null> {
+    const { item } = action;
+    const id = review.id;
+    const found = this.#chat(id, item);
+    // Keep bytes out of navigation, review projections, prompts, and the shared source snapshot.
+    if (action.kind === "attach") {
+      const { data, ...file } = action.file;
+      if (item !== null && !this.#store.item(id, item)) return fail("not_found", "This review item no longer exists.");
+      const image = isChatImage(file.mimeType);
+      if (file.sizeBytes < 1 || file.sizeBytes > (image ? CHAT_IMAGE_BYTES : CHAT_BYTES) || image !== (file.type === "image") ||
+          Buffer.from(data, "base64").length !== file.sizeBytes || this.#store.local(id, "chat-file", file.id)) {
+        return fail("usage", "This file could not be attached. Choose it again.");
+      }
+      this.#store.transaction(() => {
+        this.#store.setLocal(id, "chat-file", file.id, { item, file });
+        this.#store.setLocal(id, "chat-bytes", file.id, data);
+      });
+      return ok(null);
+    }
+    if (action.kind === "detach") {
+      const saved = this.#store.local<{ item: ItemId | null }>(id, "chat-file", action.id);
+      if (saved?.item === item && !found?.questions.some(q => q.chat?.files?.some(f => f.id === action.id))) {
+        this.#store.transaction(() => {
+          this.#store.setLocal(id, "chat-file", action.id, null);
+          this.#store.setLocal(id, "chat-bytes", action.id, null);
+        });
+      }
+      return ok(null);
+    }
+    if (action.kind !== "send") {
+      if (!found) return fail("not_found", "This conversation no longer exists.");
+      if (action.turn !== found.questions.at(-1)?.n) return fail("invalid_action", "Only the latest message can be retried or stopped.");
+      return this.act(review, found.n, { kind: action.kind, question: action.turn }, true);
+    }
+    if (found?.questions.some(q => q.chat?.key === action.key)) return ok(null);
+    if (found?.questions.some(q => q.state.kind === "working" || q.state.kind === "waiting")) return fail("invalid_action", "Wait for the current answer or stop it first.");
+    const files: ChatFile[] = [];
+    for (const key of action.files ?? []) {
+      const saved = this.#store.local<{ item: ItemId | null; file: ChatFile }>(id, "chat-file", key);
+      if (!saved || saved.item !== item) return fail("invalid_action", "A file is missing from this chat. Remove it and attach it again.");
+      files.push(saved.file);
+    }
+    if (files.length > CHAT_FILES || files.reduce((sum, file) => sum + file.sizeBytes, 0) > CHAT_BYTES) return fail("usage", "Attach up to 8 files totalling 32 MB.");
+    const text = chatWords(action.parts) || (files.length ? "Explain the attached files in the context of this review." : "");
+    if (!text || text.length > 32000) return fail("usage", "Send a message of up to 32,000 characters, including citations.");
+    const at = this.#at();
+    const about: ChainAnchor = item === null ? { kind: "review" } : { kind: "item", item };
+    const itemRevision = item === null ? undefined : this.#store.item(id, item)?.revision;
+    if (item !== null && itemRevision === undefined) return fail("not_found", "This review item no longer exists.");
+    const origin = originOf({ about, seen: null, tip: null, itemRevision: itemRevision ?? null, at });
+    const row: Row = found ?? {
+      chat: true, n: ((this.#rows(id).at(-1)?.n ?? 0) + 1) as LearnN,
+      source: { about, origin, dive: null }, current: null, questions: [], nextPassage: 1, createdAt: at, suggestions: { kind: "none" },
+    };
+    const chat = { key: action.key, parts: action.parts, itemRevision, model: action.model, files: files.length ? files : undefined };
+    const next: Question = { n: row.questions.length + 1, kind: "ask", text, chat, quotes: [], state: { kind: "waiting" }, base: null, refused: null, at };
+    this.#save(id, { ...row, questions: [...row.questions, next] });
+    this.#drive(id, row.n);
+    this.#host.changed(id);
+    return ok(null);
   }
 
   #viewOf(review: ReviewSummary, row: Row, tip: TipReading | null, includePrevious = false): LearnView {
@@ -258,10 +345,10 @@ export class Learn {
   }
 
   /** What the user does to a document. `Reviews` runs it in the review's queue. Undo and Restore need no provider, so a settled review allows them. */
-  act(review: ReviewSummary, n: LearnN, action: LearnAction): Result<null> {
+  act(review: ReviewSummary, n: LearnN, action: LearnAction, chat = false): Result<null> {
     const id = review.id;
     const row = this.#row(id, n);
-    if (row === null) return fail("not_found", `review ${id} has no Learn document ${n}`);
+    if (row === null || !!row.chat !== chat) return fail("not_found", `review ${id} has no Learn document ${n}`);
     if (review.settledAt !== null && action.kind !== "undo" && action.kind !== "restore" && action.kind !== "stop") return fail("invalid_action", SETTLED_REFUSAL);
     const add = (kind: Question["kind"], text: string, quotes: readonly LearnQuote[], on: number | null = null): void =>
       this.#save(id, { ...row, questions: [...row.questions, { n: (row.questions.at(-1)?.n ?? 0) + 1, kind, text, quotes, on, at: this.#at(), state: { kind: "waiting" }, base: null, refused: null }] });
@@ -353,6 +440,30 @@ export class Learn {
     return { about, origin, item: about.kind === "review" ? null : this.#host.item(id, about.item), source };
   }
 
+  #chatRequest(review: ReviewSummary, row: Row, question: Question, source: Source) {
+    const subject = this.#subject(review.id, row, source);
+    const scope = [review.title];
+    if (subject.about.kind === "review") {
+      const items = this.#store.items(review.id);
+      for (const { id } of items.slice(0, 100)) {
+        const content = this.#host.item(review.id, id);
+        if (content) scope.push(content.title + " — " + content.summary.slice(0, 320));
+      }
+      if (items.length > 100) scope.push("Only the first 100 of " + items.length + " review items are listed.");
+    }
+    const earlier = row.questions.filter(q => q.n < question.n && q.chat?.answer).slice(-16).flatMap(q => [
+      "Reviewer: " + q.text,
+      "Assistant at " + q.read?.tip + ": " + q.chat?.answer,
+      ...(q.chat?.suggestion ? ["Suggestion: " + q.chat.suggestion] : []),
+      ...(q.chat?.comment ? ["Comment added: " + q.chat.comment.text] : []),
+    ]).join("\n").slice(-48000).split("\n");
+    return {
+      title: "Chat · " + (subject.item?.title ?? "Overview").slice(0, 80),
+      model: question.chat?.model,
+      message: chatPrompt(subject, earlier, question.text, scope),
+    };
+  }
+
   /** The committed files for one session of a document: what it is about, what it cites and what its words name. */
   async #source(id: ReviewId, project: ProjectRow, { source: { about, origin } }: Row, tip: TipReading, revision: LearnRevision | null, question: Question | null): Promise<Result<Source>> {
     const cited = revision?.document.passages.flatMap((passage) => passage.citations) ?? [];
@@ -430,9 +541,17 @@ export class Learn {
       // Stopped, or deleted with its review, while the files were prepared. Nothing is asked, and the next one goes.
       if (this.#row(id, n)?.questions.find((one) => one.n === question.n)?.state.kind !== "working") continue;
       if (source.ok) this.#setQuestion(id, n, question.n, { read: deliveredOf(source.data) });
-      const started: StartResult = !source.ok
+      const attachments: ChatUpload[] = [];
+      for (const file of question.chat?.files ?? []) {
+        const data = this.#store.local<string>(id, "chat-bytes", file.id);
+        if (data) attachments.push({ ...file, data });
+      }
+      const started: StartResult = attachments.length !== (question.chat?.files?.length ?? 0)
+        ? { kind: "failed", error: "An attachment could not be read. Attach it again in a new message." }
+        : !source.ok
         ? { kind: "failed", error: source.error.message }
-        : await startReadOnly(this.#host.sessions, this.#host.start, review, project, "learn", source.data, {
+        : await startReadOnly(this.#host.sessions, this.#host.start, review, project, row.chat ? "question" : "learn", source.data,
+          row.chat ? { ...this.#chatRequest(review, row, question, source.data), attachments } : {
             learn: n, title: titled(question.kind === "rebuild" ? (revision?.document.title ?? "") : question.text === "" ? "explain" : question.text),
             message: learnPrompt({ subject: this.#subject(id, row, source.data), job: this.#job(id, row, question, revision), refused: question.refused }),
           });
@@ -564,6 +683,16 @@ export class Learn {
     const found = this.#found(id, n);
     const question = found?.row.questions.find((one) => one.n === job.question);
     if (found === null || question === undefined) return;
+    if (question.chat) {
+      const chat = { ...question.chat, ...chatAnswer(output) };
+      const read = question.read;
+      const citations = read && await this.#host.sessions.citations?.(id, read, chat.answer!);
+      if (this.#host.closed() || !this.#still(job)) return;
+      this.#setQuestion(id, n, question.n, { chat, read: read && { ...read, citations: citations ?? undefined }, state: { kind: "done", revision: question.n } });
+      this.#host.changed(id);
+      this.#drive(id, n);
+      return;
+    }
     const base = this.#revision(id, n, question.base);
     const { project } = found;
     // A session from before its commit was written down is checked at the tip.

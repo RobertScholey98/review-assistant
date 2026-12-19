@@ -4,15 +4,17 @@ import type { PlanInput } from "../../core/planning/types";
 import type { Api } from "../api";
 import type { Inspection } from "./Comparison";
 import { writer } from "./choices";
+import { useProviders } from "./providerCache";
 
 type PlanningApi = Api & { agentDefaults?(): Promise<Result<AgentChoice>> };
 
 export function useWriter(api: PlanningApi, enabled: boolean) {
+  const { catalog } = useProviders(enabled ? api.models : undefined);
   const [defaults, setDefaults] = useState<AgentChoice>();
   const [chosen, choose] = useState<AgentChoice>();
   const [loading, setLoading] = useState(false);
   useEffect(() => {
-    if (!enabled || !api.agentDefaults) return;
+    if (!enabled || !api.agentDefaults || chosen) return;
     let active = true;
     setLoading(true);
     void api.agentDefaults().then((result) => {
@@ -21,8 +23,8 @@ export function useWriter(api: PlanningApi, enabled: boolean) {
       // Keep the last visible choice if the optional defaults endpoint is unavailable.
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [api, enabled]);
-  return { agent: chosen ?? writer(defaults?.provider ?? "codex", defaults), choose, defaults, loading };
+  }, [api, enabled, catalog, chosen]);
+  return { agent: chosen ?? writer(defaults?.provider ?? "codex", defaults), choose, defaults, loading: loading && !defaults && !chosen };
 }
 
 /** Match by request identity during render too. A previous success must never enable Start on new input. */

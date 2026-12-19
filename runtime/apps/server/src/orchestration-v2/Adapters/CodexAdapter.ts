@@ -4779,6 +4779,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         ) {
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
           const text = yield* providerMessageTextWithAttachmentPaths({
+            excerpt: DocumentText.excerpt(fileSystem),
             text: codexSkillMentionText(message.text),
             attachments: message.attachments,
             resolveExtractedTextPath: (path) =>

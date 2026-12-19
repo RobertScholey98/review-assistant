@@ -48,8 +48,6 @@ export function usePrivatePreview(env: NodeJS.ProcessEnv = process.env, marker =
   if (process.platform === "darwin" && existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) {
     env.DEVELOPER_DIR ??= "/Library/Developer/CommandLineTools";
   }
-  env.REVIEW_EFFORT ??= "low";
-  env.REVIEW_MODEL ??= env.REVIEW_PROVIDER === "claudeAgent" ? "claude-sonnet-5-5" : "gpt-6.1-terra";
 }
 
 /** An explicit REVIEW_HOME must never replay a review's thread ids through the other runtime.

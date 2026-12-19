@@ -1,11 +1,10 @@
 import type { AgentChoice, PrDescription, ReviewView } from "../types";
 import type { Completion } from "./types";
+import { providerChoice } from "../bridge/models";
 
 export function textAgent(choice: AgentChoice["provider"] | { provider: AgentChoice["provider"]; model: string; effort?: string }): AgentChoice {
-  const provider = typeof choice === "string" ? choice : choice.provider;
-  const model = typeof choice !== "string" ? choice.model : provider === "codex" ? "gpt-6.1-terra" : "claude-sonnet-5-5";
-  const effort = typeof choice === "string" ? "low" : choice.effort ?? "low";
-  return { provider, model, effort, access: "read-only" };
+  const { provider, model, effort } = typeof choice === "string" ? providerChoice(choice) : choice;
+  return { provider, model, effort: effort ?? "low", access: "read-only" };
 }
 
 const counted = (n: number, name: string) => n + " " + name + (n === 1 ? "" : "s");

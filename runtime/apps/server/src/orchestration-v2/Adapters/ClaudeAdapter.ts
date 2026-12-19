@@ -4152,6 +4152,7 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   }
 
   const textWithAttachmentPaths = yield* providerMessageTextWithAttachmentPaths({
+    excerpt: DocumentText.excerpt(input.fileSystem),
     text: input.text,
     attachments: input.attachments,
     resolveExtractedTextPath: (path) =>

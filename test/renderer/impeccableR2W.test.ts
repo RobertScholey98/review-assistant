@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { chainLayout } from "../../src/renderer/chainPage";
-import { defaultViewerWidth, guideOffset } from "../../src/renderer/chapter/reading";
+import { defaultViewerWidth } from "../../src/renderer/chapter/reading";
 
 it("gives code the extra space without shrinking either pane as the window grows", () => {
   const split = (room: number) => {
@@ -24,9 +24,11 @@ it("keeps the sheet inside both insets and leaves a full reply beside the guide 
     const column = room - 48;
     const page = Math.min(720, column);
     const gutter = (column - page) / 2;
-    const offset = guideOffset(room);
-    expect(offset).toBeLessThanOrEqual(gutter);
-    const { layout } = chainLayout({ column, page, card: 224, gap: 16, chains: true, reserve: true });
-    if (layout === "margin") expect(gutter + offset + 32).toBeGreaterThanOrEqual(320 + 16);
+    const { layout, shift } = chainLayout({ column, page, card: 320, gap: 0, chains: true, leftInset: 40 });
+    expect(shift).toBeLessThanOrEqual(gutter);
+    if (layout === "margin") {
+      expect(gutter - shift).toBeGreaterThanOrEqual(40);
+      expect(gutter + shift).toBeGreaterThanOrEqual(320);
+    }
   }
 });

@@ -48,6 +48,20 @@ describe("model picker", () => {
   const star = { provider: "claudeAgent", model: "alpha-1" } as const;
   const both: ModelCatalog = { ...catalog, providers: [...catalog.providers, { ...entry, provider: star.provider }] };
 
+  it("keeps provider-specific search and favourites within the selected provider", () => {
+    expect(pickerRows(both, agent, [star], "codex", "Claude alpha", undefined, "codex")).toEqual([]);
+    expect(pickerRows(both, agent, [star], "codex", "alpha", undefined, "codex")).toMatchObject([{ provider: "codex" }]);
+  });
+
+  it("only accepts a model and a reasoning level as a provider default", () => {
+    const value = { model: "personal/model", effort: "high" };
+    for (const codexDefault of [{ ...value, access: "write" }, { ...value, model: "--bad" },
+      { ...value, effort: "--bad" }, { ...value, provider: "claudeAgent" }]) {
+      expect(uiPrefsPatch.safeParse({ settings: { codexDefault } }).success).toBe(false);
+    }
+    expect(uiPrefsPatch.safeParse({ settings: { defaultProvider: "unknown" } }).success).toBe(false);
+  });
+
   it("keeps compatible levels and uses the newly selected model's default for incompatible levels", () => {
     const levels = [
       { id: "xhigh", label: "Extra High", isDefault: false },
@@ -90,9 +104,9 @@ describe("model picker", () => {
 
   it("keeps presets and custom selections available without a provider connection", () => {
     expect(pickerRows(undefined, agent, [star], "codex", "")).toMatchObject([
-      { label: "Terra 6.1", detail: "Preset" }, { model: "alpha-1", detail: "Custom", selected: true },
+      { label: "Astra 6.3", detail: "Preset" }, { model: "alpha-1", detail: "Custom", selected: true },
     ]);
-    expect(pickerRows(undefined, agent, [], "codex", "sonnet 5.5")).toMatchObject([{ label: "Sonnet 5.5" }]);
+    expect(pickerRows(undefined, agent, [], "codex", "opus 5.5")).toMatchObject([{ label: "Opus 5.5" }]);
     expect(pickerRows(catalog, agent, [star], "favorites", "")).toMatchObject([star]);
   });
 

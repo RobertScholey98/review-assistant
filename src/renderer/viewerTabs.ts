@@ -97,7 +97,7 @@ export function openTab(tabs: ViewerTabs, state: ViewerState): ViewerTabs {
     if (existing.kind === "diff" && existing.pinned && state.kind === "diff") {
       // A citation can move the reader inside a pin without changing what it follows.
       next = state.focusLine || state.focusRequest
-        ? { ...existing, focusLine: state.focusLine, focusRequest: state.focusRequest, focusRevision: state.focusRevision }
+        ? { ...existing, focusLine: state.focusLine, focusRequest: state.focusRequest, focusRevision: state.focusRevision, showChanges: state.showChanges }
         : existing;
     }
     return visit(tabs, { open: tabs.open.map((s, i) => i === at ? next : s), active: at });

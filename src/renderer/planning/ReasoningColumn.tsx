@@ -6,7 +6,8 @@ import { showSelection } from "./showSelection";
 import { effortLabel, providerName, type Choice } from "./modelCatalog";
 
 /** The column always describes the selected model, even when browsing another provider. */
-export function ReasoningColumn({ model, writer, provider, unlisted, value, levels, choose, back, checking }: {
+export function ReasoningColumn({ model, writer, provider, unlisted, value, levels, choose, back, checking, defaultLabel = "Default" }: {
+  defaultLabel?: string;
   writer: boolean;
   provider?: Choice["provider"];
   unlisted?: boolean;
@@ -38,7 +39,7 @@ export function ReasoningColumn({ model, writer, provider, unlisted, value, leve
         {!value || !levels?.length ? (
           <div className="grid min-h-0 gap-1.5 overflow-y-auto overscroll-contain p-2 text-xs text-fg-muted wrap-anywhere" role="status">
             {value && !levels && <span>Saved effort · {effortLabel(value)}</span>}
-            <p>{!value ? "Follow review uses low effort. Choose a model to set its reasoning level."
+            <p>{!value ? "Choose a model to set a different reasoning level."
               : checking ? "Checking reasoning levels…"
               : levels && !supportsEffort(levels, value) ? "Saved " + effortLabel(value) + " is unavailable. Select this model again to use its default."
               : levels ? "This model has no adjustable reasoning levels."
@@ -65,7 +66,7 @@ export function ReasoningColumn({ model, writer, provider, unlisted, value, leve
                 data-effort-level={level.id} onClick={() => choose(level.id)}>
                 <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 font-normal wrap-anywhere">
                   <span>{effortLabel(level.id, level.label)}</span>
-                  {level.isDefault && level.label.toLowerCase() !== "default" && <span className="text-xs text-fg-muted">Default</span>}
+                  {level.isDefault && level.label.toLowerCase() !== "default" && <span className="text-xs text-fg-muted">{defaultLabel}</span>}
                 </span>
                 <Check aria-hidden className={value === level.id ? "text-accent" : "invisible"} />
               </Button>

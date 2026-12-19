@@ -24,13 +24,15 @@ it("isolates the Finder and CLI launch profiles of a side-by-side build", () => 
   usePrivatePreview(finder, marker);
   expect(reviewHome(cli)).toBe(previous + "-hc-123456abcdef");
   expect(reviewHome(finder)).toBe(reviewHome(cli));
-  expect(finder).toMatchObject({ REVIEW_RUNTIME: "private", REVIEW_MODEL: "gpt-6.1-terra", REVIEW_EFFORT: "low" });
+  expect(finder.REVIEW_RUNTIME).toBe("private");
+  expect(finder.REVIEW_MODEL).toBeUndefined();
+  expect(finder.REVIEW_EFFORT).toBeUndefined();
   usePrivatePreview(finder, marker);
   expect(reviewHome(finder)).toBe(reviewHome(cli));
 
-  const isolated = { ...plain, REVIEW_HOME: join(home, "test"), REVIEW_PROVIDER: "claudeAgent" };
+  const isolated = { ...plain, REVIEW_HOME: join(home, "test"), REVIEW_PROVIDER: "claudeAgent", REVIEW_MODEL: "custom", REVIEW_EFFORT: "high" };
   usePrivatePreview(isolated, marker);
-  expect(isolated).toMatchObject({ REVIEW_HOME: join(home, "test"), REVIEW_MODEL: "claude-sonnet-5-5" });
+  expect(isolated).toMatchObject({ REVIEW_HOME: join(home, "test"), REVIEW_MODEL: "custom", REVIEW_EFFORT: "high" });
   writeFileSync(marker, "hc-../existing");
   expect(() => usePrivatePreview(plain, marker)).toThrow(/Unrecognised/);
 });

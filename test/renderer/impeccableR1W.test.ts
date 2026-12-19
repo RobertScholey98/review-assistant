@@ -17,7 +17,7 @@ const shared: FileView = {
     matches: [{ item: id, blocks: [0] }, { item: "other" as ItemId, blocks: [0, 1] }] },
 };
 
-function footer(listing: typeof open | typeof approved, item: typeof open | typeof approved, files = [shared]) {
+function actions(listing: typeof open | typeof approved, item: typeof open | typeof approved, files = [shared]) {
   const props = {
     review: { privateRuntime: true, review: { settledAt: null }, git: { kind: "ok" }, items: [listing], files },
     item: { ...item, content: { title: "Retry" } }, position: 0, column: {},
@@ -26,18 +26,23 @@ function footer(listing: typeof open | typeof approved, item: typeof open | type
     value: { notes: new Map(), reminders: new Map(), noteSources: new Map(), decisions: new Map(),
       read: new Set<ItemId>(), parked: new Set<ItemId>(), ready: true, save: vi.fn() },
   }, createElement(VerdictBar, props)));
-  return html.match(/<button [^>]*data-approve(?:d)?="".*?<\/button>/)?.[0];
+  const button = html.match(/<button [^>]*data-approve(?:d)?="".*?<\/button>/)?.[0];
+  const scopeId = html.match(/<span id="([^"]+)"[^>]*data-approval-scope/)?.[1];
+  expect(scopeId).toBeTruthy();
+  expect(button).toContain(`aria-describedby="${scopeId}"`);
+  expect(html).toContain('data-verdict-item="retry">Item 1</span>');
+  return { button, html };
 }
 
 it("withholds the verdict and decision in both orders of a concurrent reopen", () => {
-  for (const button of [footer(open, approved), footer(approved, open), footer(open, open, [{ ...shared, coverage: undefined }])]) {
+  for (const { button, html } of [actions(open, approved), actions(approved, open), actions(open, open, [{ ...shared, coverage: undefined }])]) {
     expect(button).toContain("disabled");
-    expect(button).toContain("Code scope unavailable");
-    expect(button).not.toContain("Approved · Item");
-    expect(button).not.toContain("Approve item 1");
+    expect(html).toContain("Code scope unavailable");
+    expect(button).toContain('aria-label="Item approval unavailable"');
+    expect(button).not.toContain("aria-pressed=");
   }
-  expect(footer(open, open)).toContain("Approve item 1");
-  expect(footer(approved, approved)).toContain("Approved · Item 1");
+  expect(actions(open, open).button).toContain('aria-pressed="false"');
+  expect(actions(approved, approved).button).toContain('aria-pressed="true"');
 });
 
 it("keeps a block write distinct from the item and the whole file", () => {
