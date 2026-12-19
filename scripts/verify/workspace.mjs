@@ -5,7 +5,7 @@ import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { chromium } from "playwright";
 import { privateFixture } from "../lib/privateFixture.mjs";
-import { removeQuietly, root } from "../lib/harness.mjs";
+import { removeQuietly, root, selectInSummary } from "../lib/harness.mjs";
 
 const log = execFileSync(process.execPath, [join(root, "scripts/seed-demo.mjs"), "--no-open"], { encoding: "utf8" });
 const seed = JSON.parse(/^SEED (.+)$/m.exec(log)[1]);
@@ -222,6 +222,17 @@ try {
   await page.getByText("This file changed. Review it again.", { exact: true }).waitFor();
   assert.equal(await page.locator('[data-approve-block][aria-pressed="true"]').count(), accepted);
   assert.equal(await page.locator('[data-approve-block][aria-pressed="false"]').count(), 1);
+  await open();
+  const selection = "five tokens";
+  await selectInSummary(page, selection);
+  await click("[data-pill-cite]");
+  const note = find("[data-chat-citation] textarea");
+  await note.fill("Check the dark theme");
+  await note.press("Enter");
+  const citation = JSON.parse(await find("[data-chat-editor] [data-chat-quote]").getAttribute("data-chat-quote"));
+  assert.equal(citation.source, "review");
+  assert.equal(citation.quote, selection);
+  assert.equal(citation.note, "Check the dark theme");
   assert.deepEqual(errors, []);
   console.log("Review workspace passed");
 } catch (e) {

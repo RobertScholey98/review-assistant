@@ -39,7 +39,7 @@ import { Hint, HintAnchor, TooltipAction, TooltipLabel } from "@/components/ui/t
 import { selectedIn } from "../core/machines";
 import { type DiveSpot, type ItemView, type ReviewView, type UserAction } from "../core/types";
 import type { Api } from "./api";
-import { diveSpot, diveTarget, quoteOf, type DiveTarget, type PhaseLine } from "./divePage";
+import { diveSpot, diveTarget, type DiveTarget, type PhaseLine } from "./divePage";
 import { anchorOf, type Commenting, type SelectionAnchor } from "./chainPage";
 import { LearnContext, useLearning } from "./learning/Learning";
 import { learnHint } from "./learning/model";
@@ -53,11 +53,7 @@ import { isElement, isText, listen, paintWords, viewOf, windowOfNode, working } 
 
 // ---- reading a selection ----
 
-/**
- * A selection a dive can start from: where it would land, its words, the range that holds them, and the stretch of
- * each text node the words came from, which is what gets painted once the dive starts. A selection in the viewer's diff
- * has the spot in the diff it was made at, and the element in the viewer its button and chat go in.
- */
+/** Selected text, its highlight ranges and the source location for a citation, note or comment. */
 type Picked = {
   readonly target: DiveTarget;
   readonly quote: string;
@@ -68,12 +64,12 @@ type Picked = {
   readonly surface: HTMLElement | null;
 };
 
-/** What holds no words of the item or of a dive, wherever it sits in a section. */
+/** Keep controls and accessibility labels out of quoted text. */
 export const NO_WORDS = "button, [data-no-dive], .sr-only";
 
 const elementOf = (node: Node): Element | null => (isElement(node) ? node : node.parentElement);
 
-/** Pulls a range's end back to where the scope's own words end: before the dives at its foot, or at its own end. */
+/** Limit the quote to the current section. */
 function clip(range: Range, scope: Element): void {
   const limit = document.createRange();
   limit.selectNodeContents(scope);
@@ -82,11 +78,7 @@ function clip(range: Range, scope: Element): void {
   if (range.compareBoundaryPoints(Range.END_TO_END, limit) > 0) range.setEnd(limit.endContainer, limit.endOffset);
 }
 
-/**
- * The selected words of each paragraph, list entry or line of code in a range, in page order, and where each stretch
- * of them sits. It leaves out what is no word of the scope: a button, a dive's row or header, and the dives nested in
- * it. `keep` leaves out more: the other column of a side-by-side diff.
- */
+/** Collect the selected words in reading order. The diff viewer can exclude the opposite column. */
 function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolean = () => true): { readonly blocks: string[]; readonly words: Range[] } {
   if (range.collapsed) return { blocks: [], words: [] };
   const within = scope.matches("[data-dive-body]") ? scope : null;
@@ -126,25 +118,21 @@ function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolea
   return { blocks: blocks.map((block) => block.text).filter((text) => text.trim() !== ""), words };
 }
 
-/**
- * Reads the selection against the item page: whether a dive can start from it, where the dive would land, and its
- * words. The range ends where its section's own words end, or its dive's, so a selection across two sections belongs
- * to the one it starts in. Each window has a selection of its own, so `view` says whose to read.
- */
-function readSelection(page: HTMLElement, exact: boolean, view: Window): Picked | null {
+/** Read this window’s selection, clipping it to the section where it starts. */
+function readSelection(page: HTMLElement, view: Window): Picked | null {
   const selection = view.getSelection();
   if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0).cloneRange();
   const start = elementOf(range.startContainer);
   if (start === null) return null;
-  if (!page.contains(start)) return page.closest('[data-chapter-active="false"]') ? null : readDiffSelection(range, start, exact);
+  if (!page.contains(start)) return page.closest('[data-chapter-active="false"]') ? null : readDiffSelection(range, start);
   const section = start.closest<HTMLElement>("[data-section]");
   const body = start.closest<HTMLElement>("[data-dive-body]");
   const scope = body ?? section;
   if (scope === null || !page.contains(scope)) return null;
   clip(range, scope);
   const { blocks, words } = wordsOf(range, scope);
-  const quote = exact ? blocks.join("\n") : quoteOf(blocks);
+  const quote = blocks.join("\n");
   const target = diveTarget({
     quote,
     inPage: true,
@@ -157,13 +145,8 @@ function readSelection(page: HTMLElement, exact: boolean, view: Window): Picked 
 
 const lineNumber = (raw: string | undefined): number | null => (raw === undefined || raw === "" ? null : Number(raw));
 
-/**
- * Reads a selection in the viewer's diff of one file, which the viewer offers only while an item is on the page. Its
- * dive lands under The files in the item's Evidence. Side by side, the words come from the column the selection starts
- * in, so a drag down the page never mixes the before and after of a line. Line numbers, signs and hunk headers are no
- * words.
- */
-function readDiffSelection(range: Range, start: Element, exact: boolean): Picked | null {
+/** Keep the starting column of a side-by-side diff and skip line numbers, signs and hunk headers. */
+function readDiffSelection(range: Range, start: Element): Picked | null {
   const surface = start.closest<HTMLElement>("[data-dive-surface]");
   const file = surface?.dataset.diveFile;
   const scope = surface?.querySelector("[data-diff-view]");
@@ -171,7 +154,7 @@ function readDiffSelection(range: Range, start: Element, exact: boolean): Picked
   clip(range, scope);
   const side = start.closest<HTMLElement>("[data-side]")?.dataset.side;
   const { blocks, words } = wordsOf(range, scope, side === undefined ? undefined : (holder) => holder.closest<HTMLElement>("[data-side]")?.dataset.side === side);
-  const quote = exact ? blocks.join("\n") : quoteOf(blocks);
+  const quote = blocks.join("\n");
   if (quote === "") return null;
   const lines = words.flatMap((stretch) => {
     const line = elementOf(stretch.startContainer)?.closest<HTMLElement>("[data-diff-line]");
@@ -217,7 +200,7 @@ export function inView(el: Element | null | undefined): boolean {
   return box !== undefined && view !== undefined && box.bottom > view.top && box.top < view.bottom;
 }
 
-/** Paints the words a dive's chat or a comment's box is about, or takes the paint away. */
+/** Highlight the quoted ranges or clear their highlight. */
 export function paint(layer: "dive" | "comment" | "chain", words: readonly Range[] | null): void {
   paintWords(layer, words ?? []);
 }
@@ -284,17 +267,16 @@ function SelectionAction({ icon: Icon, label, shortcut, suggests, ...props }: Co
  * Selection actions use the tooltip surface.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }: {
+function SelectionPill({ picked, onStart, onComment, onNote, onRate }: {
   onRate?: (vote: "up" | "down") => void;
   picked: Picked;
-  onNote?: () => void;
+  onNote: () => void;
   onStart: () => void;
   onComment: () => void;
-  suggests?: boolean;
 }) {
   const chat = useContext(ItemChat);
   const { target } = picked;
-  const avoidText = !!onNote && !picked.surface;
+  const avoidText = !picked.surface;
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number; above: boolean }>();
   useLayoutEffect(() => {
@@ -383,44 +365,33 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
       data-pill-section={target.section}
       data-pill-parent={target.parent ?? undefined}
     >
-      {onNote ? (
-        <HintAnchor.Provider value={hint}>
-          <TooltipLabel className="flex-col">
-            <span className="flex flex-wrap items-center justify-center gap-0.5">
-              <Hint label="Comment on this selection" side={side}>
-                <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
+      <HintAnchor.Provider value={hint}>
+        <TooltipLabel className="flex-col">
+          <span className="flex flex-wrap items-center justify-center gap-0.5">
+            <Hint label="Comment on this selection" side={side}>
+              <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
+            </Hint>
+            {chat ? <SelectionAction icon={Quote} label="Cite" shortcut="D" aria-keyshortcuts="D" onClick={onStart} data-pill-cite />
+              : <Hint label={learnHint} side={side}>
+              <SelectionAction icon={GraduationCap} label="Learn" suggests shortcut="D" aria-keyshortcuts="D" aria-description={learnHint} onClick={onStart} data-pill-dive />
+            </Hint>}
+            <span className="flex gap-0.5">
+              <Hint label="Add a private note" side={side}>
+                <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
               </Hint>
-              {chat ? <SelectionAction icon={Quote} label="Cite" shortcut="D" aria-keyshortcuts="D" onClick={onStart} data-pill-cite />
-                : <Hint label={learnHint} disabled={!suggests} side={side}>
-                <SelectionAction icon={GraduationCap} label="Learn" suggests={suggests} shortcut="D" aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} onClick={onStart} data-pill-dive />
-              </Hint>}
-              <span className="flex gap-0.5">
-                <Hint label="Add a private note" side={side}>
-                  <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
+              {onRate && <>
+                <Hint label="Helpful explanation" side={side}>
+                  <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp aria-hidden className="size-3.5" /></TooltipAction>
                 </Hint>
-                {onRate && <>
-                  <Hint label="Helpful explanation" side={side}>
-                    <TooltipAction aria-label="Helpful explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("up")} data-pill-up><ThumbsUp aria-hidden className="size-3.5" /></TooltipAction>
-                  </Hint>
-                  <Hint label="Improve explanation" side={side}>
-                    <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown aria-hidden className="size-3.5" /></TooltipAction>
-                  </Hint>
-                </>}
-              </span>
+                <Hint label="Improve explanation" side={side}>
+                  <TooltipAction first aria-label="Improve explanation" tabIndex={-1} {...keepSelection} onClick={() => onRate("down")} data-pill-down><ThumbsDown aria-hidden className="size-3.5" /></TooltipAction>
+                </Hint>
+              </>}
             </span>
-            {suggests && !chat && <span aria-hidden className="text-center text-xs @sm:hidden">Learn suggests questions</span>}
-          </TooltipLabel>
-        </HintAnchor.Provider>
-      ) : <TooltipLabel>
-        <TooltipAction first tabIndex={-1} aria-keyshortcuts="D" {...keepSelection} onClick={onStart} data-pill-dive>
-          Learn
-          <Kbd tone="inverse">D</Kbd>
-        </TooltipAction>
-        <TooltipAction tabIndex={-1} aria-keyshortcuts="C" {...keepSelection} onClick={onComment} data-pill-comment>
-          Comment
-          <Kbd tone="inverse">C</Kbd>
-        </TooltipAction>
-      </TooltipLabel>}
+          </span>
+          {!chat && <span aria-hidden className="text-center text-xs @sm:hidden">Learn suggests questions</span>}
+        </TooltipLabel>
+      </HintAnchor.Provider>
     </div>
   );
 }
@@ -437,7 +408,7 @@ const LayerContext = createContext<{ changed: Set<string>; viewing: string | nul
 
 export const TONE: Record<PhaseLine["tone"], string> = { muted: "text-fg-muted", accent: "text-fg", warning: "text-warning", danger: "text-danger" };
 
-/** The glyph before a dive's line, so no state is said by colour alone. */
+/** Show status with an icon alongside the colour. */
 export function LineIcon({ line }: { line: PhaseLine }) {
   if (line.spins) return <Spinner aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />;
   if (line.icon === "talk") return <MessagesSquare aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />;
@@ -532,13 +503,10 @@ export function SelectionLayer({
       setPicked(null);
       return;
     }
-    if (tools) {
-      selection.current = from.words;
-      unselect(from);
-      setPicked(null);
-      tools.open({ about: selectionAnchor(from), seen: seenIn(review) });
-      return;
-    }
+    selection.current = from.words;
+    unselect(from);
+    setPicked(null);
+    tools.open({ about: selectionAnchor(from), seen: seenIn(review) });
   };
   const comment = (from: Picked) => {
     const box = boxOf(from);
@@ -553,14 +521,12 @@ export function SelectionLayer({
   const read = (view = working().view): typeof picked => {
     const root = page.current;
     if (root === null || state.current.settled) return null;
-    const next = readSelection(root, !!tools, view);
+    const next = readSelection(root, view);
     if (next === null || view.getSelection()?.toString() === dismissed.current) return null;
     return next;
   };
-  // The viewer can take away the place a pill or a chat sits in: it closes, or shows a screenshot. The chat is tucked
-  // away then, and its words wait for its dive as they do after Esc.
+  // Closing the viewer or switching to a screenshot removes the selection’s anchor.
   useLayoutEffect(() => {
-
     if (picked?.surface != null && !picked.surface.isConnected) setPicked(null);
   });
   useEffect(() => {
@@ -597,7 +563,7 @@ export function SelectionLayer({
       if (e.key !== "Escape") look(viewOf(e.target as Node));
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (tools && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyN" && !e.repeat && !e.defaultPrevented) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyN" && !e.repeat && !e.defaultPrevented) {
         const from = state.current.picked ?? read();
         if (from) { e.preventDefault(); takeNote(from); }
       }
@@ -622,8 +588,8 @@ export function SelectionLayer({
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    const learn = "D to cite in Chat";
-    say(tools ? `Press C to comment, ${learn}, or ${noteSpeech} for a private note.` : "Learn and Comment are available. Press D or C.");
+    const learn = paneChat ? "D to cite in Chat" : "D to learn";
+    say(`Press C to comment, ${learn}, or ${noteSpeech} for a private note.`);
   }, [picked]);
   // The painted selection goes with the page.
   useEffect(() => () => paint("dive", null), []);
@@ -631,7 +597,7 @@ export function SelectionLayer({
   useImperativeHandle(ref, () => ({
     start: (wholeItem) => {
       const from = state.current.picked ?? read();
-      if (!from && tools && !settled && wholeItem) {
+      if (!from && !settled && wholeItem) {
         resumeItem(item.id);
         return true;
       }
@@ -659,12 +625,12 @@ export function SelectionLayer({
       {reaction && !settled && <Feedback api={api} review={review} item={item} reaction={reaction} close={() => react(undefined)}
         onSave={() => showNotice({title:"Saved in Reading settings", detail:"", tone:"info", ms:2500})} />}
       {note && !settled && <OwnerWindow value={noteIn}><NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} /></OwnerWindow>}
-      {picked !== null && !settled && where(<SelectionPill suggests={true} onRate={!picked.surface ? vote => {
+      {picked !== null && !settled && where(<SelectionPill onRate={!picked.surface ? vote => {
         react({ vote, quote:picked.quote });
         selection.current = picked.words;
         unselect(picked);
         setPicked(null);
-      } : undefined} picked={picked} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
+      } : undefined} picked={picked} onStart={() => begin(picked)} onNote={() => takeNote(picked)} onComment={() => comment(picked)} />, picked.surface)}
       {live}
     </div>
   );

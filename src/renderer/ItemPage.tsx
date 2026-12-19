@@ -43,10 +43,8 @@ import { focused, isHTMLElement } from "./panes/windows";
 
 /** Why a tool on the item's header is off, or null when it is on. */
 function editorBlock(review: ReviewView, item: ItemView): string | null {
-  if ((review.review.settledAt !== null)) return "Restore this review to open its files.";
-  if ((review.tipCheckout === null)) return `Open a checkout of ${review.review.tip} to use VS Code.`;
-  if (review.review.settledAt !== null) return "This review is settled. Bring it back to open its files.";
-  if (review.tipCheckout === null) return `No checkout has ${review.review.tip} out, so the tip's files aren't on disk to open.`;
+  if (review.review.settledAt !== null) return "Restore this review to open its files.";
+  if (review.tipCheckout === null) return `Open a checkout of ${review.review.tip} to use VS Code.`;
   return item.files.length === 0 ? "This item names no files." : null;
 }
 
@@ -303,13 +301,7 @@ function useKeepPressed(open: boolean): (from: HTMLElement | null) => void {
   return press;
 }
 
-/**
- * An item starts with its purpose and any distinct rationale. Evidence, questions, optional sections, Comments and
- * Threads. `pageOf` decides what each block holds and which blocks the item has, and the outline names them. Each
- * section ends with the dives the user started from its words. The dive layer the page sits in gives a selection its
- * buttons, and the chain layer inside it draws the comments: a marker on the content's edge for each chain on a
- * selection, the box and the cards.
- */
+/** The page model supplies the sections. SelectionLayer handles quotes and ChainLayer places comments on them. */
 export function ItemPage({
   api,
   review,
@@ -359,7 +351,7 @@ export function ItemPage({
   /** Reads the item again. */
   refresh: () => void;
   showNotice: (notice: Notice) => void;
-  /** What the `D` and `C` keys reach the dive layer through. */
+  /** Selection actions for the D and C shortcuts. */
   dives: Ref<SelectionHandle>;
   viewer: ViewerState | null;
   onViewer: (state: ViewerState | null, from?: HTMLElement) => void;

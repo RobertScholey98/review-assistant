@@ -43,7 +43,7 @@ export async function privateFixture(home, configure = () => {}) {
         for (const [slug, body] of Object.entries(items)) files["items/" + slug + "/item.json"] = wire(body);
         const result = await server.service.commit(id, { thread, files, note: null });
         if (!result.ok) throw Error(JSON.stringify(result.error));
-        bridge.finish(thread);
+        if (thread !== null) bridge.finish(thread);
         await server.service.pollAsks();
         await server.service.idle();
       };

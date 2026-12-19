@@ -156,9 +156,6 @@ const TITLE_MAX = 200;
 const BLOB_MAX_BYTES = 32 * 1024 * 1024;
 const IMAGE_MIMES = new Set(Object.values(IMAGE_TYPES));
 
-/** What the t3 CLI says of a folder that is in no project it knows. */
-/** How many folders a start is tried from before giving up. */
-
 /** Which events of one microtask stand for each other: the last of a key is the one heard. */
 function eventKey(event: ReviewsEvent): string {
   switch (event.kind) {
@@ -2100,7 +2097,7 @@ export class Reviews {
     const agent = settings?.agent ? ok(settings.agent) : this.agentDefaults();
     if (!agent.ok) return agent;
     const checkout = live.tipCheckout ?? live.pinnedCheckout?.path;
-    const mode: ThreadMode = checkout && (true) ? "tip" : "worktree";
+    const mode: ThreadMode = checkout ? "tip" : "worktree";
     const tipSha = live.git.tipSha;
     const queued = this.#store.transaction(() => {
       // Claim a v1 source in the same transaction as its replacement, before dispatch.
@@ -2528,11 +2525,9 @@ export class Reviews {
         if (row.state !== "start_failed") return fail("invalid_action", "Only a thread that failed to start can be started again.");
         const live = await this.#liveOf(review, project, true);
         if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
-        if ((row.purpose === "generate")) {
-          const conflict = retryProblem(this.#store, id, row, live.git);
-          if (conflict) return fail("invalid_action", conflict);
-          if (this.#store.items(id).length) return fail("invalid_action", "The review already has items. Continue from the overview.");
-        }
+        const conflict = retryProblem(this.#store, id, row, live.git);
+        if (conflict) return fail("invalid_action", conflict);
+        if (this.#store.items(id).length) return fail("invalid_action", "The review already has items. Continue from the overview.");
         this.#store.updateThread(id, row.n, { state: "starting", error: null, startSha: live.git.tipSha, activeAt: this.#at() });
         this.#launch(id, row.n);
         this.#changed(id);

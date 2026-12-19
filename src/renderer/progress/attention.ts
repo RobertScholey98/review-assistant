@@ -85,9 +85,5 @@ export function attentionRows(review: ReviewView): Row[] {
     rows.push({ key: event.id, title: progressLabel(event.title),
       detail: event.kind === "changed" ? event.detail : progressLabel(event.detail), to });
   }
-  for (const item of review.items) {
-    if (item.dive) rows.push({ key: "d/" + item.id, title: item.dive === "asking" ? "Learn has a question" : "Learn needs attention",
-      detail: progressLabel(item.title), to: { kind: "item", id: item.id } });
-  }
   return rows;
 }

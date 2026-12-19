@@ -85,10 +85,11 @@ try {
     && next.git.baseSha === initial.git.baseSha && next.agentSetup.blocked && !next.agentSetup.retry);
   const replay = await app.server.service.changeAgent(id, { token: initial.agentSetup.token, agent: request.agent, retry: true });
   check("A delayed submit does not launch a second author", !replay.ok && starts.length === 2);
-  await app.publish({ id, thread: app.bridge.started[0].thread }, [{ n: 1, title: "Reporting", blurb: "Timing settings." }], {
+  const publish = (id, thread) => app.publish({ id, thread }, [{ n: 1, title: "Reporting", blurb: "Timing settings." }], {
     interval: { chapter: 1, title: "Report every minute", summary: "Reduce the wait for a fresh reading from 90 seconds to 60.",
       files: ["interval.ts"], excerpts: [{ file: "interval.ts", before: "export const interval = 90;", after: "export const interval = 60;", caption: "Use a one-minute interval." }] },
   });
+  await publish(id, app.bridge.started[0].thread);
   await wait("[data-chapter-label]");
   check("The new writer publishes into the original review and clears the failure", !(await find("[data-review-empty]").isVisible())
     && !(await app.ui.view(id)).attention?.some(a => a.id.startsWith("writer/")));
@@ -113,6 +114,23 @@ try {
   await click('[data-review-card="' + id + '"] [data-card-open]');
   await wait("[data-chapter-label]");
   await shot("03", "The original review after publishing and restarting the app.");
+
+  // A standalone commit can arrive after the app records a failed start.
+  const plan = await app.ui.call("POST", "/v1/ui/plans", input);
+  const { review: late } = await app.ui.call("POST", "/v1/ui/plans/create", { ...request, token: plan.token, title: "Late publication" });
+  await app.server.service.idle();
+  const failures = async () => (await app.ui.reviews()).find(row => row.id === late).threads.failed;
+  check("The second launch failed before publication", await failures() === 1);
+  const attempts = starts.length;
+  await publish(late, null);
+  await click("[data-title-home]:visible");
+  await click(`[data-review-card="${late}"] [data-card-open]`);
+  await wait('[data-phase="start_failed"]');
+  check("A published review no longer offers to retry its failed launch", !await page.locator("[data-thread-retry]").count());
+  await click("[data-dismiss-writer]");
+  await find('[data-phase="start_failed"]').waitFor({ state: "hidden" });
+  check("Dismissing clears the Home count without replacing the writer or its items",
+    await failures() === 0 && starts.length === attempts && (await app.ui.view(late)).items.length === 1);
   check("No renderer exceptions", !errors.length, errors);
   report({ attempts: starts });
 } catch (error) {

@@ -1,8 +1,6 @@
 /**
- * How messages reach T3: in the order they were written, one lane for each thing that sends them, a dive, a review's
- * rounds or a chain's Asks. A step starts once the one before it in its lane is over, and a slow T3 keeps no other lane
- * and none of the user's actions waiting. `Tells` sends the news that a thread's work is over, and the notes say what
- * an app that closed mid-send left behind.
+ * Deliver rounds in order per review and questions in order per chain.
+ * A slow provider blocks only the lane waiting for its response.
  */
 import { reason } from "./types";
 

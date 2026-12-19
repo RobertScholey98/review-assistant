@@ -595,7 +595,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
   );
 }
 
-/** What a chain or a dive whose section the page no longer draws says, at the top of Comments. */
+/** Explain why a comment moved out of its original section. */
 const GONE = "The section this was about is no longer on the page.";
 
 /** Says a chain's section is no longer on the page, so the chain sits at the top of Comments. */
@@ -634,10 +634,7 @@ function RoundLine({ chain }: { chain: ChainView }) {
   );
 }
 
-/**
- * What a chain's Asks are doing, as a dive's row says it: being answered with a clock, waiting on the user in T3 with
- * Open in T3, or at rest with the reason and Retry, which a settled review leaves out. Nothing once every Ask is answered.
- */
+/** Show the status of unanswered questions and any available recovery action. */
 function AskLine({ chain }: { chain: ChainView }) {
   const chains = useContext(ChainContext);
   const now = useSeconds(chain.ask?.status.kind === "working");
@@ -1296,7 +1293,7 @@ export function commentOnWhole(root: Element | null): boolean {
 const QUIET = { "aria-live": "off" } as const;
 
 /**
- * Comments: the dives whose section is gone, then every entry of the chains about the whole item or the whole review as
+ * Show the comments on the whole item or the whole review as
  * one conversation, oldest first, with a line for each day and what each chain needs under its last entry. One box at
  * the foot starts a new chain, or, once Reply points it at a chain, adds to that chain. Esc and its close button point
  * it back, and each keeps its words. A settled review shows the conversation and no box or Reply. `shown` says whether
@@ -1758,7 +1755,7 @@ const commentsCardOf = (n: ChainN) => `[data-comments-list] [data-chain-card="${
 /** A chain as one layout draws it. The old layout is still drawn as the switch is seen, so each looks only in its own place. */
 const drawnIn = (layout: ChainLayout, n: ChainN) => (layout === "margin" ? `[data-chain-margin] ${markerOf(n)}, ${marginCardOf(n)}` : `[data-chain-strip] ${markerOf(n)}`);
 
-/** What the item page asks of the chain layer from outside it: a selection the dive layer read, for a comment's box. */
+/** Open a comment box for the selected passage. */
 export type ChainHandle = { comment(from: Commenting): void };
 
 /**

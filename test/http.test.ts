@@ -380,9 +380,16 @@ describe("the server's guards", () => {
     } finally {
       db.close();
     }
+    const path = `/v1/agent/reviews/${id}`;
+    const denied = { status: 409, code: "invalid_action", message: "This conversation has been retired." };
+    const files = { "review.json": manifest(id, undefined, ["rename-helper", "app-constants"], { pr: PR }) };
     for (const thread of [dive, discuss]) {
-      expect(await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread, items: ["rename-helper"] })))
-        .toMatchObject({ status: 409, code: "invalid_action", message: "This conversation has been retired." });
+      expect(await bad(agent(ctx, "GET", `${path}/context?thread=${thread}`))).toMatchObject(denied);
+      for (const command of ["validate", "commit"]) {
+        expect(await bad(agent(ctx, "POST", `${path}/${command}`, { thread, files }))).toMatchObject(denied);
+      }
+      expect(await bad(agent(ctx, "POST", `${path}/reply`, { thread, chain: 1, text: "Closed." }))).toMatchObject(denied);
+      expect(await bad(agent(ctx, "POST", `${path}/remove`, { thread, items: ["rename-helper"] }))).toMatchObject(denied);
     }
     expect((await view(ctx, id)).items).toHaveLength(2);
   });

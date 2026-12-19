@@ -1,6 +1,5 @@
 import { Activity, Archive, ArrowRight, FileSearch, TriangleAlert } from "lucide-react";
-import { Fragment, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
-import { cn } from "cn";
+import { Fragment, type ReactNode, useContext, useState } from "react";
 import { backShortcut, confirmShortcut, importShortcut, noteShortcut } from "./navigation/keys";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -21,7 +20,6 @@ import { fileHasGaps } from "./tree";
 import { guideCautions } from "./navigation/progress";
 import { privateLabel } from "./navigation/copy";
 import { useBusy, useSay } from "./hooks";
-import { Meter } from "./Meter";
 import { ChainStateIcon } from "./status";
 import type { Notice } from "./notice";
 import { Prose } from "./page";
@@ -36,7 +34,6 @@ import { ReadingContext } from "./readingState";
 import type { Act } from "./api";
 import { sourceLink } from "./sourceLink";
 import type { ViewerState } from "./Viewer";
-
 
 const KEYS: readonly (readonly [string, string])[] = [
   ["A", "Approve the item and go to the next you haven't reviewed"],
@@ -54,18 +51,6 @@ const KEYS: readonly (readonly [string, string])[] = [
   ["[  ]", "Step through the item's screenshots or files in the panel"],
   ["Esc", "Close the panel"],
 ];
-
-function Stat({ value, of, label, tone }: { value: number; of?: number; label: string; tone?: string }) {
-  return (
-    <div className="grid gap-0.5" data-stat={label}>
-      <span className={cn("text-lg font-semibold tabular-nums", tone)}>
-        {value.toLocaleString("en-GB")}
-        {of !== undefined && <span className="font-normal text-fg-muted"> / {of.toLocaleString("en-GB")}</span>}
-      </span>
-      <span className="text-xs text-fg-muted">{label}</span>
-    </div>
-  );
-}
 
 /**
  * How many of the review's chains are in each state. A count opens the Comments page with only that state's chains
@@ -167,7 +152,6 @@ export function Overview({
   const settled = review.review.settledAt !== null;
   const t = review.tally;
   const reading = useContext(ReadingContext);
-  const guided = true;
   const cautions = guideCautions(review.items, review.guide?.attentionItems);
   const writer = review.sessions?.find((session) => session.role === "writer");
   const needsInput = writer && pendingNow(writer) > 0;
@@ -193,18 +177,7 @@ export function Overview({
   const [editing, setEditing] = useState(false);
   const [tightening, runTighten] = useBusy();
   const [say, live] = useSay("data-overview-live");
-  const tightenBanner = useRef<HTMLDivElement>(null);
-  /** Tighten goes once the author has the round, so the banner takes the focus the button had. */
-  const keepTighten = useRef(false);
-  useLayoutEffect(() => {
-    if (!keepTighten.current) return;
-    keepTighten.current = false;
-    tightenBanner.current?.focus();
-  });
   const open = review.threads.filter((th) => isOpen(th.phase.kind));
-  const uncovered = review.files.filter((f) => f.items.length === 0);
-  const covered = review.files.filter((f) => f.items.length > 0);
-  const filesDone = covered.filter((f) => f.items.every((id) => review.items.find((i) => i.id === id)?.approval.state === "approved")).length;
   /** Whether a thread with this purpose was started and is still open. Whether its agent is still at work, only T3 knows. */
   const startedFor = (purpose: ThreadPurpose) => open.some((th) => th.phase.kind !== "start_failed" && th.scope.kind === "review" && th.scope.purpose === purpose);
   const writerStarted = review.items.length === 0 && startedFor("generate");
@@ -245,7 +218,6 @@ export function Overview({
     void runTighten(async () => {
       if (!(await act({ kind: "send_tighten" }))) return;
       say("A request to tighten the review was sent to the author.");
-      keepTighten.current = true;
     });
   const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));
   const approved = t.approved === t.total;
@@ -254,12 +226,12 @@ export function Overview({
   const messages = chainCounts(review);
   const discussion = messages.waiting ? "waiting" : messages.working ? "working" : messages.open ? "open" : null;
   const outstanding = review.items.find(item => item.approval.state !== "approved");
-  const suggested = guided && !approved && !stale && (onNext || !discussion) && path && first && titles.has(first)
+  const suggested = !approved && !stale && (onNext || !discussion) && path && first && titles.has(first)
     ? { id: first, why: path.why, title: titles.get(first) } : null;
   const nextVariant = attention ? "outline" : "accent";
 
   return (
-    <div className="grid min-w-0 gap-5" data-overview data-guided={guided || undefined}>
+    <div className="grid min-w-0 gap-5" data-overview data-guided>
       <header className="flex min-w-0 items-start gap-4">
         <div className="min-w-0 flex-1">
           <PageHeader
@@ -329,10 +301,16 @@ export function Overview({
           {failedStarts.map(th => th.phase.kind === "start_failed" && (
             <li key={th.n} className="grid gap-2 py-2" data-thread={th.n} data-phase={th.phase.kind}>
               <p className="text-sm text-danger wrap-anywhere" role="alert">Review writer couldn’t start. {th.phase.error}</p>
-              {!settled && <div className="flex flex-wrap gap-2">
-                {changeAgent}
-                <Button size="xs" onClick={() => void act({ kind: "retry_start", thread: th.n })} data-thread-retry>Retry</Button>
-              </div>}
+              {!settled && (empty ? (
+                <div className="flex flex-wrap gap-2">
+                  {changeAgent}
+                  <Button size="xs" onClick={() => void act({ kind: "retry_start", thread: th.n })} data-thread-retry>Retry</Button>
+                </div>
+              ) : (
+                <Button size="xs" variant="outline" className="justify-self-start" onClick={() => void act({ kind: "close_thread", thread: th.n })} data-dismiss-writer>
+                  Dismiss
+                </Button>
+              ))}
             </li>
           ))}
         </ul>
@@ -385,21 +363,7 @@ export function Overview({
           </section>
         )
       ) : (
-        <section className={guided ? "grid min-w-0 gap-3 border-t border-border pt-4" : "grid min-w-0 gap-4 rounded-lg bg-card p-4 shadow-xs ring-1 ring-border"} data-section="progress">
-          {!guided && (
-            <>
-              <div className="flex flex-wrap gap-x-10 gap-y-3">
-                <Stat value={t.approved} of={t.total} label="items approved" tone={t.approved === t.total ? "text-success" : undefined} />
-                <Stat value={t.inThread} label="in a thread" />
-                <Stat value={t.commented} label="commented on" />
-                <Stat value={t.stale} label="changed since you approved" tone={t.stale > 0 ? "text-warning" : undefined} />
-                <Stat value={t.none} label="not reviewed" />
-                {review.git.kind === "ok" && <Stat value={filesDone} of={covered.length} label="files with every item approved" />}
-              </div>
-              <Meter tally={t} className="h-2" />
-              <CommentCounts review={review} onComments={onComments} />
-            </>
-          )}
+        <section className="grid min-w-0 gap-3 border-t border-border pt-4" data-section="progress">
           {!settled && attention > 0 && suggested && <div>{activity}</div>}
           {!settled && (suggested ? (
             <div className="grid min-w-0 gap-1.5 wrap-anywhere">
@@ -443,44 +407,40 @@ export function Overview({
               )}
             </div>
           ))}
-          {guided && (
-            <>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-muted tabular-nums">
-                <span>Items · {t.approved} of {t.total} approved</span>
-                {t.stale > 0 && <span className="text-warning">{t.stale} changed since approval</span>}
-                {!!review.files.length && review.files.every(f => f.coverage) && <span>{fileCount} of {review.files.length} {review.files.length === 1 ? "file" : "files"} approved</span>}
-                {gaps.length > 0 && <button type="button" onClick={onUncovered} data-show-uncovered data-banner="uncovered"
-                  className="rounded-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-                  {gaps.length} {gaps.length === 1 ? "file" : "files"} with evidence gaps
-                </button>}
-                {!attention && activity}
-              </div>
-              {waiting && !progress?.active && <p role="status" className="text-sm text-fg-muted">{writerStatus}. {checkWriter}</p>}
-              {writerLine}
-              {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}
-              <ReviewIndex key={review.review.id} review={review} memory={memory} onItem={onItem}
-                onFile={path => onViewer(sourceLink(path, null))} />
-            </>
-          )}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-muted tabular-nums">
+            <span>Items · {t.approved} of {t.total} approved</span>
+            {t.stale > 0 && <span className="text-warning">{t.stale} changed since approval</span>}
+            {!!review.files.length && review.files.every(f => f.coverage) && <span>{fileCount} of {review.files.length} {review.files.length === 1 ? "file" : "files"} approved</span>}
+            {gaps.length > 0 && <button type="button" onClick={onUncovered} data-show-uncovered data-banner="uncovered"
+              className="rounded-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+              {gaps.length} {gaps.length === 1 ? "file" : "files"} with evidence gaps
+            </button>}
+            {!attention && activity}
+          </div>
+          {waiting && !progress?.active && <p role="status" className="text-sm text-fg-muted">{writerStatus}. {checkWriter}</p>}
+          {writerLine}
+          {(review.chains.length > 0 || review.itemChains.length > 0) && <CommentCounts review={review} onComments={onComments} />}
+          <ReviewIndex key={review.review.id} review={review} memory={memory} onItem={onItem}
+            onFile={path => onViewer(sourceLink(path, null))} />
         </section>
       )}
 
       {review.chapters.length > 0 && (
         <section className="grid min-w-0 gap-3" aria-label="Chapters" data-section="chapters">
           <h2 className="text-base font-semibold">Chapters</h2>
-          <ul className={guided ? "grid min-w-0 divide-y divide-border" : "grid-cards grid gap-3"}>
+          <ul className="grid min-w-0 divide-y divide-border">
             {review.chapters.map((c) => {
               const items = review.items.filter((i) => i.chapter === c.n);
               const ct = tallyOf(items);
-              const seen = guided && reading?.ready ? items.filter(entry => reading.read.has(entry.id)).length : 0;
+              const seen = reading?.ready ? items.filter(entry => reading.read.has(entry.id)).length : 0;
               const flagged = items.filter(item => cautions.has(item.id)).length;
-              const first = (guided && reading?.ready ? items.find(i => unread(i.id)) : undefined) ?? items.find(unreviewed) ?? items[0];
+              const first = (reading?.ready ? items.find(i => unread(i.id)) : undefined) ?? items.find(unreviewed) ?? items[0];
               const body = (
                 <>
                   <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                     <span className="text-xs text-fg-muted tabular-nums">Chapter {c.n}{c.ready ? "" : " · to come"}</span>
                     <span className="text-base font-semibold">{plainProse(c.title)}</span>
-                    {guided && flagged > 0 && <span className="inline-flex items-center gap-1 text-xs font-medium text-warning">
+                    {flagged > 0 && <span className="inline-flex items-center gap-1 text-xs font-medium text-warning">
                       <TriangleAlert aria-hidden className="size-3.5" />{flagged} worth checking
                     </span>}
                   </span>
@@ -489,7 +449,6 @@ export function Overview({
                   </span>
                   {c.ready && (
                     <span className="mt-auto grid gap-1.5">
-                      {!guided && <Meter tally={ct} />}
                       <span className="text-xs text-fg-muted tabular-nums" data-chapter-count>
                         {seen > 0 && `${seen} of ${items.length} seen · `}
                         {`${ct.approved} of ${ct.total} approved${ct.stale ? " · " + ct.stale + " changed since approval" : ""}`}
@@ -506,9 +465,7 @@ export function Overview({
                     <button
                       type="button"
                       onClick={() => onItem(first.id)}
-                      className={guided
-                        ? "flex min-w-0 flex-col gap-1 rounded-md px-2 py-3 text-left wrap-anywhere outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
-                        : "flex min-w-0 flex-col gap-1 rounded-lg bg-card p-4 text-left shadow-xs ring-1 ring-border outline-none hover:shadow-sm hover:ring-border-strong focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-muted"}
+                      className="flex min-w-0 flex-col gap-1 rounded-md px-2 py-3 text-left wrap-anywhere outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {body}
                     </button>
@@ -522,24 +479,6 @@ export function Overview({
         </section>
       )}
 
-
-
-      {!guided && uncovered.length > 0 && review.items.length > 0 && (
-        <Callout
-          tone="warning"
-          heading={`${uncovered.length} changed file${uncovered.length === 1 ? " isn't" : "s aren't"} covered by any item`}
-          actions={
-            <Button variant="ghost" onClick={onUncovered} data-show-uncovered>
-              Show them
-            </Button>
-          }
-          data-banner="uncovered"
-        >
-          <p>They changed on {tip} after the review was written, or were left out of it. Nothing here describes them yet.</p>
-          {!settled && <p>Sync in the sidebar asks the author to cover them.</p>}
-        </Callout>
-      )}
-
       {tighten?.button && (
         <details className="grid min-w-0 gap-2 text-sm text-fg-muted">
           <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Refine this review</summary>
@@ -551,10 +490,9 @@ export function Overview({
         The writer is refining the review. Your decisions stay in place.
       </p>}
 
-
       {review.items.length > 0 && <ReviewComments api={api} review={review} act={act} tell={tell} refresh={refresh} showNotice={showNotice} onItem={onItem} asked={chainAsked} onAsked={onChainAsked} onShow={onChain} />}
 
-      {((review.items.length > 0)) && <details open={!guided} data-section="keys" className="min-w-0">
+      {review.items.length > 0 && <details data-section="keys" className="min-w-0">
         <summary className="cursor-pointer rounded-md text-sm font-medium text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">Keyboard shortcuts</summary>
         <dl className="grid-keys grid items-baseline gap-x-4 gap-y-1.5 text-sm">
           {KEYS.map(([keys, does]) => (
@@ -567,7 +505,6 @@ export function Overview({
           ))}
         </dl>
       </details>}
-
 
       {live}
     </div>
