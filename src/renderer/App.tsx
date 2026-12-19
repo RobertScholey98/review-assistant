@@ -138,6 +138,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
+  // A write may clear only the notice visible when the caller started it.
+  // This also protects notices posted by App itself, such as unsent words on settlement.
+  const clearAfterSuccess = useCallback(() => setNotice(at => at === rawNotice ? null : at), [rawNotice]);
   const clearReceipt = useCallback((id: ReviewId) => setNotice(n => n?.review === id ? null : n), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
@@ -148,9 +151,27 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   }, [rawNotice]);
 
   const reviewId = nav.kind === "review" ? nav.id : null;
-  useEffect(() => {
-    setNotice(current => current?.review && current.review !== reviewId ? null : current);
+  // Completion messages outlive a keyed workspace. Keep one per absent review,
+  // without keeping any callbacks bound to a retired page.
+  const pendingOutcomes = useRef(new Map<ReviewId, Notice>());
+  const activeReview = useRef<ReviewId | null>(null);
+  useLayoutEffect(() => {
+    activeReview.current = reviewId;
+    const waiting = reviewId ? pendingOutcomes.current.get(reviewId) : undefined;
+    if (reviewId && waiting) {
+      pendingOutcomes.current.delete(reviewId);
+      setNotice(waiting);
+    } else {
+      setNotice(current => current?.review && current.review !== reviewId ? null : current);
+    }
   }, [reviewId]);
+  const workspaceNotice = useCallback((notice: Notice) => {
+    if (notice.review && notice.review !== activeReview.current) {
+      if (!notice.action) pendingOutcomes.current.set(notice.review, notice);
+      return;
+    }
+    setNotice(notice);
+  }, []);
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
@@ -422,6 +443,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A deleted review has no page left to show.
   const deleted = useCallback(
     (id: ReviewId) => {
+      pendingOutcomes.current.delete(id);
       store.forget(id);
       setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
       void refreshList();
@@ -548,8 +570,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               onSettle={setSettling}
               onDelete={setDeleting}
               prefs={prefs}
-              showNotice={showNotice}
-              clearNotice={clearNotice}
+              showNotice={workspaceNotice}
+              clearNotice={clearAfterSuccess}
               clearReceipt={clearReceipt}
               toast={toast}
             />

@@ -67,7 +67,7 @@ describe("workspace response order", () => {
     expect(host.apply).toHaveBeenCalledOnce();
   });
 
-  it("retires pending views and notices on a review switch", () => {
+  it("routes refusals but retires pending views and clears on a review switch", () => {
     const previous = new ReviewResponses(first);
     const pending = previous.issue();
     previous.active = false;
@@ -76,7 +76,7 @@ describe("workspace response order", () => {
     const host = handlers();
     previous.complete(pending, refused, host);
     previous.complete(pending, ok(view(first)), host);
-    expect(host.refuse).not.toHaveBeenCalled();
+    expect(host.refuse).toHaveBeenCalledExactlyOnceWith(refused.error);
     expect(host.clearNotice).not.toHaveBeenCalled();
     expect(host.apply).not.toHaveBeenCalled();
     expect(previous.current(pending)).toBe(false);

@@ -12,7 +12,7 @@ import type { Act } from "../api";
 export type { Refusal } from "./commentDelivery";
 
 /** The notice that says words were refused where no box shows the reason, and quotes the words, which wait in their box. */
-export const refusedNotice = (refusal: Refusal, text: string): Notice => ({ title: refusal.title, detail: `${refusal.why}
+export const refusedNotice = (review: ReviewId, refusal: Refusal, text: string): Notice => ({ review, title: refusal.title, detail: `${refusal.why}
 ${text}` });
 
 /** What the page's parts ask of the chain layer. */

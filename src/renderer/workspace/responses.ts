@@ -37,17 +37,18 @@ export class ReviewResponses {
     refuse: (error: Failure) => void;
     clearNotice: () => void;
   }): ReviewView | null {
+    if (!result.ok) {
+      // The app can route a refusal back to the review even after a remount.
+      this.presented();
+      handlers.refuse(result.error);
+      return null;
+    }
     if (this.active) {
-      if (!result.ok) {
-        this.presented();
-        handlers.refuse(result.error);
-      } else {
-        if (this.accept(ticket, result.data)) handlers.apply(result.data);
-        if (ticket > this.#issuedAtNotice) handlers.clearNotice();
-      }
+      if (this.accept(ticket, result.data)) handlers.apply(result.data);
+      if (ticket > this.#issuedAtNotice) handlers.clearNotice();
     }
     // The caller still needs the write receipt even if a fresher view won.
-    return result.ok ? result.data : null;
+    return result.data;
   }
 
   current(ticket: number) {

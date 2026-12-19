@@ -23,7 +23,8 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
 
   // Show, Reply and Undo close over this review's navigation and actions.
   const showNotice = useCallback((notice: Notice) => {
-    if (!responses.active) return;
+    // Only review-scoped outcomes with no page callback may cross a remount.
+    if (!responses.active && (notice.review !== reviewId || notice.action)) return;
     responses.presented();
     presentNotice(notice.action ? { ...notice, review: reviewId } : notice);
   }, [presentNotice, reviewId, responses]);
@@ -59,11 +60,11 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
       apply,
       clearNotice,
       refuse: error => {
-        if (error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
+        if (responses.active && error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
           setViewTurn(n => n + 1);
           setItemTurn(n => n + 1);
         }
-        presentNotice({ title: failedTitle(request), detail: error.message });
+        presentNotice({ review: reviewId, title: failedTitle(request), detail: error.message });
       },
     });
     if (responses.active && receipt) setItemTurn(n => n + 1);

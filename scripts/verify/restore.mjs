@@ -283,6 +283,7 @@ try {
   check("The Northern reply and its action never appear in Southern",
     !await find("[data-toast-action]").count() && !(await page.locator("body").innerText()).includes("The Northern fleet uses"));
   check("Switching away does not resolve the new reply", (await facts()).length === 4);
+  await delayedResponses();
   check("No renderer exceptions", !errors.length, errors);
   report({ simulatedElapsedMinutes: 19 });
 } catch (error) {
@@ -294,4 +295,100 @@ try {
   await browser.close();
   await app.server.close();
   removeQuietly(temp);
+}
+
+// Hold responses at the renderer boundary. The server can publish newer views
+// and the user can leave the review before the original request resolves.
+async function delayedResponses() {
+  const west = await make("Western", 25);
+  const other = await make("Central", 35);
+  await go(west);
+  await start("Western");
+  let attempt = 0;
+  const approval = Promise.withResolvers();
+  await page.route("**/actions", async route => {
+    if (route.request().postDataJSON().kind !== "approve") return route.continue();
+    if (++attempt === 1) return route.fulfill({ status: 400, json: { ok: false, error: { code: "unavailable", message: "Try approval again" } } });
+    const response = await route.fetch();
+    await approval.promise;
+    await route.fulfill({ response });
+  });
+  const approve = "[data-verdict-decisions] [data-approve]";
+  await click(approve);
+  await page.getByText("Try approval again", { exact: false }).first().waitFor();
+  const next = page.waitForRequest(r => r.url().endsWith("/actions") && r.postDataJSON().kind === "approve");
+  await click(approve);
+  await next;
+  const checked = page.waitForResponse(r => r.url().endsWith("/actions") && r.request().postDataJSON().kind === "check");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await checked;
+  await settle();
+  check("A passive check keeps the refusal", await find("[data-toast-title]").isVisible());
+  approval.resolve();
+  await find("[data-toast-title]").waitFor({ state: "hidden" });
+  await wait("[data-verdict-decisions] [data-approved]");
+  check("Successful retry clears the refusal even after a background check", attempt === 2);
+  await page.unroute("**/actions");
+
+  let requests = 0;
+  const delay = async (text, accept = false) => {
+    const gate = Promise.withResolvers();
+    await page.route("**/conversation", async route => {
+      requests++;
+      await gate.promise;
+      if (accept) return route.continue();
+      await route.fulfill({ status: 400, json: { ok: false, error: { code: "invalid_action", message: "Delayed test rejection" } } });
+    });
+    await find(draft).fill(text);
+    const sent = page.waitForRequest("**/conversation");
+    await find(draft).press("Control+Enter");
+    await sent;
+    await find(draft).press("Control+Enter");
+    check("The composer holds the pending send", await find(draft).getAttribute("aria-busy") === "true");
+    return async () => {
+      const response = page.waitForResponse("**/conversation");
+      gate.resolve();
+      await response;
+      await page.unroute("**/conversation");
+      await settle();
+    };
+  };
+  const overview = async () => {
+    await click("[data-overview-entry]");
+    await wait("[data-review-page=overview]");
+  };
+  const late = await delay(input);
+  await overview();
+  await click("[data-title-home]:visible");
+  await visit(west);
+  await wait("[data-review-page=overview]");
+  await late();
+  await page.getByText("Delayed test rejection", { exact: false }).first().waitFor();
+  check("A refusal reaches the reopened review with its box closed", await find("[data-toast-title]").isVisible());
+  await go(other);
+  await start("Central");
+  check("The refusal stays in its own review", !await find("[data-toast-title]").count());
+  await go(west);
+  await start("Western");
+  await wait("[data-chain-reason]");
+  check("The original draft remains beside the refusal", await find(draft).inputValue() === input);
+
+  const absent = await delay("Another draft");
+  await go(other);
+  await wait("[data-item-page]");
+  await absent();
+  check("Another review receives no refusal or draft", !await find("[data-toast-title]").count() && !await find(draft).inputValue());
+  await go(west);
+  await wait("[data-chain-reason]");
+  check("The correct refusal and draft survive a review switch", await find(draft).inputValue() === "Another draft");
+  await click("[data-toast-close]");
+
+  const accepted = await delay("Change the interval to thirty seconds.", true);
+  await go(other);
+  await accepted();
+  check("A saved request stays private to the originating review", !await find("[data-toast-title]").count());
+  await go(west);
+  await page.getByText("Added to pending", { exact: true }).first().waitFor();
+  check("A saved request reports its outcome on return and clears its draft", !await find(draft).inputValue());
+  check("Only one submission per double shortcut", requests === 3, requests);
 }

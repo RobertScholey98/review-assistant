@@ -104,7 +104,7 @@ export function WordsBox({
     words.current?.focus({ preventScroll: true });
     const accepted = await chains.delivery.submit(key, text,
       words => confirm(words, typeof as === "string" ? as : { ...as, seen: "quote" in draft ? seen : seenIn(review) }),
-      refusal => chains.showNotice(refusedNotice(refusal, text.trim())),
+      refusal => chains.showNotice(refusedNotice(review.review.id, refusal, text.trim())),
     );
     if (accepted) select("auto");
   };

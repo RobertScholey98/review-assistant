@@ -11,7 +11,7 @@ import type { ItemId, ReviewId, ReviewView, UnaskedClass, UnaskedThread, UserAct
  * Undo.
  */
 export type Notice = {
-  /** A transient action that belongs only to the workspace that issued it. */
+  /** Scope a message to its review. Actions are bound to the workspace that issued them. */
   readonly review?: ReviewId;
   readonly title: string;
   readonly detail: string;
