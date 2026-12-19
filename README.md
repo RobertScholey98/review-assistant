@@ -56,6 +56,8 @@ Close v1 and start the regular v2 app. Use **Settle** or **Regenerate** on Home.
 
 ## Develop
 
+The [v2 architecture guide](docs/v2/architecture.md) describes module ownership, allowed imports and the tests for each boundary.
+
 Use Node 24.10 or later, Git and pnpm 10.33. Follow the [source setup](docs/v2/preview.md#build-and-check-from-source) before starting or packaging the app.
 
 ```

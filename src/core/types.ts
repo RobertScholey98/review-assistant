@@ -1,6 +1,6 @@
 /**
  * The contract every part of Review Assistant builds against: the ids, what an agent writes, what the window reads, and
- * what the user can do. docs/design.md explains the shape; when the two disagree, fix one of them in the same change.
+ * what the user can do. See docs/v2/architecture.md for the modules that own these contracts.
  */
 
 import type { UserAction } from "./review/contracts";

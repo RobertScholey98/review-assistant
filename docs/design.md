@@ -1,8 +1,6 @@
 # Review Assistant v0.3 design
 
-This is the contract the code builds against. `src/core/types.ts` holds the same contract as types. When code and this file disagree, fix the code or change this file in the same commit, and say why.
-
-The sections below describe the code as it is.
+This document records the v0.3 design. For the current app, see the [v2 product contract](v2/README.md) and the [v2 architecture guide](v2/architecture.md).
 
 ## What it is
 

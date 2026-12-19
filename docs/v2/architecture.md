@@ -13,6 +13,24 @@ Keep the Electron app and repository. Extract a one-time copy of the required T3
 
 Start with Codex and Claude. Select providers by capability and role. Keep model-specific settings behind drivers. Preserve a lightweight text role for prompts and short copy. Source control adapters are a separate concern from model providers.
 
+## Application imports
+
+Each directory under `src/` can import its own modules. Keep dependencies between directories in this direction.
+
+| Directory | Other application directories it can import |
+| --- | --- |
+| `core` | None |
+| `server` | `core` |
+| `cli` and `electron` | `core`, `server` |
+| `renderer` | `core` |
+
+The renderer calls the server through the HTTP contracts and uses the preload bridge for desktop operations. Keep React in the renderer and Electron APIs in the desktop process and preload. A core module used by the browser must also work there. Storage and Git code in core can still use Node.
+
+- **Appearance.** `core/appearance` holds the shared palettes, file parser, theme selection and colour calculations. Preferences validate the same colour roles that the desktop and renderer display. The renderer reads user-selected files and applies the CSS to each document. Keep the copied T3 sources with their licence.
+- **Dictation.** `electron/dictation.ts` validates IPC requests and owns cancellation. `electron/speechRuntime.ts` selects the pinned models, starts the worker and returns a text stream. Only this adapter imports the vendored speech catalogue and Silero metadata. `electron/speechModels.ts` verifies files and manages the local cache. The build places the worker in `dist/electron/speech.mjs` beside the main bundle for loading on demand.
+
+Run `npx vitest run test/architecture.test.ts` to check direct imports, including re-exports and type imports. The renderer entry uses a Vite glob for its demo fixture. The check cannot resolve computed paths there. The v2 checks also exercise theme persistence and speech startup with a simulated model.
+
 ## Agent runtime
 
 The review service uses the required `AgentRuntime` interface in `src/core/agentRuntime.ts`. The CLI adapter in `src/core/bridge/private.ts` owns provider configuration, catalog reads and transport. A passive catalog read never starts a provider. The app can request discovery explicitly.
