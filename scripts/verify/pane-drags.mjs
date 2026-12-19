@@ -598,9 +598,11 @@ try {
     await until(async () => (await label()) === null, what + " to take the label away");
     await native(page, undo);
     await until(() => page.evaluate(() => document.visibilityState === "visible"), "the main window to be back");
-    await escape(page);
+    // Minimizing can already have released pointer capture. A second Escape would close Diff.
+    if (await page.locator("[data-pane-moving]").count()) await escape(page);
     await release();
     await clean(what);
+    await spreads([["browser", "review", "diff", "chat"]], what + " keeps all four panes");
   }
   let lone = await tear("chat", { x: far + 300, y: workArea.y + 200 });
   await ends("chat", "its own window closing in the middle", () => native(lone, (window) => window.close()));
