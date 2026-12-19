@@ -1,12 +1,14 @@
 "use client"
 
-import { createContext, useContext, useEffect, useState, type ComponentProps, type ReactElement, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from "react"
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import { cn } from "cn"
 
 import { Kbd } from "@/components/ui/kbd"
 import { Truncate } from "@/components/ui/truncate"
 import { overlaySurface } from "@/components/ui/overlay"
+import { useOwnerWindow, usePopupContainer } from "@/hooks/use-owner-window"
+import { isElement, isHTMLElement, listen } from "@/panes/windows"
 
 const RestoredFocus = createContext<WeakSet<Event> | null>(null)
 
@@ -22,14 +24,13 @@ function TooltipProvider({
     let layer: Element | null = null
     const onFocus = (event: FocusEvent) => {
       const target = event.target
-      if (!(target instanceof Element)) return
+      if (!isElement(target)) return
       if (layer && !layer.contains(target) && (!layer.isConnected || layer.hasAttribute("data-closed"))) {
         restored.add(event)
       }
       layer = target.closest('[role="dialog"], [data-slot="popover-content"], [data-slot="select-content"]')
     }
-    document.addEventListener("focusin", onFocus, true)
-    return () => document.removeEventListener("focusin", onFocus, true)
+    return listen("document", "focusin", onFocus, true)
   }, [restored])
   return (
     <RestoredFocus.Provider value={restored}>
@@ -71,8 +72,9 @@ function TooltipContent({
     popup.style.minWidth = `${right - text.start}px`
     popup.style.justifyContent = "flex-end"
   }
+  const container = usePopupContainer()
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={container}>
       <TooltipPrimitive.Positioner
         anchor={anchor}
         align={align}
@@ -104,8 +106,7 @@ function TooltipContent({
 /**
  * A row of controls whose hints open off the whole row, not off their own control, so a hint never covers the
  * control beside the one it labels. The window header provides it, spanning its request status too, so a hint never
- * hides the status either; a popover resets it. `text` is the line a hint opens over, the header's breadcrumb and
- * badge, from its first ink to its last.
+ * hides the status either; a popover resets it. `text` is the line a hint opens over, from its first ink to its last.
  */
 type HintRow = {
   anchor: () => Element | { getBoundingClientRect: () => DOMRect } | null
@@ -155,8 +156,17 @@ function Hint({
 }) {
   const row = useContext(HintAnchor)
   const restored = useContext(RestoredFocus)
+  // A control that goes to another window leaves the pointer behind, so nothing there would ever close its hint.
+  const actions = useRef<TooltipPrimitive.Root.Actions>(null)
+  const { id: at } = useOwnerWindow()
+  const was = useRef(at)
+  useLayoutEffect(() => {
+    if (was.current !== at) actions.current?.close()
+    was.current = at
+  }, [at])
   return (
     <Tooltip
+      actionsRef={actions}
       disabled={disabled}
       disableHoverablePopup={row !== null}
       onOpenChange={(open, event) => {
@@ -164,7 +174,7 @@ function Hint({
           // Keep icon names, truncated labels, shortcuts and extra context.
           // A duplicate of a fully visible label can obscure the next line.
           const button = event.trigger
-          const skip = typeof hoverOnly === "function" ? button instanceof HTMLElement && hoverOnly(button) : hoverOnly
+          const skip = typeof hoverOnly === "function" ? isHTMLElement(button) && hoverOnly(button) : hoverOnly
           if (restored?.has(event.event) || skip || (!name && !shortcut && typeof label === "string" &&
             button instanceof HTMLButtonElement && button.innerText.trim() === label &&
             !button.querySelector(".sr-only, [data-cut], .truncate") && button.scrollWidth <= button.clientWidth)) {
@@ -173,7 +183,7 @@ function Hint({
         }
         // Let the nearest popup handle Escape. A nested select or menu
         // still owns its dismissal and stops the key at its own boundary.
-        if (event.reason === "escape-key" && event.event.target instanceof Element &&
+        if (event.reason === "escape-key" && isElement(event.event.target) &&
           event.event.target.closest('[role="dialog"], [data-slot="popover-content"]')) event.allowPropagation()
       }}
     >

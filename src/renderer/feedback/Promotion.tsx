@@ -15,6 +15,7 @@ import { sendOnChord } from "../sendOnChord";
 import { converse, seenIn, targetName, type Context } from "./conversation";
 import { comparisonLabel } from "./evidence";
 import { noteAt, noteMark, savedNotes, type Note } from "./notes";
+import { copyText } from "../panes/windows";
 
 export type NoteHost = Context;
 
@@ -77,7 +78,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
     fail("");
     try {
       if (copy) {
-        await navigator.clipboard.writeText(value);
+        await copyText(value);
         setCopied(true);
       } else {
         const result = await converse(host, about, value.trim(), { access, now: false, seen });

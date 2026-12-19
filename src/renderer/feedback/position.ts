@@ -1,5 +1,6 @@
 import { useLayoutEffect, type RefObject } from "react";
 import { alignConversation } from "../navigation/positions";
+import { focused } from "../panes/windows";
 
 type Bounds = Pick<DOMRect, "top" | "bottom">;
 
@@ -42,8 +43,8 @@ export function composerOffset(frame: Bounds, box: Bounds, active: boolean, titl
   return active ? Math.min(bottom, top) : 0;
 }
 
-/** A field may expand on focus, on a route change or as its lines wrap.
- * Observe its size, never the changing position of messages above it. */
+/** A field can grow on focus or as lines wrap. In a question thread,
+ * adding a reply also moves the focused composer down by one message. */
 export function useComposerPosition(words: RefObject<HTMLTextAreaElement | null>, key: string) {
   useLayoutEffect(() => {
     const field = words.current;
@@ -52,7 +53,7 @@ export function useComposerPosition(words: RefObject<HTMLTextAreaElement | null>
     if (!field || !surface || !pane) return;
     let initial = true;
     const reveal = () => {
-      const active = surface.contains(document.activeElement);
+      const active = surface.contains(focused(surface));
       const restore = initial && field.value && !pane.scrollTop && surface.hasAttribute("data-comments-new")
         && !surface.closest("[data-chapter-item]");
       initial = false;
@@ -63,7 +64,7 @@ export function useComposerPosition(words: RefObject<HTMLTextAreaElement | null>
       const box = surface.getBoundingClientRect();
       // A long draft with expanded history can exceed a short pane. Keep
       // the focused control in view when tabbing through that composer.
-      const focus = active && box.height > frame.height - 16 ? document.activeElement : null;
+      const focus = active && box.height > frame.height - 16 ? focused(surface) : null;
       const offset = composerOffset(frame, focus?.getBoundingClientRect() ?? box, active,
         title?.getBoundingClientRect(), actions?.getBoundingClientRect());
       if (offset) pane.scrollTop += offset;
@@ -75,6 +76,8 @@ export function useComposerPosition(words: RefObject<HTMLTextAreaElement | null>
     const size = new ResizeObserver(reveal);
     size.observe(surface);
     size.observe(pane);
+    const questions = surface.closest("[data-comments]")?.querySelector('[data-section="needs"]');
+    if (questions) size.observe(questions);
     surface.addEventListener("focusin", onFocus);
     return () => {
       size.disconnect();

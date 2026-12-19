@@ -1,5 +1,6 @@
 import { Feedback, type Reaction } from "./document/Preferences";
-import { Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, GraduationCap, MessageCircleQuestionMark, MessageSquare, MessagesSquare, RotateCcw, StickyNote, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, X } from "lucide-react";
+import { ItemChat } from "./chat/context";
+import { Check, Quote, ChevronDown, ChevronRight, CircleAlert, ExternalLink, GraduationCap, MessageCircleQuestionMark, MessageSquare, MessagesSquare, RotateCcw, StickyNote, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { besideParagraph, besideSelection, clearOfControls } from "@/components/ui/selection-position";
@@ -35,6 +36,8 @@ import { CodeBox, PathText, Prose } from "./page";
 import { plainHeading } from "./sections";
 import { Tag } from "./status";
 import type { Act } from "./Threads";
+import { OwnerWindow, useAskedIn } from "./hooks/use-owner-window";
+import { adrift, find, focused as focusedIn, isElement, isText, listen, paintWords, viewOf, windowOfNode, working } from "./panes/windows";
 
 // ---- reading a selection ----
 
@@ -56,7 +59,7 @@ type Picked = {
 /** What holds no words of the item or of a dive, wherever it sits in a section. */
 export const NO_WORDS = "button, [data-no-dive], .sr-only";
 
-const elementOf = (node: Node): Element | null => (node instanceof Element ? node : node.parentElement);
+const elementOf = (node: Node): Element | null => (isElement(node) ? node : node.parentElement);
 
 /** Pulls a range's end back to where the scope's own words end: before the dives at its foot, or at its own end. */
 function clip(range: Range, scope: Element): void {
@@ -77,10 +80,10 @@ function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolea
   const within = scope.matches("[data-dive-body]") ? scope : null;
   const top = range.commonAncestorContainer;
   const texts: Text[] = [];
-  if (top instanceof Text) texts.push(top);
+  if (isText(top)) texts.push(top);
   else {
     const walker = document.createTreeWalker(top, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) if (node instanceof Text && range.intersectsNode(node)) texts.push(node);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) if (isText(node) && range.intersectsNode(node)) texts.push(node);
   }
   const blockish = new Map<Element, boolean>();
   const isBlock = (el: Element): boolean => {
@@ -114,10 +117,10 @@ function wordsOf(range: Range, scope: Element, keep: (holder: Element) => boolea
 /**
  * Reads the selection against the item page: whether a dive can start from it, where the dive would land, and its
  * words. The range ends where its section's own words end, or its dive's, so a selection across two sections belongs
- * to the one it starts in.
+ * to the one it starts in. Each window has a selection of its own, so `view` says whose to read.
  */
-function readSelection(page: HTMLElement, exact: boolean): Picked | null {
-  const selection = document.getSelection();
+function readSelection(page: HTMLElement, exact: boolean, view: Window): Picked | null {
+  const selection = view.getSelection();
   if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0).cloneRange();
   const start = elementOf(range.startContainer);
@@ -192,6 +195,9 @@ function boxOf(picked: Pick<Picked, "range" | "words" | "surface">): DOMRect {
   return new DOMRect(left, top, Math.max(...boxes.map((b) => b.right)) - left, Math.max(...boxes.map((b) => b.bottom)) - top);
 }
 
+/** Clears the selection words were picked from, in the window they are in. */
+const unselect = (picked: Picked) => viewOf(picked.range.startContainer).getSelection()?.removeAllRanges();
+
 /** Whether any of an element shows in the page's scroller, so news of it needs no notice. */
 export function inView(el: Element | null | undefined): boolean {
   const box = el?.getBoundingClientRect();
@@ -201,9 +207,7 @@ export function inView(el: Element | null | undefined): boolean {
 
 /** Paints the words a dive's chat or a comment's box is about, or takes the paint away. */
 export function paint(layer: "dive" | "comment" | "chain", words: readonly Range[] | null): void {
-  if (!("highlights" in CSS)) return;
-  if (words === null) CSS.highlights.delete(layer);
-  else CSS.highlights.set(layer, new Highlight(...words));
+  paintWords(layer, words ?? []);
 }
 
 /** Puts the caret in a box once it has its place, and moves the scroller just enough to show what holds the box whole. */
@@ -215,8 +219,9 @@ export function useCaret(box: RefObject<HTMLTextAreaElement | null>, placed: boo
   }, [box, placed, holder]);
 }
 
-/** Draws what belongs where the selection was: in place on the item page, or in the viewer through a portal. */
-export const where = (node: ReactNode, surface: HTMLElement | null): ReactNode => (surface === null ? node : createPortal(node, surface));
+/** Draws what belongs where the selection was: in place on the item page, or in the viewer through a portal, whichever window that is in. */
+export const where = (node: ReactNode, surface: HTMLElement | null): ReactNode =>
+  (surface === null ? node : createPortal(<OwnerWindow value={windowOfNode(surface)}>{node}</OwnerWindow>, surface));
 
 /** Keeps something `width` wide and centred on `x` inside the page's sides, and answers its left edge. */
 export function useLeft(x: number, pad: number) {
@@ -275,6 +280,7 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
   onComment: () => void;
   suggests?: boolean;
 }) {
+  const chat = useContext(ItemChat);
   const { target } = picked;
   const avoidText = !!onNote && !picked.surface;
   const ref = useRef<HTMLDivElement>(null);
@@ -372,9 +378,10 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
               <Hint label="Comment on this selection" side={side}>
                 <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
               </Hint>
-              <Hint label={learnHint} disabled={!suggests} side={side}>
+              {chat ? <SelectionAction icon={Quote} label="Cite" shortcut="D" aria-keyshortcuts="D" onClick={onStart} data-pill-cite />
+                : <Hint label={learnHint} disabled={!suggests} side={side}>
                 <SelectionAction icon={GraduationCap} label="Learn" suggests={suggests} shortcut="D" aria-keyshortcuts="D" aria-description={suggests ? learnHint : undefined} onClick={onStart} data-pill-dive />
-              </Hint>
+              </Hint>}
               <span className="flex gap-0.5">
                 <Hint label="Add a private note" side={side}>
                   <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
@@ -389,7 +396,7 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate, suggests }:
                 </>}
               </span>
             </span>
-            {suggests && <span aria-hidden className="text-center text-xs @sm:hidden">Learn suggests questions</span>}
+            {suggests && !chat && <span aria-hidden className="text-center text-xs @sm:hidden">Learn suggests questions</span>}
           </TooltipLabel>
         </HintAnchor.Provider>
       ) : <TooltipLabel>
@@ -656,8 +663,7 @@ function DiveChat({
   // it then, or it would fall to the page.
   const lacked = useRef(noThread);
   useLayoutEffect(() => {
-    const active = document.activeElement;
-    if (lacked.current && !noThread && (active === null || active === document.body)) box.current?.focus({ preventScroll: true });
+    if (lacked.current && !noThread && adrift(box.current)) box.current?.focus({ preventScroll: true });
     lacked.current = noThread;
   }, [noThread]);
   // It closes by itself only with an empty box and no send of its own on the way to the server.
@@ -1067,6 +1073,7 @@ export function DiveLayer({
   const page = useRef<HTMLDivElement>(null);
   const dives = item.dives;
   const { tools, dialog, resumeItem } = useLearning({ api, review, refresh, item: item.id, onDiff });
+  const paneChat = useContext(ItemChat);
   const selection = useContext(ReadingSelection);
   const [reaction, react] = useState<Reaction>();
   const [note, setNote] = useState<SelectionAnchor>();
@@ -1163,9 +1170,9 @@ export function DiveLayer({
     const open = state.current.chat;
     if (open === null || open.closing) return;
     paint("dive", null);
-    const active = document.activeElement;
+    const holder = find("[data-dive-chat]");
     // A control that went while it held the focus dropped it on the page, which still counts as in the chat.
-    const inside = document.querySelector("[data-dive-chat]")?.contains(active) === true || ((active === null || active === document.body) && focused.current === open.n);
+    const inside = holder?.contains(focusedIn(holder)) === true || (adrift(holder) && focused.current === open.n);
     const words = why === "tuck" ? box.current : "";
     if (words !== "") keep(open, words);
     // The focus goes to the dive's row, or to its fold once it has landed, and nothing scrolls. A chat in the viewer
@@ -1202,20 +1209,26 @@ export function DiveLayer({
   const selectionAnchor = (from: Picked) => anchorOf(item.id, { section: from.target.section, diff: from.diff, quote: from.quote });
   const takeNote = (from: Picked) => {
     selection.current = from.words;
-    document.getSelection()?.removeAllRanges();
+    unselect(from);
     setPicked(null);
     setNote(selectionAnchor(from));
   };
   const begin = (from: Picked) => {
+    if (paneChat?.current) {
+      paneChat.current.cite({ source: from.diff ? "diff" : "review", quote: from.quote, note: "",
+        file: from.diff?.file, line: from.diff?.lines?.from }, from.range, from.words);
+      setPicked(null);
+      return;
+    }
     if (tools) {
       selection.current = from.words;
-      document.getSelection()?.removeAllRanges();
+      unselect(from);
       setPicked(null);
       tools.open({ about: selectionAnchor(from), seen: seenIn(review) });
       return;
     }
     paint("dive", from.words);
-    document.getSelection()?.removeAllRanges();
+    unselect(from);
     setPicked(null);
     const frame = from.surface ?? page.current;
     if (!frame) return;
@@ -1292,7 +1305,7 @@ export function DiveLayer({
   const comment = (from: Picked) => {
     if (state.current.chat !== null) closeChat("tuck");
     const box = boxOf(from);
-    document.getSelection()?.removeAllRanges();
+    unselect(from);
     setPicked(null);
     onComment({ section: from.target.section, diff: from.diff, quote: from.quote, box, surface: from.surface, words: from.words });
   };
@@ -1440,7 +1453,7 @@ export function DiveLayer({
         setFresh((set) => new Set(set).add(dive.n));
         setTimeout(() => setFresh((set) => new Set([...set].filter((n) => n !== dive.n))), FRESH_MS);
         // The row the focus was on is gone, and its fold takes the focus in its place.
-        if (focused.current === dive.n && (document.activeElement === null || document.activeElement === document.body)) focusDive(dive.n);
+        if (focused.current === dive.n && adrift(page.current)) focusDive(dive.n);
       } else if (news.kind === "trouble") say(phaseLine(news.dive, Date.now()).text);
       else if (news.dive.phase.kind === "asked") {
         const { question } = news.dive.phase;
@@ -1472,13 +1485,16 @@ export function DiveLayer({
     }
   });
 
+  // A note on words in the Diff is written over the Diff, wherever that stands.
+  const noteIn = useAskedIn(!!note);
+
   // ---- the selection ----
 
-  const read = (): typeof picked => {
+  const read = (view = working().view): typeof picked => {
     const root = page.current;
     if (root === null || state.current.settled) return null;
-    const next = readSelection(root, !!tools);
-    if (next === null || document.getSelection()?.toString() === dismissed.current) return null;
+    const next = readSelection(root, !!tools, view);
+    if (next === null || view.getSelection()?.toString() === dismissed.current) return null;
     return next;
   };
   // The viewer can take away the place a pill or a chat sits in: it closes, or shows a screenshot. The chat is tucked
@@ -1491,15 +1507,19 @@ export function DiveLayer({
     if (settled) return setPicked(null);
     let down = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const inPill = (target: EventTarget | null) => target instanceof Element && target.closest("[data-dive-pill]") !== null;
-    const look = () => {
+    const inPill = (target: EventTarget | null) => isElement(target) && target.closest("[data-dive-pill]") !== null;
+    // A press in one window says nothing about words still selected in another.
+    const unpick = (view: Window) => setPicked((at) => (at !== null && viewOf(at.range.startContainer) !== view ? at : null));
+    const look = (view: Window) => {
       if (down) return;
-      const next = read();
-      setPicked((at) => (at === null && next === null ? at : next));
+      const next = read(view);
+      if (next === null) unpick(view);
+      else setPicked(next);
     };
-    const onChange = () => {
+    const onChange = (e: Event) => {
+      const view = viewOf(e.target as Node);
       clearTimeout(timer);
-      timer = setTimeout(look, 120);
+      timer = setTimeout(() => look(view), 120);
     };
     // Nothing shows while the pointer is down, so the pill never sits under a drag.
     const onDown = (e: PointerEvent) => {
@@ -1507,20 +1527,20 @@ export function DiveLayer({
       down = true;
       dismissed.current = null;
       clearTimeout(timer);
-      setPicked(null);
+      unpick(viewOf(e.target as Node));
       // A press outside the chat tucks it away, and its words stay. A chat that can send no more keeps them on screen.
       const open = state.current.chat;
-      const el = e.target instanceof Element ? e.target : null;
+      const el = isElement(e.target) ? e.target : null;
       if (open === null || el === null || el.closest("[data-dive-chat], [data-slot='toast']") !== null) return;
       if (open.n !== null && el.closest(`[data-dive-row="${open.n}"]`) !== null) return;
       if (!state.current.stopped || box.current === "") closeChat("tuck");
     };
     const onUp = (e: PointerEvent) => {
       down = false;
-      if (!inPill(e.target)) look();
+      if (!inPill(e.target)) look(viewOf(e.target as Node));
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") look();
+      if (e.key !== "Escape") look(viewOf(e.target as Node));
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (tools && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyN" && !e.repeat && !e.defaultPrevented) {
@@ -1529,28 +1549,26 @@ export function DiveLayer({
       }
       if (e.key !== "Escape") return;
       clearTimeout(timer);
-      dismissed.current = document.getSelection()?.toString() ?? null;
+      dismissed.current = viewOf(e.target as Node).getSelection()?.toString() ?? null;
       setPicked(null);
     };
-    document.addEventListener("selectionchange", onChange);
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("pointerup", onUp);
-    document.addEventListener("keyup", onKeyUp);
-    document.addEventListener("keydown", onKeyDown);
+    const stops = [
+      listen("document", "selectionchange", onChange),
+      listen("document", "pointerdown", onDown),
+      listen("document", "pointerup", onUp),
+      listen("document", "keyup", onKeyUp),
+      listen("document", "keydown", onKeyDown),
+    ];
     return () => {
       clearTimeout(timer);
-      document.removeEventListener("selectionchange", onChange);
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("pointerup", onUp);
-      document.removeEventListener("keyup", onKeyUp);
-      document.removeEventListener("keydown", onKeyDown);
+      for (const stop of stops) stop();
     };
   }, [settled, review.privateRuntime, review.ownership]);
   // A screen reader is told once on each item page that a selection can start a dive or a comment.
   useEffect(() => {
     if (picked === null || offered.current) return;
     offered.current = true;
-    const learn = review.privateRuntime ? "D to start a read-only session for suggested questions" : "D to learn";
+    const learn = review.privateRuntime ? "D to cite in Chat" : "D to learn";
     say(tools ? `Press C to comment, ${learn}, or ${noteSpeech} for a private note.` : "Learn and Comment are available. Press D or C.");
   }, [picked]);
   // The painted selection goes with the page.
@@ -1592,11 +1610,11 @@ export function DiveLayer({
       {dialog}
       {reaction && !settled && <Feedback api={api} review={review} item={item} reaction={reaction} close={() => react(undefined)}
         onSave={() => showNotice({title:"Saved in Reading settings", detail:"", tone:"info", ms:2500})} />}
-      {note && !settled && <NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} />}
+      {note && !settled && <OwnerWindow value={noteIn}><NoteDialog about={note} host={{ api, review, tell, refresh, showNotice }} close={() => setNote(undefined)} /></OwnerWindow>}
       {picked !== null && !settled && where(<SelectionPill suggests={review.privateRuntime} onRate={review.privateRuntime && !picked.surface ? vote => {
         react({ vote, quote:picked.quote });
         selection.current = picked.words;
-        document.getSelection()?.removeAllRanges();
+        unselect(picked);
         setPicked(null);
       } : undefined} picked={picked} onStart={() => begin(picked)} onNote={tools ? () => takeNote(picked) : undefined} onComment={() => comment(picked)} />, picked.surface)}
       {chat !== null &&

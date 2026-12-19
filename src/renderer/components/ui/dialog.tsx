@@ -8,6 +8,8 @@ import { ResizeHandle } from "@/components/ui/resize-handle"
 import { Hint } from "@/components/ui/tooltip"
 import { overlaySurface } from "@/components/ui/overlay"
 import { useWindowWidth } from "@/hooks/use-mobile"
+import { useOwnerWindow, usePopupContainer } from "@/hooks/use-owner-window"
+import { front, mainWindow, working } from "@/panes/windows"
 import { writingTrack } from "@/hooks/use-pane-width"
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
@@ -28,27 +30,38 @@ const SIZE = {
 
 // Only the outermost tool borrows space. A sharing preview uses its parent's
 // edge, including a note opened from Status, without another layer of tint.
-type MountPanel = (trigger: Element | null) => () => void
+type MountPanel = (trigger: Element | null, document: Document) => () => void
 const WritingPanel = React.createContext<MountPanel | null>(null)
 const ParentDialog = React.createContext<"sheet" | "centre" | null>(null)
 
 function WritingTrack({ mount, learn }: { mount: MountPanel; learn: boolean }) {
+  const { view, document } = useOwnerWindow()
   // Capture the opener before a field's autoFocus runs in this commit.
   const [trigger] = React.useState(() => document.activeElement)
-  const windowWidth = useWindowWidth()
+  const windowWidth = useWindowWidth(view)
   const [dragged, resize] = React.useState<number>()
   const { width, limits } = writingTrack(windowWidth, learn, dragged)
 
   // A controlled dialog (e.g. Reminder) can exist while closed. Only the
   // mounted portal owns a track. Its two sides share one measured width.
-  React.useLayoutEffect(() => mount(trigger), [mount, trigger])
+  React.useLayoutEffect(() => mount(trigger, document), [mount, trigger, document])
   React.useLayoutEffect(() => {
     document.body.style.setProperty("--writing-width", width + "px")
     return () => { document.body.style.removeProperty("--writing-width") }
-  }, [width])
+  }, [width, document])
   if (!limits) return null
   return <ResizeHandle edge="left" aria-label="Writing panel width" value={width}
     {...limits} onValueChange={resize} />
+}
+
+/**
+ * A dialog that belongs to the whole app opens over the main window, whichever window asked for it. It comes forward
+ * with its dialog, so the press that opened it is never answered behind the reviewer's back.
+ */
+function ComeForward() {
+  const owner = useOwnerWindow()
+  React.useEffect(() => { if (owner === mainWindow && working() !== owner) front(owner) }, [owner])
+  return null
 }
 
 function DialogContent({ className, children, size = "page", ...props }: DialogPrimitive.Popup.Props & { size?: keyof typeof SIZE }) {
@@ -59,8 +72,9 @@ function DialogContent({ className, children, size = "page", ...props }: DialogP
     "data-feedback-preview" in props || "data-proposal" in props || "data-reading-feedback" in props
   )
   const sheet = writing || "data-review-status" in props || "data-verify" in props
+  const container = usePopupContainer()
   return (
-    <DialogPrimitive.Portal>
+    <DialogPrimitive.Portal container={container}>
       <DialogPrimitive.Backdrop
         data-slot="dialog-overlay"
         data-sheet={sheet || undefined}
@@ -86,6 +100,7 @@ function DialogContent({ className, children, size = "page", ...props }: DialogP
         )}
         {...props}
       >
+        <ComeForward />
         <ParentDialog.Provider value={sheet ? "sheet" : "centre"}>{children}</ParentDialog.Provider>
         {writing && !parent && <WritingTrack mount={mount} learn={"data-learn-dialog" in props || "data-question-thread" in props} />}
       </DialogPrimitive.Popup>

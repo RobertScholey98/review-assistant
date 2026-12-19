@@ -18,51 +18,62 @@
 [data-source-name]:has([data-source-stem] + bdi) [data-source-stem] {
   max-width: calc(100% - 8ch);
 }
-[data-viewer="diff"] [data-viewer-head], [data-viewer-tabs] {
+/* The browser pane's tabs are the same row as the diff pane's. */
+[data-viewer="diff"] [data-viewer-head], :is([data-viewer-tabs], [data-browser-tabs]) {
   container-type: inline-size;
 }
 [data-viewer="diff"] [data-viewer-head] { container-name: viewer-head; }
-[data-viewer-tabs] { flex: 1; }
-[data-viewer-tabs] [data-slot=tab]:has([aria-selected=true]) {
+:is([data-viewer-tabs], [data-browser-tabs]) { flex: 1; }
+:is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tab]:has([aria-selected=true]) {
   background: var(--selected);
   border-radius: var(--radius-md);
 }
-[data-viewer-tabs] [data-slot=tabs] { flex: 1; }
-[data-viewer-tabs] [role=tablist] {
+:is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tabs] { flex: 1; }
+:is([data-viewer-tabs], [data-browser-tabs]) [role=tablist] {
+  --tab-gap: var(--spacing-0\.5);
+  gap: var(--tab-gap);
   width: 100%;
   scroll-snap-type: x mandatory;
 }
-[data-viewer-tabs] [data-slot=tab] {
+:is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tab] {
   flex: 1 0 0;
+  max-width: 12rem;
   scroll-snap-align: start;
 }
-[data-viewer-tabs] [data-paged] [data-slot=tab] {
-  flex: 0 0 calc((100% + var(--spacing-1)) / var(--tab-slots) - var(--spacing-1));
+:is([data-viewer-tabs], [data-browser-tabs]) [data-paged] [data-slot=tab] {
+  flex: 0 0 calc((100% + var(--tab-gap)) / var(--tab-slots) - var(--tab-gap));
   max-width: 100%;
 }
-[data-viewer-tabs] [role=tab] { width: 100%; }
-[data-viewer-tabs] [data-source-name] { flex: 1; }
-[data-viewer-tabs] [data-clipped] [data-tab-close] { visibility: hidden; }
-/* Back and Forward stay the same size as the user traverses history. */
-[data-viewer-tabs] [data-viewer-forward] [data-tool-caption], [data-code-destination] { display: none; }
-@container (min-width: 52rem) {
-  [data-viewer-tabs] button:has([data-code-destination]) [data-tool-caption] { display: inline; width: 4em; }
-  [data-code-destination] { display: flex; width: 18ch; }
+:is([data-viewer-tabs], [data-browser-tabs]) [role=tab] {
+  width: 100%;
+  height: var(--spacing-6);
+  padding-inline: var(--spacing-1) var(--spacing-6);
+  font-size: var(--text-xs);
 }
-@container (max-width: 32rem) {
-  [data-viewer-tabs] [data-tab-picker] { padding-inline: var(--spacing-1); gap: var(--spacing-1); }
+:is([data-viewer-tabs], [data-browser-tabs]) [role=tab]::after { bottom: calc(-1 * var(--spacing-1)); }
+:is([data-viewer-tabs], [data-browser-tabs]) [data-source-name] {
+  flex: 1;
+  font-family: inherit;
+  font-size: inherit;
+  letter-spacing: -.02em;
 }
-@container (max-width: 28rem) {
-  [data-viewer-tabs] [data-tab-unit] { display: none; }
+/* In the UI font the suffix is proportional. Let it claim its actual
+   width, so e.g. Screen11.tsx keeps the number without an early ellipsis. */
+:is([data-viewer-tabs], [data-browser-tabs]) [data-source-name] [data-source-stem]:has(+ bdi) {
+  flex-shrink: 1;
+  max-width: none;
 }
-@container (max-width: 22rem) {
-  [data-viewer-tabs] [data-viewer-back] [data-tool-caption] { display: none; }
+:is([data-viewer-tabs], [data-browser-tabs]) [data-tab-close] { right: 0; }
+:is([data-viewer-tabs], [data-browser-tabs]) [data-clipped] [data-tab-close] { visibility: hidden; }
+@media (hover: hover) {
+  :is([data-viewer-tabs], [data-browser-tabs]) [data-slot=tab]:not(:hover, :focus-within, :has([aria-selected=true])) [data-tab-close] {
+    visibility: hidden;
+  }
 }
 @container (max-width: 19rem) {
   /* The panel still shows the active thread and pin beside the tab. */
-  [data-viewer-tabs] [aria-selected=true] :is([data-tab-thread], [aria-label="Pinned"]) { display: none; }
-  [data-viewer-tabs] [data-tab-picker] { gap: 0; }
-  [data-viewer-tabs] :is([data-viewer-back], [data-viewer-forward]) { padding-inline: var(--spacing-1); }
+  :is([data-viewer-tabs], [data-browser-tabs]) [aria-selected=true] :is([data-tab-thread], [aria-label="Pinned"]) { display: none; }
+  :is([data-viewer-tabs], [data-browser-tabs]) :is([data-tab-picker], [data-browser-tab-picker]) { gap: 0; }
 }
 
 /* One identity row for either the path or the open tabs. Keep the file
@@ -72,9 +83,6 @@
 [data-viewer-title] > [data-source-name] [data-source-stem] + bdi,
 [data-viewer-title] [aria-selected=true] bdi { font-weight: var(--font-weight-semibold); }
 [data-viewer="diff"] [data-viewer-context] { flex: none; }
-[data-viewer="diff"] [data-viewer-context]:has([data-file-position]) { flex: 1 0 auto; justify-content: space-between; }
-[data-viewer-title]:has([data-viewer-tabs]) [data-viewer-context]:has([data-file-position]) { flex-grow: 0; }
-[data-file-position] { white-space: nowrap; }
 [data-viewer-head]:has(~ [data-code-overflow]) [data-viewer-wrap][aria-pressed=false] {
   border-color: var(--border-strong);
 }
@@ -87,88 +95,50 @@
 [data-short-layout] { display: none; }
 [data-file-layouts] [data-viewer-wrap][aria-pressed=true],
 [data-file-navigation] [aria-pressed=true] { color: var(--accent); }
-@container (max-width: 42rem) {
-  [data-file-navigation] [data-tool-caption] { display: none; }
+[data-file-tools] + [data-file-navigation] { margin-left: 0; }
+[data-file-footer] { container-type: inline-size; }
+[data-inspection] [data-inspection-controls]:has(> :not(.sr-only)) { border-bottom: 1px solid var(--border); }
+
+/* Keep the source tools beside the layout switcher while space permits. */
+@container viewer-head (max-width: 46rem) {
+  [data-file-navigation] [data-tool-caption], [data-return-layout] { display: none; }
+  [data-file-tools] { gap: 0; }
 }
-@container viewer-head (38rem < width <= 46rem) {
-  [data-viewer-title]:has([data-viewer-tabs]):has([data-file-position]) {
-    flex-wrap: wrap;
-    row-gap: 0;
-    & [data-viewer-context] {
-      order: 1;
-      flex-basis: 100%;
-      padding: 0 var(--spacing-1) var(--spacing-1);
-    }
-  }
-}
-@container (max-width: 38rem) {
-  [data-viewer="diff"] [data-viewer-title]:has([data-viewer-tabs]) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: var(--spacing-10) auto;
-    row-gap: 0;
-  }
-  [data-viewer="diff"] [data-viewer-title]:has([data-viewer-tabs]) [data-viewer-context] {
-    grid-row: 2;
-    grid-column: 1 / -1;
-    min-height: var(--spacing-8);
-    padding: 0 var(--spacing-1) var(--spacing-1);
-  }
-  [data-file-layouts] { gap: var(--spacing-1); }
-}
-@container viewer-head (max-width: 38rem) {
-  /* Keep room for a useful name even with the tab picker, pin and close.
-     Code traversal stays next to file traversal on the context line. */
-  [data-viewer="diff"] [data-viewer-tabs] { position: relative; }
-  [data-viewer="diff"] [data-code-navigation] {
-    position: absolute;
-    inset: 100% auto auto 0;
-    width: 6rem;
-    justify-content: space-between;
-  }
-  [data-viewer="diff"] [data-code-navigation] [data-viewer-back] [data-tool-caption] { display: inline; }
-  [data-viewer="diff"] [data-viewer-title]:has([data-code-navigation]) [data-viewer-context] {
-    margin-left: 6rem;
-    flex-wrap: wrap;
-  }
-}
-@container viewer-head (max-width: 34rem) {
-  [data-file-tools] button svg { display: none; }
+@container viewer-head (max-width: 36rem) {
+  [data-file-layouts] [data-viewer-wrap] > span { display: none; }
 }
 @container viewer-head (max-width: 32rem) {
-  [data-return-layout], [data-file-layouts] [data-viewer-wrap] svg { display: none; }
-  [data-file-tools] { gap: 0; }
-  [data-file-layouts] [data-viewer-layout], [data-file-tools] button { padding-inline: var(--spacing-1); }
+  [data-file-layouts] [data-viewer-layout] { padding-inline: var(--spacing-1); }
+  [data-file-layouts], [data-viewer-head] [data-pane-heading] { column-gap: 0; }
 }
-@container viewer-head (max-width: 28rem) {
-  [data-viewer="diff"] [data-viewer-title]:not(:has([data-viewer-tabs])) {
-    flex-wrap: wrap;
-    row-gap: 0;
-    & [data-viewer-context] {
-      order: 1;
-      flex-basis: 100%;
-      min-height: var(--spacing-8);
-      padding: 0 var(--spacing-1) var(--spacing-1);
-    }
-  }
-}
-@container viewer-head (max-width: 26rem) {
-  [data-file-layouts] { column-gap: 0; }
-  [data-file-tools] button svg { display: block; }
-  [data-file-tools] :is([data-tool-caption], [data-open-source] span) { display: none; }
-}
-@container viewer-head (max-width: 23rem) {
+@container viewer-head (max-width: 27rem) {
   [data-wide-layout] { display: none; }
   [data-short-layout] { display: inline; }
+}
+@container viewer-head (max-width: 25rem) {
+  [data-file-tools] button, [data-file-navigation] button, [data-file-layouts] [data-viewer-wrap] {
+    width: var(--spacing-6);
+    height: var(--spacing-6);
+    padding-inline: 0;
+  }
+}
+/* At the pane's least width the grip takes its room from the row's own margins, so the tools stay on one line. */
+@container viewer-head (max-width: 375px) {
+  [data-pane-heading]:has([data-pane-grip]) {
+    padding-inline: var(--spacing-0\.5) var(--spacing-1);
+    & [data-pane-grip] { width: var(--spacing-4); }
+    & [data-file-navigation] > span { margin-left: 0; padding-left: var(--spacing-0\.5); }
+  }
+}
+@container viewer-head (width < 340px) {
+  [data-file-tools] { order: 1; flex-basis: 100%; }
+  [data-file-tools] + [data-file-navigation] { margin-left: auto; }
 }
 @container (max-width: 34rem) {
   [data-edit-actions] :is([data-copy-draft] span, [data-preview-label]) { display: none; }
 }
 [data-block-count] svg { display: none; }
 [data-file-stale] [data-source-name] { max-width: 100%; font-size: inherit; }
-@container (max-width: 54rem) {
-  [data-file-stale] { order: 1; flex-basis: 100%; }
-}
 @container (max-width: 36rem) {
   [data-block-count] svg { display: block; }
   [data-block-state] { display: none; }

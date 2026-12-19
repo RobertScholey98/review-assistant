@@ -13,6 +13,7 @@ import { SUBJECT_LIMIT, cleanSubject, defaultSubject, draftsOf, readSource, reco
 import { RecoverDraft } from "./RecoverDraft";
 import { previewRows } from "./preview";
 import { useWriting, writeOnce } from "./writes";
+import { copyText } from "../panes/windows";
 
 export type { SourceApi, SourceDraft } from "./draft";
 export { draftsOf };
@@ -125,7 +126,7 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
   const copy = async () => {
     if (!buffer) return;
     try {
-      await navigator.clipboard.writeText(buffer.value.replaceAll("\n", buffer.ending));
+      await copyText(buffer.value.replaceAll("\n", buffer.ending));
       setCopyStatus("Draft copied");
     } catch {
       setMode("edit");

@@ -1,5 +1,6 @@
 import { Check, CornerUpLeft, MessageCircleQuestion, TriangleAlert, X } from "lucide-react";
-import { useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
+import { ItemChat } from "./chat/context";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,8 @@ import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, pl
 import { Prose } from "./page";
 import { IN_FILE_ROWS, plainHeading, sectionAttr } from "./sections";
 import { STATUS, Tag } from "./status";
+import { OwnerWindow } from "./hooks/use-owner-window";
+import { focused, windowOfNode } from "./panes/windows";
 
 /** What the `Q` key reaches Needs you through: a jump to the first question no chain answers, true when the item asks one. */
 export type NeedsHandle = { readonly jump: (question?: string) => boolean };
@@ -108,7 +111,7 @@ type Going = { readonly i: number; readonly prompt?: string; readonly scroll: "t
 
 /**
  * Needs you on an item's page: the card of the author's questions, with a box under each and the line that says what
- * the user's latest chain on it did, and the item bar over the page, which `bar` holds. The bar says where the item sits
+ * the user's latest chain on it did, and the item controls in `bar`. The bar says where the item sits
  * and its status, and, while the item asks, Needs you with the author's count, which a press or `Q` turns into a jump to
  * the first question no chain answers, with the caret in its box. The jump keeps the place the user was reading, and
  * Back in the bar returns to it, however the panel has moved the page since. The x on the card dismisses it to one line
@@ -121,6 +124,7 @@ export function NeedsYou({
   position,
   bar,
   needs,
+  questionList,
   onChain,
   changes,
 }: {
@@ -131,6 +135,8 @@ export function NeedsYou({
   /** The element over the page scroller that holds the item bar, or null before it is drawn. */
   bar: HTMLElement | null;
   needs: Ref<NeedsHandle>;
+  /** In the private workspace the writer opens the thread in Comments. */
+  questionList?: React.RefObject<HTMLDivElement | null>;
   /** Opens a chain of this item, as a row of the dropdown does. */
   onChain: (n: ChainN) => void;
   /** Keep the comparison reachable when resuming below the evidence warning. */
@@ -140,9 +146,10 @@ export function NeedsYou({
   const settled = review.review.settledAt !== null;
   const c = item.content;
   const questions = questionsOf(item);
+  const chat = useContext(ItemChat);
   const openPrompt = useOpenPrompt();
   const texts = questions.map((q) => q.text);
-  const dismissed = isDismissed(reviewId, item.id, texts);
+  const dismissed = !questionList && isDismissed(reviewId, item.id, texts);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [ret, setRet] = useState<Return | null>(null);
   // A place kept on another item is never this one's, and leaving the item lets it go, so coming back offers no Back.
@@ -150,7 +157,8 @@ export function NeedsYou({
   const back = ret !== null && ret.item === item.id ? ret : null;
   const going = useRef<(Going & { readonly item: string }) | null>(null);
   const focusShow = useRef(false);
-  const card = useRef<HTMLElement | null>(null);
+  const legacyCard = useRef<HTMLElement | null>(null);
+  const card = questionList ?? legacyCard;
   /** Where the last jump left the scroller, so a second Q with the page still there keeps the place Back holds. */
   const landed = useRef<number | null>(null);
   /** The question ringed now and the timer that takes its ring away, which a jump that comes sooner clears first. */
@@ -167,7 +175,7 @@ export function NeedsYou({
   const goTo = (scroll: Going["scroll"], text?: string) => {
     const target = text === undefined ? jumpTarget(questions) : questions.find(q => q.text === text) ?? null;
     if (target === null) return false;
-    setDismissed(reviewId, item.id, null);
+    if (!questionList) setDismissed(reviewId, item.id, null);
     going.current = { i: target.i, scroll, item: item.id, prompt: text };
     redraw();
     return true;
@@ -197,7 +205,7 @@ export function NeedsYou({
       found.push(spot === undefined ? null : (els.get(spot) ?? null));
       level = spot?.inner ?? [];
     }
-    const active = document.activeElement;
+    const active = focused(scroller);
     const held = active instanceof HTMLElement && scroller.contains(active) && active.closest('[data-section="needs"]') === null ? active : null;
     return { ...place, els: found, scroller, focus: held };
   };
@@ -241,10 +249,11 @@ export function NeedsYou({
       const scroller = scrollerOf();
       if (section != null && li != null && scroller !== null) {
         going.current = null;
-        (li.querySelector<HTMLElement>("[data-chain-words]") ?? li.querySelector<HTMLElement>("[data-question-show]") ?? section.querySelector<HTMLElement>("[data-section-heading]"))?.focus({ preventScroll: true });
+        (li.querySelector<HTMLElement>("[data-question-reply]") ?? li.querySelector<HTMLElement>("[data-opening-question], [data-chain-words], [data-question-show]") ?? section.querySelector<HTMLElement>("[data-section-heading]"))?.focus({ preventScroll: true });
         // The whole card when it fits in the view, so its heading and the x stay in sight, or else the question.
         const view = scroller.getBoundingClientRect();
-        const into = to.scroll === "top" && section.getBoundingClientRect().height + ROOM * 2 <= view.height ? section : li;
+        const block = questionList ? li.closest("[data-comments]") ?? li : section;
+        const into = to.scroll === "top" && block.getBoundingClientRect().height + ROOM * 2 <= view.height ? block : li;
         const box = into.getBoundingClientRect();
         if (to.scroll === "top") {
           const top = Math.min(Math.max(0, box.top - view.top + scroller.scrollTop - ROOM), scroller.scrollHeight - scroller.clientHeight);
@@ -254,7 +263,7 @@ export function NeedsYou({
         unflash();
         li.classList.add("landed-flash");
         flash.current = { li, timer: window.setTimeout(unflash, FLASH_MS) };
-        if (to.prompt) openPrompt?.(to.prompt);
+        if (to.prompt && !questionList) openPrompt?.(to.prompt);
       }
     }
     if (focusShow.current) {
@@ -274,14 +283,19 @@ export function NeedsYou({
   const olderSummary = review.privateRuntime && item.status === "approved" && item.freshness === "behind";
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
   const chapterName = chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`;
-  const chip = needsChip(questions, dismissed);
+  const count = questions.length + (questions.length === 1 ? " question" : " questions");
+  const chip = questionList && questions.length
+    ? { text: count, label: "Go to " + count + " in Comments", replied: null }
+    : needsChip(questions, dismissed);
   const itemBar = (
     <div role="region" aria-label="This item" className="@container flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2" data-item-bar data-reading-place={review.privateRuntime || undefined}>
       <p className="contents" data-item-place>
-        <Hint label={chapterName} side="bottom" align="start">
-          <Truncate className="text-xs font-semibold text-accent">{chapterName}</Truncate>
-        </Hint>
-        <span className="shrink-0 text-xs text-fg-muted">{`·  Item ${position + 1} of ${review.items.length}`}</span>
+        {!chat && <>
+          <Hint label={chapterName} side="bottom" align="start">
+            <Truncate className="text-xs font-semibold text-accent">{chapterName}</Truncate>
+          </Hint>
+          <span className="shrink-0 text-xs text-fg-muted">{`·  Item ${position + 1} of ${review.items.length}`}</span>
+        </>}
         {item.status !== "none" && !(changes && item.status === "stale") && <Tag tone={olderSummary ? "warning" : status.tone} data-status={item.status}>
           {olderSummary ? "Approved · Earlier summary" : STATUS_LABEL[item.status]}
         </Tag>}
@@ -298,8 +312,8 @@ export function NeedsYou({
         </span>
       )}
       {chip !== null && (
-        <Hint label={questions.length === 1 ? "Go to the question" : "Go to the questions"} shortcut="Q" side="bottom" align="end">
-          <Button variant="outline" aria-label={chip.label} aria-keyshortcuts="Q" onClick={() => jump()} className={cn(back === null && "ml-auto")} data-edge={dismissed ? undefined : ""} data-needs-chip={dismissed ? "dismissed" : "open"}>
+        <Hint label={questionList ? "Go to the writer’s questions in Comments" : questions.length === 1 ? "Go to the question" : "Go to the questions"} shortcut="Q" side={chat ? "top" : "bottom"} align="end">
+          <Button variant={chat ? "ghost" : "outline"} aria-label={chip.label} aria-keyshortcuts="Q" onClick={() => jump()} className={cn(back === null && "ml-auto")} data-edge={dismissed ? undefined : ""} data-needs-chip={dismissed ? "dismissed" : "open"}>
             <MessageCircleQuestion data-icon="inline-start" aria-hidden />
             {chip.text}
             {chip.replied !== null ? (
@@ -315,6 +329,10 @@ export function NeedsYou({
       )}
     </div>
   );
+
+  // The bar can stand in another window than the item's words, so what it opens goes by where the bar is.
+  const placedBar = bar && createPortal(<OwnerWindow value={windowOfNode(bar)}>{itemBar}</OwnerWindow>, bar);
+  if (questionList) return placedBar;
 
   let needsCard: ReactNode = null;
   if (c.open.length > 0 || item.dives.some((dive) => dive.section === "needs")) {
@@ -415,7 +433,7 @@ export function NeedsYou({
 
   return (
     <>
-      {bar !== null && createPortal(itemBar, bar)}
+      {placedBar}
       {needsCard}
     </>
   );

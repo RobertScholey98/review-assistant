@@ -1,10 +1,11 @@
+import "./panes/observer";
 import { createRoot } from "react-dom/client";
 import { createApi, type Api } from "./api";
 import { App } from "./App";
 import "./styles.css";
 
 // The app's own window on macOS has the traffic lights over its top left (src/electron/main.ts), which styles.css
-// leaves room for. Read from the user agent, since the renderer has no preload, and before the first paint, so the
+// leaves room for. Read from the user agent before the first paint, so the
 // header never jumps. A browser on a Mac has no Electron in its user agent and keeps the full row.
 if (/Macintosh/.test(navigator.userAgent) && /Electron\//.test(navigator.userAgent)) document.documentElement.dataset.trafficLights = "";
 

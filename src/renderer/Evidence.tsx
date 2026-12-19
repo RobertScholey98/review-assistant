@@ -22,6 +22,7 @@ import type { ReviewMemory } from "./navigation/storage";
 import { IN_FILE_ROWS, sectionAttr, type EvidencePart, type EvidenceView, type FileRow } from "./sections";
 import { Tag } from "./status";
 import type { Side } from "./Viewer";
+import { copyText } from "./panes/windows";
 
 /**
  * A screenshot pair as the design draws it: before and after side by side in one block of a capped width, each a press
@@ -151,7 +152,7 @@ function CopyText({ text, label }: { text: string; label: string }) {
     <Hint side="top" label={result || label}>
       <Button size="icon-xs" variant="ghost" aria-label={label} onClick={async () => {
         try {
-          await navigator.clipboard.writeText(text);
+          await copyText(text);
           setResult("Copied");
         } catch {
           setResult("Couldn’t copy. Select the text to copy it manually.");

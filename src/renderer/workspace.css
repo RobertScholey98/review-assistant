@@ -1,22 +1,5 @@
-/* ChainLayer measures this track even before the first private reply.
-   A full card also uses the 32px strip vacated by compact markers. */
 [data-private-reading] {
   container: reading / inline-size;
-  --wide-reply: var(--spacing-margin);
-  & [data-chain-layer] {
-    --spacing-margin: 224px;
-    & [data-chain-margin] {
-      margin-inline-start: calc(-1 * var(--spacing-8));
-      width: calc(var(--spacing-margin) + var(--spacing-8));
-      /* 720px of reading, two 304px gutters and 48px pane padding. */
-      @container reading (min-width: 1376px) { width: var(--wide-reply); }
-    }
-  }
-  /* The full card needs 304px beyond the sheet. With the guide in view
-     the document can lend 144px of its left gutter to replies. */
-  &[data-beside-guide] [data-chain-margin] {
-    @container reading (min-width: 1088px) { width: var(--wide-reply); }
-  }
 }
 
 /* After J/K/N show keyboard focus by the article number, in the same
@@ -51,54 +34,6 @@
   }
 }
 
-/* Below a full row of labels plus both decisions, keep the reading tools
-   together above a fixed pair of tracks. Park, approval and checkpoint
-   text can change independently without shifting the adjacent controls. */
-[data-verdict-bar] [data-verdict-controls] [data-next] {
-  /* Two lines of checkpoint text fit within the item and scope height. */
-  padding-block: var(--spacing-0\.5);
-}
-/* Keep a predictable target for each label as the icons give way to
-   text. Leave the decision pair at its full width until the row splits. */
-@container verdict (calc(32rem + 76px) < width <= 43rem) {
-  [data-verdict-bar] [data-verdict-controls] [data-reading-actions] {
-    flex: 1;
-    justify-content: space-between;
-    max-width: 20rem;
-  }
-}
-@container verdict (17rem < width <= calc(32rem + 76px)) {
-  [data-verdict-bar] [data-verdict-column] [data-verdict-controls] {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-    gap: var(--spacing-1);
-    & [data-reading-actions] {
-      display: grid;
-      grid-template-columns: auto repeat(3, 1fr) 1.35fr;
-      max-width: none;
-      &:not(:has([data-learn-new])) { grid-template-columns: auto repeat(2, 1fr); }
-    }
-    & [data-reading-action] > span { display: inline; }
-    & [data-reading-action] svg { display: block; }
-    & [data-verdict-decisions] {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) min(34%, 10rem);
-    }
-    & :is([data-verdict-blocked], [data-approved], [data-approve], [data-next]) {
-      min-width: 0;
-      width: 100%;
-    }
-    & [data-next] svg { display: block; }
-  }
-}
-@container verdict (17rem < width < 23rem) {
-  [data-verdict-bar] [data-verdict-column] [data-verdict-controls] {
-    & [data-reading-action] svg, & [data-next] svg { display: none; }
-    & [data-verdict-item] { white-space: normal; }
-  }
-}
-
 ::highlight(writing) {
   background-color: var(--selected);
   text-decoration: underline var(--accent);
@@ -129,14 +64,14 @@ body [data-slot="dialog-overlay"][data-inherit-sheet] {
 }
 
 @media (min-width: 880px) {
-  body:has(.review-sheet) [data-slot="sidebar-wrapper"]:has([data-sheet-context]) {
+  body:has(.review-sheet) :is([data-slot="sidebar-wrapper"], [data-pane-frame]):has([data-sheet-context]) {
     padding-inline-end: var(--review-track, 0px);
 
     /* The inactive title bar identifies the document. Keep the foreground
        task's controls distinct from commands on the underlying review. */
     & [data-topbar] {
       padding-inline: var(--spacing-4);
-      & :is([data-window-start], [data-page-back], [data-header-actions], [data-global-actions], [data-review-switcher]) {
+      & :is([data-window-start], [data-header-actions], [data-global-actions]) {
         display: none;
       }
     }
@@ -147,17 +82,17 @@ body [data-slot="dialog-overlay"][data-inherit-sheet] {
 
     /* Keep the inspector mounted at its own measure under the sheet so
        neither closing a tab nor reloading a comparison is necessary. */
-    & [data-sheet-context="document"] > [data-viewer] {
+    & [data-sheet-context="document"] > [data-pane-slot] > [data-viewer] {
       position: absolute;
       inset-block: 0;
       visibility: hidden;
     }
-    & [data-sheet-context="source"] > [data-review-page] {
+    & [data-sheet-context="source"] > [data-pane-slot] > [data-review-page] {
       position: absolute;
       inset: 0;
       visibility: hidden;
     }
-    & [data-sheet-context="source"] > [data-viewer] {
+    & [data-sheet-context="source"] > [data-pane-slot] > [data-viewer] {
       min-width: 100%;
       max-width: 100%;
       border: none;

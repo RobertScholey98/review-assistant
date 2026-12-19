@@ -2,7 +2,9 @@ import { createContext, useCallback, useLayoutEffect, useRef, useState, type Ref
 import type { ItemId } from "../../core/types";
 import { activeArticle, useFlowPosition } from "../chapter/useChapter";
 import type { Page } from "../ReviewWorkspace";
+import type { PaneSlots } from "../panes/PaneRow";
 import type { ViewerState } from "../Viewer";
+import { adrift, find, focused, isHTMLElement, mainWindow, paintWords } from "../panes/windows";
 import { TrackedMap } from "./TrackedMap";
 import { offset, record, type Route } from "./state";
 import type { ReviewMemory } from "./storage";
@@ -62,23 +64,20 @@ type Citation = { button: HTMLElement; y: number; title?: Title };
 // focus. Retain just the ranges it read (one side of a split diff).
 export const ReadingSelection = createContext<RefObject<readonly Range[]>>({ current: [] });
 
-type WritingOrigin = { words: readonly Range[]; trigger: Element | null };
+/** What a writing sheet was opened from, and the document it opened over. */
+type WritingOrigin = { words: readonly Range[]; trigger: Element | null; document: Document };
 
 export function useWritingOrigin() {
   const selection = useRef<readonly Range[]>([]);
   const [origin, setOrigin] = useState<WritingOrigin>();
-  const mount = useCallback((trigger: Element | null) => {
+  const mount = useCallback((trigger: Element | null, document: Document) => {
     const words = selection.current;
-    setOrigin({ words, trigger: words.length ? null : trigger });
-    if (words.length && "highlights" in CSS) {
-      const mark = new Highlight();
-      for (const word of words) mark.add(word);
-      CSS.highlights.set("writing", mark);
-    }
+    setOrigin({ words, trigger: words.length ? null : trigger, document });
+    paintWords("writing", words);
     return () => {
       selection.current = [];
       setOrigin(undefined);
-      if ("highlights" in CSS) CSS.highlights.delete("writing");
+      paintWords("writing", []);
     };
   }, []);
   return { selection, mount, origin };
@@ -169,7 +168,7 @@ export function revealEntry(pane: HTMLElement, entry: HTMLElement) {
  * Keep the block being read in sight, falling back to the current article. */
 function readingAnchor(pane: HTMLElement | null, origin?: WritingOrigin) {
   const trigger = origin?.trigger;
-  if (pane && trigger instanceof HTMLElement && pane.contains(trigger) && trigger.matches("button")) {
+  if (pane && isHTMLElement(trigger) && pane.contains(trigger) && trigger.matches("button")) {
     const y = trigger.getBoundingClientRect().top;
     const title = visibleTitle(activeArticle(pane) ?? pane, pane.getBoundingClientRect());
     return () => alignCitation(pane, trigger, y, { title });
@@ -249,8 +248,8 @@ function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | 
     // a sidebar row, a restored comment or an open inspection.
     if (!pane.hasAttribute("tabindex")) pane.tabIndex = -1;
     // Letter navigation can leave focus on the old row, now off screen.
-    const oldRow = document.activeElement?.matches("[data-item-row]:not([aria-current])");
-    if (was !== key && (document.activeElement === document.body || oldRow) && !document.querySelector("[role=dialog]")) {
+    const oldRow = focused(pane)?.matches("[data-item-row]:not([aria-current])");
+    if (was !== key && (adrift(pane) || oldRow) && !find("[role=dialog]")) {
       pane.focus({ preventScroll: true });
     }
     const back = restored && restored !== used.current ? restored.top : undefined;
@@ -298,7 +297,7 @@ function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | 
  * chapters follow an article instead. Snapshot either before navigation,
  * while the current content and its final scroll offset are still available. */
 export function useReadingPosition({
-  memory, scroller, page, revision, viewer, ready, restored, flowId, followArticle, row, room, sheet, origin,
+  memory, scroller, page, revision, viewer, ready, restored, flowId, followArticle, slots, room, sheet, aside, origin,
 }: {
   memory: ReviewMemory;
   scroller: RefObject<HTMLDivElement | null>;
@@ -309,22 +308,25 @@ export function useReadingPosition({
   restored: Route["restored"];
   flowId: ItemId | null;
   followArticle: (item: ItemId) => void;
-  row: RefObject<HTMLDivElement | null>;
+  slots: PaneSlots;
+  /** The width the page's own row was last laid out in. */
   room: number;
   sheet: boolean;
+  /** The sheet is over another window than the page, which then keeps its width and can still be read. */
+  aside: boolean;
   origin?: WritingOrigin;
 }) {
   // Snapshot the original layout before lending space to a modal. The
   // temporary column must never persist a scroll or select another article.
   const [held, hold] = useState<{
     page: Page; viewer: ViewerState | null; top?: number; align?: () => void;
-    code: boolean; origin?: WritingOrigin;
+    code: boolean; aside: boolean; origin?: WritingOrigin;
     file?: { pane: HTMLElement; top: number; left: number };
   }>();
   const inspecting = viewer !== null;
   const suspended = sheet && !!held;
-  const { remember, citation } = usePassages(memory, scroller, page, revision, inspecting, ready && !suspended, restored);
-  const selectArticle = useFlowPosition(memory, scroller, suspended ? null : flowId, followArticle, inspecting);
+  const { remember, citation } = usePassages(memory, scroller, page, revision, inspecting, ready && (!suspended || aside), restored);
+  const selectArticle = useFlowPosition(memory, scroller, suspended && !aside ? null : flowId, followArticle, inspecting);
   const rememberPassage = useCallback(() => {
     const article = activeArticle(scroller.current);
     if (article && flowId) selectArticle(article, flowId);
@@ -333,18 +335,18 @@ export function useReadingPosition({
   useLayoutEffect(() => {
     if (sheet && !held) {
       rememberPassage();
-      const pane = row.current?.querySelector<HTMLElement>("[data-viewer-body]");
+      const pane = slots.diff.querySelector<HTMLElement>("[data-viewer-body]");
       const words = origin?.words ?? [];
       const start = words[0]?.startContainer;
       const code = !!start && !!pane?.contains(start);
       const source = code ? pane : scroller.current;
-      const align = start && source?.contains(start) ? selectionAnchor(source, words) : readingAnchor(scroller.current, origin);
-      hold({ page, viewer, top: scroller.current?.scrollTop, align, code, origin,
+      const align = start && source?.contains(start) ? selectionAnchor(source, words) : aside ? undefined : readingAnchor(scroller.current, origin);
+      hold({ page, viewer, top: scroller.current?.scrollTop, align, code, aside, origin,
         file: pane ? { pane, top: pane.scrollTop, left: pane.scrollLeft } : undefined });
     } else if (!sheet && held) {
       hold(undefined);
       if (page !== held.page || viewer !== held.viewer) return;
-      if (scroller.current && held.top !== undefined) scroller.current.scrollTop = held.top;
+      if (scroller.current && !held.aside && held.top !== undefined) scroller.current.scrollTop = held.top;
       const file = held.file;
       if (file?.pane.isConnected) {
         file.pane.scrollTop = file.top;
@@ -356,13 +358,13 @@ export function useReadingPosition({
         const target = held.code ? file?.pane : scroller.current;
         const trigger = held.origin.trigger;
         queueMicrotask(() => {
-          if (!target?.isConnected || document.activeElement !== document.body || document.querySelector("[role=dialog]")) return;
-          if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
-          if (document.activeElement === document.body) target.focus({ preventScroll: true });
+          if (!target?.isConnected || !adrift(target) || find("[role=dialog]")) return;
+          if (isHTMLElement(trigger) && trigger.isConnected) trigger.focus({ preventScroll: true });
+          if (adrift(target)) target.focus({ preventScroll: true });
         });
       }
     }
-  }, [sheet, held, rememberPassage, scroller, row, page, viewer, origin]);
+  }, [sheet, aside, held, rememberPassage, scroller, slots, page, viewer, origin]);
   useLayoutEffect(() => {
     const pane = held?.code ? held.file?.pane : scroller.current;
     if (!suspended || !pane || !held.align || page !== held.page) return;
@@ -374,7 +376,8 @@ export function useReadingPosition({
   const viewerOrigin = useRef<HTMLElement | null>(null);
   const flowReturn = useRef<Citation & { top: number } | null>(null);
   const rememberOrigin = useCallback((from?: HTMLElement) => {
-    const button = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const active = focused();
+    const button = from ?? (isHTMLElement(active) ? active : null);
     viewerOrigin.current = button;
     flowReturn.current = null;
     citation.current = null;
@@ -392,7 +395,7 @@ export function useReadingPosition({
   useLayoutEffect(() => {
     const pane = scroller.current;
     const at = inspecting ? citation.current : flowReturn.current;
-    if (!at || (inspecting && row.current?.clientWidth !== room)) return;
+    if (!at || (inspecting && slots.review.parentElement?.clientWidth !== room)) return;
     citation.current = null;
     flowReturn.current = null;
     if (!pane || !pane.clientHeight || !pane.contains(at.button)) return;
@@ -403,7 +406,7 @@ export function useReadingPosition({
       selectArticle(article, flowId);
       if (inspecting) flowReturn.current = { ...at, top: pane.scrollTop };
     }
-  }, [inspecting, room, row, scroller, citation, flowId, selectArticle]);
+  }, [inspecting, room, slots, scroller, citation, flowId, selectArticle]);
   const onScroll = () => {
     if (!suspended && flowReturn.current && flowReturn.current.top !== scroller.current?.scrollTop) flowReturn.current = null;
   };

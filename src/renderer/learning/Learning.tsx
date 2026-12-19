@@ -13,6 +13,8 @@ import { LearnIntegration } from "./integration";
 import { privateProblem, seenIn, targetName } from "../feedback/conversation";
 import { activeQuestion, explanationSubject, itemExplanation, learnHint, learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
 import { Document } from "./Document";
+import { OwnerWindow, useAskedIn } from "../hooks/use-owner-window";
+import { find } from "../panes/windows";
 
 export { LearnIntegration } from "./integration";
 
@@ -46,10 +48,12 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
   };
   const tools = review.privateRuntime || review.ownership === "peer" ? { review, item, open } : null;
   const close = () => { setActive(undefined); search(""); dismiss?.(); };
+  // The Diff can ask for this as well as the page it belongs to, from another window.
+  const asked = useAskedIn(!!active);
   const dialog = tools && active && (
-    <Dialog open onOpenChange={(next) => { if (!next) close(); }}>
+    <OwnerWindow value={asked}><Dialog open onOpenChange={(next) => { if (!next) close(); }}>
       <DialogContent size="page"
-        initialFocus={() => document.querySelector<HTMLElement>("[data-learn-dialog] [data-learn-words], [data-learn-dialog] [data-learn-search]") ?? true}
+        initialFocus={() => find("[data-learn-dialog] [data-learn-words], [data-learn-dialog] [data-learn-search]") ?? true}
         data-learn-dialog data-no-dive>
         <DialogHeader heading={active.target === "library" ? "Learning library" : "Learn"}>
           {active.target !== "library" && <span className="text-xs text-fg-muted">Private · Read-only</span>}
@@ -62,7 +66,7 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
         {active.target === "library" ? <LibraryList {...props} query={query} search={search} open={open} close={close} /> :
           <Document key={active.serial} {...props} initialQuestion={active.question} target={active.target} start={active.start} close={close} />}
       </DialogContent>
-    </Dialog>
+    </Dialog></OwnerWindow>
   );
   return { tools, dialog, resumeItem };
 }
@@ -79,7 +83,7 @@ export function ResumeLearning({ n, dismiss, ...props }: Props & { n: LearnN; di
 
 export function LibraryButton() {
   const tools = useContext(LearnContext);
-  return tools && <Button size="xs" variant="ghost" onClick={() => tools.open("library")} data-learn-library><Library />Library</Button>;
+  return tools && (!tools.review.privateRuntime || !!tools.review.learning?.length) && <Button size="xs" variant="ghost" onClick={() => tools.open("library")} data-learn-library><Library />Library</Button>;
 }
 
 export function LearnTools({ about }: { about: ChainAnchor }) {
@@ -88,7 +92,7 @@ export function LearnTools({ about }: { about: ChainAnchor }) {
   const { review, open } = tools;
   return (
     <>
-      {!review.review.settledAt && <Hint side="top" label={learnHint} disabled={!review.privateRuntime}>
+      {!review.privateRuntime && !review.review.settledAt && <Hint side="top" label={learnHint} disabled={!review.privateRuntime}>
         <Button variant="ghost" size="xs" aria-description={review.privateRuntime ? learnHint : undefined} aria-haspopup="dialog"
           onClick={() => open({ about, seen: seenIn(review) })} data-learn-new><BookOpen />Learn{review.privateRuntime && " · Suggest questions"}</Button>
       </Hint>}

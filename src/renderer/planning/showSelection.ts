@@ -1,3 +1,4 @@
+import { focused } from "../panes/windows"
 /** Fit whole rows on opening and resizing. Scroll only the choices, never
  * the containing form, and leave keyboard navigation in charge once focused. */
 export function showSelection(container: HTMLElement, selected: Element) {
@@ -15,7 +16,7 @@ export function showSelection(container: HTMLElement, selected: Element) {
       }
       container.style.maxHeight = height + "px";
     }
-    if (container.contains(document.activeElement)) return;
+    if (container.contains(focused(container))) return;
     const bounds = container.getBoundingClientRect();
     const item = selected.getBoundingClientRect();
     if (item.bottom > bounds.bottom) container.scrollTop += Math.ceil(item.bottom - bounds.bottom);

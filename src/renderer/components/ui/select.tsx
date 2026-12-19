@@ -4,6 +4,7 @@ import { cn } from "cn"
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react"
 
 import { overlaySurface } from "@/components/ui/overlay"
+import { usePopupContainer } from "@/hooks/use-owner-window"
 
 const Select = SelectPrimitive.Root
 
@@ -72,8 +73,9 @@ function SelectContent({
     SelectPrimitive.Positioner.Props,
     "align" | "alignOffset" | "side" | "sideOffset" | "alignItemWithTrigger"
   >) {
+  const container = usePopupContainer()
   return (
-    <SelectPrimitive.Portal>
+    <SelectPrimitive.Portal container={container}>
       <SelectPrimitive.Positioner
         side={side}
         sideOffset={sideOffset}

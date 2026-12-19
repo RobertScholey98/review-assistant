@@ -16,7 +16,9 @@ import { Lines, Prose } from "../page";
 import { FileName } from "../inspection/FileName";
 import { wrapAnchor } from "../inspection/position";
 import { useWiderThan } from "../hooks/use-mobile";
+import { useOwnerWindow } from "../hooks/use-owner-window";
 import { useCardDialog } from "../feedback/MarginDialogs";
+import { isHTMLElement } from "../panes/windows";
 import type { Layout } from "../inspection/model";
 import { approval, comparison, revisions, short, switchDirection } from "./comparison";
 import { ChangedFiles, CompareFrom, Revisions, RevisitFiles, Subsequent } from "./Revisions";
@@ -94,6 +96,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
   // Nested dialogs leave the outer panel and its return target alone.
   const mount = useContext(WritingPanel);
   const tools = useContext(LearnContext);
+  const { view: shownIn, document } = useOwnerWindow();
   const [trigger] = useState(() => {
     const opener = document.activeElement;
     return opener?.closest("[data-workspace-layout]") && !opener.closest('[role=dialog]:not([data-chain-card])') ? opener : null;
@@ -110,18 +113,18 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
     const reply = entry && commit && tools?.review.review.id === review ? patchReply(tools.review, entry, commit) : undefined;
     return { layer, pane, offset, entry, chain: card.dataset.chainCard!, reply };
   });
-  const room = useWiderThan(1200);
+  const room = useWiderThan(1200, shownIn);
   const docked = !!mount && room && !!trigger && !origin;
   useLayoutEffect(() => {
-    if (docked) return mount(trigger);
-  }, [docked, mount, trigger]);
+    if (docked) return mount(trigger, document);
+  }, [docked, mount, trigger, document]);
   const returnToReply = () => {
     if (!origin) return true;
     const { layer, pane, offset, entry, chain } = origin;
     const patch = entry && commit ? layer.querySelector<HTMLElement>(
       `[data-chain-seq="${CSS.escape(entry)}"] [data-changed-in="${CSS.escape(commit)}"] [data-file-history]`
     ) : null;
-    const target = trigger instanceof HTMLElement && trigger.isConnected ? trigger : patch ??
+    const target = isHTMLElement(trigger) && trigger.isConnected ? trigger : patch ??
       layer.querySelector<HTMLElement>(`[data-chain-marker="${CSS.escape(chain)}"]`);
     if (target && target === patch) {
       const top = target.getBoundingClientRect().top - pane.getBoundingClientRect().top;

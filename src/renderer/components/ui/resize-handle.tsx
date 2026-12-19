@@ -60,7 +60,7 @@ function ResizeHandle({
         e.preventDefault()
         e.currentTarget.setPointerCapture(e.pointerId)
         start.current = { x: e.clientX, value }
-        document.body.dataset.resizing = ""
+        e.currentTarget.ownerDocument.body.dataset.resizing = ""
         setDragging(true)
       }}
       onPointerMove={(e) => {
@@ -69,11 +69,11 @@ function ResizeHandle({
       }}
       onPointerUp={(e) => {
         e.currentTarget.releasePointerCapture(e.pointerId)
-        delete document.body.dataset.resizing
+        delete e.currentTarget.ownerDocument.body.dataset.resizing
         setDragging(false)
       }}
-      onLostPointerCapture={() => {
-        delete document.body.dataset.resizing
+      onLostPointerCapture={(e) => {
+        delete e.currentTarget.ownerDocument.body.dataset.resizing
         setDragging(false)
       }}
       onDoubleClick={() => set(reset)}

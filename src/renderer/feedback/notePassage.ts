@@ -3,6 +3,7 @@ import type { ItemAnchor, ItemId } from "../../core/types";
 import { textsIn } from "../Chains";
 import { findQuote, indexWords } from "../chainPage";
 import type { Notice } from "../notice";
+import { paintWords } from "../panes/windows";
 
 type Passage = Extract<ItemAnchor, { kind: "section" }>;
 
@@ -32,7 +33,7 @@ export function useNotePassage(scroller: RefObject<HTMLElement | null>, item: It
         const rect = range.getClientRects()[0];
         if (rect) {
           pane.scrollTop += rect.top - pane.getBoundingClientRect().top - pane.clientHeight / 3;
-          if ("highlights" in CSS) CSS.highlights.set("note", new Highlight(range));
+          paintWords("note", [range]);
           return;
         }
       }
@@ -43,7 +44,7 @@ export function useNotePassage(scroller: RefObject<HTMLElement | null>, item: It
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
-      if ("highlights" in CSS) CSS.highlights.delete("note");
+      paintWords("note", []);
     };
   }, [jump, item, shown, notify, scroller]);
   return (target: Passage) => request({ ...target });

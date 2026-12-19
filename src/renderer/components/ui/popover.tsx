@@ -4,6 +4,7 @@ import { cn } from "cn"
 
 import { overlaySurface } from "@/components/ui/overlay"
 import { HintAnchor } from "@/components/ui/tooltip"
+import { useOwnerWindow, usePopupContainer } from "@/hooks/use-owner-window"
 
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />
@@ -19,15 +20,16 @@ const WIDTH = { sm: "w-popover-sm", md: "w-popover-md", lg: "w-popover-lg", pick
  * bar, including when a reminder adds a row. A dialog has its own workspace. */
 function MenuPositioner(props: PopoverPrimitive.Positioner.Props) {
   const [bottom, setBottom] = React.useState(8)
+  const { document, view } = useOwnerWindow()
   React.useLayoutEffect(() => {
     const bar = document.querySelector("[data-verdict-bar]")
     if (!bar || document.querySelector('[data-slot="dialog-content"][data-open]')) return
-    const measure = () => setBottom(Math.max(8, window.innerHeight - bar.getBoundingClientRect().top + 8))
+    const measure = () => setBottom(Math.max(8, view.innerHeight - bar.getBoundingClientRect().top + 8))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(bar)
     return () => observer.disconnect()
-  }, [])
+  }, [document, view])
   return <PopoverPrimitive.Positioner collisionPadding={{ top: 8, right: 8, bottom, left: 8 }} {...props} />
 }
 
@@ -44,8 +46,9 @@ function PopoverContent({
     PopoverPrimitive.Positioner.Props,
     "align" | "alignOffset" | "side" | "sideOffset"
   >) {
+  const container = usePopupContainer()
   return (
-    <PopoverPrimitive.Portal>
+    <PopoverPrimitive.Portal container={container}>
       {/* A hint inside a popover opens off its own control, even when the popover's trigger sits in a hint row. */}
       <HintAnchor.Provider value={null}>
         <MenuPositioner

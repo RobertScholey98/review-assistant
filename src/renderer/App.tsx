@@ -1,6 +1,6 @@
 import { ReadingPreferences } from "./document/Preferences";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { Toast, ToastStack } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
@@ -13,10 +13,12 @@ import { chosenTheme } from "./appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
 import { onDesktopClose } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
+import { Projects } from "./Projects";
 import { HomeOverview } from "./Home";
-import { useWiderThan } from "./hooks/use-mobile";
-import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
-import { ModelFavorites } from "./planning/ModelPicker";
+import { useWiderThan, useWindowWidth } from "./hooks/use-mobile";
+import { clampWidth, type PaneLimits } from "./hooks/use-pane-width";
+import { ModelPreferences } from "./planning/ModelPicker";
+import { providerCache } from "./planning/providerCache";
 import { NewReviewDialog } from "./NewReview";
 import { failedTitle, privateNotice, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
@@ -26,19 +28,22 @@ import type { Target } from "./navigation/notifications";
 import { previous, readGuide, readRoute, visit, type Route } from "./navigation/state";
 import { navigationStore, type ReviewMemory } from "./navigation/storage";
 import { useNotifications } from "./navigation/useNotifications";
+import { useWindowShortcuts } from "./navigation/useWindowShortcuts";
 import type { SidebarTab } from "./ReviewSidebar";
 import { ReviewWorkspace } from "./ReviewWorkspace";
-import { SettingsDialog } from "./Settings";
+import { SettingsDialog, type SettingsPage } from "./Settings";
 import { DeleteDialog, SettleDialog } from "./SettleReview";
-import { AppSidebar, HomePanel } from "./Sidebar";
-import { TopBar } from "./TopBar";
+import { AppSidebar } from "./Sidebar";
+import { Mark } from "./Mark";
+import { WindowBar } from "./TopBar";
+import { find, listen } from "./panes/windows";
 
 /** Below 1280 px the sidebar starts narrower, so an item keeps room beside the panel. */
 const SIDEBAR_WIDE: PaneLimits = { fallback: 296, min: 220, max: 440 };
 const SIDEBAR_NARROW: PaneLimits = { ...SIDEBAR_WIDE, fallback: 248 };
 
 /**
- * Home and a review are separate destinations. The title switcher can jump directly between reviews.
+ * Home and each review are separate destinations.
  * `back` is the window's own history of the review's pages, oldest first, which Back steps through.
  */
 type Open = {
@@ -65,6 +70,7 @@ function resume(memory: ReviewMemory): Open {
 
 /** The window waits for the stored layout before its first paint, so a remembered width never jumps into place. */
 export function App({ api }: { api: Api }) {
+  useWindowShortcuts();
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
   useEffect(() => void api.prefs().then((r) => setPrefs(r.ok ? r.data : NO_PREFS)), [api]);
   // One save goes at a time, in the order the user made them. Two that crossed on the way could leave the older list of folds stored.
@@ -96,11 +102,11 @@ export function App({ api }: { api: Api }) {
     document.documentElement.dataset.textSize = textSize ?? "standard";
   }, [textSize]);
   return prefs === null ? null : (
-    <ModelFavorites.Provider value={{ favorites: prefs.settings.favoriteModels ?? [], save: (favoriteModels) => savePrefs({ settings: { favoriteModels } }) }}>
+    <ModelPreferences.Provider value={{ settings: prefs.settings, saveFavorites: (favoriteModels) => savePrefs({ settings: { favoriteModels } }) }}>
       <ReadingPreferences.Provider value={{ settings: prefs.settings, save: settings => savePrefs({ settings }) }}>
         <Window api={api} prefs={prefs} savePrefs={savePrefs} />
       </ReadingPreferences.Provider>
-    </ModelFavorites.Provider>
+    </ModelPreferences.Provider>
   );
 }
 
@@ -113,13 +119,17 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   /** The notices that stand until they are closed, apart from `notice`, so neither a success nor a later notice takes them. */
   const [standing, setStanding] = useState<readonly Notice[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>("appearance");
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [projectPath, setProjectPath] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   /** The review each confirm dialog is asking about, from a card or from the open review. */
   const [settling, setSettling] = useState<ReviewSummary | null>(null);
   const [deleting, setDeleting] = useState<ReviewSummary | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
-  const [homeWidth, setHomeWidth] = usePaneWidth(prefs.panes.sidebar, sidebarLimits, (sidebar) => savePrefs({ panes: { sidebar } }));
+  const [homeQuery, setHomeQuery] = useState("");
+  const [archiveOpen, setArchiveOpen] = useState(false);
 
   // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
@@ -146,21 +156,21 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const news = useNotifications(api, store, reviews, reviewId);
   const ticket = useRef(0);
   // Starting a review replaces the dialog opener. The route may mount before or after
-  // the closing animation. Only this navigation ticket may claim the new title.
+  // the closing animation. Only this navigation ticket may focus the new review.
   const started = useRef<{ id: ReviewId; ticket: number } | null>(null);
   const startDestination = useCallback(() => {
     const pending = started.current;
     if (!pending) return true;
     if (pending.ticket !== ticket.current || current.current !== pending.id) return false;
-    const title = document.querySelector<HTMLElement>("[data-review-title]");
-    if (!title) return false;
+    const page = find("[data-review-page]");
+    if (!page) return false;
     started.current = null;
-    return title;
+    return page.querySelector<HTMLElement>("[data-page-scroll]") ?? page;
   }, []);
   useLayoutEffect(() => {
     if (document.querySelector("[data-new-review-dialog]")) return;
-    const title = startDestination();
-    if (typeof title !== "boolean") title.focus({ preventScroll: true });
+    const page = startDestination();
+    if (typeof page !== "boolean") page.focus({ preventScroll: true });
   }, [reviewId, startDestination]);
   useLayoutEffect(() => {
     if (newOpen) started.current = null;
@@ -178,7 +188,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         showNotice({ title: "Learn closed before the conversation started", detail: pending });
         memory.patch({ startingDive: null });
       }
-      const top = document.querySelector<HTMLElement>("[data-page-scroll]")?.scrollTop;
+      const top = find("[data-page-scroll]")?.scrollTop;
       setNav((at) => {
         const same = at.kind === "review" && at.id === id;
         const next = same ? at : resume(memory);
@@ -206,13 +216,12 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       if (at.kind !== "review" || at.id !== reviewId) return at;
       const route = change(at.route);
       if (route === at.route && !reveal) return at;
-      const guide = at.guide.peek && !route.tabs.open.length ? { ...at.guide, peek: false } : at.guide;
+      const guide = at.guide.peek && at.route.tabs.open.length && !route.tabs.open.length ? { ...at.guide, peek: false } : at.guide;
       return { ...at, route, guide, ...(reveal && { jump: undefined }) };
     });
   }, [reviewId]);
   const returning = nav.kind === "review" && nav.from &&
     (nav.route.back.at(-1) === nav.from.stop || !nav.route.back.includes(nav.from.stop)) ? nav.from : undefined;
-  const backLabel = returning ? reviews?.find((r) => r.id === returning.id)?.title ?? "Home" : undefined;
   const back = () => {
     if (nav.kind !== "review") return;
     if (returning) {
@@ -352,12 +361,15 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     if (result.ok) setUpdate(result.data);
     else setNotice({ title: failedTitle(failed), detail: result.error.message });
   }, []);
-  const footUpdate = {
+  const updateActions = {
     state: update,
-    onSettings: () => setSettingsOpen(true),
-    onCheck: () => void updateCall(api.checkUpdate, "check"),
-    onDownload: () => void updateCall(api.downloadUpdate, "download"),
-    onInstall: () => void updateCall(api.installUpdate, "update"),
+    openSettings: () => {
+      setSettingsPage("updates");
+      setSettingsOpen(true);
+    },
+    check: () => void updateCall(api.checkUpdate, "check"),
+    download: () => void updateCall(api.downloadUpdate, "download"),
+    install: () => void updateCall(api.installUpdate, "update"),
   };
 
   useEffect(() => {
@@ -368,11 +380,10 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "," && !e.defaultPrevented && !e.repeat && !e.isComposing) {
         e.preventDefault();
-        if (!document.querySelector("[data-sheet-context]")) setSettingsOpen(true);
+        if (!find("[data-sheet-context]")) setSettingsOpen(true);
       }
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return listen("document", "keydown", onKey);
   }, []);
   // A notification needs the OS's leave, asked for once, when the user has them on.
   useEffect(() => {
@@ -424,27 +435,30 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     [refreshList, store],
   );
 
-  const homePanel = (
-    <HomePanel reviews={reviews} failed={listError !== null} onReview={openReview} onNew={() => setNewOpen(true)} />
-  );
-  // Inspecting code borrows the guide's space without changing the user's normal sidebar choice.
-  const [homeOpen, setHomeOpen] = useState(true);
+  // An unpinned guide yields its space only when that makes another pane fit.
   const guide = nav.kind === "review" ? nav.guide : null;
-  const autoHidden = guide && !guide.pinned && nav.kind === "review" && nav.tab === "items" && nav.route.tabs.open.length > 0;
-  const sidebarVisible = !guide ? homeOpen : autoHidden ? guide.peek : guide.open;
+  const sidebarWidth = clampWidth(guide?.width ?? prefs.panes.sidebar ?? sidebarLimits.fallback, sidebarLimits);
+  const [paneMinimum, setPaneMinimum] = useState<number | null>(null);
+  const width = useWindowWidth();
+  const overlay = prefs.settings.sidebarMode === "overlay";
+  const temporary = overlay || (!!guide && !guide.pinned && paneMinimum !== null && paneMinimum > 0
+    && width >= paneMinimum && width - sidebarWidth < paneMinimum);
+  const autoHidden = temporary || (paneMinimum === null && guide && !guide.pinned && nav.kind === "review" && nav.tab === "items" && nav.route.tabs.open.length > 0);
+  const sidebarVisible = !guide ? false : autoHidden ? guide.peek : guide.open;
   const setGuide = (patch: Partial<Open["guide"]>) => {
     setNav((at) => at.kind === "review" && at.id === reviewId ? { ...at, guide: { ...at.guide, ...patch } } : at);
   };
   const toggleGuidePin = () => setGuide({ open: true, peek: false, pinned: !guide?.pinned });
-  const sidebarWidth = guide?.width ? clampWidth(guide.width, sidebarLimits) : homeWidth;
-  const setSidebarWidth = (width: number) => guide ? setGuide({ width }) : setHomeWidth(width);
   const sidebar = (panel: ReactNode) => (
-    <AppSidebar width={sidebarWidth} limits={sidebarLimits} onWidth={setSidebarWidth} update={footUpdate} guide={guide ? { pinned: guide.pinned, toggle: toggleGuidePin } : null}>
+    <AppSidebar overlay={overlay} width={sidebarWidth} limits={sidebarLimits} onWidth={(width) => setGuide({ width })} guide={{ pinned: !!guide?.pinned, toggle: toggleGuidePin }}>
       {panel}
     </AppSidebar>
   );
   // A notice's action is taken once, and the notice goes with it.
   const privateMode = about?.privateRuntime ?? reviews?.some((r) => r.activity !== undefined);
+  useEffect(() => {
+    if (privateMode && api.models) return providerCache(api.models).start();
+  }, [privateMode, api.models]);
   const localNotice = rawNotice?.review && rawNotice.review !== reviewId ? null : rawNotice;
   const notice = localNotice && privateMode ? privateNotice(localNotice) : localNotice;
   const action = notice?.action;
@@ -475,38 +489,47 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   return (
     <TooltipProvider>
-      <WindowControls.Provider value={{ current: reviewId, privateRuntime: privateMode, backLabel, reviews, onHome: home, onSettings: footUpdate.onSettings, onReview: openReview, news }}>
-        <SidebarProvider
-          open={sidebarVisible}
-          onOpenChange={(open) => {
-            if (!guide) setHomeOpen(open);
-            else if (autoHidden) setGuide({ peek: open });
-            else setGuide({ open, pinned: open && guide.pinned });
-          }}
-          className="h-svh min-h-0 overflow-hidden" style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
-          {nav.kind === "home" ? (
-            <>
-              {sidebar(homePanel)}
-              <SidebarInset header={<TopBar />}>
-                <section className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas" aria-label="All reviews">
-                  <HomeOverview
-                    privateRuntime={privateMode}
-                    reviews={reviews}
-                    error={listError}
-                    onRetry={() => void refreshList()}
-                    onReview={openReview}
-                    onNew={() => setNewOpen(true)}
-                    onSettle={setSettling}
-                    onBringBack={(r) => void bringBack(r)}
-                    onDelete={setDeleting}
-                  />
-                  {toast}
-                </section>
-              </SidebarInset>
-            </>
-          ) : (
+      <WindowControls.Provider value={{ current: reviewId, privateRuntime: privateMode, reviews, onHome: home, onSettings: () => setSettingsOpen(true), onReview: openReview, news, updates: updateActions }}>
+        {nav.kind === "home" ? (
+          <div className="flex h-svh flex-col overflow-hidden bg-canvas px-2">
+            <WindowBar>
+              <div className="flex items-center gap-2 pl-2 text-sm font-semibold" data-window-start>
+                <Mark size={20} /> Review Assistant
+              </div>
+            </WindowBar>
+            <main className="relative flex min-h-0 flex-1 flex-col">
+              <HomeOverview
+                query={homeQuery}
+                onQuery={setHomeQuery}
+                archiveOpen={archiveOpen}
+                onArchiveOpen={setArchiveOpen}
+                privateRuntime={privateMode}
+                reviews={reviews}
+                error={listError}
+                onRetry={() => void refreshList()}
+                onReview={openReview}
+                onNew={() => { setProjectPath(""); setNewOpen(true); }}
+                onProjects={() => setProjectsOpen(true)}
+                onSettle={setSettling}
+                onBringBack={(r) => void bringBack(r)}
+                onDelete={setDeleting}
+              />
+              {toast}
+            </main>
+          </div>
+        ) : (
+          <SidebarProvider
+            key={nav.id}
+            data-sidebar-mode={overlay ? "overlay" : "docked"}
+            defaultOpen={false}
+            open={overlay ? undefined : sidebarVisible}
+            temporary={temporary}
+            onOpenChange={overlay ? undefined : (open) => {
+              if (autoHidden) setGuide({ peek: open });
+              else setGuide({ open, pinned: open && nav.guide.pinned });
+            }}
+            className="h-svh min-h-0 overflow-hidden" style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
             <ReviewWorkspace
-              key={nav.id}
               api={api}
               reviewId={nav.id}
               title={listing?.title ?? ""}
@@ -517,9 +540,10 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               jump={nav.jump}
               receive={news.receive}
               tab={nav.tab}
-              onTab={(tab) => setNav((at) => at.kind === "review" && at.id === nav.id ? { ...at, tab, guide: { ...at.guide, peek: false } } : at)}
+              onTab={(tab) => setNav((at) => at.kind === "review" && at.id === nav.id ? { ...at, tab, guide: temporary ? at.guide : { ...at.guide, peek: false } } : at)}
               onBack={nav.route.back.length || nav.from ? back : null}
               sidebar={sidebar}
+              onPaneMinimum={setPaneMinimum}
               onSettle={setSettling}
               onDelete={setDeleting}
               prefs={prefs}
@@ -528,36 +552,40 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               clearReceipt={clearReceipt}
               toast={toast}
             />
-          )}
-          <SettingsDialog
-            open={settingsOpen}
-            readModels={api.models}
-            onOpenChange={setSettingsOpen}
-            prefs={prefs}
-            save={savePrefs}
-            about={about}
-            onSkill={reinstallSkill}
-            update={update}
-            onCheck={footUpdate.onCheck}
-            onDownload={footUpdate.onDownload}
-            onInstall={footUpdate.onInstall}
-          />
-          <SettleDialog privateRuntime={about?.privateRuntime === true} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
-          <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
-          <NewReviewDialog
-            reviews={reviews ?? []}
-            privateRuntime={about?.privateRuntime === true}
-            api={api}
-            open={newOpen}
-            finalFocus={startDestination}
-            onOpenChange={setNewOpen}
-            onStarted={(id) => {
-              void refreshList();
-              openReview(id);
-              started.current = { id, ticket: ticket.current };
-            }}
-          />
-        </SidebarProvider>
+          </SidebarProvider>
+        )}
+        <SettingsDialog
+          open={settingsOpen}
+          pageId={settingsPage}
+          setPageId={setSettingsPage}
+          readModels={api.models}
+          onOpenChange={setSettingsOpen}
+          prefs={prefs}
+          save={savePrefs}
+          about={about}
+          onSkill={reinstallSkill}
+          updates={updateActions}
+        />
+        <SettleDialog privateRuntime={about?.privateRuntime === true} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+        <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
+        {projectsOpen && <Projects api={api} reviews={reviews ?? []} close={() => setProjectsOpen(false)}
+          create={path => { setProjectsOpen(false); setProjectPath(path); setNewOpen(true); }}
+          launch={id => { setProjectsOpen(false); openReview(id, { page: { kind: "overview" }, verify: "application" }); }}
+        />}
+        <NewReviewDialog key={projectPath} initialPath={projectPath}
+          reviews={reviews ?? []}
+          privateRuntime={about?.privateRuntime === true}
+          api={api}
+          open={newOpen}
+          finalFocus={startDestination}
+          onOpenChange={setNewOpen}
+          onStarted={(id) => {
+            setHomeQuery("");
+            void refreshList();
+            openReview(id);
+            started.current = { id, ticket: ticket.current };
+          }}
+        />
       </WindowControls.Provider>
     </TooltipProvider>
   );

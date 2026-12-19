@@ -1,6 +1,7 @@
 import { privateLabel } from "./navigation/copy";
 import type { NotifyChoice } from "../core/prefs";
 import type { ReviewId, ReviewListing } from "../core/types";
+import { inFront } from "./panes/windows";
 
 /** A system notification for one review. */
 export type Alert = { readonly review: ReviewId; readonly title: string; readonly body: string };
@@ -21,11 +22,11 @@ export function alertsBetween(before: readonly ReviewListing[], after: readonly 
 }
 
 /**
- * Raises each alert as a system notification while the window is in the background, as T3 Code does, and opens the
+ * Raises each alert as a system notification while the app is in the background, as T3 Code does, and opens the
  * review when the user clicks it. The main process brings the window forward on /main-window/focus.
  */
 export function raise(alerts: readonly Alert[], choice: NotifyChoice, onOpen: (id: ReviewId) => void): void {
-  if (choice === "off" || alerts.length === 0 || document.hasFocus() || typeof Notification === "undefined") return;
+  if (choice === "off" || alerts.length === 0 || inFront() || typeof Notification === "undefined") return;
   for (const alert of alerts) {
     try {
       // The tag replaces an older alert for the same review rather than stacking a second.

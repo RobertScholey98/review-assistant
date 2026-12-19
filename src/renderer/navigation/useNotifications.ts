@@ -4,6 +4,7 @@ import type { Api } from "../api";
 import { catchUp, groupedFacts, statusFacts, type Fact, type Group } from "./notifications";
 import { strings } from "./state";
 import type { NavigationStore, ReviewMemory } from "./storage";
+import { appWindows, inFront, listen, outOfSight } from "../panes/windows";
 
 type Row = { facts: Fact[]; memory: ReviewMemory };
 
@@ -91,13 +92,13 @@ export function useCatchUp(memory: ReviewMemory, review: ReviewView | null, dire
   const [groups, setGroups] = useState<Group[]>([]);
   const latest = useRef<Fact[] | null>(null);
   const away = useRef(true);
-  const foreground = useRef(document.hasFocus());
+  const foreground = useRef(inFront());
   const show = useRef(!direct);
   const record = useCallback(() => {
     if (latest.current) memory.patch({ visit: { at: Date.now(), keys: latest.current.map((f) => f.key) } });
   }, [memory]);
   const resume = useCallback(() => {
-    if (document.hidden) return;
+    if (outOfSight()) return;
     foreground.current = true;
     if (!latest.current || !away.current) return;
     if (show.current) setGroups(catchUp(latest.current, memory.fields.visit, memory.fields.dismissed, Date.now()));
@@ -124,17 +125,24 @@ export function useCatchUp(memory: ReviewMemory, review: ReviewView | null, dire
     };
     // Focus already asks the service for a fresh view. Use that response to catch
     // events missed while the computer slept, before advancing the visit.
-    const arrive = () => { foreground.current = !document.hidden; };
-    const visibility = () => document.hidden ? leave() : arrive();
-    window.addEventListener("blur", leave);
-    window.addEventListener("focus", arrive);
+    const arrive = () => { foreground.current = !outOfSight(); };
+    // Going from one of the app's windows to another is not leaving. The next window has the focus a moment later.
+    let step: ReturnType<typeof setTimeout> | undefined;
+    const blur = () => {
+      clearTimeout(step);
+      if (appWindows().length === 1) leave();
+      else step = setTimeout(() => { if (!inFront()) leave(); }, 100);
+    };
+    const stops = [
+      listen("window", "blur", blur),
+      listen("window", "focus", arrive),
+      listen("document", "visibilitychange", () => outOfSight() ? leave() : arrive()),
+    ];
     window.addEventListener("pagehide", leave);
-    document.addEventListener("visibilitychange", visibility);
     return () => {
-      window.removeEventListener("blur", leave);
-      window.removeEventListener("focus", arrive);
+      clearTimeout(step);
+      for (const stop of stops) stop();
       window.removeEventListener("pagehide", leave);
-      document.removeEventListener("visibilitychange", visibility);
       leave();
     };
   }, [memory, record]);

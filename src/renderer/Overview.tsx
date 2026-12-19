@@ -1,7 +1,7 @@
 import { Activity, Archive, ArrowRight, Check, CircleCheck, Copy, FileSearch, TriangleAlert } from "lucide-react";
 import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
-import { askShortcut, backShortcut, confirmShortcut, importShortcut, noteShortcut } from "./navigation/keys";
+import { backShortcut, confirmShortcut, importShortcut, noteShortcut } from "./navigation/keys";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Count } from "@/components/ui/count";
@@ -40,6 +40,7 @@ import { ActivityButton } from "./SessionActivity";
 import { ClosedThreads, ThreadLine, type Act, type OpenBranchDiff } from "./Threads";
 import { sourceLink } from "./sourceLink";
 import type { ViewerState } from "./Viewer";
+import { copyText } from "./panes/windows";
 
 
 const KEYS: readonly (readonly [string, string])[] = [
@@ -60,11 +61,11 @@ const PRIVATE_KEYS: typeof KEYS = [
   ...KEYS.slice(0, 4),
   [backShortcut, "Back in the active pane"],
   ["C", "Comment on a selection or on the item"],
-  ["D", "Learn about a selection"],
+  ["D", "Cite the selection in Chat"],
   [noteShortcut, "Save a private note about your selection"],
   [importShortcut, "Follow an import from the code pane"],
   [confirmShortcut, "Submit your question or add a change to the pending batch"],
-  [askShortcut, "Ask a read-only question"],
+  ["Enter", "Send a chat message or save a citation"],
   ...KEYS.slice(8),
 ];
 
@@ -139,7 +140,7 @@ function PrDescriptionSection({ review, say, showNotice }: { review: ReviewView;
     return () => clearTimeout(timer);
   }, [copied]);
   const copy = (part: PrPart, text: string) =>
-    void navigator.clipboard.writeText(text).then(
+    void copyText(text).then(
       () => {
         setCopied({ part });
         say(PR_PARTS[part].said);

@@ -15,6 +15,7 @@ import { privateProblem, targetName } from "../feedback/conversation";
 import { providerName } from "../progress/labels";
 import { LearnIntegration } from "./integration";
 import { activeQuestion, addQuotes, askAction, learnMemory, passageDifference, questionTitle, readDraft, revisionSummary, selectedQuotes, withSuggestion, type Draft, type Position } from "./model";
+import { find, focused, listen, viewOf } from "../panes/windows";
 
 type Props = {
   api: Api;
@@ -103,7 +104,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
       update(result.data);
       // Closing, reopening and editing another draft while the request travels must not clear it.
       if (action?.kind === "ask" && load("draft", n) === sent) edit({ text: "", quotes: [] });
-      if (action?.kind === "restore" && history && page.current === document.activeElement) toggle(false);
+      if (action?.kind === "restore" && history && page.current === focused(page.current)) toggle(false);
       if (action) refresh();
     } catch {
       if (ticket === seq.current) fail("Couldn’t read the explanation. Reload before trying again.");
@@ -146,11 +147,10 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
 
   useEffect(() => {
     const changed = () => {
-      const range = document.getSelection();
+      const range = viewOf(page.current).getSelection();
       if (page.current && range && !history) select(selectedQuotes(page.current, range));
     };
-    document.addEventListener("selectionchange", changed);
-    return () => document.removeEventListener("selectionchange", changed);
+    return listen("document", "selectionchange", changed);
   }, [history]);
 
   const file = onFile ?? (onDiff ? (path: string) => onDiff(path) : undefined);
@@ -162,7 +162,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
     if (item !== about.item) return onItem?.(about.item);
     if (about.kind === "diff" && file && (onFile || review.files.some((f) => f.path === about.diff.file))) return file(about.diff.file, about.diff.lines?.from);
     const section = about.kind === "section" ? about.section : about.kind === "diff" ? "files" : undefined;
-    const destination = section ? document.querySelector(`[data-section="${CSS.escape(section)}"]`) : document.querySelector("[data-item-head]");
+    const destination = find(section ? `[data-section="${CSS.escape(section)}"]` : "[data-item-head]");
     destination?.scrollIntoView({ block: "center" });
   };
   const quotedElsewhere = draft.quotes.length > 0 && draft.on !== current?.n;
@@ -170,7 +170,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
     if (!current || busy || quotedElsewhere || !quotes.length) return;
     focusQuote.current = draft.quotes.length;
     edit(addQuotes(draft, quotes, current.n));
-    document.getSelection()?.removeAllRanges();
+    viewOf(page.current).getSelection()?.removeAllRanges();
     select([]);
   };
   const ask = () => {

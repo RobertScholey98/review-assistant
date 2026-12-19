@@ -14,13 +14,14 @@ import type { ReviewMemory } from "../navigation/storage";
 import { LearnContext } from "../learning/Learning";
 import { learnHint } from "../learning/model";
 import { sendOnChord } from "../sendOnChord";
-import { CommentActions, composerField, composerSurface } from "../feedback/Composer";
+import { PendingComment, composerField, composerSurface } from "../feedback/Composer";
 import { converse, seenIn, type CommentIntent, type Context } from "../feedback/conversation";
 import { sectionAttr } from "../sections";
 import { Feedback, ReadingPreferences } from "./Preferences";
 import { exampleIndex } from "./content";
 import { excerptRows, type Sources } from "./excerpt";
 import { suiteEvidence } from "./verification";
+import { focused } from "../panes/windows";
 
 type Host = Context & {api: Api; item: ItemView};
 type Block = NonNullable<Story["blocks"]>[number];
@@ -41,7 +42,6 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
   const editor = useRef<HTMLTextAreaElement>(null);
   const hint = useId();
   const [draft, set] = useState<{text:string; seen:ReturnType<typeof seenIn>; revision:number}>();
-  const [access, select] = useState<CommentIntent["access"]>("change");
   const [error, fail] = useState("");
   const [busy, pending] = useState(false);
   if (!editable(host)) return null;
@@ -59,7 +59,7 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
   return <>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-no-dive>
       <Button variant="outline" size="xs" data-propose={label} aria-haspopup="dialog" aria-describedby={hint} onClick={() => {
-        fail(""); select("change"); set({text:words,seen:seenIn(host.review),revision:host.item.revision.n});
+        fail(""); set({text:words,seen:seenIn(host.review),revision:host.item.revision.n});
       }}>{label}</Button>
       <span id={hint} className={label === "Apply fix" ? "text-sm text-fg-muted" : "sr-only"}>Opens an editable draft comment</span>
     </div>
@@ -71,11 +71,11 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
           <div className={composerSurface}>
             <Textarea ref={editor} className={composerField} disabled={busy} aria-label="Suggested comment" aria-describedby="proposal-action"
               onKeyDown={e => {
-                if (!e.nativeEvent.isComposing && !e.repeat) sendOnChord(e, () => void submit({ access, now: false }));
+                if (!e.nativeEvent.isComposing && !e.repeat) sendOnChord(e, () => void submit({ access: "change", now: false }));
               }}
               value={draft.text} onChange={e => set({...draft,text:e.target.value})} />
             {error && <p role="alert" className="text-warning">{error}</p>}
-            <CommentActions shortcuts review={host.review} id="proposal-action" access={access} select={select} text={draft.text} sending={busy} send={intent => void submit(intent)} />
+            <PendingComment id="proposal-action" text={draft.text} sending={busy} add={() => void submit({ access: "change", now: false })} />
           </div>
         </DialogBody>
         <DialogFooter><Button disabled={busy} variant="ghost" onClick={() => set(undefined)}>Cancel</Button></DialogFooter>
@@ -122,7 +122,7 @@ function Example({ block, host, memory, field }: {
 /** Reveal newly opened text at the fold without moving a restored passage.
  * For long explanations leave the summary in reach above the first lines. */
 function revealDetail(node: HTMLDetailsElement) {
-  if (!node.open || node.firstElementChild !== document.activeElement) return;
+  if (!node.open || node.firstElementChild !== focused(node)) return;
   const pane = node.closest<HTMLElement>("[data-page-scroll]");
   if (!pane) return;
   const frame = pane.getBoundingClientRect();

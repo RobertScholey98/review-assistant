@@ -15,6 +15,7 @@ import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
 import { ChainStateTag } from "./status";
 import type { Act } from "./Threads";
+import { adrift, copyText as toClipboard } from "./panes/windows";
 
 /** How long Copy all reads Copied after a copy. */
 const COPIED_MS = 2000;
@@ -147,7 +148,7 @@ export function CommentsPage({
       requestAnimationFrame(() => row.scrollIntoView({ block: "center" }));
       return;
     }
-    if (document.activeElement === null || document.activeElement === document.body) root.querySelector<HTMLElement>("[data-filter-chip][aria-pressed='true']")?.focus();
+    if (adrift(root)) root.querySelector<HTMLElement>("[data-filter-chip][aria-pressed='true']")?.focus();
   }, []);
 
   useEffect(() => {
@@ -162,7 +163,7 @@ export function CommentsPage({
   };
   const copy = () => {
     const text = copyText(review, filter);
-    void navigator.clipboard.writeText(text).then(
+    void toClipboard(text).then(
       () => {
         setCopied(true);
         say(copiedLine(showing));

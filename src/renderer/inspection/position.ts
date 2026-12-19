@@ -48,7 +48,7 @@ export function wrapAnchor(body: HTMLElement | null) {
   const location = body.querySelector('[aria-current="location"]');
   const rect = location?.getBoundingClientRect();
   const target = rect && rect.top >= top && rect.top < bounds.bottom ? location :
-    document.elementFromPoint(bounds.left + body.clientWidth / 2, top + 1)?.closest("[data-row], [data-source-line], [data-block]");
+    body.ownerDocument.elementFromPoint(bounds.left + body.clientWidth / 2, top + 1)?.closest("[data-row], [data-source-line], [data-block]");
   if (!target || !body.contains(target)) return;
   const offset = Math.max(top, target.getBoundingClientRect().top) - bounds.top;
   return () => {

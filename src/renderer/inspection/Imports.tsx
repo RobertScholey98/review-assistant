@@ -7,6 +7,7 @@ import type { ImportIndex, ImportLocation } from "../../core/history/types";
 import type { ReviewId } from "../../core/types";
 import type { Api } from "../api";
 import { backShortcut } from "../navigation/keys";
+import { viewOf } from "../panes/windows";
 
 type Entry = ImportIndex["imports"][number];
 type Match = Entry & { target: ImportLocation };
@@ -23,7 +24,7 @@ export function ImportPicker({ api, review, path, revision, pane, close, follow 
   const search = useRef<HTMLInputElement>(null);
   const rows = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState(() => {
-    const selected = window.getSelection();
+    const selected = viewOf(pane.current).getSelection();
     const word = selected?.toString().trim();
     return word && selected?.anchorNode && pane.current?.contains(selected.anchorNode) &&
       /^[\p{ID_Start}_$][\p{ID_Continue}$]{0,120}$/u.test(word) ? word : "";

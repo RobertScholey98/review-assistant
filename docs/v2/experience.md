@@ -6,7 +6,7 @@ Open the review overview. Learn what the change sets out to do, the implementati
 
 The main action is **Next** with the destination title. It advances without approval. Show where I am, what I've seen and what's coming up. Track reading separately from approval. In a chapter with nine approvals, two open requests and one parked item, all twelve may have been read. At the end, offer to send pending feedback and show the next chapter's introduction in the same transition. Keep going without forcing a batch submission.
 
-An optional **Follow review** toggle in the editor header governs automatic navigation between items. Explicit reference clicks always navigate. Keep the pane open until I close it. Remember the split size, allow maximising either pane and preserve separate Back histories. A file annotation summarises the purpose of its block in place. Expand it to understand an item, inspect its evidence or act on it. Deletions must be inspectable. Offer conventional diff and plain source views too.
+An optional **Follow review** toggle in the editor header governs automatic navigation between items. Explicit reference clicks always navigate. Keep the pane open until I close it. Remember the split size, allow maximising either pane and preserve separate Back histories. Let me put the panes in any order and move any of them to a window of its own. Every window shows the same place in the review. Closing one puts its panes back in the main window. A file annotation summarises the purpose of its block in place. Expand it to understand an item, inspect its evidence or act on it. Deletions must be inspectable. Offer conventional diff and plain source views too.
 
 When available, **Run application** starts the configured services and reports readiness, dynamic ports, logs, errors and stop/restart controls. Resolve item links to actual routes in the running checkout. Surface required parameters and state, and make it clear if the running revision differs. Opening a screen alone proves nothing about the behaviour.
 
@@ -23,7 +23,7 @@ When available, **Run application** starts the configured services and reports r
 
 A compact title bar offers a searchable review switcher, Home, settings and grouped global notifications. Avoid a permanent cross-project list or a command palette. Group a batch of fixes into a single notification. Dismissing it leaves the work untouched.
 
-Persist the active chapter, item, passage or code anchor, scroll offsets, open files, panel state, expanded explainers, drafts and navigation history per review. A brief switch restores them immediately. A meaningful absence with new events can show **While you were away** over the restored workspace. It uses the same facts as Status. A notification opens its target directly and offers a way back. Preserve the last known anchor across edits or show the old excerpt if ambiguous.
+Persist the active chapter, item, passage or code anchor, scroll offsets, open files, panel state, the order of the panes and the windows they are in, expanded explainers, drafts and navigation history per review. A brief switch restores them immediately. A meaningful absence with new events can show **While you were away** over the restored workspace. It uses the same facts as Status. A notification opens its target directly and offers a way back. Preserve the last known anchor across edits or show the old excerpt if ambiguous.
 
 ## One selection, three actions
 

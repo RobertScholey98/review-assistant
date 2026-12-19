@@ -1,5 +1,5 @@
 import { LockKeyhole, MessageCircleQuestion } from "lucide-react";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
@@ -10,12 +10,15 @@ import { cn } from "cn";
 import { composerField, composerSurface } from "../feedback/Composer";
 import { opinionFor, requestOpinion, subscribeOpinions } from "../feedback/opinion";
 import { Prose } from "../page";
-import { ModelPicker } from "../planning/ModelPicker";
+import { ModelPicker, ModelPreferences } from "../planning/ModelPicker";
+import { providerCache } from "../planning/providerCache";
+import { preferredModel } from "../../core/prefs";
 import { displayModel, effortLabel } from "../planning/modelCatalog";
 import { providerName } from "../progress/labels";
 import { sendOnChord } from "../sendOnChord";
 import type { AgentChoice, ChainN, ReviewView } from "../../core/types";
 import type { Api } from "../api";
+import { viewOf } from "../panes/windows";
 
 export function ReplyQuestion({ api, review, chain, entry, identity, quote, label = "Original reply", requestLabel, refresh, savedOnly = false, compact = false }: {
   api: Api; review: ReviewView; chain: ChainN; entry: number; identity: string; quote: string; label?: string; requestLabel?: string; refresh: () => void;
@@ -30,13 +33,14 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   const [sending, send] = useState(false);
   const [error, fail] = useState("");
   const [other, choose] = useState<AgentChoice>();
+  const settings = useContext(ModelPreferences)?.settings;
   const [comparing, compare] = useState(false);
   const saved = useSyncExternalStore(subscribeOpinions, () => opinionFor(identity), () => undefined);
   const result = comparing ? saved : undefined;
   const agent = result?.agent ?? other;
   const reader = review.agent ? providerName(review.agent.provider) : "Review";
   const open = (from: HTMLButtonElement, resume = false) => {
-    const selection = document.getSelection();
+    const selection = viewOf(from).getSelection();
     const source = from.closest("[data-chain-seq]")?.querySelector("[data-chain-text]");
     const text = selection && source?.contains(selection.anchorNode) && source.contains(selection.focusNode) ? selection.toString().trim() : "";
     // A selection can cross Markdown delimiters missing from the rendered text.
@@ -49,9 +53,9 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   const close = () => { select(""); choose(undefined); compare(false); fail(""); };
   const mode = (next: "original" | "independent") => {
     fail("");
-    choose(next === "original" ? undefined : review.agent?.provider === "codex"
-      ? { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "low", access: "read-only" }
-      : { provider: "codex", model: "gpt-6.1-terra", effort: "low", access: "read-only" });
+    const provider = review.agent?.provider === "codex" ? "claudeAgent" : "codex";
+    const list = api.models && providerCache(api.models).snapshot().catalog?.providers.find(p => p.provider === provider);
+    choose(next === "original" ? undefined : { ...preferredModel(settings, provider, list), access: "read-only" });
     field.current?.focus();
   };
   const words = result?.question ?? question.trim();

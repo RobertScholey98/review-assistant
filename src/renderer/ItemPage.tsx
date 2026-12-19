@@ -41,6 +41,7 @@ import { ago } from "./time";
 import { VsCodeIcon } from "./VsCodeIcon";
 import { sourceLink } from "./sourceLink";
 import type { Side, ViewerState } from "./Viewer";
+import { focused, isHTMLElement } from "./panes/windows";
 
 /** Why a tool on the item's header is off, or null when it is on. */
 function editorBlock(review: ReviewView, item: ItemView): string | null {
@@ -378,7 +379,7 @@ export function ItemPage({
   onFold: (fold: FoldId, open: boolean) => void;
   /** The item's place in the order the user walks the items in, from 0. With In order on that is the reading order. */
   position: number;
-  /** The element over the page scroller the item bar is drawn in, or null before it is. */
+  /** The slot for the item's controls, or null before it mounts. */
   bar: HTMLElement | null;
   /** What the `Q` key reaches Needs you through. */
   needs: Ref<NeedsHandle>;
@@ -393,7 +394,9 @@ export function ItemPage({
   const host = { api, item, review, showNotice, tell, refresh };
   const { base, tip } = review.review;
   const settled = review.review.settledAt !== null;
-  const page = useMemo(() => pageOf(item, settled), [item, settled]);
+  const questionList = useRef<HTMLDivElement>(null);
+  const inlineQuestions = review.privateRuntime ? questionList : undefined;
+  const page = useMemo(() => pageOf(item, settled, review.privateRuntime), [item, settled, review.privateRuntime]);
   const anchored = (id: string) => item.dives.some((d) => d.section === id) || item.chains.some((chain) => !aboutWhole(chain.anchor) && chainSection(chain.anchor) === id);
   const why = rationale(c.whySource);
   const hasWhy = (!!page.why && page.why !== c.summary) || anchored("why");
@@ -406,7 +409,7 @@ export function ItemPage({
   const compact = review.privateRuntime && item.files.length <= 1;
   const showProvenance = !continuous && !review.privateRuntime;
   const context = showProvenance || !!page.onFile.length || !!tags.length;
-  const discussion = !!(page.gone.length || page.goneDives.length || item.chains.length);
+  const discussion = !!(page.gone.length || page.goneDives.length || item.chains.length || (inlineQuestions && page.needs));
   const draft = commentDraftsOf(review.review.id).has(draftKey({ kind: "item", item: item.id }));
   const comments = page.comments && (!continuous || active || discussion || draft);
   const outline = page.outline.filter(({ target }) => {
@@ -416,13 +419,6 @@ export function ItemPage({
     if (target === '[data-section="evidence"]') return hasEvidence;
     return true;
   });
-  // Keep the question next to the explanation, including in keyboard and outline order.
-  const questionFirst = review.privateRuntime && page.needs !== null;
-  if (questionFirst && hasEvidence) {
-    const question = outline.findIndex(e => e.target === '[data-section="needs"]');
-    const evidence = outline.findIndex(e => e.target === '[data-section="evidence"]');
-    if (question > evidence && evidence >= 0) outline.splice(evidence, 0, ...outline.splice(question, 1));
-  }
   const open = item.threads.filter((t) => isOpen(t.phase.kind));
   const closed = item.threads.filter((t) => !isOpen(t.phase.kind));
   const changes = new Map(item.files.map((f) => [f.path, f.change]));
@@ -447,7 +443,9 @@ export function ItemPage({
     <Hint label="Compare with your last approval of this item" side="top">
       <Button size="xs" variant="outline" data-status="stale" data-compare-item
         onClick={() => compareFile(affected.path)}>
-        <FileDiff aria-hidden className="text-warning" />{scope.files.length === 1 ? "Changes since approval" : "Compare " + scope.files.length + " changed files"}
+        <FileDiff aria-hidden className="text-warning" />
+        <span className="@max-xs:sr-only">{scope.files.length === 1 ? "Changes since approval" : "Compare " + scope.files.length + " changed files"}</span>
+        <span aria-hidden className="@xs:hidden">Compare</span>
       </Button>
     </Hint>
     {scope.files.length > 1 && <span className="flex min-w-0 items-center gap-1" data-changed-files>
@@ -461,11 +459,11 @@ export function ItemPage({
       ))}
       {scope.files.length > 2 && <span className="text-xs text-fg-muted">+{scope.files.length - 2}</span>}
     </span>}
-    {sharedRevision && <span className="basis-full text-xs text-fg-muted" data-earlier-revision>
-      Examples from an earlier revision · Line links open current code
-    </span>}
+    {sharedRevision && <Hint label="Examples from an earlier revision · Line links open current code" side="top">
+      <span className="text-xs text-fg-muted" data-earlier-revision>Earlier examples<span> · Links open current code</span></span>
+    </Hint>}
   </> : null;
-  const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs}
+  const questions = <NeedsYou review={review} item={item} position={position} bar={bar} needs={needs} questionList={inlineQuestions}
     onChain={(n) => onChain(item.id, n)} changes={review.privateRuntime ? compare : null} />;
   const leadFile = (affected && review.files.find(f => f.path === affected.change.path)?.path)
     ?? review.files.find((f) => changes.get(f.path) && f.coverage?.changed)?.path
@@ -480,7 +478,8 @@ export function ItemPage({
   // A dive's snippet names no control, so the one with the focus stands for it. It can name a file the item doesn't
   // cover, and then the diff steps through no item's files.
   const openDiff = (path: string, from?: HTMLElement) => {
-    press(from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+    const active = focused();
+    press(from ?? (isHTMLElement(active) ? active : null));
     onViewer(diffOn(path) ? null : { kind: "diff", path, thread: null, item: changes.has(path) ? item.id : null }, from);
   };
   const openBranch: OpenBranchDiff = (path, thread) =>
@@ -697,7 +696,6 @@ export function ItemPage({
             )}
 
             <StoryBlocks wording={wording.story} key={item.revision.n} host={host} links={links} memory={memory} />
-            {questionFirst && questions}
             <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 empty:hidden">
               <Explainers key={item.id} review={review} item={item.id} memory={memory} onItem={onItem}
                 onFile={(path) => onViewer(sourceLink(path, changes.get(path) ? item.id : null))} />
@@ -732,7 +730,7 @@ export function ItemPage({
               </div>
             )}
 
-            {!questionFirst && questions}
+            {questions}
 
             <AddedSections added={page.added} at={{ api, item, base, tip, costs: page.costs.shown }} />
 
@@ -775,7 +773,7 @@ export function ItemPage({
                 <LibraryButton />
               </> : null} />
             {chatControls}
-            <CommentsFoot item={item} shown={comments} goneDives={page.goneDives} />
+            <CommentsFoot item={item} shown={comments} goneDives={page.goneDives} questionList={inlineQuestions} />
 
             {item.threads.length > 0 && (
               <Section heading="Threads" aside={<Count>{open.length === 0 ? "none open" : `${open.length} open`}</Count>} data-section="threads" data-no-dive>

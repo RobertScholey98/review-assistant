@@ -5,6 +5,7 @@ import type { ContentsGroup } from "../contents";
 import { itemId, record } from "../navigation/state";
 import { TrackedMap } from "../navigation/TrackedMap";
 import type { ReviewMemory } from "../navigation/storage";
+import { adrift, focused } from "../panes/windows";
 import { automaticLayout, choiceOf, neighbours, type Choice } from "./reading";
 
 export function useChapter(memory: ReviewMemory, group: ContentsGroup | undefined) {
@@ -96,8 +97,9 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
   // own trigger after this hook has put the article back in place.
   useLayoutEffect(() => {
     if (!id || scrollingTo.current === id) return;
-    if (document.activeElement === document.body || document.activeElement?.matches("[data-item-row]:not([aria-current])")) {
-      scroller.current?.focus({ preventScroll: true });
+    const pane = scroller.current;
+    if (pane && (adrift(pane) || focused(pane)?.matches("[data-item-row]:not([aria-current])"))) {
+      pane.focus({ preventScroll: true });
     }
   }, [id, scroller]);
   useLayoutEffect(() => {
@@ -139,7 +141,7 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
       // Several short items can share the screen. Follow the first readable
       // heading instead of skipping to the middle item on the first wheel tick.
       const line = frame.top + Math.min(100, frame.height / 4);
-      const box = document.activeElement;
+      const box = focused(pane);
       const rect = box?.matches("input,textarea,[contenteditable=true]") ? box.getBoundingClientRect() : null;
       const typing = rect && rect.top < frame.bottom && rect.bottom > frame.top && article.contains(box);
       const visible = typing ? article : entries.find(el => el.getBoundingClientRect().bottom > line);

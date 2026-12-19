@@ -3,6 +3,7 @@ import { resumeSourceDrafts } from "../inspection/draft";
 import { commentDraftsOf } from "../chainDrafts";
 import { draftsOf, openDiveDraft, setOpenDiveDraft } from "../diveDrafts";
 import { itemId, record } from "./state";
+import { isHTMLElement } from "../panes/windows";
 import { PREPARE_CLOSE } from "../../core/types";
 import type { ReviewMemory } from "./storage";
 
@@ -52,27 +53,30 @@ export function resumeDrafts(memory: ReviewMemory): string | null {
 /**
  * An open Learn composer takes the draft out of draftsOf. It can live on the document
  * or in a portal over the file. Restrict capture to that composer's own textarea.
+ * The panes are watched one by one, since each can stand in a window of its own.
  */
-export function watchComposer(workspace: HTMLElement, memory: ReviewMemory, item: ItemId) {
+export function watchComposer(panes: readonly HTMLElement[], memory: ReviewMemory, item: ItemId) {
   const capture = () => {
-    const chat = workspace.querySelector<HTMLElement>("[data-dive-chat]");
+    const chat = panes.map(pane => pane.querySelector<HTMLElement>("[data-dive-chat]")).find(chat => chat);
     const box = chat?.querySelector("textarea");
     const n = parseDiveN(Number(chat?.dataset.diveChat));
     setOpenDiveDraft(memory.id, item, n, box?.value ?? "");
   };
   const input = (event: Event) => {
-    if (event.target instanceof HTMLTextAreaElement && event.target.closest("[data-dive-chat]")) capture();
+    if (isHTMLElement(event.target) && event.target.matches("textarea") && event.target.closest("[data-dive-chat]")) capture();
   };
   // Opening, tucking, a refused send, or a starting chat getting its number needn't emit input.
   const observer = new MutationObserver(capture);
-  observer.observe(workspace, { childList: true, subtree: true, attributeFilter: ["data-dive-chat"] });
-  workspace.addEventListener("input", input);
+  for (const pane of panes) {
+    observer.observe(pane, { childList: true, subtree: true, attributeFilter: ["data-dive-chat"] });
+    pane.addEventListener("input", input);
+  }
   window.addEventListener("pagehide", capture, true);
   window.addEventListener(PREPARE_CLOSE, capture, true);
   capture();
   return () => {
     observer.disconnect();
-    workspace.removeEventListener("input", input);
+    for (const pane of panes) pane.removeEventListener("input", input);
     window.removeEventListener("pagehide", capture, true);
     window.removeEventListener(PREPARE_CLOSE, capture, true);
     setOpenDiveDraft(memory.id, item, null, "");
