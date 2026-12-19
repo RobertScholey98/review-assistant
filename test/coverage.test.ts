@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { chmodSync, symlinkSync, unlinkSync, readFileSync } from "node:fs";
+import { symlinkSync, unlinkSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Coverage, decisionToken } from "../src/core/coverage";
@@ -199,9 +199,8 @@ describe("evidence-backed coverage", () => {
     const result = await coverage.approve(repo.root, review, before, entry);
     expect(result.files[0]!.value).toBe("all");
     history.record(review, before.git, "before", result.files[0]!);
-    git(repo.root, "config", "core.filemode", "true");
-    chmodSync(join(repo.root, path), 0o755);
-    repo.commit("publish as executable");
+    git(repo.root, "update-index", "--chmod=+x", "--", path);
+    git(repo.root, "commit", "-q", "-m", "publish as executable");
     const next = await read(repo);
     expect(next.files[0]).toMatchObject({ oldMode: "100644", newMode: "100755" });
     const current = async () => (await coverage.files(repo.root, review, next, [entry], [])).get(path)!;

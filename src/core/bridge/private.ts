@@ -52,6 +52,19 @@ function environment(source: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv
   };
 }
 
+// Windows can report a dead pid before Node delivers the child's exit event.
+// Only a definite absence permits another server to take over this home.
+function exited(child: ChildProcess): boolean {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  if (!child.pid) return false;
+  try {
+    process.kill(child.pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
 function ownsState(file: string, child: ChildProcess): boolean {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
   try {
@@ -118,8 +131,10 @@ export function createPrivateRuntime(options: Options) {
   async function ready() {
     if (shutdown.signal.aborted) throw new Error("Review Assistant is closing.");
     if (starting) return starting;
-    if (active && ownsState(state, active)) return;
-    if (active && active.exitCode === null && active.signalCode === null) throw new Error("Private server identity changed. Restart Review Assistant.");
+    if (active && !exited(active)) {
+      if (ownsState(state, active)) return;
+      throw new Error("Private server identity changed. Restart Review Assistant.");
+    }
     starting = launch().finally(() => { starting = undefined; });
     return starting;
   }

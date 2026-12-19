@@ -20,3 +20,16 @@ jobs:
       - run: npm run lint:skill
       - run: npm run lint:design
       - run: npm run test:v2
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

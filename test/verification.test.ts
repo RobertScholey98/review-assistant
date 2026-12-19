@@ -4,8 +4,9 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readiness, VERIFICATION_SCHEMA, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
+import { Group } from "../src/core/verification/group";
 import { RunHistory } from "../src/core/verification/history";
 import { previewTarget } from "../src/core/verification/projects";
 import type { ReviewId } from "../src/core/types";
@@ -245,7 +246,10 @@ describe("tests", () => {
     const hook = await runTests(v, "test:unit");
     expect(hook.run).toMatchObject({ outcome: "failed", exitCode: 3, detail: '"pretest:unit" exited with code 3.' });
     expect(hook.run?.log).not.toContain("never");
-    expect((await runTests(v, "test:missing")).run).toMatchObject({ outcome: "failed", exitCode: 127, detail: expect.stringContaining("wasn't found") });
+    // cmd.exe returns 1 for an unknown command, indistinguishable from an ordinary failure.
+    expect((await runTests(v, "test:missing")).run).toMatchObject(posix
+      ? { outcome: "failed", exitCode: 127, detail: expect.stringContaining("wasn't found") }
+      : { outcome: "failed", exitCode: 1, detail: '"test:missing" exited with code 1.' });
     expect((await runTests(v, "test:none")).run).toMatchObject({ outcome: "empty" });
   });
 
@@ -386,7 +390,15 @@ describe("tests", () => {
   });
 
   it("ends a server the tests left running", async () => {
-    manifest({ test: "PORT=0 node server.mjs & sleep 1; node --test" });
+    repo.write("background.mjs", `
+      import { spawn } from "node:child_process";
+      import { once } from "node:events";
+      const server = spawn(process.execPath, ["server.mjs"], { env: { ...process.env, PORT: "0" }, stdio: ["ignore", "pipe", "inherit"] });
+      await once(server.stdout, "data");
+      server.stdout.destroy();
+      server.unref();
+    `);
+    manifest({ test: "node background.mjs && node --test" });
     repo.commit("leaves a server");
     const { run } = await runTests(service());
     expect(run?.outcome).toBe("passed");
@@ -852,6 +864,8 @@ ${code}`);
 });
 
 describe("the application's health", () => {
+  // Without lsof we cannot establish which interfaces the application bound.
+  const exposure = posix ? [] : [{ code: "exposed", fix: null, message: "It isn't known whether other machines can reach the application." }];
   const ready = async (v: Verification) => {
     const found = await serviceIn(v, "ready");
     if (found.state.kind !== "ready") throw new Error();
@@ -877,7 +891,7 @@ createServer((q, r) => {
     await start(v, ANSWERS);
     const { run, state, checks, problems } = await ready(v);
     expect(checks).toMatchObject([{ path: "/", outcome: "not_found", status: 404 }]);
-    expect(problems).toMatchObject([{ code: "route", path: "/", fix: "check_route", message: expect.stringContaining("no page here") }]);
+    expect(problems).toMatchObject([{ code: "route", path: "/", fix: "check_route", message: expect.stringContaining("no page here") }, ...exposure]);
 
     const ask = async (route: string, params?: Record<string, string>) => (await accepted(v, { kind: "check_route", run, route, ...(params ? { params } : {}) })).service!;
     expect((await ask("/vehicles/:id?tab=1", { id: "7" })).checks[0]).toMatchObject({ path: "/vehicles/7?tab=1", url: `${state.origin}/vehicles/7?tab=1`, outcome: "working", stale: [] });
@@ -885,12 +899,12 @@ createServer((q, r) => {
     expect((await ask("/away")).checks[0]).toMatchObject({ outcome: "redirected", detail: "It redirects to elsewhere.example, outside the application." });
     const broken = await ask("/broken");
     expect(broken).toMatchObject({ checks: [{ outcome: "error", status: 500 }, {}, {}, {}, {}], cause: "TypeError: no such vehicle" });
-    expect(broken.problems.map((p) => p.path)).toEqual(["/broken", "/private", "/"]);
+    expect(broken.problems).toMatchObject([{ path: "/broken" }, { path: "/private" }, { path: "/" }, ...exposure]);
     expect((await ask("/broken")).checks).toHaveLength(5);
 
     repo.write("later.txt", "later\n");
     const older = await ask("/vehicles/7");
-    expect(older).toMatchObject({ stale: ["files"], checks: [{ outcome: "working", stale: ["files"] }, {}, {}, {}, {}, {}], problems: [{ code: "outdated", fix: "restart" }, {}, {}, {}] });
+    expect(older).toMatchObject({ stale: ["files"], checks: [{ outcome: "working", stale: ["files"] }, {}, {}, {}, {}, {}], problems: [{ code: "outdated", fix: "restart" }, {}, {}, {}, ...exposure] });
 
     const refuse = (route: string, over: object = {}) => refusal(v, { kind: "check_route", run, route, ...over });
     expect(await refuse("//elsewhere.example/a")).toMatch(/starts with one slash/);
@@ -907,7 +921,7 @@ createServer((q, r) => {
     await start(v, SERVER.replace("() => console.log(", "() => setTimeout(console.log, 600, "));
     await ready(v);
     await until(async () => (await v.view(target())).service?.checks[0]?.path === ROUTE, "the printed page");
-    expect((await v.view(target())).service).toMatchObject({ checks: [{ outcome: "working" }], problems: [] });
+    expect((await v.view(target())).service).toMatchObject({ checks: [{ outcome: "working" }], problems: exposure });
   });
 
   it("keeps the first cause through later output and failed restarts, until the application works", async () => {
@@ -971,6 +985,7 @@ run();`);
     const plan = (await v.view(target())).plans.find((p) => p.id === "dev")!;
     // The shell and the system add these by themselves.
     const added = ["npm_lifecycle_event", "PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
+    if (!posix) added.push("PROMPT");
     const given = (): Record<string, string> => JSON.parse(readFileSync(sign("env.json"), "utf8"));
     const isolated = (port: number): void => {
       const env = given();
@@ -985,11 +1000,18 @@ run();`);
   });
 
   it("starts nothing when the code changes while a restart stops the old one", async () => {
-    const v = service({ graceMs: 1500 });
-    const slowToStop = `process.on("SIGTERM", () => { writeFileSync("changed.txt", ""); setTimeout(() => process.exit(), 200); });\n`;
-    await start(v, `${SERVER}${slowToStop}`);
+    const v = service();
+    await start(v);
     const { run } = await ready(v);
     const token = (await v.view(target())).plans.find((p) => p.id === "dev")!.token!;
+    // Windows terminates the process without running a SIGTERM handler. Edit at the
+    // same point on both platforms, after the first consent check and before the real stop ends.
+    const stop = Group.prototype.stop;
+    using stopping = vi.spyOn(Group.prototype, "stop").mockImplementationOnce(function (this: Group) {
+      const ended = stop.call(this);
+      repo.write("changed.txt", "");
+      return ended;
+    });
     expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token })).toMatch(/changed since it was shown/);
     expect((await v.view(target())).service).toMatchObject({ run, state: { kind: "stopped" } });
   });
