@@ -1,3 +1,5 @@
+import { agent, health } from "../core/http/agent";
+import type { RequestFor } from "../core/http/route";
 import { reviewRuntime } from "../server/launchRuntime";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -6,7 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REPLY_OUTCOMES } from "../core/coordination/types";
-import { HANDOFF_CONTEXT_MAX_BYTES, type HandoffResult } from "../core/handoff";
+import { HANDOFF_CONTEXT_MAX_BYTES } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
 import { checkReviewHome, logFile, reviewHome, readApi, configureLaunch, type ApiInfo } from "../server/appData";
@@ -18,19 +20,12 @@ import {
   parseItemId,
   parseReviewId,
   parseThreadId,
-  type AgentContext,
   type BlobHash,
-  type CommitResult,
   type Failure,
   type ImportedVerdict,
-  type ImportResult,
   type ItemId,
-  type NewReviewResult,
-  type PullResult,
-  type ReplyResult,
   type Result,
   type ReviewId,
-  type ReviewListing,
   type ThreadId,
   type WireFile,
   type WireFiles,
@@ -73,7 +68,7 @@ const repoRoot = (): string => resolve(dirname(fileURLToPath(import.meta.url)), 
 
 async function healthy(api: ApiInfo): Promise<boolean> {
   try {
-    const res = await fetch(`http://127.0.0.1:${api.port}/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+    const res = await fetch(`http://127.0.0.1:${api.port}${health.template}`, { method: health.method, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
     const body = (await res.json()) as { ok?: boolean; data?: { pid?: number } };
     return body.ok === true && body.data?.pid === api.pid;
   } catch {
@@ -159,7 +154,7 @@ async function connect(): Promise<ApiInfo | Failure> {
   return { code: "unavailable", message: `Review Assistant didn't start within ${START_TIMEOUT_MS / 1000} s; see ${logFile(home)}` };
 }
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<Result<T>> {
+async function call<T>({ method, path, body }: RequestFor<"agent", T>): Promise<Result<T>> {
   const api = await connect();
   if ("code" in api) return { ok: false, error: api };
   try {
@@ -193,7 +188,7 @@ async function inTurns<T>(items: readonly T[], run: (item: T) => Promise<Failure
 /** Sends the images the server doesn't hold yet. An image is named by its hash, so one already there is never sent again. */
 async function upload(images: ReadonlyMap<BlobHash, Image>): Promise<Failure | null> {
   if (images.size === 0) return null;
-  const asked = await call<{ missing: BlobHash[] }>("POST", "/v1/agent/blobs/missing", { hashes: [...images.keys()] });
+  const asked = await call(agent.missing({ hashes: [...images.keys()] }));
   if (!asked.ok) return asked.error;
   const api = await connect();
   if ("code" in api) return api;
@@ -201,8 +196,9 @@ async function upload(images: ReadonlyMap<BlobHash, Image>): Promise<Failure | n
     const image = images.get(hash);
     if (image === undefined) return null;
     try {
-      const res = await fetch(`http://127.0.0.1:${api.port}/v1/agent/blobs/${hash}`, {
-        method: "POST",
+      const { path, method } = agent.upload(hash);
+      const res = await fetch(`http://127.0.0.1:${api.port}${path}`, {
+        method,
         headers: { authorization: `Bearer ${api.agentToken}`, "content-type": image.mime },
         body: new Uint8Array(image.bytes),
       });
@@ -218,7 +214,8 @@ async function download(hash: BlobHash): Promise<Buffer | Failure> {
   const api = await connect();
   if ("code" in api) return api;
   try {
-    const res = await fetch(`http://127.0.0.1:${api.port}/v1/agent/blobs/${hash}`, { headers: { authorization: `Bearer ${api.agentToken}` } });
+    const { path, method } = agent.download(hash);
+    const res = await fetch(`http://127.0.0.1:${api.port}${path}`, { method, headers: { authorization: `Bearer ${api.agentToken}` } });
     if (!res.ok) return { code: "not_found", message: `the review has no image ${hash}` };
     return Buffer.from(await res.arrayBuffer());
   } catch (e) {
@@ -338,7 +335,7 @@ async function sendCopy(command: "validate" | "commit", { flags, positionals }: 
   if (!copy.ok) return { result: copy, lines: [] };
   const uploaded = await upload(copy.data.images);
   if (uploaded !== null) return failed(uploaded);
-  const result = await call<CommitResult>("POST", `/v1/agent/reviews/${review}/${command}`, { thread, files: copy.data.files, note: str(flags, "note") ?? null });
+  const result = await call(agent[command](review, { thread, files: copy.data.files, note: str(flags, "note") ?? null }));
   return { result, lines: result.ok ? commitLines(result.data, command === "commit") : [] };
 }
 
@@ -410,7 +407,7 @@ const COMMANDS: Record<string, Command> = {
       if (title === undefined || title.trim() === "" || base === undefined || tip === undefined) return failed(usage("review new needs --title <t>, --base <ref> and --tip <ref>"));
       const thread = threadFrom(flags);
       if (isFailure(thread)) return failed(thread);
-      const result = await call<NewReviewResult>("POST", "/v1/agent/reviews", { title, base, tip, thread, path: projectDir(flags) });
+      const result = await call(agent.newReview({ title, base, tip, thread, path: projectDir(flags) }));
       if (!result.ok) return { result, lines: [] };
       const { review } = result.data;
       return {
@@ -429,7 +426,7 @@ const COMMANDS: Record<string, Command> = {
       const file = str(flags, "context-file");
       const context = file === undefined ? "" : await readContext(file);
       if (isFailure(context)) return failed(context);
-      const result = await call<HandoffResult>("POST", "/v1/agent/handoff", { title, base, tip, path: projectDir(flags), context });
+      const result = await call(agent.handoff({ title, base, tip, path: projectDir(flags), context }));
       return {
         result,
         lines: result.ok
@@ -442,7 +439,7 @@ const COMMANDS: Record<string, Command> = {
     options: { project: { type: "string" } },
     positionals: { names: "", min: 0, max: 0 },
     async run({ flags }) {
-      const result = await call<ReviewListing[]>("GET", `/v1/agent/reviews?${new URLSearchParams({ path: projectDir(flags) }).toString()}`);
+      const result = await call(agent.list({ path: projectDir(flags) }));
       return {
         result,
         lines: !result.ok
@@ -464,11 +461,7 @@ const COMMANDS: Record<string, Command> = {
       if (isFailure(review)) return failed(review);
       const thread = threadFrom(flags);
       if (isFailure(thread)) return failed(thread);
-      const query = new URLSearchParams();
-      if (thread !== null) query.set("thread", thread);
-      const item = str(flags, "item");
-      if (item !== undefined) query.set("item", item);
-      const result = await call<AgentContext>("GET", `/v1/agent/reviews/${review}/context?${query.toString()}`);
+      const result = await call(agent.context(review, { thread: thread ?? undefined, item: str(flags, "item") }));
       return { result, lines: result.ok ? contextLines(result.data) : [] };
     },
   },
@@ -479,8 +472,7 @@ const COMMANDS: Record<string, Command> = {
       const review = reviewFrom(positionals[0]);
       if (isFailure(review)) return failed(review);
       const items = Array.isArray(flags.item) ? (flags.item as readonly string[]) : [];
-      const query = new URLSearchParams(items.map((i): [string, string] => ["item", i]));
-      const result = await call<PullResult>("GET", `/v1/agent/reviews/${review}/pull?${query.toString()}`);
+      const result = await call(agent.pull(review, { item: items }));
       if (!result.ok) return { result, lines: [] };
       const dir = copyDir(flags, "out", review);
       const refused = await writePull(dir, review, result.data.files);
@@ -514,7 +506,7 @@ const COMMANDS: Record<string, Command> = {
         if (item === null) return failed(usage(`"${raw}" is not an item id`));
         items.push(item);
       }
-      const result = await call<{ removed: ItemId[] }>("POST", `/v1/agent/reviews/${review}/remove`, { thread, items });
+      const result = await call(agent.remove(review, { thread, items }));
       return { result, lines: result.ok ? [`removed ${result.data.removed.join(", ")}`] : [] };
     },
   },
@@ -534,13 +526,14 @@ const COMMANDS: Record<string, Command> = {
       if (n !== undefined && (!/^[1-9]\d*$/.test(n) || !Number.isSafeInteger(Number(n)))) {
         return failed(usage("--assignment needs the positive number from the writer's assignment."));
       }
-      const outcome = str(flags, "outcome");
-      if (outcome !== undefined && !REPLY_OUTCOMES.some(option => option === outcome)) {
+      const requestedOutcome = str(flags, "outcome");
+      const outcome = REPLY_OUTCOMES.find(option => option === requestedOutcome);
+      if (requestedOutcome !== undefined && outcome === undefined) {
         return failed(usage("--outcome must be changed, unchanged or question."));
       }
-      const result = await call<ReplyResult>("POST", `/v1/agent/reviews/${review}/reply`, {
+      const result = await call(agent.reply(review, {
         thread, chain, text: positionals[2] ?? "", assignment: n === undefined ? undefined : Number(n), outcome,
-      });
+      }));
       return { result, lines: result.ok ? replyLines(result.data, review) : [] };
     },
   },
@@ -617,7 +610,7 @@ const COMMANDS: Record<string, Command> = {
       }
       const uploaded = await upload(images);
       if (uploaded !== null) return failed(uploaded);
-      const result = await call<ImportResult>("POST", "/v1/agent/import", {
+      const result = await call(agent.importReview({
         path: projectDir(flags),
         title: str(flags, "title") ?? guide.title,
         base: str(flags, "base") ?? guide.baseSha,
@@ -625,7 +618,7 @@ const COMMANDS: Record<string, Command> = {
         describedAt: guide.tipSha,
         files,
         verdicts,
-      });
+      }));
       if (!result.ok) return { result, lines: [] };
       const r = result.data;
       return {

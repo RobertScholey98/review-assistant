@@ -1,3 +1,6 @@
+import { agent, health } from "../core/http/agent";
+import { matcher, type Auth, type Captures, type RequestFor, type Route } from "../core/http/route";
+import { ui, uiEvents } from "../core/http/ui";
 import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
 import { CHAT_BYTES, CHAT_FILES } from "../core/learning/chat";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -278,16 +281,24 @@ const decodeSegment = (raw: string): string | null => {
 type Bytes = { readonly bytes: Buffer; readonly mime: string };
 const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
 
-type Auth = "agent" | "ui" | "none";
-type Input = { readonly params: string[]; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
-type Route = {
-  readonly method: "GET" | "POST" | "DELETE";
-  readonly path: RegExp;
-  readonly auth: Auth;
-  /** The body is one image's bytes, handed over as a Buffer; otherwise it is parsed as JSON. */
-  readonly raw?: boolean;
-  readonly handle: (input: Input) => Promise<Result<unknown> | Bytes>;
-};
+type Input = { readonly params: Captures; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
+type Endpoint = Route & ((...args: never[]) => RequestFor<Auth, unknown, Route["format"]>);
+type ResponseOf<E extends Endpoint> = E["format"] extends "bytes"
+  ? Bytes | Result<never>
+  : ReturnType<E> extends RequestFor<Auth, infer T, Route["format"]> ? Result<T> : never;
+type Handler = (input: Input) => Promise<Result<unknown> | Bytes>;
+
+/** Require exactly one handler per named route. Bodies remain untrusted until parsed. */
+function register<R extends Record<string, Endpoint>>(
+  routes: R,
+  handlers: { [K in keyof R]: (input: Input) => Promise<ResponseOf<R[K]>> },
+) {
+  return Object.keys(routes).map(key => {
+    const route = routes[key]!;
+    const handle: Handler = handlers[key]!;
+    return { route, path: matcher(route), handle };
+  });
+}
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 const sameToken = (given: string, expected: string) => timingSafeEqual(digest(given), digest(expected));
@@ -320,11 +331,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   let closing = false;
 
   const withReview =
-    (fn: (id: ReviewId, input: Input) => Promise<Result<unknown> | Bytes>) =>
-    async (input: Input): Promise<Result<unknown> | Bytes> => {
-      const decoded = decodeSegment(input.params[0] ?? "");
+    <T>(fn: (id: ReviewId, input: Input) => Promise<Result<T>>) =>
+    async (input: Input): Promise<Result<T>> => {
+      const decoded = decodeSegment(input.params.review ?? "");
       const id = decoded === null ? null : parseReviewId(decoded);
-      return id === null ? ({ ok: false, error: { code: "not_found", message: `"${input.params[0]}" is not a review id (r_…)` } } as const) : fn(id, input);
+      return id === null ? ({ ok: false, error: { code: "not_found", message: `"${input.params.review}" is not a review id (r_…)` } } as const) : fn(id, input);
     };
 
   const queryThread = (query: URLSearchParams): Result<ReturnType<typeof parseThreadId>> => {
@@ -345,29 +356,20 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   };
 
   const hashParam = (raw: string | undefined) => parseBlobHash(decodeSegment(raw ?? "") ?? "");
-  const readBlob = async ({ params }: Input): Promise<Result<unknown> | Bytes> => {
-    const hash = hashParam(params[0]);
+  const readBlob = async ({ params }: Input): Promise<Result<never> | Bytes> => {
+    const hash = hashParam(params.hash);
     const blob = hash === null ? null : service.readBlob(hash);
-    return blob ?? { ok: false, error: { code: "not_found", message: `there is no image ${params[0]}` } };
+    return blob ?? { ok: false, error: { code: "not_found", message: `there is no image ${params.hash}` } };
   };
 
-  const routes: readonly Route[] = [
-    // ---- agent ----
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews$/,
-      auth: "agent",
-      handle: async ({ body }) => {
+  const routes = [
+    ...register(agent, {
+      newReview: async ({ body }) => {
         const b = parseBody(newReviewBody, body);
         return b.ok ? service.newReview(b.data) : b;
       },
-    },
-    {
-      // The one thread an agent can have the app start: the author of a new review, by the New review dialog's own path.
-      method: "POST",
-      path: /^\/v1\/agent\/handoff$/,
-      auth: "agent",
-      handle: async ({ body }) => {
+      // Handoff starts an independent review writer through the same path as New Review.
+      handoff: async ({ body }) => {
         const b = parseBody(handoffBody, body);
         if (!b.ok) return b;
         const { path, title, base, tip, context } = b.data;
@@ -376,144 +378,74 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const message = handoffMessage({ base, tip, folder: path, repo: repo.data, context });
         return message.ok ? service.createReview({ path, title, base, tip, instructions: message.data }) : message;
       },
-    },
-    { method: "GET", path: /^\/v1\/agent\/reviews$/, auth: "agent", handle: async ({ query }) => service.listReviews(query.get("path")) },
-    {
-      method: "GET",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/context$/,
-      auth: "agent",
-      handle: withReview(async (id, { query }) => {
+      list: async ({ query }) => service.listReviews(query.get("path")),
+      context: withReview(async (id, { query }) => {
         const thread = queryThread(query);
         const items = queryItems(query);
         if (!thread.ok) return thread;
         if (!items.ok) return items;
         return service.context(id, { thread: thread.data, item: items.data[0] ?? null });
       }),
-    },
-    {
-      method: "GET",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/pull$/,
-      auth: "agent",
-      handle: withReview(async (id, { query }) => {
+      pull: withReview(async (id, { query }) => {
         const items = queryItems(query);
         return items.ok ? service.pull(id, items.data) : items;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/validate$/,
-      auth: "agent",
-      handle: withReview(async (id, { body }) => {
+      validate: withReview(async (id, { body }) => {
         const b = parseBody(commitBody, body);
         return b.ok ? service.validate(id, b.data) : b;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/commit$/,
-      auth: "agent",
-      handle: withReview(async (id, { body }) => {
+      commit: withReview(async (id, { body }) => {
         const b = parseBody(commitBody, body);
         return b.ok ? service.commit(id, b.data) : b;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/remove$/,
-      auth: "agent",
-      handle: withReview(async (id, { body }) => {
+      remove: withReview(async (id, { body }) => {
         const b = parseBody(removeBody, body);
         return b.ok ? service.remove(id, b.data) : b;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/reply$/,
-      auth: "agent",
-      handle: withReview(async (id, { body }) => {
+      reply: withReview(async (id, { body }) => {
         const b = parseBody(replyBody, body);
         return b.ok ? service.reply(id, b.data) : b;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/blobs\/missing$/,
-      auth: "agent",
-      handle: async ({ body }) => {
+      missing: async ({ body }) => {
         const b = parseBody(missingBody, body);
         return b.ok ? service.missingBlobs(b.data.hashes) : b;
       },
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/blobs\/([0-9a-f]{64})$/,
-      auth: "agent",
-      raw: true,
-      handle: async ({ params, body, contentType }) => {
-        const hash = hashParam(params[0]);
+      upload: async ({ params, body, contentType }) => {
+        const hash = hashParam(params.uploadHash);
         if (hash === null || !Buffer.isBuffer(body)) return usage("an image upload is its bytes, posted to its SHA-256");
         return service.putBlob(hash, contentType, body);
       },
-    },
-    { method: "GET", path: /^\/v1\/agent\/blobs\/([^/]+)$/, auth: "agent", handle: readBlob },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/import$/,
-      auth: "agent",
-      handle: async ({ body }) => {
+      download: readBlob,
+      importReview: async ({ body }) => {
         const b = parseBody(importBody, body);
         return b.ok ? service.importReview(b.data) : b;
       },
-    },
-
-    // ---- window ----
-    {
-      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/chat-files\/([a-f0-9-]{36})$/, auth: "ui",
-      handle: withReview(async (id, { params }) => service.chatFile(id, params[1]!)),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/chat$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+    }),
+    ...register(ui, {
+      chatFile: withReview(async (id, { params }) => service.chatFile(id, params.chatFile!)),
+      chat: withReview(async (id, { body }) => {
         const parsed = parseBody(chatAction, body);
         return parsed.ok ? service.chat(id, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/conversation$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      converse: withReview(async (id, { body }) => {
         const parsed = parseBody(conversation, body);
         return parsed.ok ? service.converse(id, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      openLearn: withReview(async (id, { body }) => {
         const parsed = parseBody(learnStart, body);
         return parsed.ok ? service.openLearn(id, parsed.data) : parsed;
       }),
-    },
-    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn$/, auth: "ui", handle: withReview((id) => service.learnList(id)) },
-    {
-      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn\/([1-9]\d{0,8})$/, auth: "ui",
-      handle: withReview((id, { params }) => service.learn(id, Number(params[1]) as import("../core/learning/types").LearnN)),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/learn\/([1-9]\d{0,8})$/, auth: "ui",
-      handle: withReview(async (id, { body, params }) => {
+      learnList: withReview((id) => service.learnList(id)),
+      learn: withReview((id, { params }) => service.learn(id, Number(params.learn) as import("../core/learning/types").LearnN)),
+      learnAction: withReview(async (id, { body, params }) => {
         const parsed = parseBody(learnAction, body);
-        return parsed.ok ? service.learn(id, Number(params[1]) as import("../core/learning/types").LearnN, parsed.data) : parsed;
+        return parsed.ok ? service.learn(id, Number(params.learn) as import("../core/learning/types").LearnN, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/plans$/, auth: "ui",
-      handle: async ({ body }) => {
+      inspectPlan: async ({ body }) => {
         const request = parseBody(planInputSchema, body);
         return request.ok ? inspectPlan(request.data) : request;
       },
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/plans\/create$/, auth: "ui",
-      handle: async ({ body }) => {
+      createPlan: async ({ body }) => {
         const request = parseBody(z.strictObject({
           input: planInputSchema, token: z.string().min(1).max(300), title: z.string().trim().min(1),
           regeneratedFrom: zBranded(z.string(), parseReviewId, "review id").optional(),
@@ -523,40 +455,25 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         if (request.data.regeneratedFrom && !hasSource(request.data.regeneratedFrom)) return missingSource;
         return service.createPlan(request.data);
       },
-    },
-    { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
-    { method: "GET", path: /^\/v1\/ui\/models$/, auth: "ui", handle: async () => service.models() },
-    {
-      method: "POST", path: /^\/v1\/ui\/models$/, auth: "ui",
-      handle: async ({ body }) => {
+      agentDefaults: async () => service.agentDefaults(),
+      models: async () => service.models(),
+      startModels: async ({ body }) => {
         const request = parseBody(z.strictObject({ start: z.literal(true) }), body);
         return request.ok ? service.models(true) : request;
       },
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/agent$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      changeAgent: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion, agent: agentOptionsShape, retry: z.boolean() }), body);
         return parsed.ok ? service.changeAgent(id, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/verify$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      verify: withReview(async (id, { body }) => {
         const parsed = parseBody(verificationRequest, body);
         return parsed.ok ? service.verify(id, parsed.data.kind === "check" ? undefined : parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/fix-preview$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      fixPreview: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({chain:chainN}), body);
         return parsed.ok ? service.fixPreview(id,parsed.data.chain) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/advice$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      advice: withReview(async (id, { body }) => {
         const parsed = parseBody(z.union([
           z.strictObject({key:z.string().regex(/^[a-f0-9]{32}$/)}),
           z.strictObject({kind:z.literal("plan"),batch:sourceVersion}),
@@ -565,188 +482,109 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         ]),body);
         return parsed.ok ? service.advice(id,parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/draft$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      suggestDraft: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
         return parsed.ok ? service.suggestDraft(id, parsed.data.token) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/finish$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      finish: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
         return parsed.ok ? service.finish(id, parsed.data.token) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/legacy\/([^/]+)\/settle$/, auth: "ui",
-      handle: withReview(async id => hasSource(id) ? service.settleV1(id) : missingSource),
-    },
-    { method: "GET", path: /^\/v1\/ui\/home$/, auth: "ui", handle: () => service.home(archive) },
-    { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list({ includeCheckout: true }) },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/reviews$/,
-      auth: "ui",
-      handle: async ({ body }) => {
+      settleV1: withReview(async id => hasSource(id) ? service.settleV1(id) : missingSource),
+      home: () => service.home(archive),
+      list: () => service.list({ includeCheckout: true }),
+      newReview: async ({ body }) => {
         const b = parseBody(uiNewReviewBody, body);
         return b.ok ? service.createReview(b.data) : b;
       },
-    },
-    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.view(id)) },
-    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/navigation$/, auth: "ui", handle: withReview(async (id) => service.navigation(id)) },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/assignments$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      view: withReview((id) => service.view(id)),
+      navigation: withReview(async (id) => service.navigation(id)),
+      coordinate: withReview(async (id, { body }) => {
         const parsed = parseBody(coordinationAction, body);
         return parsed.ok ? service.coordinate(id, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/history$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      history: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({
           path: sourcePath, file: sourcePath.optional(), since: historyRevision.optional(), commit: historyRevision.optional(),
           reverse: z.boolean().optional(), full: z.boolean().optional(),
         }), body);
         return parsed.ok ? service.history(id, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/history\/revert$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      revert: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ path: sourcePath, commit: historyRevision, token: sourceVersion }), body);
         return parsed.ok ? service.revert(id, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/impacts$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      reassess: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion, reopen: z.array(itemId).max(20000) }), body);
         return parsed.ok ? service.reassess(id, parsed.data.token, parsed.data.reopen) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/imports$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      imports: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ path: sourcePath, revision: historyRevision }), body);
         return parsed.ok ? service.imports(id, parsed.data.path, parsed.data.revision) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      source: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ path: sourcePath, fingerprint: sourceVersion }), body);
         return parsed.ok ? service.source(id, parsed.data.path, parsed.data.fingerprint) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/source\/commit$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      saveSource: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({
           path: sourcePath, revision: sourceVersion, text: z.string().max(1024 * 1024), subject: z.string().trim().min(1).max(72).optional(),
         }), body);
         return parsed.ok ? service.saveSource(id, parsed.data.path, parsed.data.revision, parsed.data.text, parsed.data.subject) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/navigation$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      saveNavigation: withReview(async (id, { body }) => {
         const patch = parseBody(z.record(z.string().min(1).max(256), z.unknown()), body);
         return patch.ok ? service.saveNavigation(id, patch.data) : patch;
       }),
-    },
-    {
-      method: "GET",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/threads\/([0-9]+)\/activity$/,
-      auth: "ui",
-      handle: withReview(async (id, { params }) => {
-        const thread = parseThreadN(Number(params[1]));
+      activity: withReview(async (id, { params }) => {
+        const thread = parseThreadN(Number(params.thread));
         return thread === null ? usage("Invalid thread number.") : service.activity(id, thread);
       }),
-    },
-    {
-      method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/session\/([a-f0-9]{64})$/, auth: "ui",
-      handle: withReview((id, { params }) => service.session(id, params[1]!)),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/session\/([a-f0-9]{64}|[0-9]{1,10})\/control$/, auth: "ui",
-      handle: withReview(async (id, { params, body }) => {
-        const key = params[1]!.length === 64 ? params[1]! : parseThreadN(Number(params[1]));
+      session: withReview((id, { params }) => service.session(id, params.session!)),
+      control: withReview(async (id, { params, body }) => {
+        const control = params.control!;
+        const key = control.length === 64 ? control : parseThreadN(Number(control));
         if (key === null) return usage("Invalid session.");
         const action = parseBody(sessionControlShape, body);
         return action.ok ? service.control(id, key, action.data) : action;
       }),
-    },
-    { method: "GET", path: /^\/v1\/ui\/reviews\/([^/]+)\/journal$/, auth: "ui", handle: withReview(async (id, { query }) => {
-      if (!query.has("before")) return service.journal(id);
-      const [before, extra] = query.getAll("before");
-      if (!before || extra !== undefined || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before))) {
-        return usage("Provide one valid event number.");
-      }
-      return service.journal(id, Number(before));
-    }) },
-    { method: "DELETE", path: /^\/v1\/ui\/reviews\/([^/]+)$/, auth: "ui", handle: withReview((id) => service.deleteReview(id)) },
-    {
-      method: "GET",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/items\/([^/]+)$/,
-      auth: "ui",
-      handle: withReview(async (id, { params }) => {
-        const item = parseItemId(decodeSegment(params[1] ?? "") ?? "");
-        if (item === null) return usage(`"${params[1]}" is not an item id`);
+      journal: withReview(async (id, { query }) => {
+        if (!query.has("before")) return service.journal(id);
+        const [before, extra] = query.getAll("before");
+        if (!before || extra !== undefined || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before))) {
+          return usage("Provide one valid event number.");
+        }
+        return service.journal(id, Number(before));
+      }),
+      deleteReview: withReview((id) => service.deleteReview(id)),
+      item: withReview(async (id, { params }) => {
+        const item = parseItemId(decodeSegment(params.item ?? "") ?? "");
+        if (item === null) return usage(`"${params.item}" is not an item id`);
         const view = await service.item(id, item);
         // An item the window opened is never reworded in this session.
         if (view.ok) service.adaptSeen(id, item);
         return view;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/adapt$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      adaptWriting: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ insight: z.int().nonnegative(), open: itemId.nullable() }), body);
         return parsed.ok ? service.adaptWriting(id, parsed.data.insight, parsed.data.open) : parsed;
       }),
-    },
-    {
-      method: "POST", path: /^\/v1\/ui\/reviews\/([^/]+)\/adapt\/dismiss$/, auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      dismissAdaptation: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ item: itemId }), body);
         return parsed.ok ? service.adaptDismiss(id, parsed.data.item) : parsed;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/items\/([^/]+)\/open-editor$/,
-      auth: "ui",
-      handle: withReview(async (id, { params }) => {
-        const item = parseItemId(decodeSegment(params[1] ?? "") ?? "");
-        if (item === null) return usage(`"${params[1]}" is not an item id`);
+      openEditor: withReview(async (id, { params }) => {
+        const item = parseItemId(decodeSegment(params.item ?? "") ?? "");
+        if (item === null) return usage(`"${params.item}" is not an item id`);
         const target = await service.editorFiles(id, item);
         return target.ok ? options.openEditor(target.data.folder, target.data.files) : target;
       }),
-    },
-    {
-      method: "GET",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/workspace$/,
-      auth: "ui",
-      handle: withReview(async (id) => service.workspace(id)),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/workspace$/,
-      auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      workspace: withReview(async (id) => service.workspace(id)),
+      mark: withReview(async (id, { body }) => {
         const parsed = parseBody(workspaceMark, body);
         return parsed.ok ? service.mark(id, parsed.data) : parsed;
       }),
-    },
-    {
-      method: "GET",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/diff$/,
-      auth: "ui",
-      handle: withReview(async (id, { query }) => {
+      diff: withReview(async (id, { query }) => {
         const path = query.get("path");
         if (path === null || path === "") return usage("path is required");
         const rawThread = query.get("thread");
@@ -754,90 +592,49 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         if (rawThread !== null && thread === null) return usage(`"${rawThread}" is not a thread number`);
         return service.diff(id, path, thread, query.get("context") === "file");
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/actions$/,
-      auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      act: withReview(async (id, { body }) => {
         const action = parseAction(body);
         return action.ok ? service.act(id, action.data) : action;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/chains$/,
-      auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      startChain: withReview(async (id, { body }) => {
         const from = parseBody(chainFrom, body);
         return from.ok ? service.startChain(id, from.data, "request") : from;
       }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/asks$/,
-      auth: "ui",
-      handle: withReview(async (id, { body }) => {
+      startAsk: withReview(async (id, { body }) => {
         const from = parseBody(chainFrom, body);
         return from.ok ? service.startChain(id, from.data, "ask") : from;
       }),
-    },
-    { method: "GET", path: /^\/v1\/ui\/blobs\/([^/]+)$/, auth: "ui", handle: readBlob },
-    {
-      method: "GET",
-      path: /^\/v1\/ui\/repo$/,
-      auth: "ui",
-      handle: async ({ query }) => {
+      blob: readBlob,
+      repo: async ({ query }) => {
         const path = query.get("path");
         return path === null || path.trim() === "" ? usage("path is required") : service.repo(path.trim());
       },
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/pick-folder$/,
-      auth: "ui",
-      handle: async () => {
+      pickFolder: async () => {
         const pick = options.pickFolder;
         if (pick === null) return { ok: false, error: { code: "unavailable", message: "Only the app's window can open a folder dialog. Paste the folder's path instead." } };
         return { ok: true, data: { path: await pick() } };
       },
-    },
-    { method: "GET", path: /^\/v1\/ui\/projects$/, auth: "ui", handle: async () => service.projects() },
-    {
-      method: "POST", path: /^\/v1\/ui\/projects$/, auth: "ui",
-      handle: async ({ body }) => {
+      projects: async () => service.projects(),
+      saveProject: async ({ body }) => {
         const input = parseBody(saveProject, body);
         return input.ok ? service.saveProject(input.data) : input;
       },
-    },
-    { method: "GET", path: /^\/v1\/ui\/projects\/setup$/, auth: "ui", handle: async () => service.setupModel() },
-    {
-      method: "POST", path: /^\/v1\/ui\/projects\/setup$/, auth: "ui",
-      handle: async ({ body }) => {
+      setupModel: async () => service.setupModel(),
+      suggestSetup: async ({ body }) => {
         const input = parseBody(suggestSetup, body);
         return input.ok ? service.suggestSetup(input.data.path) : input;
       },
-    },
-    { method: "GET", path: /^\/v1\/ui\/projects\/setup\/([0-9a-f]{32})$/, auth: "ui", handle: async ({ params }) => service.readSetup(params[0]!) },
-    { method: "DELETE", path: /^\/v1\/ui\/projects\/setup\/([0-9a-f]{32})$/, auth: "ui", handle: async ({ params }) => service.cancelSetup(params[0]!) },
-    { method: "GET", path: /^\/v1\/ui\/prefs$/, auth: "ui", handle: async () => service.prefs() },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/prefs$/,
-      auth: "ui",
-      handle: async ({ body }) => {
+      readSetup: async ({ params }) => service.readSetup(params.setup!),
+      cancelSetup: async ({ params }) => service.cancelSetup(params.setup!),
+      prefs: async () => service.prefs(),
+      setPrefs: async ({ body }) => {
         const patch = parseBody(uiPrefsPatch, body);
         if (!patch.ok) return patch;
         const saved = service.setPrefs(patch.data);
         if (saved.ok && patch.data.settings !== undefined) options.onSettings?.(saved.data.settings);
         return saved;
       },
-    },
-    {
-      method: "GET",
-      path: /^\/v1\/ui\/about$/,
-      auth: "ui",
-      handle: async () => {
+      about: async () => {
         const about: AppAbout = {
           privateRuntime: true,
           version: options.version,
@@ -847,38 +644,25 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         };
         return { ok: true, data: about };
       },
-    },
-    { method: "GET", path: /^\/v1\/ui\/update$/, auth: "ui", handle: async () => ({ ok: true, data: updates.state() }) },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/update\/install$/,
-      auth: "ui",
-      handle: async () =>
+      update: async () => ({ ok: true, data: updates.state() }),
+      installUpdate: async () =>
         updates.install()
           ? { ok: true, data: updates.state() }
           : { ok: false, error: { code: "invalid_action", message: "There's no downloaded update to install." } },
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/update\/check$/,
-      auth: "ui",
-      handle: async () => {
+      checkUpdate: async () => {
         if (updates.check()) return { ok: true, data: updates.state() };
         const state = updates.state();
         const message = state.kind === "off" ? state.reason : "Review Assistant is already checking for, downloading or installing an update.";
         return { ok: false, error: { code: "invalid_action", message } };
       },
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/update\/download$/,
-      auth: "ui",
-      handle: async () =>
+      downloadUpdate: async () =>
         updates.download()
           ? { ok: true, data: updates.state() }
           : { ok: false, error: { code: "invalid_action", message: "There's no update waiting to download." } },
-    },
-    { method: "GET", path: /^\/health$/, auth: "none", handle: async () => ({ ok: true, data: { pid: process.pid, version: options.version } }) },
+    }),
+    ...register({ health }, {
+      health: async () => ({ ok: true, data: { pid: process.pid, version: options.version } }),
+    }),
   ];
 
   const send = (res: ServerResponse, result: Result<unknown>) => {
@@ -951,20 +735,21 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       if (origin !== undefined && !allowedHosts().some((h) => origin === `http://${h}`)) return refuse(res, "cross-origin requests are refused");
 
       const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
-      if (req.method === "GET" && url.pathname === "/v1/ui/events") {
-        return authorized(req, "ui") ? openEvents(req, res) : refuse(res, "a UI token is required");
+      if (req.method === uiEvents.method && url.pathname === uiEvents.template) {
+        return authorized(req, uiEvents.auth) ? openEvents(req, res) : refuse(res, "a UI token is required");
       }
       if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) return serveRenderer(res, url.pathname);
       if (req.method === "GET" && url.pathname === PANE_PAGE) return sendPage(res, "text/html; charset=utf-8", Buffer.from(PANE_DOCUMENT), "no-store");
 
-      for (const route of routes) {
-        const match = route.path.exec(url.pathname);
-        if (match === null || route.method !== req.method) continue;
+      for (const { route, path, handle } of routes) {
+        if (route.method !== req.method) continue;
+        const match = path.exec(url.pathname);
+        if (match === null) continue;
         if (!authorized(req, route.auth)) return refuse(res, `${route.auth === "agent" ? "an agent" : "a UI"} token is required`);
-        const body = route.method !== "POST" ? undefined : route.raw === true ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req);
+        const body = route.method !== "POST" ? undefined : route.format === "upload" ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req);
         if (body instanceof BodyError) return send(res, usage(body.message));
         const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-        const result = await route.handle({ params: match.slice(1), query: url.searchParams, body, contentType });
+        const result = await handle({ params: match.groups ?? {}, query: url.searchParams, body, contentType });
         return isBytes(result) ? sendBytes(res, result) : send(res, result);
       }
       send(res, usage(`no route ${req.method} ${url.pathname}`));
