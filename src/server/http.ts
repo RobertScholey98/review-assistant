@@ -281,21 +281,23 @@ const decodeSegment = (raw: string): string | null => {
 type Bytes = { readonly bytes: Buffer; readonly mime: string };
 const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
 
-type Input = { readonly params: Captures; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
+type Input<P> = { readonly params: P; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
 type Endpoint = Route & ((...args: never[]) => RequestFor<Auth, unknown, Route["format"]>);
 type ResponseOf<E extends Endpoint> = E["format"] extends "bytes"
   ? Bytes | Result<never>
   : ReturnType<E> extends RequestFor<Auth, infer T, Route["format"]> ? Result<T> : never;
-type Handler = (input: Input) => Promise<Result<unknown> | Bytes>;
+type Handler = (input: Input<Record<string, string>>) => Promise<Result<unknown> | Bytes>;
 
 /** Require exactly one handler per named route. Bodies remain untrusted until parsed. */
 function register<R extends Record<string, Endpoint>>(
   routes: R,
-  handlers: { [K in keyof R]: (input: Input) => Promise<ResponseOf<R[K]>> },
+  handlers: { [K in keyof R]: (input: Input<Captures<R[K]["template"]>>) => Promise<ResponseOf<R[K]>> },
 ) {
   return Object.keys(routes).map(key => {
     const route = routes[key]!;
-    const handle: Handler = handlers[key]!;
+    const handler = handlers[key]!;
+    // The matcher creates one named group for every parameter in this template.
+    const handle: Handler = input => handler({ ...input, params: input.params as Captures<R[string]["template"]> });
     return { route, path: matcher(route), handle };
   });
 }
@@ -331,9 +333,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   let closing = false;
 
   const withReview =
-    <T>(fn: (id: ReviewId, input: Input) => Promise<Result<T>>) =>
-    async (input: Input): Promise<Result<T>> => {
-      const decoded = decodeSegment(input.params.review ?? "");
+    <P extends { review: string }, T>(fn: (id: ReviewId, input: Input<P>) => Promise<Result<T>>) =>
+    async (input: Input<P>): Promise<Result<T>> => {
+      const decoded = decodeSegment(input.params.review);
       const id = decoded === null ? null : parseReviewId(decoded);
       return id === null ? ({ ok: false, error: { code: "not_found", message: `"${input.params.review}" is not a review id (r_…)` } } as const) : fn(id, input);
     };
@@ -356,7 +358,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   };
 
   const hashParam = (raw: string | undefined) => parseBlobHash(decodeSegment(raw ?? "") ?? "");
-  const readBlob = async ({ params }: Input): Promise<Result<never> | Bytes> => {
+  const readBlob = async ({ params }: Input<{ hash: string }>): Promise<Result<never> | Bytes> => {
     const hash = hashParam(params.hash);
     const blob = hash === null ? null : service.readBlob(hash);
     return blob ?? { ok: false, error: { code: "not_found", message: `there is no image ${params.hash}` } };
@@ -422,7 +424,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       },
     }),
     ...register(ui, {
-      chatFile: withReview(async (id, { params }) => service.chatFile(id, params.chatFile!)),
+      chatFile: withReview(async (id, { params }) => service.chatFile(id, params.chatFile)),
       chat: withReview(async (id, { body }) => {
         const parsed = parseBody(chatAction, body);
         return parsed.ok ? service.chat(id, parsed.data) : parsed;
@@ -540,9 +542,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const thread = parseThreadN(Number(params.thread));
         return thread === null ? usage("Invalid thread number.") : service.activity(id, thread);
       }),
-      session: withReview((id, { params }) => service.session(id, params.session!)),
+      session: withReview((id, { params }) => service.session(id, params.session)),
       control: withReview(async (id, { params, body }) => {
-        const control = params.control!;
+        const control = params.control;
         const key = control.length === 64 ? control : parseThreadN(Number(control));
         if (key === null) return usage("Invalid session.");
         const action = parseBody(sessionControlShape, body);
@@ -558,7 +560,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       }),
       deleteReview: withReview((id) => service.deleteReview(id)),
       item: withReview(async (id, { params }) => {
-        const item = parseItemId(decodeSegment(params.item ?? "") ?? "");
+        const item = parseItemId(decodeSegment(params.item) ?? "");
         if (item === null) return usage(`"${params.item}" is not an item id`);
         const view = await service.item(id, item);
         // An item the window opened is never reworded in this session.
@@ -574,7 +576,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.adaptDismiss(id, parsed.data.item) : parsed;
       }),
       openEditor: withReview(async (id, { params }) => {
-        const item = parseItemId(decodeSegment(params.item ?? "") ?? "");
+        const item = parseItemId(decodeSegment(params.item) ?? "");
         if (item === null) return usage(`"${params.item}" is not an item id`);
         const target = await service.editorFiles(id, item);
         return target.ok ? options.openEditor(target.data.folder, target.data.files) : target;
@@ -624,8 +626,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const input = parseBody(suggestSetup, body);
         return input.ok ? service.suggestSetup(input.data.path) : input;
       },
-      readSetup: async ({ params }) => service.readSetup(params.setup!),
-      cancelSetup: async ({ params }) => service.cancelSetup(params.setup!),
+      readSetup: async ({ params }) => service.readSetup(params.setup),
+      cancelSetup: async ({ params }) => service.cancelSetup(params.setup),
       prefs: async () => service.prefs(),
       setPrefs: async ({ body }) => {
         const patch = parseBody(uiPrefsPatch, body);

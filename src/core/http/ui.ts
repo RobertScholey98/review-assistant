@@ -8,7 +8,7 @@ import type { FixPreview } from "../decisions/fixTypes";
 import type { ChangeHistory, HistoryQuery, ImportIndex } from "../history/types";
 import type { HomeReviews } from "../home";
 import type { ChatAction } from "../learning/chat";
-import type { LearnAction, LearnN, LearnStart, LearnView, Route, Words } from "../learning/types";
+import type { LearnAction, LearnN, LearnStart, LearnView, Route as ConversationRoute, Words } from "../learning/types";
 import type { Plan, PlanInput } from "../planning/types";
 import type { UiPrefs, UiPrefsPatch } from "../prefs";
 import type { Advice, AdviceResult } from "../reading";
@@ -24,11 +24,11 @@ import { routesFor } from "./route";
 type Created = { readonly review: ReviewId };
 type Chain = { readonly chain: ChainN };
 type Token = { token: string };
-type Path = { path: string };
-type Revision = Path & { revision: string };
+type PathInput = { path: string };
+type Revision = PathInput & { revision: string };
 type Journal = { older?: number; effects: FileEffect[]; events: JournalEntry[] };
 
-const { get, post, remove, bytes, events } = routesFor("ui");
+const { get, query, post, emptyPost, remove, bytes, events } = routesFor("ui");
 export const ui = {
   home: get<HomeReviews>()("/home"),
   list: get<ReviewListing[]>()("/reviews"),
@@ -38,7 +38,7 @@ export const ui = {
   newReview: post<Created, NewReviewInput>()("/reviews"),
   view: get<ReviewView>()("/reviews/:review"),
   item: get<ItemView>()("/reviews/:review/items/:item"),
-  openEditor: post<null>()("/reviews/:review/items/:item/open-editor"),
+  openEditor: emptyPost<null>()("/reviews/:review/items/:item/open-editor"),
   act: post<ReviewView, UserAction>()("/reviews/:review/actions"),
   deleteReview: remove<{ readonly deleted: ReviewId }>()("/reviews/:review"),
   blob: bytes("/blobs/:hash"),
@@ -50,12 +50,12 @@ export const ui = {
   activity: get<SessionActivity>()("/reviews/:review/threads/:thread/activity"),
   session: get<SessionActivity>()("/reviews/:review/session/:session"),
   control: post<ControlAck, SessionControl>()("/reviews/:review/session/:control/control"),
-  journal: get<Journal, { before?: number }>()("/reviews/:review/journal"),
+  journal: query<Journal, { before?: number }>()("/reviews/:review/journal"),
   coordinate: post<null, CoordinationAction>()("/reviews/:review/assignments"),
 
   chatFile: get<string>()("/reviews/:review/chat-files/:chatFile"),
   chat: post<null, ChatAction>()("/reviews/:review/chat"),
-  converse: post<Chain & { route: Route }, Words & (ChainFrom | Chain)>()("/reviews/:review/conversation"),
+  converse: post<Chain & { route: ConversationRoute }, Words & (ChainFrom | Chain)>()("/reviews/:review/conversation"),
   openLearn: post<{ learn: LearnN }, LearnStart>()("/reviews/:review/learn"),
   learnList: get<LearnView[]>()("/reviews/:review/learn"),
   learn: get<LearnView>()("/reviews/:review/learn/:learn"),
@@ -71,32 +71,32 @@ export const ui = {
   finish: post<Completion, Token>()("/reviews/:review/finish"),
 
   history: post<ChangeHistory, HistoryQuery>()("/reviews/:review/history"),
-  revert: post<{ sha: string }, Path & Token & { commit: string }>()("/reviews/:review/history/revert"),
+  revert: post<{ sha: string }, PathInput & Token & { commit: string }>()("/reviews/:review/history/revert"),
   reassess: post<null, Token & { reopen: readonly ItemId[] }>()("/reviews/:review/impacts"),
   imports: post<ImportIndex, Revision>()("/reviews/:review/imports"),
-  source: post<{ text: string; revision: string; tip?: string }, Path & { fingerprint: string }>()("/reviews/:review/source"),
+  source: post<{ text: string; revision: string; tip?: string }, PathInput & { fingerprint: string }>()("/reviews/:review/source"),
   saveSource: post<{ sha: string }, Revision & { text: string; subject?: string }>()("/reviews/:review/source/commit"),
-  diff: get<FileDiff, Path & { thread?: ThreadN; context?: "file" }>()("/reviews/:review/diff"),
+  diff: query<FileDiff, PathInput & { thread?: ThreadN; context?: "file" }>()("/reviews/:review/diff"),
   navigation: get<Record<string, unknown>>()("/reviews/:review/navigation"),
   saveNavigation: post<null, Record<string, unknown>>()("/reviews/:review/navigation"),
   workspace: get<WorkspaceMark[]>()("/reviews/:review/workspace"),
   mark: post<WorkspaceMark, WorkspaceMark>()("/reviews/:review/workspace"),
 
-  repo: get<RepoInfo, Path>()("/repo"),
-  pickFolder: post<{ readonly path: string | null }>()("/pick-folder"),
+  repo: query<RepoInfo, PathInput>()("/repo"),
+  pickFolder: emptyPost<{ readonly path: string | null }>()("/pick-folder"),
   projects: get<Project[]>()("/projects"),
   saveProject: post<Project, ProjectInput>()("/projects"),
   setupModel: get<SetupModel>()("/projects/setup"),
-  suggestSetup: post<SetupRun, Path>()("/projects/setup"),
+  suggestSetup: post<SetupRun, PathInput>()("/projects/setup"),
   readSetup: get<SetupRun>()("/projects/setup/:setup"),
   cancelSetup: remove<null>()("/projects/setup/:setup"),
   prefs: get<UiPrefs>()("/prefs"),
   setPrefs: post<UiPrefs, UiPrefsPatch>()("/prefs"),
   about: get<AppAbout>()("/about"),
   update: get<AppUpdateState>()("/update"),
-  checkUpdate: post<AppUpdateState>()("/update/check"),
-  downloadUpdate: post<AppUpdateState>()("/update/download"),
-  installUpdate: post<AppUpdateState>()("/update/install"),
+  checkUpdate: emptyPost<AppUpdateState>()("/update/check"),
+  downloadUpdate: emptyPost<AppUpdateState>()("/update/download"),
+  installUpdate: emptyPost<AppUpdateState>()("/update/install"),
 };
 
 export const uiEvents = events("/events");

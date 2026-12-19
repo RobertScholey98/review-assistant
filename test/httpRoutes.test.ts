@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { agent, health } from "../src/core/http/agent";
-import { matcher, type Captures, type Route } from "../src/core/http/route";
+import { matcher, type Route, type SegmentName } from "../src/core/http/route";
 import { ui, uiEvents } from "../src/core/http/ui";
 import type { BlobHash, ReviewId, ThreadN } from "../src/core/types";
 import { bad, call, setup } from "./httpHarness";
@@ -10,16 +11,26 @@ const hash = "a".repeat(64) as BlobHash;
 const samples = {
   review, item: "some-item", hash, uploadHash: hash, chatFile: "f".repeat(36), learn: "12",
   thread: "7", session: hash, control: "7", setup: "b".repeat(32),
-} satisfies Required<Captures>;
+} satisfies Record<SegmentName, string>;
 
 const all = [...Object.values(agent), ...Object.values(ui), health, uiEvents];
 
 describe("the shared HTTP routes", () => {
+  it("keeps the wire surface used by existing clients", () => {
+    // The pre-refactor server's matchers, independent of today's request builders.
+    const expected = readFileSync(new URL("./fixtures/httpRoutes.txt", import.meta.url), "utf8");
+    const actual = all.map(route => {
+      const path = matcher(route).source.slice(1, -1).replaceAll("\\/", "/").replace(/\(\?<\w+>/g, "(");
+      return [route.method, route.auth, route.format, path].join(" ");
+    });
+    expect(actual.sort()).toEqual(expected.trimEnd().split(/\r?\n/));
+  });
+
   it("builds an unambiguous path for every endpoint and rejects a token from the other client", async () => {
     const ctx = await setup();
     for (const endpoint of all) {
       const args = endpoint.template.split("/").filter(part => part.startsWith(":"))
-        .map(part => samples[part.slice(1) as keyof Captures]);
+        .map(part => samples[part.slice(1) as SegmentName]);
       // Exercise the builder with representative path segments before any body validation.
       const { path, method } = Reflect.apply(endpoint, undefined, args);
       const matches: Route[] = all.filter(route => route.method === method && matcher(route).test(path));

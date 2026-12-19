@@ -51,3 +51,17 @@ it("sends the UI token for raw bytes and event streams", async () => {
   expect(send.mock.calls.map(([path]) => path)).toEqual(["/v1/ui/events", "/v1/ui/blobs/" + hash]);
   for (const [, init] of send.mock.calls) expect(init.headers).toMatchObject({ authorization: "Bearer window" });
 });
+
+it("ignores callback arguments for endpoints with no body or query", async () => {
+  const send = vi.fn(async (_path: string, _options: RequestInit) => Response.json({ ok: true, data: null }));
+  vi.stubGlobal("fetch", send);
+  const api = createApi("window");
+  const click = { type: "click" };
+  const invoke = (callback: (event: typeof click) => Promise<unknown>) => callback(click);
+  await invoke(api.checkUpdate);
+  await invoke(api.home);
+  expect(send.mock.calls.map(([path, init]) => [path, init.body])).toEqual([
+    ["/v1/ui/update/check", undefined],
+    ["/v1/ui/home", undefined],
+  ]);
+});

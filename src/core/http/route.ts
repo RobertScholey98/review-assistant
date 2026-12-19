@@ -33,11 +33,17 @@ const patterns: Record<keyof Segments, string> = {
   setup: "[0-9a-f]{32}",
 };
 
-export type Captures = Partial<Record<keyof Segments, string>>;
+export type SegmentName = keyof Segments;
 
-type Params<Path extends string> =
-  Path extends `${string}:${infer Key}/${infer Rest}` ? [Segments[Key & keyof Segments], ...Params<Rest>] :
-  Path extends `${string}:${infer Key}` ? [Segments[Key & keyof Segments]] : [];
+type Names<Path extends string> =
+  Path extends `${string}:${infer Key}/${infer Rest}` ? [Key, ...Names<Rest>] :
+  Path extends `${string}:${infer Key}` ? [Key] : [];
+
+type Values<Keys extends string[]> = { [I in keyof Keys]: Segments[Keys[I] & SegmentName] };
+type Params<Path extends string> = Values<Names<Path>>;
+
+// Captures are still encoded strings until the server validates them.
+export type Captures<Path extends string> = Readonly<Record<Names<Path>[number], string>>;
 
 export type Route = {
   readonly auth: Auth;
@@ -81,14 +87,14 @@ function search(fields: Query): string {
 /** A route is both the server's descriptor and the client's request builder. */
 export function routesFor<A extends Auth>(auth: A) {
   const prefix = auth === "none" ? "" : "/v1/" + auth;
-  function define<T, Input, F extends Format>(method: Method, format: F) {
+  function define<T, Input, F extends Format>(method: Method, format: F, takesInput = false) {
     return <Path extends string>(path: Path) => {
-      const template = prefix + path;
+      const template = `${prefix}${path}` as const;
       const parts = template.split("/");
       function build(...args: [...Params<Path>, ...([Input] extends [void] ? [] : [Input])]): RequestFor<A, T, F> {
         let index = 0;
         const url = parts.map(part => part.startsWith(":") ? encodeURIComponent(String(args[index++])) : part).join("/");
-        const input = args[index];
+        const input = takesInput ? args[index] : undefined;
         const query = method === "GET" && input !== undefined ? search(input as Query) : "";
         return { auth, method, format, path: url + query, body: method === "POST" ? input : undefined };
       }
@@ -96,8 +102,10 @@ export function routesFor<A extends Auth>(auth: A) {
     };
   }
   return {
-    get: <T, Q extends Query | void = void>() => define<T, Q, "json">("GET", "json"),
-    post: <T, B = void>() => define<T, B, "json">("POST", "json"),
+    get: <T>() => define<T, void, "json">("GET", "json"),
+    query: <T, Q extends Query>() => define<T, Q, "json">("GET", "json", true),
+    post: <T, B>() => define<T, B, "json">("POST", "json", true),
+    emptyPost: <T>() => define<T, void, "json">("POST", "json"),
     remove: <T>() => define<T, void, "json">("DELETE", "json"),
     bytes: define<never, void, "bytes">("GET", "bytes"),
     upload: <T>() => define<T, void, "upload">("POST", "upload"),

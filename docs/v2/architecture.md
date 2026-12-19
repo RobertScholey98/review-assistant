@@ -25,9 +25,9 @@ Run `npx vitest run test/providerControl.test.ts` for the contract shared by the
 
 The CLI and renderer build requests from `src/core/http/agent.ts` and `src/core/http/ui.ts`. Each route declares its method, path, access group, transport and TypeScript input and success types. Path arguments come first in template order. A GET can take query fields, including repeated values. A JSON POST takes its body last.
 
-Register a handler under the same name in `src/server/http.ts`. TypeScript checks handler coverage and success types. The server still authenticates the caller, enforces byte limits, decodes identifiers and validates untrusted input. The CLI and renderer each keep their own bearer token. Image bytes and the UI event stream use their own transport. Health is public.
+Register a handler under the same name in `src/server/http.ts`. TypeScript checks handler coverage, path parameter names and success types. The server still authenticates the caller, enforces byte limits, decodes identifiers and validates untrusted input. The CLI and renderer each keep their own bearer token. Image bytes and the UI event stream use their own transport. Health is public.
 
-Keep the agent wire format stable for existing writers. The reviews-only UI listing remains available to the verification harness while the window uses Home. Run `npx vitest run test/http test/renderer/httpClient.test.ts` to exercise the routes and clients.
+Keep the agent wire format stable for existing writers. The compatibility test compares every method, access group, transport and path pattern against the pre-refactor server in `test/fixtures/httpRoutes.txt`. The reviews-only UI listing remains available to the verification harness while the window uses Home. Run `npx vitest run test/http test/renderer/httpClient.test.ts` to exercise the routes and clients.
 
 ## Review service
 

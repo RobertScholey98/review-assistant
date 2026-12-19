@@ -10,13 +10,13 @@ type Comparison = { path: string; title: string; base: string; tip: string };
 type Caller = { thread: ThreadId | null };
 type Reply = Caller & { chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome };
 
-const { get, post, bytes, upload } = routesFor("agent");
+const { query, post, bytes, upload } = routesFor("agent");
 export const agent = {
   newReview: post<NewReviewResult, Comparison & Caller>()("/reviews"),
   handoff: post<HandoffResult, Comparison & { context: string }>()("/handoff"),
-  list: get<ReviewListing[], { path?: string }>()("/reviews"),
-  context: get<AgentContext, { thread?: ThreadId; item?: string }>()("/reviews/:review/context"),
-  pull: get<PullResult, { item: readonly string[] }>()("/reviews/:review/pull"),
+  list: query<ReviewListing[], { path?: string }>()("/reviews"),
+  context: query<AgentContext, { thread?: ThreadId; item?: string }>()("/reviews/:review/context"),
+  pull: query<PullResult, { item: readonly string[] }>()("/reviews/:review/pull"),
   validate: post<CommitResult, CommitInput>()("/reviews/:review/validate"),
   commit: post<CommitResult, CommitInput>()("/reviews/:review/commit"),
   remove: post<{ removed: readonly ItemId[] }, Caller & { items: ItemId[] }>()("/reviews/:review/remove"),
