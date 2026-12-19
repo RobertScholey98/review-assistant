@@ -91,7 +91,6 @@ async function setup() {
   const lib = await import(pathToFileURL(outfile).href);
   startServer = lib.startServer;
   bridge = new lib.FakeBridge();
-  bridge.runtimeKind = "private";
   bridge.linkAnswers = false;
   bridge.defaultAgent = () => ({ provider: "codex", model: "scripted-writer", effort: "low" });
   stage = "Launch Playwright Chromium";

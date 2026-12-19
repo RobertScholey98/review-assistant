@@ -16,16 +16,13 @@ import {
   uiClient,
   cliJson,
 } from "../lib/harness.mjs";
-import { initFakeT3 } from "../../test/fake-t3/control.mjs";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
 const tmp = tempDir("review-overlap-");
-const home = join(tmp, "home"),
-  state = join(tmp, "t3-fake.json");
+const home = join(tmp, "home");
 mkdirSync(home);
-initFakeT3(state);
-const env = runEnv(home, state, { REVIEW_RUNTIME: "private", REVIEW_MODEL: "gpt-6.1-terra", REVIEW_EFFORT: "low" });
+const env = runEnv(home, { REVIEW_MODEL: "gpt-6.1-terra", REVIEW_EFFORT: "low" });
 const checks = [],
   files = [],
   errors = [];
@@ -148,9 +145,10 @@ try {
     await click("[data-chapter-label],[data-path-group-label]");
   await click('[data-item-row="stalled-jobs"]');
   await wait('[data-item-page="stalled-jobs"] h1');
-  await wait("[data-item-coverage]");
+  const itemCoverage = page.locator('[data-item-page="stalled-jobs"] [data-item-coverage]');
+  await itemCoverage.waitFor();
   check("Before deciding, the reader sees exactly which part of the shared file this item covers",
-    (await page.locator("[data-item-coverage]").innerText()).trim(), "This item covers 1 of 2 changes.");
+    (await itemCoverage.innerText()).trim(), "This item covers 1 of 2 changes.");
   await page.locator("[data-page-scroll]").focus();
   await page.keyboard.press("a");
   await wait('[data-item-page="attempt-window"] h1');

@@ -18,7 +18,6 @@ const ask: AgentChoice = { provider: "codex", model: "example", effort: "low", a
 
 /** A private runtime that names the run of each start and send, and answers for one run at a time, as the real one does. */
 class PrivateBridge extends FakeBridge {
-  override readonly runtimeKind = "private";
   readonly over = new Set<string>();
   namesRuns = true;
   refusal: string | null = null;
@@ -763,20 +762,4 @@ describe("the whole service", () => {
     }
   });
 
-  it("takes no lease with external T3", async () => {
-    const { repo } = new App();
-    const home = tempDir("review-service-");
-    const bridge = new FakeBridge();
-    const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
-    try {
-      for (const title of ["One", "Two"]) expect((await service.createReview({ path: repo.root, title, base: "main", tip: "feature", instructions: "" })).ok).toBe(true);
-      await service.idle();
-      expect(bridge.started).toHaveLength(2);
-    } finally {
-      await service.close();
-    }
-    const db = new DatabaseSync(join(home, "reviews.db"));
-    expect(db.prepare("SELECT count(*) AS n FROM coordination_operation").get()).toEqual({ n: 0 });
-    db.close();
-  });
 });

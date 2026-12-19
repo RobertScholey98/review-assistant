@@ -120,16 +120,6 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't rename the review";
     case "settle":
       return action.settled ? "Couldn't settle the review" : "Couldn't bring the review back";
-    case "answer_dive":
-      return "Couldn't send your words to the dive";
-    case "retry_dive":
-      return "Couldn't retry the dive";
-    case "drop_dive":
-      return "Couldn't discard the dive";
-    case "remove_dive":
-      return "Couldn't remove the dive";
-    case "restore_dive":
-      return "Couldn't put the dive back";
     case "request_chain":
       return "Couldn't add your request";
     case "approve_chain":
@@ -148,7 +138,5 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't send your question";
     case "retry_ask":
       return "Couldn't send your question again";
-    case "discuss_chain":
-      return "Couldn't start a thread to discuss the comment";
   }
 }

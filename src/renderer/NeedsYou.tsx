@@ -13,7 +13,7 @@ import { draftKey } from "./chainPage";
 import { commentDraftsOf } from "./chainDrafts";
 import { outcome } from "./feedback/conversation";
 import { QuestionBox, useOpenPrompt } from "./Chains";
-import { SectionDives } from "./Dives";
+
 import { chainsOnQuestion, dismissedLine, isDismissed, jumpTarget, needsChip, placeAt, placeOnJump, questionAnchor, questionsOf, questionStatus, scrollBackBy, setDismissed, type ReadingPlace, type Spot } from "./needsPage";
 import { Prose } from "./page";
 import { IN_FILE_ROWS, plainHeading, sectionAttr } from "./sections";
@@ -280,7 +280,7 @@ export function NeedsYou({
   const leaveBox = () => card.current?.querySelector<HTMLElement>("[data-section-heading]")?.focus({ preventScroll: true });
 
   const status = STATUS[item.status];
-  const olderSummary = review.privateRuntime && item.status === "approved" && item.freshness === "behind";
+  const olderSummary = (item.status === "approved") && item.freshness === "behind";
   const chapter = review.chapters.find((ch) => ch.n === c.chapter);
   const chapterName = chapter ? plainProse(chapter.title) : `Chapter ${c.chapter}`;
   const count = questions.length + (questions.length === 1 ? " question" : " questions");
@@ -288,7 +288,7 @@ export function NeedsYou({
     ? { text: count, label: "Go to " + count + " in Comments", replied: null }
     : needsChip(questions, dismissed);
   const itemBar = (
-    <div role="region" aria-label="This item" className="@container flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2" data-item-bar data-reading-place={review.privateRuntime || undefined}>
+    <div role="region" aria-label="This item" className="@container flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2" data-item-bar data-reading-place={true}>
       <p className="contents" data-item-place>
         {!chat && <>
           <Hint label={chapterName} side="bottom" align="start">
@@ -356,7 +356,7 @@ export function NeedsYou({
               Show
             </Button>
           </div>
-          <SectionDives section="needs" />
+
         </section>
       );
     } else {
@@ -425,7 +425,7 @@ export function NeedsYou({
               );
             })}
           </ul>
-          <SectionDives section="needs" />
+
         </section>
       );
     }

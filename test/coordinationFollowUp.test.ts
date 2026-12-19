@@ -10,7 +10,6 @@ import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, type TestRepo } from "./helpers";
 
 class PrivateBridge extends FakeBridge {
-  override readonly runtimeKind = "private";
 }
 
 const FILES = { a: ["src/a.ts"], b: ["src/b.ts"], c: ["src/c.ts"] } as const;
@@ -51,8 +50,6 @@ class App {
       sync: () => Promise.reject(new Error("unused")),
       tighten: () => null,
       start: () => Promise.reject(new Error("a private writer starts in the checkout it was given")),
-      link: () => Promise.resolve(),
-      settled: () => undefined,
     });
     open.push(this);
     this.rounds.reopen();

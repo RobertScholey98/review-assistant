@@ -309,9 +309,9 @@ describe("pageOf: the outline", () => {
     expect(pageOf(view(), false).outline[0]).toEqual({ target: '[data-section="summary"]', label: "What it does" });
   });
 
-  it("adds Needs you and Threads when the item has them", () => {
+  it("shows questions and ignores legacy item threads", () => {
     const thread = { n: 1 as ThreadN } as ItemView["threads"][number];
-    expect(targets(view({ open: ["Should it say to try again?"], pros: ["It keeps what you typed."] }, { threads: [thread] }))).toEqual(["What it does", "Why", "Evidence", "Needs you", "Also on file", "Comments", "Threads"]);
+    expect(targets(view({ open: ["Should it say to try again?"], pros: ["It keeps what you typed."] }, { threads: [thread] }))).toEqual(["What it does", "Why", "Evidence", "Needs you", "Also on file", "Comments"]);
   });
 
   it("leaves out Comments on a settled review with no comment about the whole item", () => {

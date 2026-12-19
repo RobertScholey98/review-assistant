@@ -20,7 +20,7 @@ import { agentLabel, progressLabel, providerName } from "./progress/labels";
 import { appearsActive } from "./progress/session";
 import { commentLabel, requestOutcome, workTitle } from "./progress/work";
 import { checkBatch, useBatch } from "./progress/useBatch";
-import type { Act } from "./Threads";
+import type { Act } from "./api";
 
 /** Each look's glyph and hue, so the trigger's state is not told by colour alone. */
 const TRIGGER_LOOK: Record<RoundsLook["kind"], { readonly icon: LucideIcon; readonly tone: Tone | null }> = {
@@ -106,21 +106,20 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const [problem, setProblem] = useState("");
   const { busy: sending, blocked, send: run } = useBatch(review);
   const [say, live] = useSay("data-rounds-live");
-  const { rounds } = review;
   const settled = review.review.settledAt !== null;
-  const pending: readonly (RoundChain & { seq?: number | null })[] = review.privateRuntime ? pendingEntries(review) : rounds.open;
+  const pending: readonly (RoundChain & { seq?: number | null })[] = pendingEntries(review);
   const requests = pending.length;
   const shared = batchQuestions(review, pending);
   const sharing = sharingLabel(shared);
-  const activity = review.privateRuntime && onActivity ? (target?: Target) => {
+  const activity = onActivity ? (target?: Target) => {
     setOpen(false);
     onActivity(target);
   } : undefined;
-  const logs = review.privateRuntime && review.ownership !== "peer" && open
+  const logs = (review.ownership !== "peer") && open
     ? new Map([...review.chains, ...review.itemChains].map(chain => [chain.n, chain.entries])) : undefined;
   const counts = new Map<ChainN, number>();
   for (const row of pending) counts.set(row.chain, (counts.get(row.chain) ?? 0) + 1);
-  const labelRow = (row: RoundChain) => review.privateRuntime ? { ...row, words: progressLabel(review, row.words) } : row;
+  const labelRow = (row: RoundChain) => ({ ...row, words: progressLabel(row.words) });
   const underway = underwayRounds(review);
   const look = roundsLook(underway, settled);
   const routing = review.batchPlanning;
@@ -166,10 +165,10 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
         }
       }
       const accepted = await act(original ?? { kind: "send_round", batchToken: review.batchToken, ...(guidance ? {plan:guidance} : {}) });
-      if (accepted) say(review.privateRuntime ? "Planning requests. Follow progress in Activity." : "Your requests were sent to the author.");
+      if (accepted) say("Planning requests. Follow progress in Activity.");
       return accepted;
     });
-  const planToken = review.privateRuntime && api?.advice && requests > 0 && !blocked && review.batchToken;
+  const planToken = api?.advice && requests > 0 && !blocked && review.batchToken;
   const label = (
     <>
       {!activity && !sharing && <Send aria-hidden />}
@@ -226,19 +225,17 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           {!activity && sendButton}
         </div>
         <PopoverContent size={activity && requests ? "lg" : "md"} align="end" data-rounds-popup>
-          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={review.privateRuntime
-            ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
+          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={(review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
               : sharing ? `Writers can commit locally and read ${sharing}.`
               : requests ? "The orchestrator checks requests against open work. Writers can commit locally."
-                : "Writers can commit fixes locally. Open Activity to follow their work."
-            : "Send changes sends these to the review's author as one round."} />
+                : "Writers can commit fixes locally. Open Activity to follow their work.")} />
           {!!requests && planner && review.ownership !== "peer" && (
             <p className="text-xs text-fg-muted wrap-anywhere" data-batch-orchestrator>
               Review orchestrator · {agentLabel(planner)}
               {providers && <span className="block" data-batch-writers>Writers · {providers}</span>}
             </p>
           )}
-          {failed && <p role="alert" className="text-warning wrap-anywhere" data-planning-error>Planning stopped. {progressLabel(review, routing.problem)}</p>}
+          {failed && <p role="alert" className="text-warning wrap-anywhere" data-planning-error>Planning stopped. {progressLabel(routing.problem)}</p>}
           {retry && !retryAll && !blocked && (
             <Button variant="outline" disabled={sending} data-retry-plan onClick={() => { setOpen(false); void send(undefined, retry); }}>
               <RotateCw aria-hidden />{retry.only ? "Retry only comment " + retry.only.chain : "Retry with your plan"}
@@ -247,17 +244,17 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           {planToken && <Button size="choice" data-plan-first disabled={sending} onClick={() => {setOpen(false);plan(planToken);}}>
             <ListChecks aria-hidden />Add guidance<span className="ml-auto text-xs text-fg-muted">Draft a plan first</span>
           </Button>}
-          {problem && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(review, problem)}</p>}
-          {review.privateRuntime && !!requests && blocked && <p className={routing?.state === "planning" ? "text-fg-muted" : "text-warning wrap-anywhere"}>{blocked}</p>}
+          {problem && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(problem)}</p>}
+          {!!requests && blocked && <p className={routing?.state === "planning" ? "text-fg-muted" : "text-warning wrap-anywhere"}>{blocked}</p>}
           {requests === 0 && underway.length === 0 && (
             <p className="text-xs text-fg-muted" data-rounds-empty>
-              {review.privateRuntime ? "Choose Comment on an item, describe the change and select Add to pending. You can send related requests together." : "Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it."}
+              {"Choose Comment on an item, describe the change and select Add to pending. You can send related requests together."}
             </p>
           )}
           {roundGroups(pending).map((group) => (
             <section key={group.key} className="grid min-w-0 shrink-0 gap-1" data-round-group={group.key}>
               <h3 className="flex min-w-0 text-xs font-semibold text-fg-muted" data-round-group-title>
-                <Truncate>{review.privateRuntime ? progressLabel(review, group.title) : group.title}</Truncate>
+                <Truncate>{progressLabel(group.title)}</Truncate>
               </h3>
               <ul className="grid min-w-0 gap-0.5">
                 {group.chains.map((row, index) => {
@@ -286,7 +283,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                         </span>
                         <span className="text-fg-muted" data-underway-line>
                           {" · "}
-                          {summary || (review.privateRuntime && round.status.kind === "lost" ? "Writer session unavailable" : underwayLine(round))}
+                          {summary || ((round.status.kind === "lost") ? "Writer session unavailable" : underwayLine(round))}
                         </span>
                       </p>
                       {!settled && !groups.length && roundRetries(round.status) && (
@@ -313,7 +310,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                     </p>)}
                     {!groups.length && round.status.kind === "unsent" && (
                       <p className="text-xs text-danger wrap-anywhere" data-underway-reason>
-                        {review.privateRuntime ? progressLabel(review, round.status.error) : round.status.error}
+                        {progressLabel(round.status.error)}
                       </p>
                     )}
                     {round.chains.length > 0 && (

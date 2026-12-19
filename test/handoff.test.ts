@@ -35,7 +35,7 @@ afterEach(async () => {
 afterAll(disposeTemps);
 
 async function setup(): Promise<Ctx> {
-  const bridge = Object.assign(new FakeBridge(), { runtimeKind: "private" as const });
+  const bridge = new FakeBridge();
   const repo = makeReviewedRepo();
   const home = tempDir("review-home-");
   const server = await startServer({ home, bridge, trackerMs: 0, log: () => {} });

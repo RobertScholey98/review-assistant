@@ -993,6 +993,15 @@ export class Store {
   dives(review: ReviewId): DiveRow[] {
     return this.#all("SELECT * FROM dive WHERE review_id = ? ORDER BY n", review).map(this.#diveOf);
   }
+  /** Retired read-only conversations must never inherit the permissions of a standalone CLI caller. */
+  retiredConversation(review: ReviewId, thread: ThreadId): boolean {
+    return this.#get(
+      `SELECT 1 FROM dive WHERE review_id = ? AND thread_id = ?
+       UNION ALL SELECT 1 FROM disposable WHERE review_id = ? AND thread_id = ? LIMIT 1`,
+      review, thread, review, thread,
+    ) != null;
+  }
+
   /** The review's dive whose thread this is. */
   diveByT3(review: ReviewId, thread: ThreadId): DiveRow | null {
     const r = this.#get("SELECT * FROM dive WHERE review_id = ? AND thread_id = ? ORDER BY n DESC LIMIT 1", review, thread);

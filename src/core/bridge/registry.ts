@@ -74,12 +74,10 @@ export class ReviewSessions {
 
   constructor(host: Host) {
     this.#host = host;
-    if (host.bridge.runtimeKind === "private") {
-      this.#book.recoverSessions();
-      for (const review of host.store.reviews()) {
-        for (const [key, row] of host.store.locals<Saved>(review.id, space)) {
-          if (row.watching) this.#watching.set(key, review.id);
-        }
+    this.#book.recoverSessions();
+    for (const review of host.store.reviews()) {
+      for (const [key, row] of host.store.locals<Saved>(review.id, space)) {
+        if (row.watching) this.#watching.set(key, review.id);
       }
     }
   }
@@ -90,7 +88,7 @@ export class ReviewSessions {
 
   /** Only `read-only` is enforced by the runtime. `ask` writes once the user allows it, and no choice means full access. */
   #writes(agent: AgentChoice | undefined) {
-    return this.#host.bridge.runtimeKind === "private" && agent?.access !== "read-only";
+    return agent?.access !== "read-only";
   }
 
   #read(id: ReviewId, key: string) {
@@ -102,7 +100,7 @@ export class ReviewSessions {
     if (host.closed() || !host.store.review(id)) return;
     const key = saved.view.key;
     host.store.setLocal(id, space, key, saved);
-    if (saved.watching && host.bridge.runtimeKind === "private") this.#watching.set(key, id);
+    if (saved.watching) this.#watching.set(key, id);
     else this.#watching.delete(key);
     host.changed(id);
   }
@@ -117,7 +115,7 @@ export class ReviewSessions {
       const record = this.#recorded(kept.get(view.key), run);
       const last: SessionLast | null = record && { ...record, connection: this.#connection.get(thread) ?? "unread" };
       // A request from before the app opened may be gone, so it asks for nothing until a reading finds it.
-      const stale = view.pending > 0 && this.#host.bridge.runtimeKind === "private" && !this.#connection.has(thread);
+      const stale = (view.pending > 0) && !this.#connection.has(thread);
       return {
         ...view, ...(stale ? { pending: 0 } : {}), ...this.#unconfirmed(view, unknown.get(thread)),
         ...(controls.has(view.key) ? { controls: controls.get(view.key) } : {}),

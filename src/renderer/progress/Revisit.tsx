@@ -43,7 +43,7 @@ export function Revisit({ progress: p, items, noteHost, onOrigin, revisit }: Rev
     const request = linked?.question.kind === "request" && p.review.coordination?.assignments.flatMap(a => a.requests)
       .find(r => r.review === p.review.review.id && r.chain === linked.chain.n && r.seq === linked.question.seq);
     const status = request && request.outcome ? requestOutcome(request) + " · " + request.text : reminder && reminderStatus(reminder, p.review);
-    const title = progressLabel(p.review, i.title);
+    const title = progressLabel(i.title);
     const sources = savedNotes(i.id, notes.get(i.id) ?? "", noteSources.get(i.id));
     if (term && ![title, status, reminder?.text, ...sources.flatMap(({ text, about }) =>
       [text, targetName(about, p.review), "quote" in about && about.quote])].some(s => s && s.toLocaleLowerCase().includes(term))) return [];

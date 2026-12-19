@@ -64,7 +64,7 @@ function Origin({ progress: p, session }: { progress: Progress; session: ReviewS
 
 function AgentSettings({ progress: p, standalone = false }: { progress: Progress; standalone?: boolean }) {
   const { review } = p;
-  if (!review.privateRuntime) return null;
+
   if (!p.changeAgent || review.review.settledAt !== null) return standalone && <p className="p-4 text-xs text-fg-muted">No sessions yet.</p>;
   const { agent, agentSetup } = review;
   const problem = agentSetup?.retry?.blocked ?? agentSetup?.blocked ?? agentSetup?.retry?.reason;
@@ -72,7 +72,7 @@ function AgentSettings({ progress: p, standalone = false }: { progress: Progress
   const label = agent ? agentLabel(agent) : "Check agent settings";
   return <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs wrap-anywhere">
     {standalone && <p className="min-w-0 grow basis-path text-fg-muted">No sessions yet. {agent && label}</p>}
-    <Hint side="top" label={["For new sessions", label, agent?.model, problem && progressLabel(review, problem)].filter(Boolean).join(" · ")}>
+    <Hint side="top" label={["For new sessions", label, agent?.model, problem && progressLabel(problem)].filter(Boolean).join(" · ")}>
       <Button variant="ghost" onClick={p.changeAgent} data-change-agent aria-description="For new sessions">
         <SlidersHorizontal aria-hidden />{action}
       </Button>
@@ -188,7 +188,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
       const r = await api.coordinate(review.review.id, action);
       if (key !== activeKey.current) return;
       if (r.ok) setNotice(action.kind === "check" ? "Checked the writer and checkout." : "Work updated.");
-      else setError(progressLabel(review, r.error.message));
+      else setError(progressLabel(r.error.message));
     } catch {
       if (key === activeKey.current) setError("Couldn’t confirm the change. Refresh before trying again.");
     } finally {
@@ -269,8 +269,8 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
           ) : assignment ?
             <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :
             session && api ? <>
-              {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(review, session.error)}</p>}
-              <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionHeading(review, session)} roleName={roles[session.role]} privateRuntime={review.privateRuntime} api={api} review={review.review.id} target={session.thread ?? session.key}
+              {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(session.error)}</p>}
+              <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionHeading(review, session)} roleName={roles[session.role]}  api={api} review={review.review.id} target={session.thread ?? session.key}
                 stamp={JSON.stringify([turn, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
                 onRead={(ok) => {
                   setUnavailable(ok ? undefined : session.key);
@@ -324,7 +324,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
             {!groups.waiting.length && !groups.urgent.length && !otherSessions.length && !otherWork.length && filter && <p role="status" className="px-2 text-xs text-fg-muted">No matches</p>}
             {!!otherSessions.length && (!showScope || waiting > 0) && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Sessions{otherSessions.length === groups.sessions.length && " · " + otherSessions.length}</h3>}
             {otherSessions.map(sessionRow)}
-            {!sessions.length && !workOnly && review.privateRuntime && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
+            {!sessions.length && !workOnly && <p className="px-2 py-1 text-xs text-fg-muted">No sessions yet.</p>}
             {!!otherWork.length && (!showScope || waiting > 0) && <h3 className="px-2 pt-1 text-xs font-semibold text-fg-muted">Requested work{otherWork.length === groups.work.length && " · " + otherWork.length}</h3>}
             {otherWork.map(a => workRow(a, false))}
           </div>

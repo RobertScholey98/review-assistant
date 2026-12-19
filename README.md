@@ -67,9 +67,6 @@ npm start            # builds, then opens the app
 npm run test:v2      # fast checks without a provider, runtime build or browser
 npm run verify:v2    # offline regression checks including Chromium
 npm run seed         # demo on a temporary v2 profile with a simulated writer
-npm run verify:1     # historical CLI scenarios on the isolated fixture build
-npm run verify:2     # the Electron app: a reading order, an item's sections and rows, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
-npm run verify:reading  # the reading walk in Chromium: each screen of the demo review against the reading rules, the keys and the outline, and the time from J to the next item
 npm run verify:browser  # the Browser pane in the Electron app (scripts/verify/browser.mjs) against the application in scripts/verify/browser-fixture.mjs: page links, the controls, tabs, shortcuts and the right-click menu, what a page is refused, loads that fail or give no page, a new port, a crash, clearing site data and the pane after a reload
 npm run verify:panes  # the review's panes reordered in the main window of the Electron app, by dragging and from the grip's menu: where a pane lands, what it keeps, widths and dividers, F6, a narrow window and the order after a reload
 npm run verify:pane-windows  # panes in windows of their own, moved from the menu: what they keep, the windows staying in step, shortcuts, menus and dialogs in each, what a page is refused there, and closing, hiding, reloading and quitting
@@ -79,7 +76,7 @@ npm run lint:design  # renderer classes stay on the closed scales and colour tok
 npm run dist         # builds, then packages this platform's installer into release/
 ```
 
-Run `npm run typecheck`, `npm test`, `npm run lint:skill`, `npm run lint:design` and `npm run verify:v2` before committing. The offline v2 checks use the app’s own writer protocol with simulated providers. Run the historical `verify:1`, `verify:2` and `verify:reading` walkthroughs separately when working on the old scenarios. They use a test-only launcher under `dist/legacy`, outside the normal CLI, desktop app and installer.
+Run `npm run typecheck`, `npm test`, `npm run lint:skill`, `npm run lint:design` and `npm run verify:v2` before committing. The offline v2 checks use the app’s own writer protocol with simulated providers.
 
 The desktop, CLI and headless server share `review-assistant-v2` under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS or `$XDG_CONFIG_HOME` (default `~/.config`) on Linux. Set `REVIEW_HOME` for a separate profile. Existing v1 data and revision-specific preview profiles stay separate.
 

@@ -8,7 +8,6 @@ import type { AgentBridge } from "../../src/core/types";
 const refuse = "The reading seed starts no agents.";
 
 const inert: AgentBridge = {
-  runtimeKind: "private",
   start: async () => ({ kind: "failed", error: refuse }),
   show: async () => null,
   send: async () => ({ kind: "failed", error: refuse }),
@@ -16,6 +15,6 @@ const inert: AgentBridge = {
 };
 
 export function openService(home: string): Reviews {
-  checkReviewHome(home, "private", true);
+  checkReviewHome(home, true);
   return Reviews.open({ dbPath: dbFile(home), blobsDir: blobsDir(home), bridge: inert, cli: null, agentHome: home, log: () => {} });
 }

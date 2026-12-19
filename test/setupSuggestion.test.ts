@@ -148,7 +148,6 @@ it("asks at low or medium effort wherever the model has one", () => {
 });
 
 class Bridge extends FakeBridge {
-  override readonly runtimeKind = "private";
   answers = new Map<ThreadId, Result<RunAnswer | null>>();
   readonly controls: { thread: ThreadId; input: SessionControl }[] = [];
   reads = 0;

@@ -11,7 +11,6 @@ import type { AgentBridge, SendResult, Shown, StartInput, StartResult, StatusRes
  * run with `finish`.
  */
 export class FakeBridge implements AgentBridge {
-  readonly runtimeKind: AgentBridge["runtimeKind"] = "external";
   startMode: "deliver" | "fail" | "deliver_then_fail" | "hang" = "deliver";
   onStart: ((input: StartInput) => void) | null = null;
   /** The folders T3 knows as projects. Null means it knows every folder; otherwise a start from outside them is refused as T3 refuses it. */

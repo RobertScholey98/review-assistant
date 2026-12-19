@@ -15,14 +15,14 @@ function example(saved?: number) {
     { label: "Third", input: "1", before: "Allowed", after: "Refused" },
   ] };
   const host = {
-    review: { privateRuntime: false },
+    review: { review: { settledAt: null }, files: [] },
     item: { id: "limit", revision: { n: 1 }, content: { story: { blocks: [block] }, excerpts: [] } },
   } as unknown as ComponentProps<typeof StoryBlocks>["host"];
   const memory = new ReviewMemory({}, "example" as ReviewId, { "story:limit:1:page:burst": saved }, vi.fn());
   const html = renderToStaticMarkup(createElement(StoryBlocks, {
     host, memory, links: { available: [], line: vi.fn(), open: vi.fn() },
   }));
-  return html.match(/<button\b.*?<\/button>/g) ?? [];
+  return (html.match(/<button\b.*?<\/button>/g) ?? []).filter(button => button.includes("aria-pressed") && /(First|Second|Third)<\/span>/.test(button));
 }
 
 describe("illustrated results", () => {

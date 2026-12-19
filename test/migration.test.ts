@@ -433,15 +433,15 @@ describe("a database from v0.1", () => {
       [[8, "worktree", ITEM_THREAD.branch]],
     ]);
 
-    // An old thread whose start failed still starts, with its link, and each of the user's actions works on an old one.
+    // Historical threads can be closed but cannot start an external session.
     bridge.linkAnswers = true;
     const started = await service.act(REVIEW, { kind: "retry_start", thread: 4 as ThreadN });
-    expect(started.ok).toBe(true);
+    expect(started.ok).toBe(false);
     await service.idle();
     const closed = await service.act(REVIEW, { kind: "close_thread", thread: 1 as ThreadN });
-    const NEW_LINK = "https://app.t3.codes/threads/fake/f0000000-0000-4000-8000-000000000001";
+    const NEW_LINK = null;
     expect(closed.ok && closed.data.threads.map((t) => [t.n, t.phase.kind, t.link]).filter(([n]) => n === 4 || n === 1)).toEqual([
-      [4, "started", NEW_LINK],
+      [4, "start_failed", NEW_LINK],
       [1, "closed", LINK],
     ]);
     service.close();
@@ -529,7 +529,6 @@ describe("a database from v0.1", () => {
     service = open(home);
     const again = await service.view(REVIEW);
     expect(again.ok && again.data.threads.map((t) => [t.n, t.link]).filter(([, link]) => link !== null)).toEqual([
-      [4, NEW_LINK],
       [1, LINK],
     ]);
     service.close();
@@ -715,7 +714,7 @@ describe("a database from before reviews were settled", () => {
     ]);
     // Of the threads with a T3 id and no link, only the one whose review isn't settled was asked about. No thread the
     // migration closed was sent a message.
-    expect(bridge.linked).toEqual([T3(2)]);
+    expect(bridge.linked).toEqual([]);
     expect(bridge.sent).toEqual([]);
     service.close();
 
@@ -1096,7 +1095,7 @@ describe("a database from before dives", () => {
 
     const service = open(home);
     const item = await service.item(REVIEW, ITEM as ItemId);
-    expect(item.ok && item.data.dives.map((d) => [d.n, d.section, d.quote, d.diff, d.state === "open" ? d.phase.kind : d.state])).toEqual([[1, "risk", "b is 42", null, "start_failed"]]);
+    expect(item.ok && item.data.dives).toEqual([]);
     service.close();
 
     const db = new DatabaseSync(dbPath);
@@ -1495,7 +1494,7 @@ describe("a database from before disposable threads", () => {
 describe("a database a newer build wrote", () => {
   it("is refused at startup in plain words, and left as it was", async () => {
     const home = tempDir("review-newer-");
-    checkReviewHome(home, "private", true);
+    checkReviewHome(home, true);
     const dbPath = dbFile(home);
     const newer = new DatabaseSync(dbPath);
     newer.exec("CREATE TABLE thread(n INTEGER PRIMARY KEY, shape TEXT); PRAGMA user_version = 99;");

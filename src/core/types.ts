@@ -517,7 +517,6 @@ export interface AgentBridge {
   answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
   control?(thread: ThreadId, input: import("./bridge/session").SessionControl): Promise<Result<import("./bridge/session").ControlAck>>;
   activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
-  readonly runtimeKind: "private" | "external";
   start(input: StartInput): Promise<StartResult>;
   /** Where the thread is: its page in T3 and its worktree. Null when T3 doesn't say. */
   show(thread: ThreadId): Promise<Shown | null>;
@@ -1298,15 +1297,6 @@ export type UserAction =
   | { readonly kind: "rename"; readonly title: string }
   /** `true` settles the review and closes its threads. `false` brings it back, and reopens none of them. */
   | { readonly kind: "settle"; readonly settled: boolean }
-  /** The user's words to a dive's agent. `key` is the window's key for the click, so one posted twice is one turn. `replyTo` is the seq of the question they answer. */
-  | { readonly kind: "answer_dive"; readonly dive: DiveN; readonly key: string; readonly text: string; readonly replyTo: number | null }
-  /** Tries again what the dive's phase says went wrong: its start, a send, or a run that left nothing. */
-  | { readonly kind: "retry_dive"; readonly dive: DiveN; readonly key: string }
-  /** Discards a dive in progress. */
-  | { readonly kind: "drop_dive"; readonly dive: DiveN }
-  /** Bins a landed dive, and with it every dive nested in it. `restore_dive` undoes it. */
-  | { readonly kind: "remove_dive"; readonly dive: DiveN }
-  | { readonly kind: "restore_dive"; readonly dive: DiveN }
   /** The user's next words in a chain, as a request in the open round. Words in an approved chain clear the approval. */
   | { readonly kind: "request_chain"; readonly chain: ChainN; readonly text: string }
   /** Resolves a chain. Nothing else does. */
@@ -1317,11 +1307,6 @@ export type UserAction =
   | { readonly kind: "ask_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends a chain's latest Ask again when it was not sent, stopped, failed or was lost. A lost thread or a failed start gets a new thread. */
   | { readonly kind: "retry_ask"; readonly chain: ChainN }
-  /**
-   * Starts a disposable thread on a chain, to talk it through. Words go in first as a plain comment and clear the
-   * chain's approval. Empty words start it on the chain so far. A new start takes the place of the chain's last one.
-   */
-  | { readonly kind: "discuss_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
   | { readonly kind: "send_round"; readonly plan?: string; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */

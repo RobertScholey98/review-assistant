@@ -1,19 +1,46 @@
-import { ArrowUp, Check, ChevronDown, ChevronRight, GitCommitHorizontal, History, PenLine, Quote, Reply, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, GitCommitHorizontal, History, PenLine, Quote, Reply, Sparkles, X } from "lucide-react";
 import { ItemChat } from "./chat/context";
-import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Button } from "@/components/ui/button";
-import { SubmitKey } from "@/components/ui/kbd";
-import { Spinner } from "@/components/ui/spinner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader } from "@/components/ui/dialog";
 import { OverlayPanel } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { cn } from "cn";
-import { CHAIN_STATE_LABEL } from "../core/machines";
-import { type AddedSection, type ChainAnchor, type ChainEntry, type ChainN, type ChainView, type DisposableThread, type ItemId, type ItemView, type ReviewId, type ReviewView, type RoundN, type SectionId, type UserAction } from "../core/types";
+import {
+  type AddedSection,
+  type ChainAnchor,
+  type ChainEntry,
+  type ChainN,
+  type ChainView,
+  type ItemId,
+  type ItemView,
+  type ReviewId,
+  type ReviewView,
+  type RoundN,
+  type SectionId,
+  type UserAction,
+} from "../core/types";
 import { plainProse } from "../core/voice";
-import { CommentActions, PendingComment, ComposerActions, composerField, composerSurface, useAccess } from "./feedback/Composer";
+import { CommentActions, PendingComment, composerField, composerSurface, useAccess } from "./feedback/Composer";
 import { revealEntry } from "./navigation/positions";
 import { adrift, find, focused, isElement, isText, listen } from "./panes/windows";
 import { fixPreviewOffset, revealConversation, useComposerPosition, useConversationSpace } from "./feedback/position";
@@ -31,7 +58,6 @@ import { MarginDialogs } from "./feedback/MarginDialogs";
 import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./feedback/EvidenceLabel";
 import { Learning, LearnTools } from "./learning/Learning";
 import type { Api } from "./api";
-import { askShortcut, confirmShortcut } from "./navigation/keys";
 import { commentDraftsOf } from "./chainDrafts";
 import {
   aboutWhole,
@@ -41,10 +67,6 @@ import {
   askNote,
   chainLayout,
   chordOf,
-  CONFIRM,
-  discussButton,
-  discussLine,
-  discussOn,
   pressWords,
   startedLine,
   chainName,
@@ -56,9 +78,6 @@ import {
   dayOf,
   draftKey,
   entryName,
-  entryTag,
-  entryWho,
-  IN_OPEN_ROUND,
   inOpenRound,
   findQuote,
   foldsInMargin,
@@ -76,7 +95,7 @@ import {
   type Press,
   type SelectionAnchor,
 } from "./chainPage";
-import { FromDiff, inView, LineIcon, NO_WORDS, OpenInT3, paint, placeUnder, SectionDives, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Dives";
+import { FromDiff, inView, LineIcon, NO_WORDS, paint, placeUnder, TONE, useCaret, useLeft, useSeconds, where, type Place } from "./Selection";
 import { quoteLine, type PhaseLine } from "./divePage";
 import { chainsOnQuestion, opensQuestion, questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
@@ -87,8 +106,8 @@ import { failedTitle, NEWS_MS, type Notice } from "./notice";
 import { PageSection, Prose, Section } from "./page";
 import { plainHeading } from "./sections";
 import { RetryButton } from "./Rounds";
-import { CHAIN_LOOK, ChainStateTag, Tag, TONE_TEXT } from "./status";
-import type { Act } from "./Threads";
+import { CHAIN_LOOK, Tag, TONE_TEXT } from "./status";
+import type { Act } from "./api";
 
 /** The height of a marker, an `icon-xs` button, which the strip stacks them by. */
 const MARKER = 24;
@@ -145,8 +164,6 @@ type Chains = {
   readonly retryBlocked: string | null;
   /** Sends a chain's Ask that was not sent, stopped, failed or was lost again. */
   readonly retryAsk: (n: ChainN) => Promise<boolean>;
-  /** Starts a chain's disposable thread again on the chain so far, after a start that failed. */
-  readonly retryDiscuss: (n: ChainN) => Promise<boolean>;
   readonly openItem: (item: ItemId) => void;
 };
 
@@ -177,7 +194,7 @@ type ChainHost = {
   readonly story?: ItemView["content"]["story"];
 };
 
-/** Starts a chain with a comment, an Ask or a discussion, and answers why the server refused it, or the chain's number. */
+/** Starts a chain with a comment or an Ask, and answers why the server refused it, or the chain's number. */
 async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Submission): Promise<{ readonly refused: Refusal } | { readonly chain: ChainN }> {
   if (typeof as !== "string") return converse(host, about, text, as);
   const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
@@ -217,17 +234,12 @@ function chainActions(host: ChainHost): Chains {
     },
     approve: async (n) => {
       const done = await act({ kind: "approve_chain", chain: n });
-      if (done) say(review.privateRuntime || review.ownership === "peer" ? "Conversation resolved." : "Comment approved.");
+      if (done) say("Conversation resolved.");
       return done;
     },
     retry: (round) => act({ kind: "retry_round", round }),
     retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
     retryAsk: (n) => act({ kind: "retry_ask", chain: n }),
-    retryDiscuss: async (n) => {
-      const done = await act({ kind: "discuss_chain", chain: n, text: "" });
-      if (done) say(addedLine("discuss", ""));
-      return done;
-    },
     openItem: host.openItem,
   };
 }
@@ -288,17 +300,9 @@ function useSends(review: ReviewId): Pick<Chains, "sent" | "setSent" | "draw" | 
 // ---- the user's words ----
 
 /** What the box at the foot of Comments says beside its buttons: what its two confirms do, or that its words are on their way. */
-const BOX_HINT = "Ask is answered here. Request change joins the open round.";
-const BOX_SENDING = "Sending your words";
 
 /**
- * A box for the user's words and its two confirm buttons, Ask and Request change, with Discuss in T3 at the left, a
- * quieter button with no chord. The words are kept for the review as the user types, so a box tucked away or left on
- * another item opens with them again. A press the server refuses leaves them in the box under the reason. All three
- * buttons and the box are off while any press is on its way, since two posts make two chains. The page keeps where the
- * words stand (`Chains.sent`), so a box drawn anew for the same words is off too, or shows the reason, and words the
- * server took leave the box empty wherever it is drawn by then. Discuss in T3 works on a chain's empty box too, and
- * starts its thread on the chain so far.
+ * Keep the draft across remounts and disable both actions while a submission is pending.
  */
 function WordsBox({
   draft,
@@ -309,7 +313,6 @@ function WordsBox({
   chips = true,
   boxRef,
   grows = false,
-  thread = null,
   conversation = false,
   reveal = false,
   hint = null,
@@ -330,8 +333,6 @@ function WordsBox({
   boxRef?: Ref<HTMLTextAreaElement>;
   /** A chain's box for next words starts one line tall, and grows once it has the focus or holds words. */
   grows?: boolean;
-  /** The chain's disposable thread, which Discuss in T3 reads and waits on, or null for a box that starts a chain. */
-  thread?: DisposableThread["kind"] | null;
   /**
    * The box at the foot of Comments, which draws its words at the page's body size inside the frame Comments gives it,
    * with a full-width line above the actions explaining the two confirms or showing that a send is underway.
@@ -364,16 +365,16 @@ function WordsBox({
   const sending = sent?.kind === "sending";
   const refused = sent?.kind === "refused" ? `${sent.refusal.title}. ${sent.refusal.why}` : null;
   const { review } = chains.host;
-  const privateMode = review.privateRuntime || review.ownership === "peer";
+
   const existing = draft.kind === "chain"
     ? review.chains.find((c) => c.n === draft.n) ?? review.itemChains.find((c) => c.n === draft.n)
     : undefined;
   // Keep the reply path for clarifications and previously saved private conversations.
-  const pendingOnly = review.privateRuntime && review.ownership !== "peer" &&
+  const pendingOnly = (review.ownership !== "peer") &&
     (!existing || existing.entries.some(entry => entry.kind === "request"));
-  const pending = privateMode && existing ? clarificationPair(existing) : undefined;
+  const pending = existing ? clarificationPair(existing) : undefined;
   const said = !sending && text.trim() !== "";
-  const can: Record<Press, boolean> = { ask: said, request: said, discuss: !sending && discussOn(text, thread) };
+  const can: Record<Press, boolean> = { ask: said, request: said };
   const write = (next: string) => {
     if (next === "") {
       chains.drafts.delete(key);
@@ -395,59 +396,13 @@ function WordsBox({
     words.current?.focus({ preventScroll: true });
     chains.setSent(key, { kind: "sending" });
     const refusal = await confirm(text.trim(), typeof as === "string" ? as : { ...as, seen: "quote" in draft ? seen : seenIn(review) });
-    if (!refusal && privateMode) select("auto");
+    if (!refusal) select("auto");
     // The words go from the drafts before the page draws again, so whichever box shows them by then is empty.
     if (refusal === null) chains.drafts.delete(key);
     chains.setSent(key, refusal === null ? null : { kind: "refused", refusal });
   };
-  const keyed = (as: "ask" | "request", label: string, button: ReactElement) =>
-    chips ? (
-      <SubmitKey shortcut={conversation ? (as === "ask" ? askShortcut : confirmShortcut) : CONFIRM[as].chord} disabled={!conversation && !can[as]}>
-        {button}
-      </SubmitKey>
-    ) : (
-      <Hint label={label} shortcut={CONFIRM[as].chord} side="top">
-        {button}
-      </Hint>
-    );
-  const { label: discussLabel, hint: again } = discussButton(thread);
-  // The one button a chain's empty box leaves on. A press that took the focus from the box would shrink it to one line
-  // and move the button out from under the pointer before the click, so the focus stays in the box.
-  const buttonSize = chips ? "default" : "xs";
-  const discussing = (
-    <Button variant="ghost" size={buttonSize} disabled={!can.discuss} onMouseDown={(e: MouseEvent) => e.preventDefault()} onClick={() => void send("discuss")} data-chain-discuss>
-      {discussLabel}
-    </Button>
-  );
-  const discuss =
-    again === null ? (
-      discussing
-    ) : (
-      <Hint label={again} side="top">
-        {discussing}
-      </Hint>
-    );
-  const buttons = (
-    <>
-      {keyed(
-        "ask",
-        "Ask",
-        <Button variant="outline" size={buttonSize} disabled={!can.ask} aria-keyshortcuts={CONFIRM.ask.keys} onClick={() => void send("ask")} data-chain-ask>
-          {conversation && <ArrowUp aria-hidden />}Ask
-        </Button>,
-      )}
-      {keyed(
-        "request",
-        "Request change",
-        <Button variant="accent" size={buttonSize} disabled={!can.request} aria-keyshortcuts={CONFIRM.request.keys} onClick={() => void send("request")} data-chain-confirm>
-          Request change
-        </Button>,
-      )}
-    </>
-  );
-  const hintLine = hint ?? (conversation ? BOX_HINT : null);
   const shown = !reveal || inside || text !== "" || sent !== undefined;
-  const described = [describedBy, pending?.reply ? line + "-clarification" : undefined, privateMode ? (shown ? line : undefined) : hintLine === null ? undefined : line].filter((id) => id !== undefined).join(" ") || undefined;
+  const described = [describedBy, pending?.reply ? line + "-clarification" : undefined, (shown ? line : undefined)].filter((id) => id !== undefined).join(" ") || undefined;
   const body = (
     <>
       <div className="grid min-w-0 gap-1.5">
@@ -469,37 +424,25 @@ function WordsBox({
             if (as === null || e.nativeEvent.isComposing || e.repeat) return;
             e.preventDefault();
             if (pendingOnly) { if (as === "request") void send({ access: "change", now: false }); }
-            else if (privateMode) void send({ access: as === "ask" ? "read-only" : access, now: as !== "ask" && directFollowUp(existing) });
-            else void send(as);
+            else void send({ access: as === "ask" ? "read-only" : access, now: as !== "ask" && directFollowUp(existing) });
           }}
           placeholder={pending ? "What should happen?" : pendingOnly && draft.kind !== "chain" && !(draft.kind === "section" && draft.section === "needs") ? "Describe a change for the writer…" : placeholder}
           aria-label={pending ? "Reply to clarification" : label}
-          rows={grows || privateMode || conversation ? 1 : 2}
+          rows={1}
           readOnly={sending}
           aria-busy={sending || undefined}
           aria-describedby={described}
           className={cn(composerField, "max-h-shot overflow-y-auto", sending && "text-fg-muted",
-            grows && !privateMode && "min-h-0 not-placeholder-shown:min-h-16 focus:min-h-16",
-            (privateMode || conversation) && "min-h-8")}
+            false,
+            "min-h-8")}
           data-chain-words
         />
       </div>
       {pendingOnly ? shown && (
         <PendingComment id={line} text={text} sending={sending} conversation={existing}
           add={() => void send({ access: "change", now: false })} />
-      ) : privateMode ? (
-        shown && <CommentActions shortcuts review={review} access={access} select={select} text={text} conversation={existing} sending={sending} send={send} id={line} />
       ) : (
-        <div className={cn("grid min-w-0 gap-1.5", !shown && "hidden")}
-          data-slot={footer ? "popover-footer" : undefined} data-box-buttons>
-          {hintLine !== null && (
-            <p id={line} className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" {...(conversation ? { "data-comments-hint": "" } : { "data-box-hint": "" })}>
-              {sending && <Spinner aria-hidden className="size-3.5 shrink-0" />}
-              {sending ? BOX_SENDING : hintLine}
-            </p>
-          )}
-          <ComposerActions lead={discuss}>{buttons}</ComposerActions>
-        </div>
+        shown && <CommentActions shortcuts review={review} access={access} select={select} text={text} conversation={existing} sending={sending} send={send} id={line} />
       )}
     </>
   );
@@ -543,8 +486,7 @@ function CommentBox({ open, onConfirm, onTuck }: { open: Box; onConfirm: (text: 
   const id = useId();
   const [heading, quote] = [`${id}-heading`, `${id}-quote`];
   const { ref: panel, left, maxWidth } = useLeft(open.at.x, 0);
-  const review = useContext(ChainContext)?.host.review;
-  useConversationSpace(panel, open.at.top, left !== null && !open.surface && !!(review?.privateRuntime || review?.ownership === "peer"));
+  useConversationSpace(panel, open.at.top, left !== null && !open.surface && !!(true));
   const box = useRef<HTMLTextAreaElement>(null);
   useCaret(box, left !== null, "[data-chain-box]");
   return (
@@ -604,18 +546,18 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
   const chains = useContext(ChainContext);
   const [approving, setApproving] = useState(false);
   if (chains === null) return null;
-  const privateMode = chains.host.review.privateRuntime || chains.host.review.ownership === "peer";
-  const pending = privateMode && clarificationPair(chain);
+
+  const pending = clarificationPair(chain);
   const work = chains.returned.get(chain.n);
   const canAccept = fixForReply(chains.host.review, chain, work);
   // Group the decision with Reply when the footer belongs to this exact fix.
   // A later side question must leave the decision with the writer's original entry.
   const inComments = chains.inComments?.(chain) ?? aboutWhole(chain.anchor);
   const fixHere = canAccept && inComments && work?.request.replySeq === chain.entries.at(-1)?.seq;
-  const replyFirst = privateMode && inComments;
+  const replyFirst = inComments;
   return (
     <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", pending && "w-full")}>
-      {fixHere ? <FixDecision chains={chains} chain={chain} /> : privateMode ? <PrivateStatus chain={chain} compact={canAccept || inOpenRound(chain)} /> : <ChainStateTag state={chain.state} />}
+      {fixHere ? <FixDecision chains={chains} chain={chain} /> : <PrivateStatus chain={chain} compact={canAccept || inOpenRound(chain)} />}
       {heading}
       {!chains.settled && pending && <>
         <Button size="xs" variant="accent" data-chain-reply data-clarification-reply={pending.seq}
@@ -634,9 +576,9 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
       {!chains.settled && !pending && chain.state !== "approved" && (
         <Button
           size="xs"
-          variant={privateMode ? "ghost" : "outline"}
+          variant={"ghost"}
           disabled={approving}
-          aria-label={canAccept ? "Resolve only this conversation without accepting the fix" : `${privateMode ? "Resolve" : "Approve"} ${chainName(chain)}`}
+          aria-label={canAccept ? "Resolve only this conversation without accepting the fix" : `${"Resolve"} ${chainName(chain)}`}
           onClick={(e) => {
             focusChainBox(e.currentTarget);
             setApproving(true);
@@ -645,7 +587,7 @@ function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; he
           data-chain-approve
         >
           <Check aria-hidden />
-          {canAccept ? "Resolve only" : privateMode ? "Resolve" : "Approve"}
+          {canAccept ? "Resolve only" : "Resolve"}
         </Button>
       )}
       {fixHere ? <PrivateStatus chain={chain} compact /> : !replyFirst && children}
@@ -675,9 +617,7 @@ function RoundLine({ chain }: { chain: ChainView }) {
   return (
     <div ref={row} className="flex min-w-0 items-start gap-2" data-chain-round={round.status.kind}>
       <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere" data-chain-round-line>
-        {chains.host.review.privateRuntime || chains.host.review.ownership === "peer"
-          ? round.status.kind === "unsent" ? "Change request wasn’t sent. " + privateProblem(round.status.error) : "Work ended before a reply arrived."
-          : line}
+        {(round.status.kind === "unsent" ? "Change request wasn’t sent. " + privateProblem(round.status.error) : "Work ended before a reply arrived.")}
       </p>
       {!chains.settled && chains.host.review.ownership !== "peer" && (
         <RetryButton
@@ -711,45 +651,20 @@ function AskLine({ chain }: { chain: ChainView }) {
     stopped: "Work stopped before an answer arrived.",
     unsent: chain.ask.status.kind === "unsent" ? chain.ask.status.error : "",
   };
-  const privateMode = chains.host.review.privateRuntime || chains.host.review.ownership === "peer";
-  const message = privateMode ? privateProblem(privateText[chain.ask.status.kind] ?? line.text) : line.text;
+
+  const message = privateProblem(privateText[chain.ask.status.kind] ?? line.text);
   return (
     <StatusLine
       of="ask"
       status={chain.ask.status.kind}
-      line={chain.ask.problem ? { ...line, text: privateMode ? privateProblem(chain.ask.problem) : chain.ask.problem, tone: "danger" } : { ...line, text: message }}
+      line={chain.ask.problem ? { ...line, text: privateProblem(chain.ask.problem), tone: "danger" } : { ...line, text: message }}
       name={`question in the ${chainName(chain)}`}
-      link={line.open && !privateMode ? chain.ask.link : null}
       retry={line.retry ? () => chains.retryAsk(chain.n) : null}
     />
   );
 }
 
-/**
- * What a chain's disposable thread is doing: starting, started with Open in T3 once T3 gave its link, or failed with
- * the reason and Retry, which a settled review leaves out. Nothing for a chain with none.
- */
-function DiscussLine({ chain }: { chain: ChainView }) {
-  const chains = useContext(ChainContext);
-  const line = chains === null ? null : discussLine(chain.discuss, chains.settled);
-  if (chains === null || line === null || chains.host.review.privateRuntime || chains.host.review.ownership === "peer") return null;
-  return (
-    <StatusLine
-      of="discuss"
-      status={chain.discuss.kind}
-      line={line}
-      name={`thread discussing the ${chainName(chain)}`}
-      link={line.link}
-      retry={line.retry ? () => chains.retryDiscuss(chain.n) : null}
-    />
-  );
-}
-
-/**
- * One line under a chain's header for its Ask or its disposable thread, as a dive's row words its phase: the line and
- * its clock, Open in T3 for a `link`, and Retry, which moves the caret to the chain's box first.
- */
-function StatusLine({ of, status, line, name, link, retry }: { of: "ask" | "discuss"; status: string; line: PhaseLine; name: string; link: string | null; retry: (() => Promise<boolean>) | null }) {
+function StatusLine({ of, status, line, name, retry }: { of: "ask"; status: string; line: PhaseLine; name: string; retry: (() => Promise<boolean>) | null }) {
   const row = useRef<HTMLDivElement>(null);
   const data = (part: string) => ({ [`data-chain-${of}-${part}`]: true });
   return (
@@ -768,7 +683,6 @@ function StatusLine({ of, status, line, name, link, retry }: { of: "ask" | "disc
           )}
         </span>
       </p>
-      {link !== null && <OpenInT3 link={link} name={name} {...data("open")} />}
       {retry !== null && (
         <RetryButton
           name={name}
@@ -907,11 +821,11 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
 function Entry({ chain, entry, note = null, answers = null, quote = null, round = null }: { chain: ChainView; entry: ChainEntry; note?: string | null; answers?: ChainEntry | null; quote?: ReactNode; round?: RoundN | null }) {
   const chains = useContext(ChainContext);
   const peer = chains?.host.review.ownership === "peer";
-  const privateMode = peer || chains?.host.review.privateRuntime;
+
   const mine = entry.kind !== "reply";
-  const incoming = privateMode && !mine;
-  const details = privateMode && chains ? entryDetails(chains.host.review, chain, entry) : undefined;
-  const inline = privateMode && !(chains?.inComments?.(chain) ?? aboutWhole(chain.anchor));
+  const incoming = !mine;
+  const details = chains ? entryDetails(chains.host.review, chain, entry) : undefined;
+  const inline = !(chains?.inComments?.(chain) ?? aboutWhole(chain.anchor));
   // In the main transcript a single adjacent request is already in view.
   // Keep the quote when another entry intervenes, including another chain.
   const target = details?.targets.length === 1 ? details.targets[0] : undefined;
@@ -924,49 +838,49 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
   const linkedWriter = inline && entry.kind === "reply" && entry.by.kind === "author" && questions.length > 0;
   const name = details?.label ?? entryName(entry);
   const identity = chains && opinionKey(chains.host.review.review.id, chain.n, entry.seq, entry.at);
-  const tag = privateMode ? null : entryTag(entry);
-  const simple = privateMode && mine && entry.kind !== "request" && !note;
+  const tag = null;
+  const simple = mine && entry.kind !== "request" && !note;
   const clock = clockOf(entry.at);
   return (
-    <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring", privateMode && mine && ["ml-auto w-fit", inline ? "max-w-full" : "max-w-bubble"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
-      {entry.kind === "reply" && !privateMode && <Face by={entry.by.kind} />}
+    <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring", mine && ["ml-auto w-fit", inline ? "max-w-full" : "max-w-bubble"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
+
       <div data-chat-bubble={incoming ? "agent" : undefined} className={cn("grid min-w-0 gap-1",
-        incoming ? incomingMessage : privateMode ? "max-w-full" : "max-w-bubble",
+        incoming ? incomingMessage : "max-w-full",
         mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
-            {privateMode ? name : entryWho(entry)}
+            {name}
             {note !== null && <span data-chain-ask-note={note}> · {note}</span>}
           </span>
           {details?.requestLabel && " · " + details.requestLabel}
-          {privateMode && entry.kind === "request" && entry.round !== null && " · Round " + entry.round}
+          {(entry.kind === "request") && entry.round !== null && " · Round " + entry.round}
           , {clock}
         </p>
         <div className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted", simple && "sr-only",
-          privateMode && !mine && "w-full")}>
+          !mine && "w-full")}>
           {incoming && !details?.recovered && <ChatSender writer={entry.by.kind === "author"} provider={details?.session?.agent?.provider} />}
           <div aria-hidden data-chain-head className={cn("flex min-h-5 min-w-0 flex-wrap items-center gap-x-2", mine && "flex-row-reverse", incoming && "mr-auto")}>
             {details?.recovered && <History className="size-3.5" />}
             {(!incoming || entry.by.kind !== "author" || details?.recovered) && (
-              <span className={privateMode && !details?.recovered && name !== "Clarification" ? "font-medium" : "font-semibold text-fg"}>{name}</span>
+              <span className={!details?.recovered && name !== "Clarification" ? "font-medium" : "font-semibold text-fg"}>{name}</span>
             )}
             {details?.requestLabel && !linkedWriter && <span className="font-medium text-fg tabular-nums">
               {inline && entry.kind === "request" ? "Entry " + entry.seq : details.requestLabel}
             </span>}
             {tag !== null && <Tag>{tag}</Tag>}
-            {!privateMode && round !== null && <span>round {round}</span>}
-            {!privateMode && <time dateTime={entry.at} className="tabular-nums">{clock}</time>}
+
+
             {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
           </div>
           {details?.session && <ReplySession session={details.session} />}
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
-          {chains && identity && chains.host.review.privateRuntime && entry.kind === "reply" && (
+          {chains && identity && entry.kind === "reply" && (
             <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq} compact={!!inline && !linkedWriter && !!details?.requestLabel}
               label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
           )}
         </div>
-        <div data-chat-bubble={privateMode && mine ? "user" : undefined}
-          className={cn("grid max-w-full min-w-0 gap-2 text-base/relaxed", mine ? outgoingMessage : !privateMode && "rounded-xl rounded-tl-sm bg-muted px-3 py-2")}>
+        <div data-chat-bubble={mine ? "user" : undefined}
+          className={cn("grid max-w-full min-w-0 gap-2 text-base/relaxed", mine ? outgoingMessage : false)}>
           {questions.map((question) => (
             <button key={question.seq} type="button" data-answer-to={question.seq}
               aria-label={inline && "chain" in question ? "Back to " + commentLabel(question) + " · " + question.text : undefined}
@@ -984,7 +898,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
               </span>
             </button>
           ))}
-          {answers !== null && !(entry.kind === "reply" && privateMode) && (
+          {answers !== null && !((entry.kind === "reply")) && (
             <p className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-chain-answers>
               <Reply aria-hidden className="size-3 shrink-0" />
               <Truncate>{`${answers.kind === "reply" ? entryName(answers) : "Your comment"}: ${quoteLine(answers.text)}`}</Truncate>
@@ -1002,7 +916,7 @@ function Entry({ chain, entry, note = null, answers = null, quote = null, round 
             </p>
           )}
         </div>
-        {chains && privateMode && entry.kind === "reply" && (
+        {chains && entry.kind === "reply" && (
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
             <ReplyEvidence review={chains.host.review} chain={chain} entry={entry} api={chains.host.api} refresh={chains.host.refresh} />
             {entry.by.kind === "author" && (inline || entry.seq !== chain.entries.at(-1)?.seq) &&
@@ -1162,7 +1076,7 @@ function AlsoChanged({ chain }: { chain: ChainView }) {
 function NextWords({ chain, footer, chips, boxRef }: { chain: ChainView; footer?: boolean; chips?: boolean; boxRef?: Ref<HTMLTextAreaElement> }) {
   const chains = useContext(ChainContext);
   if (chains === null || chains.settled) return null;
-  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder={`Reply to Comment ${chain.n}…`} footer={footer} chips={chips} boxRef={boxRef} thread={chain.discuss.kind} grows reveal={chains.host.review.privateRuntime || chains.host.review.ownership === "peer"} />;
+  return <WordsBox draft={{ kind: "chain", n: chain.n }} confirm={(text, as) => chains.add(chain.n, text, as)} label={`Your next words on the ${chainName(chain)}`} placeholder={`Reply to Comment ${chain.n}…`} footer={footer} chips={chips} boxRef={boxRef} grows reveal={true} />;
 }
 
 function CloseButton({ onClose }: { onClose: () => void }) {
@@ -1187,11 +1101,10 @@ type Paints = { readonly onFocus: () => void; readonly onBlur: (e: FocusEvent<HT
 function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainView; at: Place; gone: boolean; caret: boolean; paints: Paints; onClose: () => void }) {
   const id = useId();
   const heading = `${id}-heading`;
-  const review = useContext(ChainContext)?.host.review;
   const { ref: panel, left, maxWidth } = useLeft(at.x, 0);
   const placed = left !== null;
   const box = useRef<HTMLTextAreaElement>(null);
-  useConversationSpace(panel, at.top, placed && !!(review?.privateRuntime || review?.ownership === "peer"));
+  useConversationSpace(panel, at.top, placed && !!(true));
   useCaret(box, placed && caret, "[data-chain-card]");
   useLayoutEffect(() => {
     const card = panel.current;
@@ -1218,7 +1131,7 @@ function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainVi
       <ChainHead
         chain={chain}
         heading={
-          <h2 id={heading} className={review?.privateRuntime || review?.ownership === "peer" ? "sr-only" : "min-w-0 flex-1 text-sm font-semibold"}>
+          <h2 id={heading} className={"sr-only"}>
             Comment
           </h2>
         }
@@ -1228,7 +1141,7 @@ function ChainCard({ chain, at, gone, caret, paints, onClose }: { chain: ChainVi
       <GoneLine gone={gone} />
       <RoundLine chain={chain} />
       <AskLine chain={chain} />
-      <DiscussLine chain={chain} />
+
       <ChainWords chain={chain} />
       <NextWords chain={chain} footer boxRef={box} />
     </OverlayPanel>
@@ -1245,12 +1158,11 @@ type Spot = { readonly top: number; readonly at: "quote" | "section" | "gone" };
 function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; at: Spot["at"] | undefined; open: boolean; dialog: boolean; onToggle: () => void }) {
   const look = CHAIN_LOOK[chain.state];
   const chains = useContext(ChainContext);
-  const review = chains?.host.review;
-  const privateMode = review?.privateRuntime || review?.ownership === "peer";
-  const state = privateMode ? outcome(chain) : CHAIN_STATE_LABEL[chain.state];
+
+  const state = outcome(chain);
   const name = `${state} ${chainName(chain)}`;
   const draft = chains?.drafts.get(draftKey({ kind: "chain", n: chain.n }));
-  if (!dialog && privateMode && !aboutWhole(chain.anchor)) {
+  if (!dialog && !aboutWhole(chain.anchor)) {
     const question = chain.entries.findLast(e => e.kind !== "reply");
     const count = chain.entries.filter(e => e.kind === "reply").length;
     const replies = count === 1 ? "1 reply" : count + " replies";
@@ -1272,8 +1184,8 @@ function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: ChainView; 
   }
   return (
     // No hint: the marker takes the focus once its chain starts, and a hint would cover the words it marks.
-    <Button variant="outline" size="icon-xs" aria-label={draft && privateMode ? "Draft · " + name : name} aria-expanded={open} aria-haspopup={dialog ? "dialog" : undefined} onClick={onToggle} data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={at}>
-      {draft && privateMode ? <PenLine aria-hidden className="text-accent" /> : <look.icon aria-hidden className={TONE_TEXT[look.tone]} />}
+    <Button variant="outline" size="icon-xs" aria-label={draft ? "Draft · " + name : name} aria-expanded={open} aria-haspopup={dialog ? "dialog" : undefined} onClick={onToggle} data-chain-marker={chain.n} data-chain-state={chain.state} data-marker-at={at}>
+      {draft ? <PenLine aria-hidden className="text-accent" /> : <look.icon aria-hidden className={TONE_TEXT[look.tone]} />}
     </Button>
   );
 }
@@ -1301,7 +1213,7 @@ function ChainItem({ chain, onClose, chips, gone = false, className, ...props }:
       <GoneLine gone={gone} />
       <RoundLine chain={chain} />
       <AskLine chain={chain} />
-      <DiscussLine chain={chain} />
+
       <ChainWords chain={chain} />
       <NextWords chain={chain} chips={chips} />
     </li>
@@ -1323,19 +1235,19 @@ const WHOLE = {
 
 /**
  * What a chain needs under its last entry in the conversation, on that entry's side: its state, Approve and Reply, the
- * line that its request waits in the open round, why its round ended, what its Asks and its thread in T3 are doing,
+ * line that its request waits in the open round, why its round ended, the status of its questions,
  * each with its Retry or Open in T3, and the other items its changes touched. An Ask being answered says so on the
  * left, where its answer lands. A settled review offers no Reply.
  */
 function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine: boolean; replying: boolean; onReply: (() => void) | null }) {
   const chains = useContext(ChainContext);
   const answering = chain.ask?.status.kind === "working";
-  const privateMode = chains?.host.review.privateRuntime || chains?.host.review.ownership === "peer";
-  const draft = privateMode && !replying && chains?.drafts.get(draftKey({ kind: "chain", n: chain.n }));
+
+  const draft = !replying && chains?.drafts.get(draftKey({ kind: "chain", n: chain.n }));
   const pending = clarificationPair(chain);
   return (
     <>
-      <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start", !mine && !privateMode && "pl-10")}>
+      <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start", false)}>
         {!replying && pending?.reply && chain.entries.at(-1)?.seq !== pending.seq && (
           <blockquote className="line-clamp-3 text-sm wrap-anywhere"><span className="font-medium text-warning">Clarification · </span><Prose text={pending.reply.text} /></blockquote>
         )}
@@ -1347,14 +1259,10 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
             </Button>
           )}
         </ChainHead>
-        {inOpenRound(chain) && !privateMode && (
-          <p className="text-xs text-fg-muted" data-chain-open-round>
-            {IN_OPEN_ROUND}
-          </p>
-        )}
+
         <RoundLine chain={chain} />
         {!answering && <AskLine chain={chain} />}
-        <DiscussLine chain={chain} />
+
         <AlsoChanged chain={chain} />
       </div>
       {answering && (
@@ -1396,11 +1304,10 @@ const QUIET = { "aria-live": "off" } as const;
  * Comments is drawn while it is open or has chains. An item draws it as a block of its page, and the overview as a
  * section of its own.
  */
-function WholeComments({ about, chains: all, shown, goneDives = [], questions }: {
+function WholeComments({ about, chains: all, shown, questions }: {
   about: Extract<ChainAnchor, { readonly kind: "item" | "review" }>;
   chains: readonly ChainView[];
   shown?: boolean;
-  goneDives?: readonly SectionId[];
   questions?: { item: ItemView; list: React.RefObject<HTMLDivElement | null> };
 }) {
   const chains = useContext(ChainContext);
@@ -1448,14 +1355,14 @@ function WholeComments({ about, chains: all, shown, goneDives = [], questions }:
   const whole = all.filter((chain) => aboutWhole(chain.anchor));
   if (!(shown ?? (!chains.settled || whole.length > 0))) return null;
   const words = WHOLE[about.kind];
-  const privateMode = chains.host.review.privateRuntime || chains.host.review.ownership === "peer";
+
   const said = conversationOf(whole);
   const byN = new Map(all.filter(chain => chains.inComments?.(chain) ?? aboutWhole(chain.anchor)).map(chain => [chain.n, chain]));
   const now = Date.now();
   const replying = typeof pointed.to === "number" ? byN.get(pointed.to) ?? null : null;
   const prompt = questions && typeof pointed.to === "string" && questions.item.content.open.includes(pointed.to)
     ? questionAnchor(questions.item.id, pointed.to) : null;
-  const context = privateMode && replying ? replyContext(chains.host.review, replying) : undefined;
+  const context = replying ? replyContext(chains.host.review, replying) : undefined;
   const point = (to: Pointed["to"], focus: Pointed["focus"]) => setPointed({ to, focus });
   /**
    * Sends the box's words to what it points at, `to`. A refusal that lands once the box points elsewhere is said at once
@@ -1478,14 +1385,14 @@ function WholeComments({ about, chains: all, shown, goneDives = [], questions }:
       if (chain === undefined) return [];
       // Collapse only settled exchanges. A specific return, draft or reply
       // always takes precedence. Keep interleaved entries in their original order.
-      const resolved = privateMode && chain.state === "approved" && allowFold &&
+      const resolved = (chain.state === "approved") && allowFold &&
         replying !== chain && !chains.drafts.has(draftKey({ kind: "chain", n: chain.n }));
       const folded = resolved && asked !== chain.n && !expanded.has(chain.n);
       const first = one.entry === chain.entries[0];
       if (folded && !first) return [];
       const day = days[i] ?? "";
       return [
-        ...((privateMode && days[0] === days.at(-1)) || (i > 0 && days[i - 1] === day)
+        ...(((days[0] === days.at(-1))) || (i > 0 && days[i - 1] === day)
           ? []
           : [
               <li key={`day ${day}`} {...QUIET} className="flex min-w-0 items-center gap-3 text-xs text-fg-muted before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border" data-comments-day>
@@ -1514,7 +1421,7 @@ function WholeComments({ about, chains: all, shown, goneDives = [], questions }:
         ...(one.last && !folded
           ? [
               // Keyed by its chain, so an entry that lands at the end leaves it, and the focus in it, where they are.
-              <li key={`foot ${chain.n}`} {...QUIET} tabIndex={-1} className={cn("grid min-w-0 gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring", privateMode ? "-mt-1" : "-mt-2")} data-chain-card={chain.n}>
+              <li key={`foot ${chain.n}`} {...QUIET} tabIndex={-1} className={cn("grid min-w-0 gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring", "-mt-1")} data-chain-card={chain.n}>
                 <ChainFoot chain={chain} mine={one.mine} replying={replying === chain} onReply={chains.settled ? null : () => point(chain.n, "show")} />
               </li>,
             ]
@@ -1552,25 +1459,14 @@ function WholeComments({ about, chains: all, shown, goneDives = [], questions }:
     </li>;
   });
   const showPrompts = !!questions && (!!prompts?.length || questions.item.dives.some(d => d.section === "needs"));
-  const empty = chains.settled ? (whole.length === 0 ? "A comment on a section the page no longer draws sits here." : null) : said.length === 0 ? words.empty : null;
   const body = (
     <>
-      {privateMode && about.kind === "review" && (
+      {(about.kind === "review") && (
         <div className="flex flex-wrap items-center gap-1">
-          <LearnTools about={about} />
+          <LearnTools />
         </div>
       )}
-      {goneDives.map((id) => (
-        <div key={id} className="grid min-w-0 gap-2" data-gone-dives={id}>
-          <p className="text-xs text-fg-muted">{GONE}</p>
-          <SectionDives section={id} />
-        </div>
-      ))}
-      {empty !== null && !privateMode && (
-        <p className="text-base text-fg-muted" data-comments-empty-note>
-          {empty}
-        </p>
-      )}
+
       {/* The log is in the page before its first entry, since a live region drawn with that entry may not announce it. */}
       <div
         ref={log}
@@ -1592,9 +1488,9 @@ function WholeComments({ about, chains: all, shown, goneDives = [], questions }:
       >
         {showPrompts && <div ref={questions.list} data-section="needs" className="grid min-w-0 gap-2">
           <ol className="grid min-w-0 gap-4">{prompts}</ol>
-          <SectionDives section="needs" />
+
         </div>}
-        {rows.length > 0 && <ol className={cn("grid min-w-0", privateMode ? "gap-3" : "gap-4")}>{rows}</ol>}
+        {rows.length > 0 && <ol className={cn("grid min-w-0", "gap-3")}>{rows}</ol>}
       </div>
       {!chains.settled && (
         <div
@@ -1632,7 +1528,6 @@ function WholeComments({ about, chains: all, shown, goneDives = [], questions }:
               label={`Your next words on the ${chainName(replying)}`}
               placeholder="Write a reply…"
               boxRef={box}
-              thread={replying.discuss.kind}
               conversation
             />
           )}
@@ -1651,13 +1546,8 @@ function WholeComments({ about, chains: all, shown, goneDives = [], questions }:
   );
 }
 
-/**
- * The item's Comments, after Also on file and before Threads: the dives whose section is gone, the conversation about the
- * whole item, and its box. `shown` is `pageOf`'s word on whether it is drawn, and `goneDives` the sections of the dives
- * the page no longer draws.
- */
-export function CommentsFoot({ item, shown, goneDives, questionList }: { item: ItemView; shown: boolean; goneDives: readonly SectionId[]; questionList?: React.RefObject<HTMLDivElement | null> }) {
-  return <WholeComments about={{ kind: "item", item: item.id }} chains={item.chains} shown={shown} goneDives={goneDives}
+export function CommentsFoot({ item, shown, questionList }: { item: ItemView; shown: boolean; questionList?: React.RefObject<HTMLDivElement | null> }) {
+  return <WholeComments about={{ kind: "item", item: item.id }} chains={item.chains} shown={shown}
     questions={questionList && { item, list: questionList }} />;
 }
 
@@ -1750,7 +1640,7 @@ export const QUESTION_HINT = "Ask (Alt+Enter) is answered here. Request change (
 
 /**
  * The box under a question of Needs you, in the question's own card. Its words start a chain that quotes the question
- * whole, as a comment box on its words would, with Discuss in T3, Ask and Request change. It starts one line tall and
+ * whole, as a comment box on its words would, with Ask and Request change. It starts one line tall and
  * shows its buttons once it has the focus or holds words. Its words are kept for the review under the question, so they
  * wait through a move to another item, the panel opening or closing, and a refusal, and words on their way take no
  * second send. A refusal that lands once no box shows them, since the card was dismissed, the user went to another item
@@ -1927,7 +1817,7 @@ export function ChainLayer({
   goneNow.current = new Set(gone);
   const frame = useRef<HTMLDivElement>(null);
   const settled = review.review.settledAt !== null;
-  const privateRail = !!review.privateRuntime || review.ownership === "peer";
+
   // A writer prompt has no chain number until the first message is accepted.
   // Opening or closing an untouched prompt never creates a pending request.
   const [questionId, openQuestion] = useState<string | ChainN | null>(null);
@@ -1936,13 +1826,13 @@ export function ChainLayer({
   const origin = question?.anchor;
   const prompt = item.content.open.find(text => typeof questionId === "string" ? text === questionId
     : origin?.kind === "section" && questionAnchor(item.id, text).quote === origin.quote);
-  const inQuestions = (chain: ChainView) => privateRail && opensQuestion(chain.anchor, item);
-  const inComments = (chain: ChainView) => aboutWhole(chain.anchor) || (!!review.privateRuntime && inQuestions(chain));
+  const inQuestions = (chain: ChainView) => opensQuestion(chain.anchor, item);
+  const inComments = (chain: ChainView) => aboutWhole(chain.anchor) || (inQuestions(chain));
   const marked = item.chains.flatMap((chain) => (aboutWhole(chain.anchor) || inQuestions(chain) ? [] : [{ chain, about: chain.anchor }]));
   const [box, setBox] = useState<Box | null>(null);
   const [card, setCard] = useState<ChainN | null>(null);
   const [selected, selectDiscussion] = useState<ChainN | null>(null);
-  const lead = privateRail ? leadDiscussion(marked.map(({ chain }) => chain), selected) : undefined;
+  const lead = leadDiscussion(marked.map(({ chain }) => chain), selected);
   /** The card over the content opened to be read, which takes the focus itself and leaves the caret out of its box. */
   const [reading, setReading] = useState<ChainN | null>(null);
   const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
@@ -1994,7 +1884,7 @@ export function ChainLayer({
     if (still) {
       paint("comment", null);
       setBox(null);
-      if (privateRail) selectDiscussion(done.chain);
+      selectDiscussion(done.chain);
       if (open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
       else focusNext.current = `${markerOf(done.chain)}, ${marginCardOf(done.chain)}`;
     }
@@ -2011,8 +1901,7 @@ export function ChainLayer({
     setCard(opening ? n : null);
     // In the margin the card takes its marker's place, so the focus goes on to the card.
     if (opening && state.current.layout === "margin") {
-      if (privateRail) setShowing(n);
-      else focusNext.current = marginCardOf(n);
+      setShowing(n);
     }
   };
   const closeCard = () => {
@@ -2026,7 +1915,7 @@ export function ChainLayer({
   /** The card that holds the focus paints the words its chain quotes, and the paint goes with the focus. */
   const paints = (n: ChainN): Paints => ({
     onFocus: () => {
-      if (privateRail && card === null) selectDiscussion(n);
+      if ((card === null)) selectDiscussion(n);
       const quote = quotes.current.get(n);
       painted.current = quote === undefined ? null : n;
       paint("chain", quote === undefined ? null : [quote]);
@@ -2042,7 +1931,7 @@ export function ChainLayer({
   const chains: Chains = {
     ...shared,
     inComments,
-    openPrompt: privateRail && !review.privateRuntime ? openQuestion : undefined,
+    openPrompt: undefined,
     approve: async (n) => {
       const now = state.current;
       // A card in the margin folds to its marker once its chain is approved, so the marker takes the focus.
@@ -2097,8 +1986,8 @@ export function ChainLayer({
   // A marker expansion stops being temporary when the same card becomes
   // the main discussion. Its existing focus and contents stay in place.
   useEffect(() => {
-    if (layout === "margin" && marked.some(({ chain }) => chain.n === card && (privateRail ? chain.n === lead : !foldsInMargin(chain)))) setCard(null);
-  }, [layout, card, item.chains, privateRail, lead]);
+    if (layout === "margin" && marked.some(({ chain }) => chain.n === card && ((chain.n === lead)))) setCard(null);
+  }, [layout, card, item.chains, lead]);
   useEffect(
     () => () => {
       paint("comment", null);
@@ -2118,11 +2007,8 @@ export function ChainLayer({
     const onSelection = now.marked.find(({ chain }) => chain.n === n)?.chain;
     setBox(null);
     paint("comment", null);
-    if (privateRail && !review.privateRuntime && item.chains.some(chain => chain.n === n && inQuestions(chain))) {
-      openQuestion(n);
-      return;
-    }
-    if (privateRail && onSelection) {
+
+    if (onSelection) {
       selectDiscussion(n);
       if (!foldsInMargin(onSelection)) setCard(null);
     }
@@ -2155,7 +2041,7 @@ export function ChainLayer({
     const origin = root.getBoundingClientRect();
     const now = state.current;
     const chains = now.marked.length > 0;
-    const { layout, shift } = layoutOf(root, pane, cardWidth, chains, !!review.privateRuntime);
+    const { layout, shift } = layoutOf(root, pane, cardWidth, chains, true);
     const last = shifted.current;
     const report = shiftReport(last?.px ?? null, shift, last !== null && last.chains !== chains ? "chains" : "width");
     if (report !== null) onShift(report);
@@ -2228,7 +2114,7 @@ export function ChainLayer({
     if (showing === null) return;
     const chain = item.chains.find((other) => other.n === showing);
     if (chain === undefined || (!inComments(chain) && layout === "markers")) return setShowing(null);
-    if (privateRail && !inComments(chain) && measured.current && !samePlaced(placed, measured.current)) return;
+    if (!inComments(chain) && measured.current && !samePlaced(placed, measured.current)) return;
     const target = frame.current?.querySelector<HTMLElement>(inComments(chain) ? commentsCardOf(chain.n) : marginCardOf(chain.n));
     if (target == null) return;
     // An exact fix link will be restored by the workspace on the next frame.
@@ -2275,18 +2161,18 @@ export function ChainLayer({
 
   // A temporary expansion replaces the lead discussion until dismissed.
   // Never stack a blank reply box for each selection in the private rail.
-  const folded = (chain: ChainView) => privateRail ? chain.n !== (card ?? lead) : foldsInMargin(chain) && card !== chain.n;
+  const folded = (chain: ChainView) => (chain.n !== (card ?? lead));
   const top = (n: ChainN) => spots.get(n)?.top ?? 0;
   const opened = placed.opened !== null && placed.opened.n === card ? marked.find(({ chain }) => chain.n === card)?.chain : undefined;
   return (
-    <div ref={frame} className={cn("relative grid min-w-0 gap-4", review.privateRuntime ? "px-4" : "pr-8")} data-chain-layer={layout}>
+    <div ref={frame} className={cn("relative grid min-w-0 gap-4", "px-4")} data-chain-layer={layout}>
       <ChainContext.Provider value={chains}>
         {children}
         {layout === "markers" &&
           marked.map(({ chain }) => {
             const spot = spots.get(chain.n);
             return spot === undefined ? null : (
-              <div key={chain.n} className={cn("absolute", review.privateRuntime ? "-right-3" : "right-0")} style={{ top: spot.top }} data-no-dive data-chain-strip>
+              <div key={chain.n} className={cn("absolute", "-right-3")} style={{ top: spot.top }} data-no-dive data-chain-strip>
                 <ChainMarker chain={chain} at={spot.at} open={card === chain.n} dialog onToggle={() => toggle(chain.n)} />
               </div>
             );
@@ -2294,7 +2180,7 @@ export function ChainLayer({
         {prompt && <QuestionThread item={item} prompt={prompt} chain={question} close={() => openQuestion(null)} />}
         <MarginDialogs>
           {layout === "margin" && marked.length > 0 && (
-            <ul aria-label="Comments beside the item" className="absolute inset-y-0 w-margin" style={{ left: review.privateRuntime ? "100%" : `calc(100% + ${MARGIN_INSET}px)` }} data-no-dive data-chain-margin>
+            <ul aria-label="Comments beside the item" className="absolute inset-y-0 w-margin" style={{ left: "100%" }} data-no-dive data-chain-margin>
               {/* Drawn top down, so Tab walks the margin in the order it reads. */}
               {[...marked]
                 .sort((a, b) => top(a.chain.n) - top(b.chain.n))
@@ -2311,7 +2197,7 @@ export function ChainLayer({
                       key={chain.n}
                       ref={watchChain}
                       chain={chain}
-                      onClose={card === chain.n && (privateRail || foldsInMargin(chain)) ? closeCard : undefined}
+                      onClose={card === chain.n && (true) ? closeCard : undefined}
                       chips={false}
                       gone={spot?.at === "gone"}
                       className="absolute inset-x-0"

@@ -40,7 +40,7 @@ import {
   type Owes,
   type RoundFacts,
 } from "./machines";
-import type { ChainRow, ProjectRow, RoundRow, Store, ThreadRow } from "./store";
+import type { ChainRow, ProjectRow, RoundRow, Store } from "./store";
 import {
   fail,
   ok,
@@ -94,7 +94,6 @@ const UNDERWAY: Readonly<Record<Exclude<RoundKind, "changes">, string>> = {
   sync: "A sync round is still being sent or worked on. Send another once the author has finished.",
   tighten: "A tighten round is still being sent or worked on. Send another once the author has finished.",
 };
-const NO_COORDINATOR = "This copy of Review Assistant can't hand out changes one writer at a time, so it sends none.";
 /** What `review reply` is told on a settled review, from the author or an Ask's thread. */
 export const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. Settle this T3 thread and stop.";
 
@@ -124,10 +123,6 @@ export type RoundsHost = {
   readonly tighten: (review: ReviewSummary) => TightenWork | null;
   /** Starts a T3 thread from the folders a thread on the tip branch starts from, in the same order. */
   readonly start: (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => Promise<StartResult>;
-  /** Asks T3 where a thread's page is and stores it. It never rejects. */
-  readonly link: (review: ReviewId, n: ThreadN, thread: ThreadId) => Promise<void>;
-  /** Tells an author a settle closed that the review is settled, as the settle tells each thread it closes. */
-  readonly settled: (review: ReviewId, closed: ThreadRow) => void;
 };
 
 
@@ -150,43 +145,39 @@ export class Rounds {
   readonly #watch: T3Watch<RoundStatus>;
   /** The deliveries on their way, one lane for each review, so its rounds reach T3 in order. */
   readonly #lanes: Lanes;
-  /** A private runtime's changes rounds, one writer to a checkout. Null for external T3, whose rounds go to the author whole. */
-  readonly #delivery: Delivery | null;
-  readonly #coordination: Coordinator | null;
+  /** Coordinate change requests so only one writer can hold a checkout. */
+  readonly #delivery: Delivery;
+  readonly #coordination: Coordinator;
 
   constructor(host: RoundsHost) {
     this.#host = host;
     this.#store = host.store;
     this.#watch = new T3Watch<RoundStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, shown: host.shown, restPolls: 1 });
     this.#lanes = new Lanes(host.track);
-    this.#coordination = host.bridge.runtimeKind === "private" ? host.store.coordination : null;
-    this.#delivery =
-      this.#coordination === null
-        ? null
-        : new Delivery({
-            store: host.store,
-            bridge: host.bridge,
-            managed: host.managed,
-            coordination: this.#coordination,
-            closed: host.closed,
-            log: host.log,
-            track: host.track,
-            changed: host.changed,
-            tip: host.tip,
-            opening: (review, round, chains) => [
-              formatRoundMessage({ review, round, cli: host.cli, home: host.agentHome, kind: "changes", chains }),
-              host.guidance?.(review),
-            ].filter(Boolean).join("\n\n"),
-            started: (review, round, title, thread) => this.#writerStarted(review, round, title, thread),
-            reached: (review, round, thread) => this.#handTo(review, round, thread),
-            recovered: (review, chain, thread, text) => this.#recovered(review, chain, thread, text),
-          });
+    this.#coordination = host.store.coordination;
+    this.#delivery = new Delivery({
+      store: host.store,
+      bridge: host.bridge,
+      managed: host.managed,
+      coordination: this.#coordination,
+      closed: host.closed,
+      log: host.log,
+      track: host.track,
+      changed: host.changed,
+      tip: host.tip,
+      opening: (review, round, chains) => [
+        formatRoundMessage({ review, round, cli: host.cli, home: host.agentHome, kind: "changes", chains }),
+        host.guidance?.(review),
+      ].filter(Boolean).join("\n\n"),
+      started: (review, round, title, thread) => this.#writerStarted(review, round, title, thread),
+      reached: (review, round, thread) => this.#handTo(review, round, thread),
+      recovered: (review, chain, thread, text) => this.#recovered(review, chain, thread, text),
+    });
   }
 
   /** A round the app never heard back about reads as not sent, with a note to look in T3 first. The app never sends twice by itself. */
   reopen(): void {
     const delivery = this.#delivery;
-    if (delivery === null) return this.#store.failSendingRounds(CLOSED_MID_SEND);
     // The coordinator knows which of its rounds were on their way, so only the others read as not sent.
     for (const { id } of this.#store.reviews()) for (const round of this.#store.roundsToSend(id)) if (!delivery.planned(id, round.n)) this.#store.markRoundFailed(id, round.n, CLOSED_MID_SEND);
     delivery.reopen();
@@ -206,7 +197,7 @@ export class Rounds {
     const facts = rows.map((chain) => chain.facts);
     const approved = new Set(rows.flatMap((chain) => (chain.facts.approvedAt === null ? [] : [chain.n])));
     const settled = review.settledAt !== null;
-    return new Map(rounds.map((round) => [round.n, (round.kind === "changes" ? this.#delivery?.roundStatus(review.id, round.n, approved, settled) : null) ?? roundStatus(factsOf(round, facts), round.author === null ? null : this.#watch.reading(keyOf(review.id, round.author)), settled)]));
+    return new Map(rounds.map((round) => [round.n, (round.kind === "changes" ? this.#delivery.roundStatus(review.id, round.n, approved, settled) : null) ?? roundStatus(factsOf(round, facts), round.author === null ? null : this.#watch.reading(keyOf(review.id, round.author)), settled)]));
   }
 
   /** The review's latest round of a kind while it is not over, with how it stands. Null when there is none. */
@@ -224,7 +215,7 @@ export class Rounds {
    * which its state reads too.
    */
   view(review: ReviewSummary, chains: readonly ChainRow[], statuses: ReadonlyMap<RoundN, RoundStatus>, titles: ReadonlyMap<ItemId, string>, ask: (chain: ChainRow) => AskStatus | null): ReviewRounds {
-    const assigned = this.#coordination?.assignments(review.id).flatMap((assignment) => assignment.requests) ?? [];
+    const assigned = this.#coordination.assignments(review.id).flatMap((assignment) => assignment.requests);
     const owed = ({ n, facts }: ChainRow, round: RoundN): boolean => {
       const mine = assigned.filter((request) => request.chain === n && request.round === round);
       return mine.length === 0 ? chainReply(facts, new Set([round])) === "owed" : facts.approvedAt === null && mine.some(owesReply);
@@ -250,18 +241,18 @@ export class Rounds {
 
   /** The rounds a thread was sent whole, by number. A Retry that reaches another author makes it that author's round. */
   #sentTo(review: ReviewId, thread: ThreadN): Set<RoundN> {
-    return new Set(this.#store.rounds(review).flatMap((round) => (round.author === thread && this.#delivery?.planned(review, round.n) !== true ? [round.n] : [])));
+    return new Set(this.#store.rounds(review).flatMap((round) => (round.author === thread && this.#delivery.planned(review, round.n) !== true ? [round.n] : [])));
   }
 
   /** The requests a thread was assigned and no later ones, so that a chain's newer words wait for their own turn. */
   #assignedTo(review: ReviewId, thread: ThreadN, assignment: number | null = null): readonly CoordinatedRequest[] {
     const approved = new Set(this.#store.reviewChains(review).flatMap((chain) => (chain.facts.approvedAt === null ? [] : [chain.n])));
-    return (this.#coordination?.requestsOf(review, thread, assignment) ?? []).filter((request) => !approved.has(request.chain));
+    return this.#coordination.requestsOf(review, thread, assignment).filter((request) => !approved.has(request.chain));
   }
 
   /** Whether a round was ever sent to a thread. Its work is then on the tip, whatever mode it was started in. */
   sentAny(review: ReviewId, thread: ThreadN): boolean {
-    return this.#sentTo(review, thread).size > 0 || this.#coordination?.wrote(review, thread) === true;
+    return this.#sentTo(review, thread).size > 0 || this.#coordination.wrote(review, thread) === true;
   }
 
   /** The sync or tighten round among `rounds` sent to a thread that it still owes work on, as `choreOwed` decides. At most one. */
@@ -274,7 +265,7 @@ export class Rounds {
    * was on a sync or tighten round.
    */
   #answers(review: ReviewId, thread: ThreadN, rounds: readonly RoundRow[]): boolean {
-    return this.#store.author(review) === thread || (this.#delivery !== null && (["sync", "tighten"] as const).some((kind) => Rounds.#choresOwed(rounds, thread, kind).length > 0));
+    return this.#store.author(review) === thread || ((["sync", "tighten"] as const).some((kind) => Rounds.#choresOwed(rounds, thread, kind).length > 0));
   }
 
   /**
@@ -314,7 +305,7 @@ export class Rounds {
     if (rounds.length === 0 && sync.length === 0 && tighten.length === 0) return null;
     const owing = new Set(rounds);
     const [given] = assigned;
-    const withheld = new Set(given?.assignment == null ? [] : this.#coordination?.withheld(review.id, given.assignment).map(requestKey));
+    const withheld = new Set(given?.assignment == null ? [] : this.#coordination.withheld(review.id, given.assignment).map(requestKey));
     return {
       ...(given?.assignment == null ? {} : { assignment: given.assignment }),
       rounds,
@@ -375,9 +366,9 @@ export class Rounds {
     if (text === null) return fail("usage", WORDS_USAGE);
     const took = this.#store.transaction(() => {
       this.#store.insertChainEntry(id, chain.n, { kind: "reply", text, by: { kind: "author", thread: caller.n } }, this.#at());
-      return mine ? (this.#coordination?.reply(id, caller.n, chain.n, this.#store.chain(id, chain.n)?.facts.entries.at(-1)?.seq ?? 0, text, input.outcome ?? null, assignment) ?? null) : null;
+      return mine ? (this.#coordination.reply(id, caller.n, chain.n, this.#store.chain(id, chain.n)?.facts.entries.at(-1)?.seq ?? 0, text, input.outcome ?? null, assignment) ?? null) : null;
     });
-    if (took !== null) this.#delivery?.replied(took);
+    if (took !== null) this.#delivery.replied(took);
     this.#host.changed(id);
     // The reply answers every request before it, so its own chain owes nothing now.
     const owed = chains.flatMap(({ n, facts }) => (n !== chain.n && (chainReply(facts, sent) === "owed" || assigned.some((request) => request.chain === n && owesReply(request))) ? [n] : []));
@@ -385,7 +376,7 @@ export class Rounds {
   }
 
   planningInput(id: ReviewId, only: SendBatch["only"]) {
-    return this.#delivery?.planningInput(id, only);
+    return this.#delivery.planningInput(id, only);
   }
 
   // ---- what the user does ----
@@ -399,14 +390,14 @@ export class Rounds {
     if (action.kind === "send_sync" || action.kind === "send_tighten") return this.#sendChore(review, project, action.kind === "send_sync" ? "sync" : "tighten");
     const id = review.id;
     if (action.kind === "send_round" && this.#store.openRequests(id) === 0) return fail("invalid_action", EMPTY);
-    if (action.kind === "send_round" && this.#host.bridge.runtimeKind === "private") {
+    if ((action.kind === "send_round")) {
       // Send now takes its one request alone, which `enrol` checks may go alone before anything is written.
       if (this.#host.managed && !routing) return fail("invalid_action", "Plan the requests before assigning them.");
       const { only, batchToken } = action;
       const plan = action.plan;
-      return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan, routing);
+      return this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan, routing);
     }
-    if (action.kind === "retry_round" && this.#delivery?.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
+    if (action.kind === "retry_round" && this.#delivery.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
     if (action.kind === "retry_round") {
       const all = this.#store.rounds(id);
       const round = all.find((r) => r.n === action.round);
@@ -415,8 +406,8 @@ export class Rounds {
       if (round.kind !== "changes" && !latestOfKind(round, all)) return fail("invalid_action", REPLACED[round.kind]);
       if (!roundRetries(status)) return fail("invalid_action", NOT_AT_REST);
       // A round from before the coordinator is queued now, rather than sent whole to a session that may be in another folder.
-      if (round.kind === "changes" && this.#host.bridge.runtimeKind === "private") {
-        return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, action.round, () => action.round);
+      if ((round.kind === "changes")) {
+        return this.#delivery.enrol(review, project, action.round, () => action.round);
       }
       // A tighten round reads no code, so it needs no checkout of the tip. A sync reads the tip's code, as a changes round changes it.
       if (round.kind === "tighten") return this.#queued(id, () => this.#store.resendRound(id, action.round));
@@ -424,8 +415,7 @@ export class Rounds {
     const tip = await this.#host.tip(review, project);
     if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
     if (tip.tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then send the round again.`);
-    const at = this.#at();
-    return this.#queued(id, () => (action.kind === "send_round" ? this.#store.transaction(() => this.#store.takeOpenRound(id, at)) : this.#store.resendRound(id, action.round)));
+    return this.#queued(id, () => this.#store.resendRound(id, action.round));
   }
 
   /**
@@ -461,19 +451,19 @@ export class Rounds {
 
   // ---- one writer to a checkout ----
 
-  /** A review's assignments, their requests, attempts and holds, and who has its checkouts. Null with external T3. */
-  coordination(review: ReviewId): CoordinationView | null {
-    return this.#delivery?.view(review) ?? null;
+  /** A review's assignments, their requests, attempts and holds, and who has its checkouts. */
+  coordination(review: ReviewId): CoordinationView {
+    return this.#delivery.view(review);
   }
 
   /** What the user does about an assignment or a hold. `Reviews` runs it in the review's queue. */
   coordinate(review: ReviewSummary, project: ProjectRow, action: AssignmentAction): Promise<Result<null>> {
-    return this.#delivery?.act(review, project, action) ?? Promise.resolve(fail("unavailable", NO_COORDINATOR));
+    return this.#delivery.act(review, project, action);
   }
 
   /** Stores the commit the open round's requests were written against. `Reviews` calls it after each new request. */
   async noteRequests(review: ReviewSummary, project: ProjectRow): Promise<void> {
-    await this.#delivery?.noteRequests(review, project);
+    await this.#delivery.noteRequests(review, project);
   }
 
   /** Makes a thread the review's author and the round's, inside the caller's transaction. A round's next group may go to another thread. */
@@ -496,9 +486,6 @@ export class Rounds {
     const written = this.#authorRow(id, title, thread);
     if (written === null) return null;
     this.#handTo(id, n, written.author);
-    this.#host.track(this.#host.link(id, written.author, thread));
-    const row = written.settled ? this.#store.thread(id, written.author) : null;
-    if (row !== null) this.#host.settled(id, row);
     return written.author;
   }
 
@@ -515,7 +502,7 @@ export class Rounds {
   async #sendWaiting(id: ReviewId): Promise<void> {
     for (;;) {
       if (this.#host.closed()) return;
-      const round = this.#store.roundsToSend(id).find(({ n }) => this.#delivery?.planned(id, n) !== true);
+      const round = this.#store.roundsToSend(id).find(({ n }) => this.#delivery.planned(id, n) !== true);
       const review = this.#store.review(id);
       const project = review === null ? null : this.#store.project(review.projectId);
       if (round === undefined || review === null || project === null) return;
@@ -571,7 +558,7 @@ export class Rounds {
     const id = review.id;
     const title = threadTitle({ kind: "review", purpose: "rounds" }, null, review.title);
     // A private session starts where it is told, so it is told the tip's own checkout when there is one.
-    const cwd = this.#host.bridge.runtimeKind === "private" ? (await this.#host.tip(review, project)).tipCheckout : null;
+    const cwd = (await this.#host.tip(review, project)).tipCheckout;
     if (this.#host.closed()) return;
     const input = { title, message, worktree: null, source: { role: "writer" as const } };
     const started = await (cwd === null ? this.#host.start(review, project, input)
@@ -587,12 +574,8 @@ export class Rounds {
     });
     // The review was deleted while T3 answered. The thread it started is told nothing, as a deleted review's threads never are.
     if (written === null) return;
-    this.#host.track(this.#host.link(id, written.author, started.thread));
-    // A settle while T3 answered closed every thread it had, and this one is told as they were.
     if (written.settled) {
       this.#host.changed(id);
-      const row = this.#store.thread(id, written.author);
-      if (row !== null) this.#host.settled(id, row);
       return;
     }
     this.#reached(id, n, written.author, started.thread, true);
@@ -699,7 +682,7 @@ export class Rounds {
    */
   async poll(): Promise<void> {
     if (this.#host.closed()) return;
-    await this.#delivery?.poll();
+    await this.#delivery.poll();
     if (this.#host.closed()) return;
     await this.#watch.poll(() => this.#owed().map(({ review, author, thread }) => this.#watched(review, author, thread)));
   }
@@ -707,7 +690,6 @@ export class Rounds {
   /** The authors to read. A writer the coordinator reads is left out, unless it owes the review a sync or tighten round too. */
   #owed(): ReturnType<Store["authorsOwed"]> {
     const owed = this.#store.authorsOwed();
-    if (this.#delivery === null) return owed;
     return owed.filter(({ review, author }) => {
       const all = this.#store.rounds(review);
       return Rounds.#choresOwed(all, author, "sync").length > 0 || Rounds.#choresOwed(all, author, "tighten").length > 0 || this.#sentTo(review, author).size > 0;

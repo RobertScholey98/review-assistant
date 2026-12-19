@@ -36,7 +36,7 @@ import { paneIn, PanePlaces, PaneRow, usePaneSlots } from "./panes/PaneRow";
 import { PaneWindow, WaitingRow } from "./panes/PaneWindow";
 import { useOnScreen, usePaneWindows, useSettled, type Destination } from "./panes/usePaneWindows";
 import { adrift, boundsOf, canOpenWindows, find, focused, isElement, isHTMLElement, listen, mainWindow, outOfSight, raise, viewOf, windowOfNode } from "./panes/windows";
-import type { DiveHandle } from "./Dives";
+import type { SelectionHandle } from "./Selection";
 import { OwnerWindow } from "./hooks/use-owner-window";
 import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
@@ -62,7 +62,7 @@ import { ReviewStatus } from "./ReviewStatus";
 import { useItemContext } from "./navigation/ItemContext";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
 import { RoundsControls } from "./Rounds";
-import type { Act } from "./Threads";
+import type { Act } from "./api";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
 import { RouteLink } from "./verification/RouteLink";
@@ -247,8 +247,8 @@ export function ReviewWorkspace({
   const atGroup = groups.findIndex((group) => group.items.some((i) => i.id === itemId));
   const current = groups[atGroup];
   const boundary = current?.items.at(-1)?.id === itemId;
-  const checkpoint = !!(view?.privateRuntime && current && page.kind === "item" && page.checkpoint);
-  const chapter = view?.privateRuntime && current && current.items.length > 1 ? current : undefined;
+  const checkpoint = !!((view != null) && current && page.kind === "item" && page.checkpoint);
+  const chapter = (view != null) && current && current.items.length > 1 ? current : undefined;
   const mode = useChapter(memory, chapter);
   const continuous = !checkpoint && mode.layout === "flow" ? chapter : undefined;
   const { rows, loaded: details, item, itemError } = useItemWindow(api, reviewId, listing, continuous, revision, itemTurn);
@@ -279,7 +279,7 @@ export function ReviewWorkspace({
   // restores the file's layout unless the reviewer explicitly changes it here.
   const [layoutChoice, setLayoutChoice] = useState<Target | undefined>();
   const revealPassage = jump && jump !== layoutChoice && (jump.chain || jump.page.kind !== "overview");
-  const workspace = !!view?.privateRuntime && page.kind !== "comments" && !checkpoint;
+  const workspace = !!(view != null) && page.kind !== "comments" && !checkpoint;
   const chatRef = useRef<ChatHandle>(null);
   const [chatEnabled, enableChat] = useState(() => memory.fields.chatOpen === true);
   const chatOpen = workspace && chatEnabled;
@@ -375,7 +375,7 @@ export function ReviewWorkspace({
   const sizing = { ...VIEWER, fallback: clampWidth(defaultViewerWidth(room), VIEWER) };
   const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
   // Reserve room for the workspace frame as well as the open panes.
-  const paneMinimum = !view?.privateRuntime ? null : workspace && panels.panes.length > 1 ? panels.minimum + 24 : 0;
+  const paneMinimum = !(view != null) ? null : workspace && panels.panes.length > 1 ? panels.minimum + 24 : 0;
   useLayoutEffect(() => onPaneMinimum(paneMinimum), [onPaneMinimum, paneMinimum]);
   // The visible slot can hold a different pane after a toggle, even
   // when the scroller stays at the same horizontal offset.
@@ -482,7 +482,7 @@ export function ReviewWorkspace({
     return () => { delete trigger.dataset.sourceOrigin; };
   }, [viewer, viewerOrigin]);
   const readingRoot = () => activeArticle(scroller.current) ?? scroller.current;
-  const dives = useRef<DiveHandle>(null);
+  const dives = useRef<SelectionHandle>(null);
   const needs = useRef<NeedsHandle>(null);
   /** The element over the page scroller that holds an item's bar, while an item is on the page. */
   const [bar, setBar] = useState<HTMLDivElement | null>(null);
@@ -691,7 +691,7 @@ export function ReviewWorkspace({
       else if (!settled) setVerifying("finish");
       else onPage({ kind: "overview" });
     } else if (shown && (boundary || !after)) {
-      if (view?.privateRuntime && current) onPage({ kind: "item", item: shown.id, checkpoint: true });
+      if ((view != null) && current) onPage({ kind: "item", item: shown.id, checkpoint: true });
       else setStatus("checkpoint");
     } else if (after) open(after.id);
   }, [itemId, shown, boundary, items, position, go, onPage, checkpoint, settled, view, current]);
@@ -781,7 +781,7 @@ export function ReviewWorkspace({
     const turn = pageTurn.current;
     approving.current = true;
     const already = shown.approval.state === "approved";
-    const after = already ? view : await send({ kind: "approve", item: shown.id, ...(view?.privateRuntime && { advance: true }) });
+    const after = already ? view : await send({ kind: "approve", item: shown.id, ...((view != null) && { advance: true }) });
     approving.current = false;
     if (!mounted.current || after === null || turn !== pageTurn.current || displayed.current?.item?.id !== shown.id) return;
     const receipt = after.justApproved;
@@ -987,7 +987,7 @@ export function ReviewWorkspace({
 
   // The workspace provides its own item controls below the panes.
   // Other layouts reserve space above the scroller for the item bar.
-  const pageTitle = checkpoint ? current?.title ?? "Reading checkpoint" : page.kind === "comments" ? (view?.privateRuntime ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
+  const pageTitle = checkpoint ? current?.title ?? "Reading checkpoint" : page.kind === "comments" ? ((view != null) ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   const scroll = (children: ReactNode, head?: boolean) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollPane
@@ -1160,7 +1160,7 @@ export function ReviewWorkspace({
           </article>;
         }) : renderItem(shown, true), true)}
         <VerdictBar
-          position={(continuous || view.privateRuntime) && position >= 0 ? position : undefined}
+          position={(position >= 0) ? position : undefined}
           noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
           item={shown}
@@ -1377,7 +1377,7 @@ export function ReviewWorkspace({
           {reviewWidth !== undefined && !reviewDesk.wrap && reviewPanels.limits.review && <ResizeHandle edge="left" value={reviewPanels.review} min={reviewPanels.limits.review.min} max={reviewPanels.limits.review.max}
             reset={reviewPanels.limits.review.fallback} onValueChange={width => reviewPanels.resize("review", width)} aria-label="Review width" />}
           <section id="pane-review" tabIndex={-1} hidden={maximised} style={{ width: reviewWidth }} className={cn("relative min-h-0 min-w-0 flex-col", reviewWidth === undefined ? "flex-1" : "shrink-0", !maximised && "flex", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}
-            data-private-reading={view?.privateRuntime && page.kind === "item" || undefined}
+            data-private-reading={(view != null) && page.kind === "item" || undefined}
             data-reading-split={inspecting && (!guideOpen || temporary) && !pageHeld || undefined}>
             <PaneGrip pane="review" />
             {content}
@@ -1471,7 +1471,7 @@ export function ReviewWorkspace({
       {status && view && <ReviewStatus
         api={api}
         revisit={status === "revisit"}
-        noteHost={view.privateRuntime || view.ownership === "peer" ? { review: view, api, tell, refresh: refreshItem, showNotice } : undefined}
+        noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
         onOrigin={({ about, seen }) => {
           go(about.item);
           if (about.kind === "diff") {

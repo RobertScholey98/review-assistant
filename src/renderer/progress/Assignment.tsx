@@ -27,7 +27,7 @@ function Resolve({ progress: p, assignment, hold, busy, submit, cancel }: WorkPr
   if (hold.kind === "edits") return (
     <div className="grid min-w-0 gap-2">
       <FileList rows={files} name="uncommitted files">{(file) => <p key={file.path} className="text-xs"><code>{file.path}</code>
-        {file.touches && " · Overlaps a request"}{file.reason && " · " + progressLabel(p.review, file.reason)}
+        {file.touches && " · Overlaps a request"}{file.reason && " · " + progressLabel(file.reason)}
       </p>}</FileList>
       {touches ? <p>Commit or set aside the overlapping edits before retrying.</p> : <>
         <label>Who made these edits and why?
@@ -54,7 +54,7 @@ function Resolve({ progress: p, assignment, hold, busy, submit, cancel }: WorkPr
       <fieldset className="grid min-w-0 gap-1.5" data-conflict={hold.id}>
         <legend className="pb-1"><DecisionHeading icon={GitFork}>Which change should the writer make?</DecisionHeading></legend>
         {hold.detail.pairs?.map(({ a, b, why }) => <p key={requestKey(a) + "/" + requestKey(b)} className="text-xs text-fg-muted">
-          {pair({ a, b })} · {progressLabel(p.review, why)}
+          {pair({ a, b })} · {progressLabel(why)}
         </p>)}
         {choices.map(({ key, request, origin, words, original }) => (
           <Button key={key} size="choice" disabled={busy || !words} aria-pressed={choice === key}
@@ -234,8 +234,8 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
   const linked = active?.kind === "session" ? sessions.find(s => s.key === active.key) : undefined;
   const stopped = interruption(linked, latest?.run);
   const problem = a.hold?.detail.pairs?.length ? null : a.hold?.message ?? a.problem;
-  const description = problem && progressLabel(p.review, problem);
-  const reason = description && p.review.privateRuntime ? description
+  const description = problem && progressLabel(problem);
+  const reason = description ? description
     .replace(/^T3 no longer has the writer's session, so the app can't tell whether it stopped\./, "We lost contact with the writer. It may still be running.")
     .replace("Every request is accounted for, which doesn't show that the writer stopped.", "All requests are accounted for.")
     .replace(/^T3 /, "The runtime ").replace(/\bT3 /g, "the runtime ") : description;

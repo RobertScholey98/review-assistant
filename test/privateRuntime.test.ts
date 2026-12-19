@@ -54,11 +54,13 @@ describe("private runtime", () => {
     }
     const home = tempDir("existing-");
     writeFileSync(dbFile(home), "legacy");
-    expect(() => checkReviewHome(home, "private", true)).toThrow("different runtime");
+    expect(() => checkReviewHome(home, true)).toThrow("different runtime");
     expect(readFileSync(dbFile(home), "utf8")).toBe("legacy");
     const fresh = tempDir("fresh-");
-    checkReviewHome(fresh, "private", true);
-    expect(() => checkReviewHome(fresh, "external")).toThrow("different runtime");
+    checkReviewHome(fresh, true);
+    checkReviewHome(fresh);
+    writeFileSync(join(fresh, "runtime-mode"), "fixture");
+    expect(() => checkReviewHome(fresh)).toThrow("different runtime");
     expect(() => reviewRuntime({ REVIEW_RUNTIME: "privat" })).toThrow("REVIEW_RUNTIME");
     expect(() => reviewRuntime({ REVIEW_RUNTIME: "external" })).toThrow("REVIEW_RUNTIME");
     expect(() => reviewRuntime({ REVIEW_RUNTIME: "fixture" })).toThrow("REVIEW_RUNTIME");
@@ -69,7 +71,6 @@ describe("private runtime", () => {
     for (let launch = 0; launch < 2; launch++) {
       const server = await startServer({ home, trackerMs: 0 });
       try {
-        expect(server.service.privateRuntime).toBe(true);
         expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe("private");
         expect(readApi(home)?.port).toBe(server.port);
       } finally {
@@ -83,7 +84,7 @@ describe("private runtime", () => {
       const home = tempDir("legacy-");
       writeFileSync(file(home), "legacy");
       await expect(startServer({ home })).rejects.toThrow("different runtime");
-      expect(() => checkReviewHome(home, "external", true)).toThrow("different runtime");
+      expect(() => checkReviewHome(home, true)).toThrow("different runtime");
       expect(readFileSync(file(home), "utf8")).toBe("legacy");
       expect(existsSync(join(home, "runtime-mode"))).toBe(false);
       expect(existsSync(join(home, "blobs"))).toBe(false);
@@ -94,7 +95,7 @@ describe("private runtime", () => {
     const home = tempDir("marked-v1-");
     writeFileSync(join(home, "runtime-mode"), "external");
     expect(() => reviewRuntime({ REVIEW_HOME: home, REVIEW_RUNTIME: "fixture" })).toThrow("REVIEW_RUNTIME");
-    expect(() => checkReviewHome(home, "external", true)).toThrow("different runtime");
+    expect(() => checkReviewHome(home, true)).toThrow("different runtime");
     expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe("external");
   });
 

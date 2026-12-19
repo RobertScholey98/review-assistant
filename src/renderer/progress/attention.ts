@@ -19,7 +19,7 @@ export function attentionRows(review: ReviewView): Row[] {
   if (writer || (setup?.retry && !(setup.blocked && attention.some(e => e.target?.kind === "release")))) {
     const reason = setup?.retry?.blocked ?? setup?.blocked ?? setup?.retry?.reason ?? writer?.detail ?? "";
     rows.push({ key: "writer", title: "Review writer stopped · Check agent settings",
-      detail: progressLabel(review, reason), to: { kind: "agent" } });
+      detail: progressLabel(reason), to: { kind: "agent" } });
   }
   for (const lease of review.coordination?.leases ?? []) {
     if (!mayRelease(review, lease)) continue;
@@ -54,7 +54,7 @@ export function attentionRows(review: ReviewView): Row[] {
     if (event.kind !== "question" || event.chain === undefined) continue;
     if (questions.has(event.chain) || chains.find(c => c.n === event.chain)?.state === "approved") continue;
     questions.add(event.chain);
-    rows.push({ key: event.id, title: progressLabel(review, event.title), detail: progressLabel(review, event.detail),
+    rows.push({ key: event.id, title: progressLabel(event.title), detail: progressLabel(event.detail),
       to: { kind: "chain", chain: event.chain } });
   }
   for (const chain of chains) {
@@ -66,7 +66,7 @@ export function attentionRows(review: ReviewView): Row[] {
     if (!clarification && !followUp) continue;
     const reply = clarification ? chain.entries.find(e => e.seq === clarification.reply) : last;
     rows.push({ key: "reply/" + chain.n, title: clarification ? "Reply to the clarification" : "Answer the writer’s question",
-      detail: progressLabel(review, reply?.text ?? "Open the conversation"), to: { kind: "chain", chain: chain.n } });
+      detail: progressLabel(reply?.text ?? "Open the conversation"), to: { kind: "chain", chain: chain.n } });
   }
   const problem = review.service?.problems[0];
   if (problem) {
@@ -82,12 +82,12 @@ export function attentionRows(review: ReviewView): Row[] {
     if (event.kind === "changed" && changed.has(event.detail)) continue;
     const to: Destination = event.kind === "test" ? { kind: event.id.startsWith("service/") ? "application" : "tests" }
       : event.item ? { kind: "item", id: event.item } : event.kind === "changed" ? { kind: "file", path: event.detail } : { kind: "overview" };
-    rows.push({ key: event.id, title: progressLabel(review, event.title),
-      detail: event.kind === "changed" ? event.detail : progressLabel(review, event.detail), to });
+    rows.push({ key: event.id, title: progressLabel(event.title),
+      detail: event.kind === "changed" ? event.detail : progressLabel(event.detail), to });
   }
   for (const item of review.items) {
     if (item.dive) rows.push({ key: "d/" + item.id, title: item.dive === "asking" ? "Learn has a question" : "Learn needs attention",
-      detail: progressLabel(review, item.title), to: { kind: "item", id: item.id } });
+      detail: progressLabel(item.title), to: { kind: "item", id: item.id } });
   }
   return rows;
 }

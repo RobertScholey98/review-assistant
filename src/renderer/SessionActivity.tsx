@@ -82,7 +82,7 @@ export function SavedRun({ last, controls, earlier }: { last: SessionLast; contr
     <p className="text-xs text-fg-muted">Last confirmed · <time dateTime={last.at}>{localTimestamp(last.at)}</time>
       {last.pending > 0 && " · " + last.pending + " pending then"}
     </p>
-    {last.error && <p className="text-warning">{progressLabel({ privateRuntime: true }, last.error)}</p>}
+    {last.error && <p className="text-warning">{progressLabel(last.error)}</p>}
     <details className="text-xs text-fg-muted">
       <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">Saved run details{events.length > 0 && " · " + events.length + (events.length === 1 ? " recent event" : " recent events")}</summary>
       <p className="mt-1">{localTimestamp(last.at, "second")}</p>
@@ -118,9 +118,9 @@ function SessionTitle({ title }: { title: string }) {
 
 /** Keep the transcript and draft for a matching request through a failed refresh.
  * Invalidate controls on render, before the effect for a changed session runs. */
-export function SessionPanel({ api, review, target, title, requested, stamp, onRefresh, origin, roleName, privateRuntime, last, controls, onRead }: {
+export function SessionPanel({ api, review, target, title, requested, stamp, onRefresh, origin, roleName, last, controls, onRead }: {
   controls?: ReviewSession["controls"];
-  last?: SessionLast; onRead?: (ok: boolean) => void; roleName?: string; privateRuntime?: boolean;
+  last?: SessionLast; onRead?: (ok: boolean) => void; roleName?: string;
   api: Api; review: ReviewId; target: ThreadN | string; title: string; requested?: AgentChoice; stamp?: string; onRefresh?: () => void; origin?: ReactNode;
 }) {
   const [refresh, reload] = useState(0);
@@ -153,7 +153,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
         setFailure(value.ok ? undefined : value.error.message || "Couldn’t read the session.");
         if (value.ok) {
           setData(value.data);
-          if (privateRuntime && value.data.session?.activeRun && !value.data.thread.pendingRequestCount)
+          if (value.data.session?.activeRun && !value.data.thread.pendingRequestCount)
             timer = setTimeout(follow, 3500);
         }
         report(value.ok);
@@ -171,9 +171,9 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", follow);
     };
-  }, [api, review, target, readKey, privateRuntime]);
+  }, [api, review, target, readKey]);
 
-  const label = (text: string) => privateRuntime ? progressLabel({ privateRuntime }, text) : text;
+  const label = (text: string) => progressLabel(text);
   const session = data?.session;
   const agent = session?.agent;
   const actor = agent ? providerName(agent.provider) : "The agent";
@@ -228,7 +228,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
     {data.messages.toReversed().map((message, i) => {
       const from = message.role === "assistant" ? "Assistant" : message.role === "system" ? "System" : "Request";
       const preview = message.role === "assistant" ? label(message.text) : "";
-      if (!privateRuntime || preview === message.text) return (
+      if ((preview === message.text)) return (
         <div key={i} className="grid min-w-0 gap-1">
           {!singleReply && <h5 className="text-xs font-medium text-fg-muted">{from}</h5>}
           <p className="whitespace-pre-wrap">{message.text}</p>
@@ -337,7 +337,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
 
 export function ActivityButton({ api, review, thread }: { api: Api; review: ReviewId; thread: ThreadView }) {
   const [open, setOpen] = useState(false);
-  const title = progressLabel({ privateRuntime: true }, thread.title);
+  const title = progressLabel(thread.title);
   return (
     <>
       <Button variant="ghost" size="xs" onClick={() => setOpen(true)} aria-label={`Activity for ${title}`}>Activity</Button>
@@ -345,7 +345,7 @@ export function ActivityButton({ api, review, thread }: { api: Api; review: Revi
         <DialogContent aria-describedby={undefined} data-session-activity>
           <DialogHeader heading="Session activity" />
           <DialogBody className="content-start">
-            <SessionPanel api={api} review={review} target={thread.n} title={title} privateRuntime />
+            <SessionPanel api={api} review={review} target={thread.n} title={title}  />
           </DialogBody>
         </DialogContent>
       </Dialog>}

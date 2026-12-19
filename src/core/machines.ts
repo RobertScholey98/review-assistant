@@ -342,12 +342,6 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   set_refs: false,
   rename: true,
   settle: true,
-  // Settling drops every dive in progress, and a landed dive stays as it landed.
-  answer_dive: false,
-  retry_dive: false,
-  drop_dive: false,
-  remove_dive: false,
-  restore_dive: false,
   request_chain: false,
   approve_chain: false,
   withdraw_chain: false,
@@ -357,7 +351,6 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   send_tighten: false,
   ask_chain: false,
   retry_ask: false,
-  discuss_chain: false,
 };
 
 /**

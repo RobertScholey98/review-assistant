@@ -15,7 +15,7 @@ type SharedMessage = { entry: ChainEntry; chain?: ChainN };
 /** Per-request previews are nested prefixes of the same log. Take the
  * longest prefix once per chain for the batch, even for identical texts. */
 export function batchQuestions(review: ReviewView, requests: readonly Pending[]): SharedMessage[] {
-  if (!review.privateRuntime || review.ownership === "peer" || !requests.length) return [];
+  if ((review.ownership === "peer") || !requests.length) return [];
   const last = new Map<ChainN, number>();
   for (const { chain, seq } of requests) {
     if (seq != null) last.set(chain, Math.max(last.get(chain) ?? 0, seq));

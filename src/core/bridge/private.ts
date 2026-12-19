@@ -303,7 +303,7 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: [input.message, instructions, ...grants].join("\n") });
   }
 
-  const bridge: PrivateBridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models, runtimeKind: "private" };
+  const bridge: PrivateBridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models };
 
   return {
     bridge, ready, register,

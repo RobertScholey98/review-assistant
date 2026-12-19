@@ -513,7 +513,7 @@ export function Viewer({
       </>
     );
     // The picker indexes the current revision. A layout’s diff may omit imports or include deleted ones.
-    if (state.thread === null && !editing && review.privateRuntime && !review.review.settledAt && actual &&
+    if (state.thread === null && !editing && !review.review.settledAt && actual &&
         review.git.kind === "ok" && actual === review.git.tipSha && (canRead || diff?.plain) &&
         /\.[cm]?[jt]sx?$/.test(shownPath)) {
       showImports = () => setImportRevision(actual);

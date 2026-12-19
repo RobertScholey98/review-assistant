@@ -71,7 +71,7 @@ export function Feedback({ api, review, item, reaction, close, onSave }: {
       setFailed(true);
       return;
     }
-    if (!project && review.privateRuntime) void api.adaptWriting?.(review.review.id, at, item.id);
+    if (!project) void api.adaptWriting?.(review.review.id, at, item.id);
     close();
     onSave();
   };
@@ -81,7 +81,7 @@ export function Feedback({ api, review, item, reaction, close, onSave }: {
       <DialogBody className="min-w-0 content-start gap-4">
         <DialogDescription className="text-fg-muted">
           {project ? "Future reviews of this project can use this context." : "This writing preference applies across projects."}
-          {!project && review.privateRuntime && api.adaptWriting && " A model can also suggest wording for up to four unread items in this review."}
+          {!project && api.adaptWriting && " A model can also suggest wording for up to four unread items in this review."}
           {" "}Edit or forget it in Settings → Reading.
         </DialogDescription>
         {!project && <blockquote className="max-h-path overflow-auto pl-3 text-fg-muted wrap-anywhere"><Prose text={reaction.quote} /></blockquote>}

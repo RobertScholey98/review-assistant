@@ -5,7 +5,6 @@ import { startServer } from "../../src/server/index";
 import { FakeBridge } from "../../test/fakeBridge";
 
 class PrivateFakeBridge extends FakeBridge {
-  override readonly runtimeKind = "private";
 }
 
 export async function serve(home: string) {

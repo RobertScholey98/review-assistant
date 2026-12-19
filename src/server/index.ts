@@ -68,8 +68,8 @@ function logTo(home: string): (line: string) => void {
 
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const home = options.home ?? reviewHome();
-  const kind = options.bridge?.runtimeKind ?? reviewRuntime();
-  checkReviewHome(home, kind, true);
+  reviewRuntime();
+  checkReviewHome(home, true);
   mkdirSync(blobsDir(home), { recursive: true });
   const cli = cliPath();
   const runtime = options.bridge ? { bridge: options.bridge, close: undefined } : createRuntime({ home });
@@ -107,7 +107,6 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   // Independent pollers keep a slow Git or session read from blocking other updates.
   const beat = (): void => {
     void service.tick().catch(() => {});
-    if (!service.privateRuntime) void service.pollDives().catch(() => {});
     void service.pollRounds().catch(() => {});
     void service.pollAsks().catch(() => {});
   };

@@ -14,30 +14,30 @@ const row: ReviewListing = {
   threads: { open: 1, failed: 0 }, generating: true, merged: false,
 };
 
-function home(privateRuntime: boolean, reviews: ReviewListing[]) {
+function home(reviews: ReviewListing[]) {
   return renderToStaticMarkup(createElement(HomeOverview, {
-    privateRuntime, reviews, error: null, query: "", archiveOpen: false,
+    reviews, error: null, query: "", archiveOpen: false,
     onQuery: vi.fn(), onArchiveOpen: vi.fn(), onRetry: vi.fn(), onReview: vi.fn(),
     onNew: vi.fn(), onProjects: vi.fn(), onSettle: vi.fn(), onBringBack: vi.fn(), onDelete: vi.fn(),
   }));
 }
 
 it("offers projects and the independent writer on an empty private home", () => {
-  const html = home(true, []);
+  const html = home([]);
   expect(html).toContain("data-projects-open");
   expect(html).toContain("/start-review");
   expect(html).not.toContain("/use-review");
 });
 
 it("keeps private actions on a review with no activity yet", () => {
-  const html = home(true, [row]);
+  const html = home([row]);
   expect(html).toContain('aria-label="Archive Inventory"');
   expect(html).not.toContain("data-card-threads");
 });
 
-it("does not switch a legacy home to private mode when a review has activity", () => {
-  const html = home(false, [{ ...row, activity: { active: 1, waiting: 1 } }]);
-  expect(html).toContain('aria-label="Settle Inventory"');
-  expect(html).not.toContain("data-projects-open");
-  expect(html).not.toContain("data-card-sessions");
+it("keeps archive and project controls available during a session", () => {
+  const html = home([{ ...row, activity: { active: 1, waiting: 1 } }]);
+  expect(html).toContain('aria-label="Archive Inventory"');
+  expect(html).toContain("data-projects-open");
+  expect(html).toContain("data-card-sessions");
 });

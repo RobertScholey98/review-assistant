@@ -45,7 +45,7 @@ export function activityGroups(review: ReviewView, sessions: ReviewSession[], wo
 }
 
 export function mayRelease(review: ReviewView, lease: Lease) {
-  return review.privateRuntime && review.review.settledAt === null && lease.session === review.review.id &&
+  return (review.review.settledAt === null) && lease.session === review.review.id &&
     lease.state === "unknown" && lease.holder.kind === "operation";
 }
 
@@ -59,9 +59,9 @@ export function activityWaiting(
 }
 
 export function leaseText(lease: Lease, review?: ReviewView) {
-  if (review?.privateRuntime) {
+  if ((review != null)) {
     const holder = lease.holder.kind === "assignment" ? "A fix writer" : lease.session ? "A review session" : "Another operation";
-    const reason = lease.holder.kind === "assignment" || lease.session ? "" : " · " + progressLabel(review, lease.reason);
+    const reason = lease.holder.kind === "assignment" || lease.session ? "" : " · " + progressLabel(lease.reason);
     return holder + (lease.state === "active" ? " has the checkout" : " may still be writing") + reason;
   }
   const holder = lease.holder.kind === "assignment" ? "Assignment " + lease.holder.id : lease.session ? "A review session" : "Operation " + lease.holder.id;
@@ -74,7 +74,7 @@ export function writeBlocked(review: ReviewView, own?: number) {
   const lease = review.coordination?.leases.find((l) => l.checkout === review.tipCheckout && !(l.holder.kind === "assignment" && l.holder.id === own));
   if (lease) {
     const reason = leaseText(lease, review);
-    if (!review.privateRuntime) return reason;
+
     return reason + (lease.state === "active" ? ". Wait for it to finish before sending changes." : ". Check Status before sending changes.");
   }
   if (review.git.kind !== "ok") return review.git.reason;
@@ -89,10 +89,10 @@ export function retryPlanning(review: ReviewView) {
 
 export function batchBlocked(review: ReviewView) {
   if (review.batchPlanning?.state === "planning") return "Planning is in progress. Writers will start once the plan is ready.";
-  if (review.privateRuntime && !review.review.settledAt && !review.rounds.open.length) {
+  if (!review.review.settledAt && !review.rounds.open.length) {
     return review.ownership === "peer" ? "Feedback stays in this review. Copy it from Messages when ready." : "No pending changes. Choose Add to pending in a comment to start a batch.";
   }
-  if (review.privateRuntime && review.tipCheckout === null && review.review.settledAt === null && review.ownership !== "peer")
+  if ((review.tipCheckout === null) && review.review.settledAt === null && review.ownership !== "peer")
     return "Check out " + review.review.tip + " to send changes.";
   return sendBlocked({ settled: review.review.settledAt !== null, requests: review.rounds.open.length, tip: review.review.tip, tipCheckout: review.tipCheckout })
     ?? writeBlocked(review);

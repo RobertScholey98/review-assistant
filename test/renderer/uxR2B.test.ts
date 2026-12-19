@@ -17,7 +17,7 @@ const blocks: StoryBlock[] = [
 
 function render(fields: Record<string, unknown>, revision = 2) {
   const host = {
-    review: { privateRuntime: false },
+    review: { review: { settledAt: null }, files: [] },
     item: { id: "limit", revision: { n: revision }, content: { story: { blocks }, excerpts: [] } },
   } as unknown as ComponentProps<typeof StoryBlocks>["host"];
   return renderToStaticMarkup(createElement(StoryBlocks, {

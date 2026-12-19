@@ -23,8 +23,6 @@
     "verify:package:mac": "node runtime/scripts/smoke.mjs --review --desktop",
     "verify:handoff": "node runtime/scripts/smoke.mjs --review",
     "verify:private": "esbuild scripts/verify/private-runtime.ts --platform=node --bundle --format=esm --outfile=dist/verify-private.mjs && node dist/verify-private.mjs",
-    "verify:1": "node scripts/verify/1-cli.mjs",
-    "verify:2": "node scripts/verify/2-window.mjs",
     "verify:overlap": "node scripts/verify/overlap.mjs",
     "verify:migration": "node scripts/verify/migration.mjs",
     "verify:editorial": "node scripts/verify/editorial.mjs --strict",
@@ -45,7 +43,6 @@
     "verify:panes": "node scripts/verify/panes.mjs",
     "verify:pane-windows": "node scripts/verify/pane-windows.mjs",
     "verify:pane-drags": "node scripts/verify/pane-drags.mjs",
-    "verify:reading": "node scripts/verify/reading.mjs",
     "package:private": "node runtime/build.mjs && node scripts/build.mjs && node scripts/package-private.mjs",
     "dist": "node runtime/build.mjs && node scripts/build.mjs && electron-builder"
   },

@@ -9,7 +9,6 @@ import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 const terra: AgentChoice = { provider: "codex", model: "gpt-6.1-terra", effort: "low", access: "ask" };
 const sonnet: AgentChoice = { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "low", access: "ask" };
 class Bridge extends FakeBridge {
-  override readonly runtimeKind = "private";
   response = "The quantity changed from one to two.";
   async final() { return { kind: "text" as const, text: this.response }; }
   attempts: StartInput[] = [];

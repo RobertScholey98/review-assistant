@@ -57,7 +57,7 @@ export function workFocus(review: ReviewView, a: AssignmentView) {
 }
 
 export function workSummary(review: ReviewView, a: AssignmentView, focus = workFocus(review, a)) {
-  return progressLabel(review, focus?.text ?? a.grouping);
+  return progressLabel(focus?.text ?? a.grouping);
 }
 
 /** Entries include replies and questions. A sequence number is an entry in the
@@ -99,7 +99,7 @@ export function conflictChoices(review: ReviewView, assignment: AssignmentView, 
     const words = text ?? source?.requests.find((r) => requestKey(r) === key)?.text;
     const origin = id !== assignment.review ? "Another review" : source === assignment ? "This group" :
       source ? "Another group · " + workTitle(review, source) : "Another group";
-    return { key, request, origin, words: words && progressLabel(review, words), original: words };
+    return { key, request, origin, words: words && progressLabel(words), original: words };
   });
 }
 
@@ -156,7 +156,7 @@ export function retryPlan(review: ReviewView, a: AssignmentView) {
     blocked = "Refresh to check which attempt needs your attention.";
   else if (writer === "working" || writer === "blocked" || recovery.writer === "active" || (confirm && session && appearsActive(session)))
     blocked = "The writer is still active. Open its session to respond or interrupt the run, then check again.";
-  else if (send && review.git.kind !== "ok") blocked = progressLabel(review, review.git.reason);
+  else if (send && review.git.kind !== "ok") blocked = progressLabel(review.git.reason);
   else if (send && review.tipCheckout === null) blocked = "Check out " + review.review.tip + " before sending more work.";
   return { assignment: a.id, recovery, confirm, send, available, blocked };
 }
@@ -193,7 +193,7 @@ export function requestReply(review: ReviewView, request: RequestRef & { replySe
 
 export function recoveredResponse(review: ReviewView, request: RequestRef & { recovered: boolean; replySeq: number | null }) {
   const text = request.recovered && requestReply(review, request);
-  if (text) return progressLabel(review, text);
+  if (text) return progressLabel(text);
 }
 
 export function matchesRequest(r: CoordinatedRequest, filter: string) {

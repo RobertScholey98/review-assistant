@@ -52,5 +52,5 @@ export function createFixtureBridge(options: { timeoutMs?: number; startTimeoutM
     ...options,
     unavailable: invalid ? `the t3 CLI path ${JSON.stringify(cli)} contains characters cmd.exe would misread` : undefined,
   });
-  return { ...threads, runtimeKind: "external" };
+  return threads;
 }

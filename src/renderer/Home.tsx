@@ -25,7 +25,6 @@ import { age, localTimestamp, useNow } from "./time";
 /** The title opens the whole row. Nested actions sit above that target and keep their space on hover. */
 function ReviewRow({
   review: r,
-  privateRuntime,
   now,
   onOpen,
   onStatus,
@@ -34,7 +33,7 @@ function ReviewRow({
   onDelete,
 }: {
   review: ReviewListing;
-  privateRuntime: boolean;
+
   now: number;
   onOpen: () => void;
   onStatus: () => void;
@@ -46,12 +45,12 @@ function ReviewRow({
 }) {
   const settled = r.settledAt !== null;
   const t = r.tally;
-  const activity = privateRuntime ? r.activity : undefined;
+  const activity = r.activity;
   const waiting = !settled && activity?.waiting;
   const title = plainLabel(r.title);
-  const archive = privateRuntime ? "Archive" : "Settle";
+  const archive = "Archive";
   const timestamp = r.settledAt ?? r.activeAt;
-  const timeLabel = settled ? privateRuntime ? "Archived" : "Settled" : "Updated";
+  const timeLabel = settled ? "Archived" : "Updated";
   const counts = tallyCounts(t, "changed");
   return (
     <div
@@ -77,7 +76,7 @@ function ReviewRow({
           {!settled && r.threads.failed > 0 && (
             <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.danger)} data-card-failed>
               <StatusMark status="failed" />
-              {r.threads.failed} {privateRuntime ? "session" : "thread"}{r.threads.failed === 1 ? "" : "s"} couldn't start
+              {r.threads.failed} {"session"}{r.threads.failed === 1 ? "" : "s"} couldn't start
             </span>
           )}
           {waiting ? (
@@ -87,11 +86,7 @@ function ReviewRow({
           ) : !settled && !r.generating && activity && activity.active > 0 && (
             <span data-card-sessions>{activity.active} {activity.active === 1 ? "session" : "sessions"} running</span>
           )}
-          {!settled && !privateRuntime && r.threads.open > 0 && (
-            <span data-card-threads>
-              {r.threads.open} thread{r.threads.open === 1 ? "" : "s"} open
-            </span>
-          )}
+
         </span>
         {r.merged && (
           <span className="relative flex min-w-0 items-center gap-2 text-sm" data-card-merged>
@@ -108,7 +103,7 @@ function ReviewRow({
       <span className="grid w-meter max-w-1/3 shrink-0 justify-items-end gap-1.5 text-right text-xs tabular-nums">
         {r.generating ? (
           <span data-card-writing>
-            {privateRuntime ? waiting ? "Waiting for input" : "Writing the review…" : "A thread was started to write it"}
+            {(waiting ? "Waiting for input" : "Writing the review…")}
           </span>
         ) : t.total === 0 ? "No items yet" : (
           <>
@@ -124,7 +119,7 @@ function ReviewRow({
         <span className="relative flex items-center gap-1 text-fg-muted">
           {settled ? (
             <>
-              <Hint label={privateRuntime ? "Restore this review" : "Bring it back among the reviews. Its threads stay closed."} side="top" align="end">
+              <Hint label={"Restore this review"} side="top" align="end">
                 <Button variant="ghost" size="icon" onClick={onBringBack} aria-label={`Bring back ${title}`} data-bring-back={r.id}>
                   <Undo2 aria-hidden />
                 </Button>
@@ -136,9 +131,9 @@ function ReviewRow({
               </Hint>
             </>
           ) : (
-            <Hint label={privateRuntime ? "Archive without finishing. Keep all decisions." : "Settle and close threads. Keep all approvals."} side="top" align="end">
+            <Hint label={"Archive without finishing. Keep all decisions."} side="top" align="end">
               <Button variant="ghost" size="icon" onClick={onSettle} aria-label={archive + " " + title} data-settle={r.id}>
-                {privateRuntime ? <Archive aria-hidden /> : <CircleCheck aria-hidden />}
+                {<Archive aria-hidden />}
               </Button>
             </Hint>
           )}
@@ -155,7 +150,6 @@ export function HomeOverview({
   archiveOpen,
   legacy,
   onArchiveOpen,
-  privateRuntime,
   reviews,
   error,
   onRetry,
@@ -171,7 +165,7 @@ export function HomeOverview({
   archiveOpen: boolean;
   legacy?: V1Archive & { settle: (id: ReviewId) => void; regenerate: (review: V1Review) => void };
   onArchiveOpen: (open: boolean) => void;
-  privateRuntime: boolean;
+
   /** Null while the first list is loading. */
   reviews: readonly ReviewListing[] | null;
   error: string | null;
@@ -216,10 +210,10 @@ export function HomeOverview({
   );
   const row = (r: ReviewListing) => (
     <li key={r.id} className="grid min-w-0">
-      <ReviewRow review={r} privateRuntime={privateRuntime} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
+      <ReviewRow review={r}  now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
     </li>
   );
-  const projects = privateRuntime && onProjects && (
+  const projects = onProjects && (
     <Button variant="outline" size="body" onClick={onProjects} data-projects-open>
       <FolderGit2 aria-hidden />Projects
     </Button>
@@ -230,7 +224,7 @@ export function HomeOverview({
       New review
     </Button>
   );
-  const archiveLabel = privateRuntime ? "Archived" : "Settled";
+  const archiveLabel = "Archived";
   const list = (rows: ReviewListing[]) => (
     <ul className="grid divide-y divide-border rounded-xl border border-border bg-card p-1">{rows.map(row)}</ul>
   );
@@ -305,15 +299,12 @@ export function HomeOverview({
               <EmptyHeader data-home-head>
                 <PageHeader heading="Start your first review" />
                 <EmptyDescription>
-                  {privateRuntime ? "Compare local branches or review a pull request from GitHub or Azure DevOps." :
-                    "Choose a repository and two branches. An agent will guide you through the changes."}
+                  {"Compare local branches or review a pull request from GitHub or Azure DevOps."}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent className="gap-3">
                 <div className="flex flex-wrap gap-2">{projects}{create}</div>
-                <p className="text-xs text-fg-muted">{privateRuntime
-                  ? <>Or run <Code>/start-review</Code> in your coding agent.</>
-                  : <>Or run <Code>/use-review</Code> in a T3 thread.</>}</p>
+                <p className="text-xs text-fg-muted">{<>Or run <Code>/start-review</Code> in your coding agent.</>}</p>
               </EmptyContent>
             </Empty>
           ) : reviews === null ? (
@@ -343,7 +334,7 @@ export function HomeOverview({
                 </Empty>
               ) : !active.length && !pending.length && !filtering && (
                 <p className="py-3 text-sm text-fg-muted" data-all-settled>
-                  {privateRuntime ? "All reviews are archived." : "Every review is settled."}
+                  {"All reviews are archived."}
                 </p>
               )}
               {archivedCount > 0 && (

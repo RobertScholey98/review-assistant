@@ -12,7 +12,6 @@ import {
   type ChainN,
   type ChainView,
   type ChoreRound,
-  type DisposableThread,
   type DiveSpot,
   type ItemAnchor,
   type ItemId,
@@ -155,46 +154,16 @@ export const CONFIRM = {
 } as const satisfies Record<Confirm, { readonly chord: string; readonly keys: string; readonly start: string; readonly starts: StartCall; readonly action: string; readonly added: string; readonly addedTo: string }>;
 
 /** The `Api` call that starts a chain with a press. */
-type StartCall = "startAsk" | "startChain" | "startDiscuss";
+type StartCall = "startAsk" | "startChain";
 
-/**
- * What Discuss in T3 says, as `CONFIRM` holds what the two confirms say: its button, the step a refused start names, the
- * calls that start it in a new chain and on a chain, and what a screen reader is told once the server has it. `addedTo`
- * follows words added to a chain, and `soFar` a press on a chain's empty box. It has no chord. Once a chain's thread has
- * started, the button reads `again` with the hint `againHint`.
- */
-export const DISCUSS = {
-  label: "Discuss in T3",
-  again: "New discussion",
-  againHint: "Starts another T3 thread. The earlier one stays in T3.",
-  start: "discussion",
-  starts: "startDiscuss",
-  action: "discuss_chain",
-  added: "Comment added",
-  starting: "A thread is starting in T3 to discuss it.",
-  addedTo: "Your words were added to the comment, and a thread is starting in T3 to discuss it.",
-  soFar: "A thread is starting in T3 to discuss the comment so far.",
-} as const;
-
-/** What the user pressed in a box: one of the two confirms, or Discuss in T3. */
-export type Press = Confirm | "discuss";
+export type Press = Confirm;
 
 /** What a press starts a chain with or adds to one, and what it says, from `CONFIRM` or `DISCUSS`. */
-export const pressWords = (as: Press) => (as === "discuss" ? DISCUSS : CONFIRM[as]);
+export const pressWords = (as: Press) => CONFIRM[as];
 
 /** What a screen reader is told once words are added to a chain, or once Discuss in T3 on its empty box is taken. */
-export const addedLine = (as: Press, text: string): string => (as === "discuss" && text === "" ? DISCUSS.soFar : pressWords(as).addedTo);
+export const addedLine = (as: Press, text: string): string => pressWords(as).addedTo;
 
-/**
- * Whether Discuss in T3 is on in a box, from its words and its chain's disposable thread, or null for a box that would
- * start a new chain. It is on with words, or with the box empty on a chain, which starts the thread on the chain so far.
- * It is off while the chain's thread starts, since the server refuses a second start then.
- */
-export const discussOn = (words: string, thread: DisposableThread["kind"] | null): boolean => thread !== "starting" && (words.trim() !== "" || thread !== null);
-
-/** What Discuss in T3 reads in a box, and its hint, from the box's chain's disposable thread, or null for a new chain. */
-export const discussButton = (thread: DisposableThread["kind"] | null): { readonly label: string; readonly hint: string | null } =>
-  thread === "started" ? { label: DISCUSS.again, hint: DISCUSS.againHint } : { label: DISCUSS.label, hint: null };
 
 /** The confirm a key press in a box asks for, or null. AltGr reads as Ctrl and Alt together, so it asks for neither. */
 export function chordOf(keys: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">): Confirm | null {
@@ -208,7 +177,7 @@ export function chordOf(keys: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" 
 export function startedLine(as: Press, heading: string | null, layout: ChainLayout): string {
   const { added } = pressWords(as);
   const placed = heading === null ? `${added} under Comments.` : `${added}. Its ${layout === "margin" ? "card" : "marker"} sits by ${heading}.`;
-  return as === "discuss" ? `${placed} ${DISCUSS.starting}` : placed;
+  return placed;
 }
 
 /** Who wrote an entry of a chain, and what kind of words it is. */
@@ -467,27 +436,6 @@ export function askLine(chain: Pick<ChainView, "ask" | "entries">, now: number, 
       return shown("The thread's run failed before it answered", "danger", {}, atRest);
     case "lost":
       return shown("T3 no longer has this question's thread. Retry starts a new one.", "danger", {}, atRest);
-  }
-}
-
-/** The line a chain's disposable thread shows, and what it offers: the thread's page in T3, and Retry. */
-export type DiscussLine = PhaseLine & { readonly link: string | null; readonly retry: boolean };
-
-/**
- * What a chain's disposable thread is doing, as an Ask's line says it, or null for a chain with none. A started thread
- * offers Open in T3 once T3 gave its link, and a settled review keeps it. A failed start gives T3's reason, and offers
- * Retry, which starts again on the chain so far, except on a settled review.
- */
-export function discussLine(discuss: DisposableThread, settled: boolean): DiscussLine | null {
-  switch (discuss.kind) {
-    case "none":
-      return null;
-    case "starting":
-      return { ...line("Starting a thread in T3", "muted", { spins: true }), link: null, retry: false };
-    case "started":
-      return { ...line("Discussion started in T3", "muted", { icon: "talk" }), link: discuss.link, retry: false };
-    case "failed":
-      return { ...line(`The thread couldn't start: ${discuss.error}`, "danger"), link: null, retry: !settled };
   }
 }
 

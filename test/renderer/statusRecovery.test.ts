@@ -144,9 +144,9 @@ describe("reviewer-facing work and attention", () => {
     expect(attentionRows(current).filter((r) => r.to.kind === "agent")).toHaveLength(1);
     expect(attentionRows(current)[0]?.detail).toBe("The agent on the request");
     expect(sessionTitle(current, { ...session, thread: undefined, title: "COMM - **Why** [now](https://example.invalid)?" })).toBe("Why now?");
-    expect(progressLabel(current, "Chains 7 and 8 (of review r_abc123): They ask for opposite changes.")).toBe("They ask for opposite changes.");
-    expect(progressLabel(current, "Assignment 65 on chain 9")).not.toMatch(/65|9/);
-    expect(progressLabel({}, "Thread 3")).toBe("Thread 3");
+    expect(progressLabel("Chains 7 and 8 (of review r_abc123): They ask for opposite changes.")).toBe("They ask for opposite changes.");
+    expect(progressLabel("Assignment 65 on chain 9")).not.toMatch(/65|9/);
+    expect(progressLabel("Thread 3")).toBe("The agent");
     expect(agentLabel({ provider: "claudeAgent", model: "example", effort: "high", access: "read-only" })).toContain("Read-only");
   });
 });

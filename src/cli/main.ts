@@ -11,7 +11,7 @@ import { readArtifact } from "../core/importArtifact";
 import { installedExecutable } from "../core/installedApp";
 import { checkReviewHome, logFile, reviewHome, readApi, configureLaunch, type ApiInfo } from "../server/appData";
 import { asksForJson, parseCommandArgs, type ArgsSpec, type Flags, type Parsed } from "./args";
-import { askLines, commitLines, contextLines, diveLines, failureLines, issueLine, plural, replyLines } from "./lines";
+import { commitLines, contextLines, failureLines, issueLine, plural, replyLines } from "./lines";
 import {
   imageType,
   parseChainN,
@@ -19,10 +19,8 @@ import {
   parseReviewId,
   parseThreadId,
   type AgentContext,
-  type AskResult,
   type BlobHash,
   type CommitResult,
-  type DiveResult,
   type Failure,
   type ImportedVerdict,
   type ImportResult,
@@ -120,7 +118,8 @@ async function connect(): Promise<ApiInfo | Failure> {
   try {
     configureLaunch(process.env, new URL("../../runtime/preview", import.meta.url));
     home = reviewHome();
-    checkReviewHome(home, reviewRuntime());
+    reviewRuntime();
+    checkReviewHome(home);
   } catch (e) {
     return { code: "unavailable", message: (e as Error).message };
   }
@@ -315,10 +314,6 @@ const str = (flags: Flags, name: string): string | undefined => {
 };
 
 /** Every value of a flag that may be given more than once. */
-const strs = (flags: Flags, name: string): readonly string[] => {
-  const v = flags[name];
-  return v === undefined || typeof v === "string" || typeof v === "boolean" ? [] : v;
-};
 
 /** --thread, else the thread the agent is in. A standalone command has no session. */
 function threadFrom(flags: Flags): ThreadId | null | Failure {
@@ -521,41 +516,6 @@ const COMMANDS: Record<string, Command> = {
       }
       const result = await call<{ removed: ItemId[] }>("POST", `/v1/agent/reviews/${review}/remove`, { thread, items });
       return { result, lines: result.ok ? [`removed ${result.data.removed.join(", ")}`] : [] };
-    },
-  },
-  ask: {
-    options: { option: { type: "string", multiple: true }, ...threadOption },
-    // An option is drawn from the user's selection, which may be about a flag.
-    verbatim: ["option"],
-    positionals: { names: "<review> <question>", min: 2, max: 2 },
-    async run({ flags, positionals }) {
-      const review = reviewFrom(positionals[0]);
-      if (isFailure(review)) return failed(review);
-      const thread = threadFrom(flags);
-      if (isFailure(thread)) return failed(thread);
-      const result = await call<AskResult>("POST", `/v1/agent/reviews/${review}/ask`, { thread, question: positionals[1] ?? "", options: strs(flags, "option") });
-      return { result, lines: result.ok ? askLines(result.data, strs(flags, "option").length) : [] };
-    },
-  },
-  dive: {
-    options: { from: { type: "string" }, ...threadOption },
-    positionals: { names: "<review>", min: 1, max: 1 },
-    async run({ flags, positionals }) {
-      const review = reviewFrom(positionals[0]);
-      if (isFailure(review)) return failed(review);
-      const thread = threadFrom(flags);
-      if (isFailure(thread)) return failed(thread);
-      const from = str(flags, "from");
-      if (from === undefined) return failed(usage("review dive needs --from <dive.json>, the file that holds the dive"));
-      const file = resolve(from);
-      let text: string;
-      try {
-        text = readFileSync(file, "utf8");
-      } catch (e) {
-        return failed(usage(`couldn't read ${file}: ${e instanceof Error ? e.message : String(e)}`));
-      }
-      const result = await call<DiveResult>("POST", `/v1/agent/reviews/${review}/dive`, { thread, text });
-      return { result, lines: result.ok ? diveLines(result.data) : [] };
     },
   },
   reply: {

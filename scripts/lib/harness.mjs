@@ -5,7 +5,6 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
@@ -38,16 +37,16 @@ export function removeQuietly(dir) {
   }
 }
 
-/** The environment every process of a run shares: its own home, the fake T3, and no thread of the caller's. */
-export function runEnv(home, statePath, extra = {}) {
+/** The environment every process of a run shares: its own home and no thread of the caller's. */
+export function runEnv(home, extra = {}) {
   const { T3CODE_THREAD_ID: _thread, T3CODE_CLI_PATH: _cli, ELECTRON_RUN_AS_NODE: _node, ...env } = process.env;
-  return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_RUNTIME: "fixture", REVIEW_FAKE_T3_STATE: statePath, ...extra };
+  return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_RUNTIME: "private", ...extra };
 }
 
 /** Runs the built `review` CLI, of this checkout or of the checkout `options.app`. */
 export function cli(env, args, options = {}) {
   const app = options.app ?? root;
-  const bin = app === root && env.REVIEW_RUNTIME === "fixture" ? join(root, "dist/legacy/cli/main.js") : join(app, "bin/review.mjs");
+  const bin = join(app, "bin/review.mjs");
   const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", bin, ...args], { env, cwd: options.cwd ?? root, encoding: "utf8" });
   return { code: out.status, stdout: out.stdout ?? "", stderr: out.stderr ?? "" };
 }
@@ -68,8 +67,7 @@ export function cliJson(env, args, options) {
  */
 export function startHeadless(env, app = root) {
   return new Promise((done, reject) => {
-    const dist = app === root && env.REVIEW_RUNTIME === "fixture" ? "dist/legacy" : "dist";
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, dist, "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     const timer = setTimeout(() => reject(new Error(`the headless server printed no URL within 20 s: ${out}${err}`)), 20_000);
@@ -114,14 +112,10 @@ export function uiClient(server) {
     view: (id) => call("GET", `/v1/ui/reviews/${id}`),
     item: (id, item) => call("GET", `/v1/ui/reviews/${id}/items/${item}`),
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
-    /** The user's start of a dive from a selection, which answers `{ dive }`, the new dive's number. */
-    startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
     /** The user's start of a comment chain, which answers `{ chain }`, the new chain's number. */
     startChain: (id, from) => call("POST", `/v1/ui/reviews/${id}/chains`, from),
     /** The user's start of a comment chain with an Ask, which answers `{ chain }`, the new chain's number. */
     startAsk: (id, from) => call("POST", `/v1/ui/reviews/${id}/asks`, from),
-    /** The user's Discuss in T3 with words and no chain yet, which answers `{ chain }`, the new chain's number. */
-    startDiscuss: (id, from) => call("POST", `/v1/ui/reviews/${id}/discuss`, from),
     /** Asks git now, then polls until `check(view)` holds. */
     async until(id, check, what, timeoutMs = 20_000) {
       const deadline = Date.now() + timeoutMs;
@@ -133,48 +127,6 @@ export function uiClient(server) {
       }
     },
   };
-}
-
-// ---- threads an earlier version started ----
-
-/** What an earlier version titled a thread about the whole review, by its purpose. */
-const PURPOSE_TITLE = { generate: "Write the review", cover: "Cover new changes", tighten: "Tighten the review", general: "Review", rounds: "Make the requested changes" };
-
-/** Why an old thread's start failed: the app closed while T3 had yet to answer, as an earlier version recorded it. */
-export const OLD_START_ERROR = "Review Assistant closed before it could confirm the session started. Check Activity before retrying.";
-
-/**
- * Stores a thread as an earlier version started it from the overview, an item or Update all, which nothing in the
- * window starts now. Its row goes into the running server's database as a start that failed, which Retry starts by the
- * path every thread takes. `title` is the title that version gave it. Answers with the thread's number.
- */
-export function storeOldThread(home, id, { scope, title, message, mode, settles = false }) {
-  const db = new DatabaseSync(join(home, "review.db"));
-  try {
-    // The fixture and the headless app write through separate connections.
-    // Wait for the server's current poll, then reserve the next number and insert in one transaction.
-    db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
-    const n = (db.prepare("SELECT MAX(n) AS n FROM thread WHERE review_id = ?").get(id)?.n ?? 0) + 1;
-    const branch = mode === "worktree" ? `review/${id}/${scope.kind === "item" ? scope.item : scope.purpose}-${n}` : null;
-    const at = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO thread(review_id, n, item_id, purpose, title, message, mode, branch, state, error, settles, created_at, active_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'start_failed', ?, ?, ?, ?)`,
-    ).run(id, n, scope.kind === "item" ? scope.item : null, scope.kind === "review" ? scope.purpose : null, title, message.trim(), mode, branch, OLD_START_ERROR, settles ? 1 : 0, at, at);
-    db.exec("COMMIT");
-    return n;
-  } finally {
-    db.close();
-  }
-}
-
-/** `storeOldThread`, titled as that version titled it, then started with the window's Retry. Answers with the view once Retry is asked for. */
-export async function oldThread(home, ui, id, thread) {
-  const view = await ui.view(id);
-  const { scope } = thread;
-  const title = scope.kind === "item" ? view.items.find((i) => i.id === scope.item).title.replaceAll("`", "") : `${PURPOSE_TITLE[scope.purpose]}: ${view.review.title}`;
-  const n = storeOldThread(home, id, { ...thread, title });
-  return ui.act(id, { kind: "retry_start", thread: n });
 }
 
 // ---- git ----

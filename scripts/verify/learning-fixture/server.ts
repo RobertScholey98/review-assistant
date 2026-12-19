@@ -5,7 +5,6 @@ import type { ThreadId } from "../../../src/core/types";
 import { startServer } from "../../../src/server";
 
 class OfflineBridge extends FakeBridge {
-  override readonly runtimeKind = "private";
   readonly answers = new Map<ThreadId, string>();
 
   defaultAgent() {

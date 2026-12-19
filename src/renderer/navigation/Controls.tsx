@@ -16,7 +16,7 @@ import "./titlebar.css";
 
 type Controls = {
   current: ReviewId | null;
-  privateRuntime?: boolean;
+
   reviews: readonly ReviewListing[] | null;
   onHome: () => void;
   onSettings: () => void;

@@ -29,7 +29,7 @@ it("preserves every character when generated code exceeds the operator limit", (
 
 it("does not label an earlier illustration as current or drop a valid line link", () => {
   const host = {
-    review: { privateRuntime: false },
+    review: { review: { settledAt: null }, files: [] },
     item: { id: "count", revision: { n: 1 }, freshness: "behind", content: {
       story: { blocks: [
         { kind: "example", key: "limit", title: "Limit", cases: [{ label: "Last", input: "1", before: "1", after: "0" }] },

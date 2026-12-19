@@ -24,7 +24,7 @@ it.each(["named", "detached", "linked"])("verifies a pinned commit in its %s che
   if (kind === "linked") git(repo.root, "checkout", "main");
   const path = kind === "linked" ? repo.worktree("feature") : repo.root;
   const home = tempDir("pinned-preview-");
-  const bridge = Object.assign(new FakeBridge(), { runtimeKind: "private" });
+  const bridge = new FakeBridge();
   const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
   try {
     const input = { path, base: "main", tip };

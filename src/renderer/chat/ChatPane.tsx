@@ -19,7 +19,7 @@ import { Attachments, useChatFiles } from "./Attachments";
 import { useDictation } from "./useDictation";
 import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
-import type { Act } from "../Threads";
+import type { Act } from "../api";
 import type { ReviewMemory } from "../navigation/storage";
 import type { PaneLimits } from "../hooks/use-pane-width";
 import { PaneGrip } from "../panes/PaneGrip";

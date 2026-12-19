@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import type { AgentBridge } from "../core/types";
 import { packageRoot } from "../core/packageRoot";
 
 /** What the CLI needs to reach a running server. The UI token is never written to disk. */
@@ -51,9 +50,9 @@ export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = n
 }
 
 /** Unmarked databases and live servers predate private profiles. Never claim one on startup. */
-export function checkReviewHome(home: string, expected: AgentBridge["runtimeKind"], initialise = false): void {
+export function checkReviewHome(home: string, initialise = false): void {
   const marker = join(home, "runtime-mode");
-  const profile = expected === "private" ? "private" : "fixture";
+  const profile = "private";
   if (!existsSync(marker) && !existsSync(dbFile(home)) && !existsSync(apiFile(home))) {
     if (!initialise) return;
     mkdirSync(home, { recursive: true });

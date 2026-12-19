@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { cn } from "cn";
 import type { AddedSection, AddedSectionType, Diagram as DiagramOf, DiagramSide, ItemContent, ItemView, Quote, StoredImage } from "../core/types";
 import type { Api } from "./api";
-import { SectionDives } from "./Dives";
+
 import { Absent, BlobImage, PageSection, Points, Prose } from "./page";
 import { sectionAttr, type AddedView } from "./sections";
 import { Tag } from "./status";
@@ -188,7 +188,7 @@ export function AddedSections({ added, at }: { added: readonly AddedView[]; at: 
       data-added={view.section.type}
     >
       {bodyOf(view.section, at)}
-      <SectionDives section={view.id} />
+
     </PageSection>
   ));
 }

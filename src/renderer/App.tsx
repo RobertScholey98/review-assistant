@@ -130,7 +130,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [settling, setSettling] = useState<ReviewSummary | null>(null);
   const [deleting, setDeleting] = useState<ReviewSummary | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
-  const privateMode = about === null || about.privateRuntime === true;
+
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [homeQuery, setHomeQuery] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -308,7 +308,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       const { reviews } = list.data;
       loaded.current = true;
       if (lastList.current !== null) {
-        raise(alertsBetween(lastList.current, reviews), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: privateMode }));
+        raise(alertsBetween(lastList.current, reviews), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: true }));
         const remaining = new Set(reviews.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
@@ -323,7 +323,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       setNotice((n) => (n?.title === failedTitle("list") ? null : n));
     } else if (loaded.current) setNotice({ title: failedTitle("list"), detail: list.error.message });
     else setListError(list.error.message);
-  }, [api, openReview, store, home, privateMode]);
+  }, [api, openReview, store, home]);
 
   useEffect(() => void refreshList(), [refreshList]);
 
@@ -449,10 +449,10 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     </AppSidebar>
   );
   useEffect(() => {
-    if (about?.privateRuntime && api.models) return providerCache(api.models).start();
-  }, [about?.privateRuntime, api.models]);
+    if (api.models) return providerCache(api.models).start();
+  }, [api.models]);
   const localNotice = rawNotice?.review && rawNotice.review !== reviewId ? null : rawNotice;
-  const notice = localNotice && privateMode ? privateNotice(localNotice) : localNotice;
+  const notice = localNotice ? privateNotice(localNotice) : localNotice;
   const action = notice?.action;
   const noticeAction =
     action === undefined
@@ -472,7 +472,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       )}
     >
       {standing.map((n) => {
-        const copy = privateMode ? privateNotice(n) : n;
+        const copy = privateNotice(n);
         return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
       })}
     </ToastStack>
@@ -481,7 +481,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   return (
     <TooltipProvider>
-      <WindowControls.Provider value={{ current: reviewId, privateRuntime: privateMode, reviews, onHome: home, onSettings: () => setSettingsOpen(true), onReview: openReview, news, updates: updateActions }}>
+      <WindowControls.Provider value={{ current: reviewId, reviews, onHome: home, onSettings: () => setSettingsOpen(true), onReview: openReview, news, updates: updateActions }}>
         {nav.kind === "home" ? (
           <div className="flex h-svh flex-col overflow-hidden bg-canvas px-2">
             <WindowBar>
@@ -495,7 +495,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
                 onQuery={setHomeQuery}
                 archiveOpen={archiveOpen}
                 onArchiveOpen={setArchiveOpen}
-                privateRuntime={privateMode}
+
                 reviews={reviews}
                 error={listError}
                 onRetry={() => void refreshList()}
@@ -566,7 +566,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           about={about}
           updates={updateActions}
         />
-        <SettleDialog privateRuntime={privateMode} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+        <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
         <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
         {projectsOpen && <Projects api={api} reviews={reviews ?? []} close={() => setProjectsOpen(false)}
           create={path => { setProjectsOpen(false); setNewSource(path); setNewOpen(true); }}
@@ -576,7 +576,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           initialPath={typeof newSource === "string" ? newSource : newSource.path}
           legacy={legacy}
           reviews={reviews ?? []}
-          privateRuntime={privateMode}
+
           api={api}
           open={newOpen}
           finalFocus={startDestination}

@@ -35,11 +35,10 @@ it("unites each request’s earlier private messages by comment and entry, regar
     .toEqual([question, answer]);
 });
 
-it("keeps private wording out of closed previews and excludes peer and external sends", () => {
+it("keeps private wording out of closed previews and excludes peer sends", () => {
   const preview = (view: ReviewView) => renderToStaticMarkup(createElement(BatchSharing, { review: view, requests }));
   expect(preview(review)).toContain("Writers can read 3 private questions and 1 read-only answer");
   expect(preview(review)).not.toContain(question.text);
   expect(preview(review)).not.toContain(answer.text);
   expect(preview({ ...review, ownership: "peer" })).toBe("");
-  expect(preview({ ...review, privateRuntime: false })).toBe("");
 });

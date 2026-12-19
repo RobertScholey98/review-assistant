@@ -3,7 +3,6 @@ import { Asks } from "../src/core/asks";
 import { Chains } from "../src/core/chains";
 import type { TipReading } from "../src/core/tip";
 import { Git } from "../src/core/git";
-import { Tells } from "../src/core/lanes";
 import { Conversations } from "../src/core/learning/conversation";
 import { Learn } from "../src/core/learning/learn";
 import type { Starter } from "../src/core/learning/session";
@@ -118,7 +117,7 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
       return row === null ? null : store.content(review, item, row.revision);
     },
   };
-  const asks = new Asks({ ...host, tells: new Tells(host), private: {
+  const asks = new Asks({ ...host, private: {
     agent: provider.agent, final: provider.final, source: (request) => provider.source!(request), tip,
     citations: (_review, delivered, body) => cache.citations(repo.root, delivered, body),
   } });

@@ -40,7 +40,7 @@ export function GuideIntro({ review, onItem, memory }: {
 }) {
   const reading = useContext(ReadingContext);
   const guide = review.guide;
-  if (!guide) return review.privateRuntime && review.items.length > 0
+  if (!guide) return (review.items.length > 0)
     ? <p className="text-sm text-fg-muted" data-guide-missing>The writer hasn’t supplied an overview. Start with the items below.</p>
     : null;
   const { attentionItems } = guide;
@@ -48,7 +48,7 @@ export function GuideIntro({ review, onItem, memory }: {
   const targets = [...new Set(attentionItems)].flatMap(id => items.get(id) ?? []);
   return (
     <div className="grid min-w-0 gap-4 wrap-anywhere" data-section="guide">
-      {review.privateRuntime && <h2 className="text-sm font-medium text-fg-muted">Writer’s overview</h2>}
+      {<h2 className="text-sm font-medium text-fg-muted">Writer’s overview</h2>}
       <p className="max-w-measure text-lg/relaxed" data-guide-purpose><Prose text={guide.purpose} /></p>
       {guide.approach && guide.approach !== guide.purpose && <p className="max-w-measure text-lg/relaxed" data-guide-approach><Prose text={guide.approach} /></p>}
       {(guide.attention || targets.length > 0) && (
@@ -125,7 +125,7 @@ export function Explainers({ review, item, memory, onFile, onItem }: {
                     <References target="explainer-file" name="Search source files" memory={memory} scope={"sources:" + current.id}
                       rows={current.files.map(path => ({
                         id: path, label: path, group: folder(path),
-                        open: review.git.kind === "ok" && (review.privateRuntime || review.files.some(file => file.path === path))
+                        open: review.git.kind === "ok" && (true)
                           ? () => { select(null); onFile(path); } : undefined,
                       }))} />
                   </section>

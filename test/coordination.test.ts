@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { CheckoutBusyError, Coordinator, RECOVERED, type AssignmentView, type AssignmentAction, type Recovery, type ReplyOutcome } from "../src/core/coordination";
 import { Git } from "../src/core/git";
-import { formatRoundMessage } from "../src/core/machines";
 import { Reviews } from "../src/core/reviews";
 import { Rounds } from "../src/core/rounds";
 import { Store, type ProjectRow } from "../src/core/store";
@@ -13,7 +12,6 @@ import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
 class PrivateBridge extends FakeBridge {
-  override readonly runtimeKind = "private";
   /** Whether a start and a send name the run they made, as the private runtime does. */
   namesRuns = false;
   latest(thread: ThreadId): string {
@@ -79,8 +77,6 @@ class App {
       sync: () => Promise.reject(new Error("unused")),
       tighten: () => null,
       start: () => Promise.reject(new Error("a private writer starts in the checkout it was given")),
-      link: () => Promise.resolve(),
-      settled: () => undefined,
     });
     open.push(this);
     this.rounds.reopen();
@@ -1534,33 +1530,6 @@ describe("the app's own writes", () => {
     await expect(app.book.withCheckout(app.repo.root, "Save", async () => undefined)).rejects.toBeInstanceOf(CheckoutBusyError);
     expect(app.book.releaseInterrupted(2)).toBe(true);
     expect(app.book.leases()).toEqual([]);
-  });
-});
-
-describe("external T3", () => {
-  it("still gets a round whole, and the coordinator keeps out of it", async () => {
-    const app = new App();
-    const r = app.review("r1");
-    app.ask(r, item("a"), "Rename the constant");
-    app.ask(r, item("b"), "Log the value");
-    const bridge = new FakeBridge();
-    const started: string[] = [];
-    const work: Promise<void>[] = [];
-    const host = {
-      store: app.store, bridge, cli: null, agentHome: null, now: () => new Date(), log: () => undefined, closed: () => false, track: (w: Promise<void>) => void work.push(w),
-      changed: () => undefined, shown: () => undefined, sync: () => Promise.reject(new Error("unused")), tighten: () => null, link: () => Promise.resolve(), settled: () => undefined,
-      tip: async () => ({ git: { kind: "ok" as const, baseSha: "a", tipSha: "b", mergeBase: "a" }, files: [], tipBlobs: null, tipCheckout: app.repo.root }),
-      start: (_: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd">) => {
-        started.push(input.message);
-        return bridge.start({ ...input, cwd: project.repoPath });
-      },
-    };
-    const rounds = new Rounds(host);
-    good(await rounds.act(app.summary(r), app.project, { kind: "send_round" }));
-    await Promise.all(work);
-    expect(started).toEqual([formatRoundMessage({ review: r, round: 1 as RoundN, cli: null, home: null, kind: "changes", chains: 2 })]);
-    expect(rounds.coordination(r)).toBeNull();
-    expect(app.book.assignments(r)).toEqual([]);
   });
 });
 

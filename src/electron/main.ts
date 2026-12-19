@@ -9,7 +9,7 @@ import { windowColours } from "../renderer/appearance/reviewTheme";
 import { chosenTheme, nativeThemeSource, type AppearanceSettings } from "../renderer/appearance/themeChoice";
 import { checkReviewHome, reviewHome, configureLaunch } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
-import { createUpdater } from "./updater";
+import { updatesOff } from "../core/appUpdate";
 import { registerDictation } from "./dictation";
 import { refuseStrayGuests, registerBrowser } from "./browser";
 import { registerPaneWindows, type PaneWindows } from "./paneWindows";
@@ -20,16 +20,16 @@ function launchProfile() {
   try {
     configureLaunch();
     const home = reviewHome();
-    const runtimeKind = reviewRuntime();
-    checkReviewHome(home, runtimeKind);
-    return { home, runtimeKind };
+    reviewRuntime();
+    checkReviewHome(home);
+    return home;
   } catch (error) {
     dialog.showErrorBox("Review Assistant couldn't start", error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 }
 
-const { home, runtimeKind } = launchProfile();
+const home = launchProfile();
 const icon = fileURLToPath(new URL("assets/owl.png", packageRoot()));
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
 // scopes the single-instance lock to one home, so a test app on a temp home never focuses the user's window.
@@ -117,7 +117,7 @@ async function run(): Promise<void> {
       const picked = window === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(window, options);
       return picked.canceled ? null : (picked.filePaths[0] ?? null);
     };
-    const updates = createUpdater(runtimeKind === "private");
+    const updates = updatesOff("Automatic updates are off for Review Assistant v2.");
     // The theme the user picks is the native one, so the page's prefers-color-scheme and the title bar overlay follow it,
     // the same way they follow the OS. A palette can change with no change of native theme, so the frame is painted here too.
     const onSettings = (next: AppSettings) => {
@@ -134,7 +134,6 @@ async function run(): Promise<void> {
     return;
   }
   const origin = new URL(server.url).origin;
-  const privateChat = runtimeKind === "private";
   let recording = (): boolean => false;
   const ALLOWED = new Set(["clipboard-sanitized-write", "notifications"]);
   session.defaultSession.setPermissionRequestHandler((sender, permission, callback, details) => {
@@ -177,7 +176,7 @@ async function run(): Promise<void> {
     // The browser pane hosts pages under test in a <webview>; browser.ts overrules everything such a tag asks for.
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true,
       preload: join(__dirname, "preload.cjs"),
-      additionalArguments: privateChat ? ["--review-dictation"] : [] },
+      additionalArguments: ["--review-dictation"] },
   });
   const shown = window;
   shown.on("close", requestClose);
@@ -188,11 +187,9 @@ async function run(): Promise<void> {
   if (process.platform === "darwin") shown.on("swipe", (_event, direction) => {
     if (direction === "right" || direction === "left") contents.send("sidebar:swipe", direction);
   });
-  if (privateChat) {
-    // Preview profiles can share verified speech weights. No recordings or transcripts live here.
-    const sharedHome = reviewHome({ ...process.env, REVIEW_HOME: undefined });
-    recording = registerDictation(contents, origin, join(sharedHome, "speech", "models"));
-  }
+  // Preview profiles can share verified speech weights. No recordings or transcripts live here.
+  const sharedHome = reviewHome({ ...process.env, REVIEW_HOME: undefined });
+  recording = registerDictation(contents, origin, join(sharedHome, "speech", "models"));
 
   /**
    * The rules every window of the app lives under, the main one and those that hold its panes. A link opened in one

@@ -271,7 +271,6 @@ export function pageOf(item: ItemView, settled: boolean, questionsInComments = f
       ...added.map((view) => block(view.id, view.heading)),
       { target: "[data-on-file]", label: "Also on file" },
       ...(comments ? [{ target: "[data-comments]", label: said === 0 ? "Comments" : `Comments · ${said}` }] : []),
-      ...(item.threads.length > 0 ? [{ target: '[data-section="threads"]', label: "Threads" }] : []),
     ],
   };
 }

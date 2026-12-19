@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { FieldLabel } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverFooter, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { parseRef, type ReviewView } from "../core/types";
-import type { Act } from "./Threads";
+import type { Act } from "./api";
 
 /**
  * The review's title and its two branches. Pointing it at other branches is the way back when git can no longer read

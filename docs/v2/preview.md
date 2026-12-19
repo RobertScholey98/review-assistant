@@ -296,7 +296,7 @@ After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary prof
 | `npm run verify:model-settings` | Settings picker fit and keyboard focus, provider reasoning levels, restart and changed availability, using scripted catalogues |
 | `npm run verify:providers`, `npm run verify:provider-window` | Installed clients with local model fixtures, grants, denials, interruption after commit, a queued writer and local reply recovery |
 | `npm run verify:package:mac` | Handoff from the packaged CLI, both local provider fixtures and the writer reply in Activity. Set the same `REVIEW_PREVIEW_ID` used for packaging |
-| `npm run verify:1`, `npm run verify:2` | External bridge compatibility using a fake T3 service |
+| `npm run verify:workspace`, `npm run verify:inspection` | Walk through the v2 workspace and inspect changes offline |
 
 Run `npm run build` after source edits and rebuild the runtime after runtime edits. The scripts above use disposable data and simulated providers. Separately authorised live runs are needed to assess model behaviour.
 

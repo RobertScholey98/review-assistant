@@ -32,7 +32,6 @@ import {
   parseThreadN,
   type ChainAnchor,
   type ChainFrom,
-  type DiveFrom,
   type Failure,
   type FailureCode,
   type ItemId,
@@ -135,8 +134,6 @@ const handoffBody = z.strictObject({
 const commitBody = z.strictObject({ thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
 const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId).min(1) });
 /** The service checks a question's and an option's length, so its own sentence is the one the agent reads. */
-const askBody = z.strictObject({ thread: callingThread, question: z.string(), options: z.array(z.string()).default([]) });
-const diveBody = z.strictObject({ thread: callingThread, text: z.string() });
 /** The service checks a reply's length, so its own sentence is the one the agent reads. */
 const replyBody = z.strictObject({
   thread: callingThread, chain: chainN, text: z.string(),
@@ -169,12 +166,6 @@ const diveSpot = z.strictObject({
 const inSection = z.strictObject({ kind: z.literal("section"), item: itemId, section: sectionId, quote: z.string() });
 /** A selection in an item's diff, which a dive or a chain can start from. */
 const inDiff = z.strictObject({ kind: z.literal("diff"), item: itemId, diff: diveSpot, quote: z.string() });
-const diveFrom: z.ZodType<DiveFrom> = z.discriminatedUnion("kind", [
-  inSection,
-  z.strictObject({ kind: z.literal("dive"), parent: diveN, quote: z.string() }),
-  inDiff,
-  z.strictObject({ kind: z.literal("again"), dive: diveN }),
-]);
 const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
   inSection,
   inDiff,
@@ -236,7 +227,6 @@ const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.d
   z.strictObject({ kind: z.literal("suggest") }),
 ]);
 /** The window makes one key for each click, so a click posted twice is one turn. */
-const clientKey = z.string().min(1).max(100);
 
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
   approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), confirmed: z.string().regex(/^[a-f0-9]{64}$/).optional(), advance: z.literal(true).optional() }),
@@ -248,11 +238,6 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   set_refs: z.strictObject({ kind: z.literal("set_refs"), base: z.string(), tip: z.string() }),
   rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
   settle: z.strictObject({ kind: z.literal("settle"), settled: z.boolean() }),
-  answer_dive: z.strictObject({ kind: z.literal("answer_dive"), dive: diveN, key: clientKey, text: z.string(), replyTo: z.number().int().positive().nullable() }),
-  retry_dive: z.strictObject({ kind: z.literal("retry_dive"), dive: diveN, key: clientKey }),
-  drop_dive: z.strictObject({ kind: z.literal("drop_dive"), dive: diveN }),
-  remove_dive: z.strictObject({ kind: z.literal("remove_dive"), dive: diveN }),
-  restore_dive: z.strictObject({ kind: z.literal("restore_dive"), dive: diveN }),
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
   approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, fix: sourceVersion.optional() }),
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
@@ -262,7 +247,6 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
   ask_chain: z.strictObject({ kind: z.literal("ask_chain"), chain: chainN, text: z.string() }),
   retry_ask: z.strictObject({ kind: z.literal("retry_ask"), chain: chainN }),
-  discuss_chain: z.strictObject({ kind: z.literal("discuss_chain"), chain: chainN, text: z.string() }),
 };
 
 const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
@@ -329,7 +313,7 @@ export type HttpOptions = {
 
 export function createHttpHandler(options: HttpOptions, port: () => number) {
   const { service, updates } = options;
-  const archive = service.privateRuntime ? readV1Archive(options.home) : undefined;
+  const archive = readV1Archive(options.home);
   const hasSource = (id: ReviewId) => archive?.reviews.some(review => review.id === id);
   const missingSource = { ok: false, error: { code: "invalid_action", message: "That v1 review is unavailable." } } as const;
   const streams = new Set<ServerResponse>();
@@ -440,24 +424,6 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const b = parseBody(removeBody, body);
         return b.ok ? service.remove(id, b.data) : b;
-      }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/ask$/,
-      auth: "agent",
-      handle: withReview(async (id, { body }) => {
-        const b = parseBody(askBody, body);
-        return b.ok ? service.ask(id, b.data) : b;
-      }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/agent\/reviews\/([^/]+)\/dive$/,
-      auth: "agent",
-      handle: withReview(async (id, { body }) => {
-        const b = parseBody(diveBody, body);
-        return b.ok ? service.landDive(id, b.data) : b;
       }),
     },
     {
@@ -800,15 +766,6 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     },
     {
       method: "POST",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/dives$/,
-      auth: "ui",
-      handle: withReview(async (id, { body }) => {
-        const from = parseBody(diveFrom, body);
-        return from.ok ? service.startDive(id, from.data) : from;
-      }),
-    },
-    {
-      method: "POST",
       path: /^\/v1\/ui\/reviews\/([^/]+)\/chains$/,
       auth: "ui",
       handle: withReview(async (id, { body }) => {
@@ -823,15 +780,6 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: withReview(async (id, { body }) => {
         const from = parseBody(chainFrom, body);
         return from.ok ? service.startChain(id, from.data, "ask") : from;
-      }),
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/reviews\/([^/]+)\/discuss$/,
-      auth: "ui",
-      handle: withReview(async (id, { body }) => {
-        const from = parseBody(chainFrom, body);
-        return from.ok ? service.startChain(id, from.data, "discuss") : from;
       }),
     },
     { method: "GET", path: /^\/v1\/ui\/blobs\/([^/]+)$/, auth: "ui", handle: readBlob },
@@ -891,7 +839,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       auth: "ui",
       handle: async () => {
         const about: AppAbout = {
-          ...(service.privateRuntime ? { privateRuntime: true } : {}),
+          privateRuntime: true,
           version: options.version,
           platform: process.platform,
           home: options.home,

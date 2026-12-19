@@ -8,8 +8,6 @@ import type {
   BlobHash,
   ChainFrom,
   ChainN,
-  DiveFrom,
-  DiveN,
   FileDiff,
   WorkspaceMark,
   ItemId,
@@ -74,14 +72,10 @@ export type Api = {
   /** Opens the item's files in VS Code, from the checkout that has the tip out. */
   openEditor(id: ReviewId, item: ItemId): Promise<Result<null>>;
   act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>>;
-  /** Starts a dive from a selection, or asks a stale one again. The window sends one for each click and never retries it. */
-  startDive(id: ReviewId, from: DiveFrom): Promise<Result<{ readonly dive: DiveN }>>;
   /** Starts a comment chain with the user's first words as a request. The window sends one for each click and never retries it. */
   startChain(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>>;
   /** A new chain whose first words are an Ask, which the chain's own T3 thread answers. */
   startAsk(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>>;
-  /** A new chain whose first words are a plain comment, which a disposable T3 thread then discusses with the user. */
-  startDiscuss(id: ReviewId, from: ChainFrom): Promise<Result<{ readonly chain: ChainN }>>;
   /** Deletes a settled review for good. */
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>>;
   /** An image as an object URL, cached by hash for the life of the window. Null when it can't be fetched. */
@@ -231,10 +225,8 @@ export function createApi(token: string): Api {
     },
     openEditor: (id, item) => call("POST", `/v1/ui/reviews/${id}/items/${item}/open-editor`),
     act: (id, action) => call("POST", `/v1/ui/reviews/${id}/actions`, action),
-    startDive: (id, from) => call("POST", `/v1/ui/reviews/${id}/dives`, from),
     startChain: (id, from) => call("POST", `/v1/ui/reviews/${id}/chains`, from),
     startAsk: (id, from) => call("POST", `/v1/ui/reviews/${id}/asks`, from),
-    startDiscuss: (id, from) => call("POST", `/v1/ui/reviews/${id}/discuss`, from),
     deleteReview: (id) => call("DELETE", `/v1/ui/reviews/${id}`),
     blobUrl,
     projects: () => call("GET", "/v1/ui/projects"),
@@ -256,3 +248,6 @@ export function createApi(token: string): Api {
     events,
   };
 }
+
+/** Resolves to whether the server accepted the action. */
+export type Act = (action: UserAction) => Promise<boolean>;
