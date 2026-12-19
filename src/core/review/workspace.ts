@@ -1,0 +1,100 @@
+import type { Coverage } from "../coverage";
+import { fileIdentity } from "../decisions/ranges";
+import { SETTLED_REFUSAL } from "../conversation";
+import { fail, ok, type WorkspaceMark, type Result, type ReviewId } from "../types";
+import type { ReviewContext } from "./context";
+import type { ReviewReadings } from "./readings";
+
+/** Stores navigation and validates reading marks against the current comparison. */
+export class WorkspaceMarks {
+  readonly #ctx: ReviewContext;
+  readonly #reads: ReviewReadings;
+  readonly #coverage: Coverage;
+
+  constructor(ctx: ReviewContext, reads: ReviewReadings, coverage: Coverage) {
+    this.#ctx = ctx;
+    this.#reads = reads;
+    this.#coverage = coverage;
+  }
+
+  navigation(id: ReviewId): Result<Record<string, unknown>> {
+    return this.#ctx.found(id) === null ? this.#ctx.missing(id) : ok(this.#ctx.store.navigation(id));
+  }
+
+  saveNavigation(id: ReviewId, patch: Record<string, unknown>): Result<null> {
+    if (this.#ctx.found(id) === null) return this.#ctx.missing(id);
+    const at = patch._writtenAt ?? Date.now();
+    // One source draft may contain a full 1 MiB file and its replacement, plus JSON escaping.
+    // Keep the smaller ceiling for ordinary UI state and a hard cap on the whole request.
+    const ordinary = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^sourceDraft\/[0-9a-f]{64}$/.test(key)));
+    if (typeof at !== "number" || !Number.isFinite(at) || at < 0 || at > Date.now() + 60_000 ||
+      Object.keys(patch).length > 128 || Object.keys(patch).some((key) => ["__proto__", "constructor", "prototype"].includes(key)) ||
+      Buffer.byteLength(JSON.stringify(ordinary)) > 2_000_000 || Buffer.byteLength(JSON.stringify(patch)) > 24 * 1024 * 1024) return fail("usage", "Invalid workspace data or timestamp.");
+    this.#ctx.store.saveNavigation(id, patch, at);
+    return ok(null);
+  }
+
+  async workspace(id: ReviewId): Promise<Result<WorkspaceMark[]>> {
+    const found = this.#ctx.found(id);
+    if (!found) return this.#ctx.missing(id);
+    const live = await this.#reads.liveUnlessSettled(found.review, found.project);
+    return ok(await this.#coverage.workspace(found.project.repoPath, id, live, this.#ctx.store.workspace(id)));
+  }
+
+  async mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>> {
+    return this.#ctx.inTurn(id, async (): Promise<Result<WorkspaceMark>> => {
+      const found = this.#ctx.found(id);
+      if (!found) return this.#ctx.missing(id);
+      if (mark.kind !== "file") {
+        if (this.#ctx.store.item(id, mark.item) === null) return fail("not_found", "This item is no longer in the review.");
+        if (mark.kind === "park" && mark.reminder?.chain !== undefined) {
+          const row = this.#ctx.store.chain(id, mark.reminder.chain);
+          if (!row) return fail("not_found", "Choose a conversation from this review.");
+          const { seq, reason } = mark.reminder;
+          const kind = reason === "feedback" ? "request" : "ask";
+          if (seq !== undefined && !row.facts.entries.some(e => e.seq === seq && e.kind === kind))
+            return fail("invalid_action", "Choose a matching question or change request from this conversation.");
+        }
+        if (mark.kind === "note") {
+          const { previous, ...saved } = mark;
+          if (saved.notes && (saved.value !== saved.notes.map(n => n.text).join("\n\n") ||
+            saved.notes.some(n => n.about.item !== mark.item || !n.text.trim() ||
+              (n.about.kind === "diff" && n.about.diff.lines && n.about.diff.lines.from > n.about.diff.lines.to)) ||
+            JSON.stringify(saved.notes).length > 160000)) return fail("invalid_action", "Check each note and its source before saving.");
+          return this.#ctx.store.transaction(() => {
+            const current = this.#ctx.store.workspace(id).find(m => m.kind === "note" && m.item === mark.item);
+            if (previous !== undefined && (current?.value ?? "") !== previous)
+              return fail("invalid_action", "Your notes changed in another window. Keep your draft and reopen the review before saving.");
+            this.#ctx.store.mark(id, saved);
+            return ok(saved);
+          });
+        }
+        this.#ctx.store.mark(id, mark);
+        if (mark.kind === "park") this.#ctx.emit({ kind: "review", review: id });
+        return ok(mark);
+      }
+      const { review, project } = found;
+      if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
+      const live = await this.#reads.liveOf(review, project, true);
+      if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+      const file = live.files.find((f) => f.path === mark.path);
+      if (!file || fileIdentity(file, live) !== mark.fingerprint) {
+        this.#ctx.changed(id);
+        return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
+      }
+      const proof = await this.#coverage.proof(project.repoPath, live, file).catch(() => null);
+      if (!proof) return fail("git_unavailable", "Couldn't verify this file. Refresh the comparison and try again.");
+      if (!await this.#reads.stillCurrent(review, project, live)) return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
+      const comparison = live.git;
+      const decision = this.#ctx.store.transaction(() => {
+        const next = this.#coverage.decide(id, proof, mark, () =>
+          this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
+        if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next);
+        return next;
+      });
+      this.#ctx.changed(id);
+      if (!decision) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
+      return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
+    });
+  }
+}

@@ -21,6 +21,16 @@ The review service uses the required `AgentRuntime` interface in `src/core/agent
 
 Run `npx vitest run test/providerControl.test.ts` for the contract shared by the CLI adapter and `FakeRuntime`. Use `npm run verify:providers` for the installed Codex and Claude CLIs against local mock endpoints.
 
+## Review service
+
+`Reviews.open` creates one set of services for a store. HTTP and CLI callers continue to use `Reviews`. It assembles the review and item views, dispatches user actions and owns startup and shutdown. The modules under `src/core/review/` implement the individual operations.
+
+- `ReviewContext` owns the store, clock, events and per-review queue. Put ordered writes in `inTurn` once, at the entry point. Awaiting a second turn on the same review from inside a turn would deadlock. Different reviews can progress independently.
+- `ReviewReadings` shares Git comparisons, item contents and watch state across features. A write that changes the comparison invalidates the cached reading. A review event also invalidates in-flight reads. Wrap a multi-step read in `consistent` so it can retry if a publication crosses an await. Completion uses the inner view reader because it retries the whole readiness check.
+- Writers, session controls, planning, feedback and publication share the same session registry and round coordinator. Each service receives the operations it needs from its collaborators. Keep the runtime transport and checkout leases behind their existing owners.
+
+Use `npx vitest run test/reviewContext.test.ts test/http` to exercise the queue, overlapping reads, notifications and the HTTP contract. The HTTP suites share server setup and disposal in `test/httpHarness.ts`.
+
 ## Investigation of the existing code
 
 - The current service stores projects, items, chains and rounds in SQLite. The CLI and UI share the service, but the external author creation route binds the caller as writer. The handoff must go through the independent writer route. Validate project/ref scope before allocating a run.
