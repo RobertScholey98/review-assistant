@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { Reviews } from "../src/core/reviews";
+import { migrate } from "../src/core/storage/migrate";
 import { Store } from "../src/core/store";
 import type { ProjectId, ReviewId } from "../src/core/types";
 import { FakeRuntime } from "./fakeRuntime";
@@ -44,6 +45,29 @@ const noIndex = "DROP INDEX verification_run_by_review;";
 const copies = (path: string) => readdirSync(dirname(path)).filter(file => file.startsWith("review.v"));
 const current = { review: 17, journal: 4, resolutions: true, passedOver: true, verification: true };
 
+// Commit from a second connection at the exact boundary between preflight and BEGIN.
+function writeBeforeLock(path: string, change: string): void {
+  class LateWrite extends DatabaseSync {
+    override exec(sql: string): void {
+      if (sql === "BEGIN IMMEDIATE") {
+        const writer = new DatabaseSync(path);
+        try {
+          writer.exec(change);
+        } finally {
+          writer.close();
+        }
+      }
+      super.exec(sql);
+    }
+  }
+  const db = new LateWrite(path);
+  try {
+    migrate(db, path);
+  } finally {
+    db.close();
+  }
+}
+
 describe("one migration transaction for the review database", () => {
   it.each([
     ["coordination only", oldJournal],
@@ -74,6 +98,57 @@ describe("one migration transaction for the review database", () => {
     expect(() => new Store(path)).toThrow(/verification_run_by_review/);
     expect(state(path)).toEqual(before);
     expect(state(join(dirname(path), "review.v16.db"))).toEqual(before);
+  });
+
+  it("takes a fresh backup on retry and preserves the reason SQLite rolled back", () => {
+    const path = prepare(oldJournal + `
+      CREATE TRIGGER refuse_upgrade BEFORE UPDATE ON coordination_version
+      BEGIN SELECT RAISE(ROLLBACK, 'journal refuses update'); END;
+    `);
+    const before = state(path);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => new Store(path)).toThrow("journal refuses update");
+      expect(state(path)).toEqual(before);
+    }
+    expect(copies(path).sort()).toEqual(["review.v17-1.db", "review.v17.db"]);
+  });
+
+  it("backs up data written between preflight and obtaining the migration lock", () => {
+    const path = prepare(noIndex);
+    writeBeforeLock(path, "INSERT INTO ui_pref VALUES ('late', 'true')");
+    const copy = new DatabaseSync(join(dirname(path), "review.v17.db"), { readOnly: true });
+    try {
+      expect(copy.prepare("SELECT value_json FROM ui_pref WHERE key = 'late'").get()?.value_json).toBe("true");
+    } finally {
+      copy.close();
+    }
+  });
+
+  it("rechecks compatibility under the lock if another process upgraded first", () => {
+    const path = prepare(noIndex);
+    expect(() => writeBeforeLock(path, "PRAGMA user_version = 99")).toThrow(/newer Review Assistant/);
+    expect(state(path).review).toBe(99);
+    expect(copies(path)).toEqual([]);
+  });
+
+  it("backs up an unversioned file with existing content", () => {
+    const path = join(tempDir("review-unversioned-"), "review.db");
+    const db = new DatabaseSync(path);
+    db.exec("CREATE TABLE previous(id INTEGER PRIMARY KEY); INSERT INTO previous VALUES (42)");
+    db.close();
+    new Store(path).close();
+    const copy = new DatabaseSync(join(dirname(path), "review.v0.db"), { readOnly: true });
+    try {
+      expect(copy.prepare("SELECT id FROM previous").get()?.id).toBe(42);
+    } finally {
+      copy.close();
+    }
+  });
+
+  it("refuses a verification index that belongs to another table", () => {
+    const path = prepare(oldReview + noIndex + "CREATE INDEX verification_run_by_review ON review(id);");
+    expect(() => new Store(path)).toThrow("Could not create the verification tables and index.");
+    expect(state(path).review).toBe(16);
   });
 
   it("leaves an old journal alone when its backup cannot be made", () => {

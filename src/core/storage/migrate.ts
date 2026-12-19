@@ -1,6 +1,6 @@
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { coordinationMigrations } from "../coordination/schema";
 import { VERIFICATION_SCHEMA } from "../verification/schema";
 import { reviewMigrations } from "./reviewSchema";
@@ -15,14 +15,21 @@ const latest = reviewMigrations.length + updates.length;
  * Saves the database as it is beside itself, before a migration that can't be undone: `review.v<version>.db`, or the
  * first `review.v<version>-<n>.db` that no file has. It is written under another name first, so a copy is whole or absent.
  */
-function saveCopy(db: DatabaseSync, path: string, version: number): void {
+function saveCopy(path: string, version: number): void {
   const ext = extname(path);
   const stem = join(dirname(path), `${basename(path, ext)}.v${version}`);
   const unfinished = `${stem}${ext}.tmp`;
   try {
     // VACUUM INTO refuses a file that exists, and one left under this name was never finished.
     rmSync(unfinished, { force: true });
-    db.prepare("VACUUM INTO ?").run(unfinished);
+    // VACUUM cannot run inside the migration transaction. A separate reader sees the
+    // committed rows while BEGIN IMMEDIATE keeps other writers out until the upgrade ends.
+    const reader = new DatabaseSync(path, { readOnly: true });
+    try {
+      reader.prepare("VACUUM INTO ?").run(unfinished);
+    } finally {
+      reader.close();
+    }
     let copy = `${stem}${ext}`;
     for (let n = 1; existsSync(copy); n += 1) copy = `${stem}-${n}${ext}`;
     renameSync(unfinished, copy);
@@ -45,7 +52,7 @@ function apply(db: DatabaseSync, steps: readonly Migration[]): void {
   }
 }
 
-function versions(db: DatabaseSync, path: string) {
+function pendingUpgrade(db: DatabaseSync, path: string) {
   const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
   if (version > latest) {
     throw new Error(
@@ -59,25 +66,32 @@ function versions(db: DatabaseSync, path: string) {
   }
   if (version < 0 || !Number.isInteger(journal) || journal < 0) throw new Error("Invalid Review Assistant database version.");
 
-  return { version, journal };
+  const needsVerification = version <= reviewMigrations.length && !hasVerification(db);
+  if (version === latest && journal === coordinationMigrations.length && !needsVerification) return null;
+  return { version, journal, needsVerification };
 }
 
 /** Check every published version before writing. One backup and one transaction cover the whole file. */
 export function migrate(db: DatabaseSync, path: string): void {
-  const { version, journal } = versions(db, path);
-  const needsVerification = version <= reviewMigrations.length && !hasVerification(db);
-  const pending = version < latest || journal < coordinationMigrations.length || needsVerification;
-  if (pending && path !== ":memory:" && (version > 0 || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get())) {
-    saveCopy(db, path, version);
-  }
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-  if (!pending) return;
+  const pending = pendingUpgrade(db, path);
+  db.exec("PRAGMA foreign_keys = ON;");
+  if (pending) upgrade(db, path);
+  db.exec("PRAGMA journal_mode = WAL;");
+}
 
+function upgrade(db: DatabaseSync, path: string): void {
   db.exec("BEGIN IMMEDIATE");
   try {
-    // Another process may have migrated the file while VACUUM INTO was copying it.
-    const locked = versions(db, path);
-    if (locked.version !== version || locked.journal !== journal) throw new Error("Database versions changed during startup. Reopen Review Assistant.");
+    // Another opener may have finished the upgrade since preflight. Plan the actual work under the lock.
+    const pending = pendingUpgrade(db, path);
+    if (!pending) {
+      db.exec("COMMIT");
+      return;
+    }
+    const { version, journal, needsVerification } = pending;
+    if (path !== ":memory:" && (version > 0 || db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get())) {
+      saveCopy(path, version);
+    }
     apply(db, reviewMigrations.slice(version));
     if (journal < coordinationMigrations.length) {
       db.exec("CREATE TABLE IF NOT EXISTS coordination_version(only_row INTEGER PRIMARY KEY CHECK(only_row = 1), version INTEGER NOT NULL)");
@@ -92,7 +106,7 @@ export function migrate(db: DatabaseSync, path: string): void {
     db.exec(`PRAGMA user_version = ${latest}`);
     db.exec("COMMIT");
   } catch (e) {
-    db.exec("ROLLBACK");
+    if (db.isTransaction) db.exec("ROLLBACK");
     throw e;
   }
 }
