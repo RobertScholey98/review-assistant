@@ -164,7 +164,7 @@ try {
   await wait('[data-item-page="stalled-jobs"] h1');
   check("Undo returns to the item and withdraws only its new coverage",
     [await approvals(), (await coverage(target)).selection], [["none", "none"], []]);
-  await click("[data-guide-pin]");
+  await page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });
   await click("[data-diff-open]");
   await wait('[data-approve-block="1"]');
   // Open a second window at the exact same revision. Delay only its outbound click,

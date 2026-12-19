@@ -351,7 +351,7 @@ async function readReview(ui, id) {
   await item(MISSED);
   await contains("[data-why-source=reviewer]", "reviewer says");
   await shot("answer", "The missed screen cites the answer supplied during planning.");
-  await click("[data-page-back]");
+  await page.keyboard.press("Alt+ArrowLeft");
   await click("[data-review-index] > button");
   await wait('[data-reference-search="index-item"]');
   check("Every item is in the overview index", await find("[data-index-item]").count(), 303);
@@ -365,10 +365,22 @@ async function readReview(ui, id) {
   await click("[data-review-index] > button");
 
   stage = "Find the unmapped change in the evidence gaps filter";
+  const paneAppearance = name => find(`[data-pane-toggle="${name}"][aria-pressed="true"]`).evaluate(button => {
+    const style = getComputedStyle(button);
+    return {
+      color: style.color,
+      opacity: style.opacity,
+      borderless: style.borderColor === "rgba(0, 0, 0, 0)" && style.boxShadow === "none",
+    };
+  });
+  const reviewOnly = await paneAppearance("review");
+  check("An active pane toggle has no border or shadow", reviewOnly.borderless);
   await click("[data-show-uncovered]");
   await click(`[data-tree-file="${GAP}"]`);
   await contains("[data-file-items]", "No item covers this file");
   await contains("[data-full-file]", "No linked item");
+  check("Review and Diff keep the single-pane active appearance when open together",
+    await Promise.all([paneAppearance("review"), paneAppearance("diff")]), [reviewOnly, reviewOnly]);
   check("The evidence gaps filter isolates the tax change", await find("[data-tree-file]").count(), 1);
   await shot("gap", "The evidence filter and code viewer show the uncovered billing change");
   await click("[data-viewer-close]");
@@ -378,6 +390,54 @@ async function readReview(ui, id) {
   await click(`[data-guide-start="${slug(TEST)}"]`);
   await item(TEST);
   await wait('[data-current=true][data-progress-state=read]');
+  check("The item navigator and pane toggles share a single compact footer below the panes",
+    await find("[data-panel-footer]").evaluate(footer => {
+      const box = footer.getBoundingClientRect();
+      const panes = document.querySelector("[data-zones]");
+      const controls = footer.querySelectorAll("[data-pane-toggle], [data-item-navigator], [data-item-navigator] button");
+      return box.height <= 28 && box.top >= panes.getBoundingClientRect().bottom && innerHeight - box.bottom <= 8 &&
+        !panes.querySelector("[data-review-page] > [data-pane-heading]") &&
+        controls.length === 6 && Array.from(controls).every(control => {
+          const rect = control.getBoundingClientRect();
+          return rect.width > 0 && rect.top >= box.top && rect.bottom <= box.bottom;
+        });
+    }));
+  const navigator = find("[data-panel-footer] [data-item-navigator]");
+  const previousItem = navigator.getByRole("button", { name: "Go to previous item" });
+  const nextItem = navigator.getByRole("button", { name: "Go to next item" });
+  check("The navigator starts at the first item", [await navigator.innerText(), await previousItem.isDisabled()], ["Item 1 of 303", true]);
+  await nextItem.click();
+  await item(FORM);
+  check("The navigator follows the reading order", await navigator.innerText(), "Item 2 of 303");
+  await previousItem.click();
+  await item(TEST);
+  check("The item action bar is centred below the document and inset from the review edges",
+    await find('[data-verdict-column] [data-slot="action-bar"]').evaluate(el => {
+      const pane = el.closest("[data-review-page]").getBoundingClientRect();
+      const scroll = el.closest("[data-review-page]").querySelector("[data-page-scroll]").getBoundingClientRect();
+      const bar = el.getBoundingClientRect();
+      return bar.top > scroll.bottom && bar.bottom < pane.bottom && bar.width < pane.width &&
+        Math.abs(bar.left - pane.left - (pane.right - bar.right)) <= 1 &&
+        ["[data-previous]", "[data-item-note]", "[data-approve]", "[data-next]"].every(selector => {
+          const box = el.querySelector(selector).getBoundingClientRect();
+          return box.width > 0 && box.left >= bar.left && box.right <= bar.right && box.top >= bar.top && box.bottom <= bar.bottom;
+        });
+    }));
+  check("Approve and Next use matching standard buttons with the item scope alongside",
+    await find("[data-verdict-controls]").evaluate(el => {
+      const approve = el.querySelector("[data-approve]");
+      const next = el.querySelector("[data-next]");
+      const scope = el.querySelector("[data-approval-scope]");
+      const a = approve.getBoundingClientRect();
+      const b = next.getBoundingClientRect();
+      const approveStyle = getComputedStyle(approve);
+      const nextStyle = getComputedStyle(next);
+      return a.height === 28 && b.height === a.height && b.width === a.width && a.top === b.top &&
+        approveStyle.fontWeight === nextStyle.fontWeight &&
+        approveStyle.borderWidth === nextStyle.borderWidth && approveStyle.borderColor === nextStyle.borderColor &&
+        nextStyle.borderColor !== nextStyle.backgroundColor &&
+        scope.clientWidth > 0 && !approve.contains(scope) && approve.getAttribute("aria-describedby") === scope.id;
+    }));
   if (await find("[data-suite-evidence]").isVisible()) throw new Error("Test coverage should begin collapsed");
   await click("[data-reading-coverage] summary");
   await contains("[data-suite-evidence]", "Suite results unknown");
@@ -461,7 +521,7 @@ async function readReview(ui, id) {
   check("The first chapter layout was saved with the review", await storedLayout());
 
   stage = "Open shared context from a simple screen and follow its source reference";
-  await click("[data-guide-pin]");
+  await page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });
   await click('[data-explainer-open="shared-form"]');
   await contains("[data-explainer-dialog]", "298 screens");
   check("The explainer links every other caller and neither exception", await find("[data-explainer-item]").count() === 297
@@ -481,7 +541,11 @@ async function readReview(ui, id) {
   await click(`[data-explainer-file="${FORM}"]`);
   await contains(`[data-viewer-body][aria-label="${FORM}"] [data-full-file]`, "export const useSettingsForm");
   await wait('[data-sidebar-state="expanded"]');
-  check("The guide stays open on committed source without the dirty replacement", await find('[data-guide-pin][aria-pressed=true]').isVisible()
+  check("With the guide open, Notifications, Settings and Updates appear once in order",
+    await find("[data-settings-open]").count() === 1 &&
+    await find("[data-update-button]").count() === 1 &&
+    await find("[data-global-actions] [data-notifications] + [data-settings-open] + [data-update-button]").isVisible());
+  check("The guide stays open on committed source without the dirty replacement", await find('[data-guide-pinned=true]').isVisible()
     && !dirty.test(await find("[data-full-file]").innerText()));
   await shot("shared-source", "Shared form source at the reviewed revision beside the pinned chapter guide");
   await click("[data-viewer-close]");
@@ -514,6 +578,9 @@ async function readReview(ui, id) {
       check("The citation opens the changed return line, not the context above it",
         (await find('[data-new="6"][aria-current="location"]').innerText()).includes(".trim()"));
       await shot("citation", "The cited change in the full source, including the existing form store");
+      check("Imports, plain source and history are labelled icon buttons", await find("[data-file-tools] button").evaluateAll(buttons =>
+        buttons.length === 3 && buttons.every(button => button.getAttribute("aria-label") &&
+          !button.innerText.trim() && button.querySelector("svg")?.getBoundingClientRect().width > 0)));
       await click("[data-viewer-imports]");
       await wait('[data-follow-import="formStore"]');
       await click('[data-follow-import="formStore"]');
@@ -521,7 +588,7 @@ async function readReview(ui, id) {
       check("An unchanged implementation opens read-only and keeps Workshop on screen",
         await find('[data-item-page="' + entry.id + '"]').count() === 1 && !await find("[data-edit-source]").count());
       await shot("legacy-import", "Workshop still imports the original form store, unchanged in the diff.");
-      await click("[data-viewer-back]");
+      await find("[data-viewer-body]").press("Alt+ArrowLeft");
       await contains('[data-viewer-body][aria-label="' + OFFLINE + '"] [data-full-file]', ".trim()");
       await click("[data-viewer-close]");
     }
@@ -530,9 +597,9 @@ async function readReview(ui, id) {
     await shot(file === OFFLINE ? "intentional" : "uncertain", file === OFFLINE ? "Commit attribution for the offline deviation" : "Uncertain tab behaviour with an open question");
   }
   stage = "Return through two item jumps with Back";
-  await click("[data-page-back]");
+  await page.keyboard.press("Alt+ArrowLeft");
   await item(OFFLINE);
-  await click("[data-page-back]");
+  await page.keyboard.press("Alt+ArrowLeft");
   await item(first);
 
   stage = "Follow the item’s file reference and pin it across navigation";
@@ -594,7 +661,9 @@ async function readReview(ui, id) {
     && after.items.find((item) => item.id === slug(TEST)).approval.state === "approved");
   await shot("restored", "Restored chapter, pinned source and decisions after reopening SQLite");
   stage = "Use restored Back history";
-  await click("[data-page-back]");
+  // The pinned source has its own history. Return focus to the review first.
+  await find("[data-page-scroll]").focus();
+  await page.keyboard.press("Alt+ArrowLeft");
   await item(first);
   await pinned(first);
   await page.waitForFunction(() => {
@@ -612,7 +681,7 @@ async function item(file) {
   await wait(`[data-item-row="${slug(file)}"][aria-current=true]`);
 }
 async function pinned(file) {
-  await wait('[data-guide-pin][aria-pressed=true]');
+  await wait('[data-guide-pinned=true]');
   await wait('[data-viewer-pin][aria-pressed=true]');
   await find(`[data-viewer-body][aria-label="${file}"] [data-full-file] [data-row]`).first().waitFor();
 }
@@ -685,6 +754,17 @@ async function finishMigration() {
         await click('[data-diff-open="' + last + '"]');
         await contains("[data-full-file]", last.split("/").at(-1).split(".")[0]);
         await shot("last-file", "The final implementation in the group opens at its actual path in the code pane");
+        await click("[data-viewer-close]");
+
+        await click("[data-open-diffs]");
+        await click('[data-tab-picker="' + count + '"]');
+        await find("[data-open-files] [role=option]").filter({ hasText: group.paths[1].split("/").at(-1) }).click();
+        await wait('[data-viewer-body][aria-label="' + group.paths[1] + '"] [data-full-file]');
+        await find('[data-viewer-tab][aria-selected=true]').press("Delete");
+        await wait('[data-tab-picker="' + (count - 1) + '"]');
+        await wait('[data-viewer-body][aria-label="' + group.paths[2] + '"] [data-full-file]');
+        check("Closing a picked tab keeps focus and the diff on the same neighbouring file",
+          await find('[data-viewer-tab][aria-selected=true]:focus').getAttribute("aria-label"), group.paths[2]);
         await click("[data-viewer-close]");
       }
     }

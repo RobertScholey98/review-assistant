@@ -1,27 +1,26 @@
-import { ArrowLeft, ArrowRight, Bell, Check, ChevronDown, House, Search, Settings, X } from "lucide-react";
+import { ArrowRight, Bell, ChevronDown, House, Settings, X } from "lucide-react";
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
-import { BlockedHint, Hint, HintAnchor } from "@/components/ui/tooltip";
+import { Hint, HintAnchor } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../../core/types";
+import { UpdateButton, type UpdateActions } from "../Update";
 import { arrowFocus } from "../arrowFocus";
 import { inboxSections, type Group, type Target } from "./notifications";
 import type { Notifications } from "./useNotifications";
 import { plainLabel, privateLabel } from "./copy";
-import { backShortcut, settingsShortcut } from "./keys";
-import { Shortcuts } from "./Shortcuts";
+import { settingsShortcut } from "./keys";
 import "./titlebar.css";
 
 type Controls = {
   current: ReviewId | null;
   privateRuntime?: boolean;
-  backLabel?: string;
   reviews: readonly ReviewListing[] | null;
   onHome: () => void;
   onSettings: () => void;
+  updates: UpdateActions;
   onReview: (id: ReviewId, target?: Target) => void;
   news: Notifications;
 };
@@ -37,79 +36,6 @@ export function HeaderHints({ children }: { children: ReactNode }) {
       <span ref={anchor} aria-hidden data-header-hints />
       {children}
     </HintAnchor.Provider>
-  );
-}
-
-export function PageBack({ onBack, destination }: { onBack: (() => void) | null; destination?: string }) {
-  const controls = useContext(WindowControls);
-  const back = controls?.backLabel ?? destination;
-  const target = back && (controls?.privateRuntime ? privateLabel(back) : plainLabel(back));
-  const label = target ? "Back to " + target : "Back";
-  if (!onBack) return (
-    <BlockedHint label="There is no page to go back to" side="bottom" className="flex shrink-0" data-page-back-blocked>
-      <Button variant="ghost" size="xs" aria-label="Back" disabled data-page-back>
-        <ArrowLeft aria-hidden /><span>Back</span>
-      </Button>
-    </BlockedHint>
-  );
-  return (
-    <Hint label={<span data-scope-hint>{label}</span>} shortcut={backShortcut} side="bottom" align="start">
-      <Button variant="ghost" size="xs" aria-label="Back" data-return={!!controls?.backLabel || undefined} aria-description={label} aria-keyshortcuts="Alt+ArrowLeft" onClick={onBack} data-page-back>
-        <ArrowLeft aria-hidden /><span>Back</span>
-        {target && <Truncate data-back-target>{"to " + target}</Truncate>}
-      </Button>
-    </Hint>
-  );
-}
-
-export function ReviewSwitcher() {
-  const controls = useContext(WindowControls);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const input = useRef<HTMLInputElement>(null);
-  if (!controls) return null;
-  const { current, reviews, onReview } = controls;
-  const matches = (reviews ?? []).filter((r) =>
-    [r.title, r.projectName, r.tip, r.base].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a, b) => Number(a.settledAt !== null) - Number(b.settledAt !== null));
-  const visit = (action: () => void) => {
-    setOpen(false);
-    action();
-  };
-  return (
-    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setQuery(""); }}>
-      <Hint label="Switch reviews" side="bottom" align="start">
-        <PopoverTrigger render={
-          <Button variant="ghost" size={current ? "icon-xs" : "default"} aria-label="Switch reviews" data-review-switcher>
-            {current ? <ChevronDown aria-hidden /> : <><Search aria-hidden />Find review</>}
-          </Button>
-        } />
-      </Hint>
-      <PopoverContent size="md" align="start" initialFocus={input} data-review-picker onKeyDown={(event) => arrowFocus(event, "input, button")}>
-        <PopoverHeader heading="Switch reviews" />
-        <Input type="search" ref={input} aria-label="Search reviews" placeholder="Search by review, project or branch" value={query}
-          onChange={(event) => setQuery(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            const first = matches[0];
-            if (first && event.key === "Enter" && !event.nativeEvent.isComposing) visit(() => onReview(first.id));
-          }} />
-        <div className="grid max-h-picker min-h-0 gap-0.5 overflow-y-auto p-1">
-          {matches.map((review) => (
-            <button key={review.id} type="button" aria-current={review.id === current || undefined} data-switch-review={review.id}
-              onClick={() => visit(() => onReview(review.id))}
-              className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
-              <span className="grid min-w-0 flex-1 gap-0.5">
-                <span className="line-clamp-2 font-medium wrap-anywhere">{plainLabel(review.title)}</span>
-                <Truncate className="text-xs text-fg-muted">{review.projectName + " · " + review.tip}</Truncate>
-              </span>
-              {review.settledAt !== null && <span className="text-xs text-fg-muted">{review.activity ? "Archived" : "Settled"}</span>}
-              {review.id === current && <Check aria-hidden className="size-4 text-accent" />}
-            </button>
-          ))}
-          {!matches.length && <p className="p-2 text-fg-muted">{reviews === null ? "Loading reviews…" : "No matching reviews"}</p>}
-        </div>
-      </PopoverContent>
-    </Popover>
   );
 }
 
@@ -241,10 +167,10 @@ export function GlobalActions() {
           {(news.pending || !count && !news.failed) && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "You’re all caught up."}</p>}
         </PopoverContent>
       </Popover>
-      <Shortcuts review={controls.current !== null} privateRuntime={controls.privateRuntime} />
       <Hint label="Settings" shortcut={settingsShortcut} side="bottom" align="end">
-        <Button variant="ghost" size="icon-xs" aria-label="Open settings" aria-keyshortcuts="Meta+, Control+," onClick={onSettings} data-title-settings><Settings aria-hidden /></Button>
+        <Button variant="ghost" size="icon-xs" aria-label="Open settings" aria-keyshortcuts="Meta+, Control+," onClick={onSettings} data-title-settings data-settings-open><Settings aria-hidden /></Button>
       </Hint>
+      <UpdateButton {...controls.updates} />
     </div>
   );
 }

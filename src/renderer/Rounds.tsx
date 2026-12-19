@@ -2,7 +2,7 @@ import { batchQuestions, SharedQuestions, sharingLabel } from "./feedback/Shared
 import { Prose } from "./page";
 import { BatchPlan } from "./document/BatchPlan";
 import { ChevronDown, CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
-import { useRef, useState, type ComponentProps } from "react";
+import { useContext, useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
@@ -14,9 +14,10 @@ import { retryBlocked, roundGroups, roundsLook, underwayLine, underwayRounds, un
 import { useBusy, useSay } from "./hooks";
 import { TONE_TEXT, type Tone } from "./status";
 import type { Api } from "./api";
-import { needsInput, pendingEntries, writeBlocked, type Target } from "./progress/model";
-import { progressLabel } from "./progress/labels";
-import { pendingNow } from "./progress/session";
+import { activityWaiting, pendingEntries, retryPlanning, writeBlocked, type Target } from "./progress/model";
+import { ModelPreferences } from "./planning/ModelPicker";
+import { agentLabel, progressLabel, providerName } from "./progress/labels";
+import { appearsActive } from "./progress/session";
 import { commentLabel, requestOutcome, workTitle } from "./progress/work";
 import { checkBatch, useBatch } from "./progress/useBatch";
 import type { Act } from "./Threads";
@@ -122,9 +123,26 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const labelRow = (row: RoundChain) => review.privateRuntime ? { ...row, words: progressLabel(review, row.words) } : row;
   const underway = underwayRounds(review);
   const look = roundsLook(underway, settled);
-  const needsReview = !settled && review.coordination?.assignments.some((a) => needsInput(a, review.coordination?.writers[a.id]));
-  const waiting = review.sessions?.some(s => pendingNow(s) > 0);
-  const glyph = TRIGGER_LOOK[needsReview ? "retry" : look.kind];
+  const routing = review.batchPlanning;
+  const models = useContext(ModelPreferences)?.settings.allowedWriters;
+  const providers = [...new Set(models?.map(model => providerName(model.provider)))].join(" or ");
+  const planner = routing?.state === "planning" ? routing.agent : review.orchestrator;
+  const failed = routing?.state === "failed";
+  const retry = retryPlanning(review);
+  const retryAll = retry && !retry.only && !retry.plan;
+  const waiting = activity && !settled ? activityWaiting(review) : 0;
+  const running = activity ? review.sessions?.filter(appearsActive).length ?? 0 : 0;
+  const detail = waiting ? waiting + (waiting === 1 ? " needs input" : " need input") : running ? running + " running" : "";
+  const recovery = underway.some(round => roundRetries(round.status) && !review.coordination?.assignments.some(a => a.round === round.n));
+  const showBatch = !activity || requests > 0 || failed || recovery || !!problem;
+  const glyph = TRIGGER_LOOK[failed ? "retry" : look.kind];
+  const activityButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!showBatch && open) {
+      setOpen(false);
+      activityButton.current?.focus({ preventScroll: true });
+    }
+  }, [showBatch, open]);
   const menuName = activity ? `Requests · ${requests} pending` : `Requested changes: ${requests} to send`;
   /** A row opens its chain on its item, or on the overview for a chain about the whole review. A removed item's chain has no page. */
   const opener = (row: RoundChain) => {
@@ -135,7 +153,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
       onChain(item?.id ?? null, row.chain);
     };
   };
-  const send = (guidance?:string) =>
+  const send = (guidance?: string, original?: typeof retry) =>
     run(async (key) => {
       setProblem("");
       if (api) {
@@ -147,34 +165,34 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           return false;
         }
       }
-      const accepted = await act({ kind: "send_round", batchToken: review.batchToken, ...(guidance ? {plan:guidance} : {}) });
-      if (accepted) say(review.privateRuntime ? "Requests submitted. Follow the work in Activity." : "Your requests were sent to the author.");
+      const accepted = await act(original ?? { kind: "send_round", batchToken: review.batchToken, ...(guidance ? {plan:guidance} : {}) });
+      if (accepted) say(review.privateRuntime ? "Planning requests. Follow progress in Activity." : "Your requests were sent to the author.");
       return accepted;
     });
   const planToken = review.privateRuntime && api?.advice && requests > 0 && !blocked && review.batchToken;
   const label = (
     <>
-      {!sharing && <Send aria-hidden />}
-      {sending ? <span>Sending…</span> : <span>Send{!sharing && <span data-send-detail> changes</span>}</span>}
+      {!activity && !sharing && <Send aria-hidden />}
+      {routing?.state === "planning" ? <span>Planning…</span> : retryAll ? <span>Retry</span> : sending ? <span>Sending…</span> : <span>Send{!activity && !sharing && <span data-send-detail> changes</span>}</span>}
       <Count className="text-accent-fg" data-send-count>
         {requests}
       </Count>
       {sharing && <span data-send-private className="tabular-nums">+ {shared.length} private</span>}
     </>
   );
-  const sendName = sharing
+  const sendName = routing?.state === "planning" ? "Planning requests" : retryAll ? "Retry planning" + (sharing ? " and share " + sharing + " with writers" : "") : sharing
     ? `${sending ? "Sending" : "Send"} ${requests} pending ${requests === 1 ? "request" : "requests"} and share ${sharing} with writers`
     : `${sending ? "Sending" : "Send changes"} ${requests}`;
   const sendButton = blocked === null ? (
-    <Hint side="left" label={sharing
-      ? `Writers can read ${sharing}. Review them in Requests.`
-      : activity ? "Send all pending requests to writers for local changes"
+    <Hint side="left" label={failed ? routing.problem + " Open the Send menu for details." : sharing
+      ? `Writers can read ${sharing}. Review them in the Send menu.`
+      : planner ? "Plan with " + agentLabel(planner) + ". " + (providers ? providers + " can receive assignments and commit locally." : "Writers can commit locally.") : activity ? "Send all pending requests to writers for local changes"
         : "Send this round to the review’s author"}>
       <Button variant="accent" aria-busy={sending} aria-label={sendName} disabled={sending} onClick={() => {
         // A private batch loses its Send button once accepted.
         setOpen(false);
-        menu.current?.focus({ preventScroll: true });
-        void send();
+        (activity ? activityButton : menu).current?.focus({ preventScroll: true });
+        void send(undefined, retryAll ? retry : undefined);
       }} data-send-changes>
         {label}
       </Button>
@@ -190,17 +208,16 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
     <div className="flex shrink-0 items-center gap-1" data-rounds>
       {api && planning && <BatchPlan api={api} review={review} batch={planning} returnTo={menu} close={()=>plan(undefined)} busy={sending}
         send={async words => {plan(undefined); await send(words);}} />}
-      <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(""); }}>
+      {showBatch && <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(""); }}>
         <div role="group" aria-label={menuName} data-request-controls
           className={activity && !requests ? "flex items-center" : "flex items-center rounded-md bg-card ring-1 ring-border-strong"}>
           {activity && requests > 0 && sendButton}
-          <Hint label={activity ? planToken ? "Review requests or plan first" : "Review requests and work underway" : "Requested changes, and the rounds underway"} side="left">
+          <Hint label={activity ? planToken ? "Review requests or add guidance" : "Review requests and work underway" : "Requested changes, and the rounds underway"} side="left">
             <PopoverTrigger
               render={
-                <Button ref={menu} variant="ghost" size={activity ? "default" : "icon"}
-                  aria-label={`${menuName}, ${needsReview ? "work needs your attention in Status" : look.name}`} data-rounds-menu={glyph.tone ?? "none"}>
-                  {activity && <span>Requests</span>}
-                  {activity && requests > 0 && glyph.tone === null ? <ChevronDown aria-hidden /> :
+                <Button ref={menu} variant="ghost" size="icon"
+                  aria-label={`${menuName}, ${failed ? "planning failed" : look.name}`} data-rounds-menu={glyph.tone ?? "none"}>
+                  {activity && requests > 0 ? <ChevronDown aria-hidden /> :
                     <glyph.icon aria-hidden className={glyph.tone === null ? undefined : TONE_TEXT[glyph.tone]} />}
                 </Button>
               }
@@ -211,15 +228,27 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
         <PopoverContent size={activity && requests ? "lg" : "md"} align="end" data-rounds-popup>
           <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={review.privateRuntime
             ? review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
-              : sharing ? `Send starts work on all pending requests. Writers can commit locally and read ${sharing}.`
-              : requests ? "Send changes starts work on all pending requests. Writers can commit locally."
+              : sharing ? `Writers can commit locally and read ${sharing}.`
+              : requests ? "The orchestrator checks requests against open work. Writers can commit locally."
                 : "Writers can commit fixes locally. Open Activity to follow their work."
             : "Send changes sends these to the review's author as one round."} />
+          {!!requests && planner && review.ownership !== "peer" && (
+            <p className="text-xs text-fg-muted wrap-anywhere" data-batch-orchestrator>
+              Review orchestrator · {agentLabel(planner)}
+              {providers && <span className="block" data-batch-writers>Writers · {providers}</span>}
+            </p>
+          )}
+          {failed && <p role="alert" className="text-warning wrap-anywhere" data-planning-error>Planning stopped. {progressLabel(review, routing.problem)}</p>}
+          {retry && !retryAll && !blocked && (
+            <Button variant="outline" disabled={sending} data-retry-plan onClick={() => { setOpen(false); void send(undefined, retry); }}>
+              <RotateCw aria-hidden />{retry.only ? "Retry only comment " + retry.only.chain : "Retry with your plan"}
+            </Button>
+          )}
           {planToken && <Button size="choice" data-plan-first disabled={sending} onClick={() => {setOpen(false);plan(planToken);}}>
-            <ListChecks aria-hidden />Plan first<span className="ml-auto text-xs text-fg-muted">Read-only · No edits</span>
+            <ListChecks aria-hidden />Add guidance<span className="ml-auto text-xs text-fg-muted">Draft a plan first</span>
           </Button>}
           {problem && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(review, problem)}</p>}
-          {review.privateRuntime && !!requests && blocked && <p className="text-warning wrap-anywhere">{blocked}</p>}
+          {review.privateRuntime && !!requests && blocked && <p className={routing?.state === "planning" ? "text-fg-muted" : "text-warning wrap-anywhere"}>{blocked}</p>}
           {requests === 0 && underway.length === 0 && (
             <p className="text-xs text-fg-muted" data-rounds-empty>
               {review.privateRuntime ? "Choose Comment on an item, describe the change and select Add to pending. You can send related requests together." : "Nothing is requested yet. Select words on an item, press Comment, and confirm with Request change. Each request waits here until you send it."}
@@ -280,7 +309,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                         <History aria-hidden />{groups.length === 1 ? "View work" : workTitle(review, a)} · {a.requests.length} {a.requests.length === 1 ? "request" : "requests"}
                       </Button>)}
                     </div> : <p className="text-xs text-fg-muted" data-round-next>
-                      Open Status → Activity to inspect each request group and resume unfinished work.
+                      Open Activity to inspect each request group and resume unfinished work.
                     </p>)}
                     {!groups.length && round.status.kind === "unsent" && (
                       <p className="text-xs text-danger wrap-anywhere" data-underway-reason>
@@ -305,12 +334,13 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
             <History aria-hidden />Open Activity
           </Button>}
         </PopoverContent>
-      </Popover>
+      </Popover>}
       {activity ? (
         <Hint label={waiting ? "Activity needs your input" : "Follow work in Activity"} side="left">
-          <Button variant="ghost" onClick={() => activity()} aria-label={waiting ? "Activity · Input needed" : "Activity"} aria-haspopup="dialog" data-activity-open>
+          <Button ref={activityButton} variant="ghost" onClick={() => activity()} aria-label={detail ? "Activity · " + detail : "Activity"} aria-haspopup="dialog" data-activity-open>
             {waiting ? <CircleAlert className="text-warning" aria-hidden /> : <History aria-hidden />}
             <span>Activity</span>
+            {detail && <span className="text-xs tabular-nums" data-activity-count>· {detail}</span>}
           </Button>
         </Hint>
       ) : null}

@@ -86,7 +86,7 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   await openReview();
   // The item was on the page last, so it shows the moment the row asks for it.
   await openItem(CHAIN_ITEM);
-  await page.locator("[data-review-title]").click();
+  await page.locator("[data-overview-entry]").click();
   await page.locator("[data-overview]").first().waitFor();
   await openMenu();
   await popup.locator(`[data-round-row="${whole}"] [data-round-open]`).click();
@@ -126,7 +126,7 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
   await say("two requests on one item count 2 on Send changes, and the dropdown lists both under the item's title");
 
   at("a row of the dropdown opens its chain on its item");
-  await page.locator("[data-review-title]").click();
+  await page.locator("[data-overview-entry]").click();
   await page.locator("[data-overview]").first().waitFor();
   await openMenu();
   await popup.locator(`[data-round-row="${second}"] [data-round-open]`).click();
@@ -292,18 +292,17 @@ export async function roundSteps({ app, page, t3, seed, env, shot, say, at, same
     const actions = document.querySelector("[data-header-actions]");
     const controls = [...actions.querySelectorAll("button")].filter((b) => b.offsetParent !== null);
     return {
-      overlap: box("[data-breadcrumb]").right > box("[data-header-actions]").left,
+      overlap: box("[data-header-actions]").right > box("[data-global-actions]").left,
       past: box("[data-send-changes]").right > box("[data-topbar]").right,
       last: controls.at(-1)?.hasAttribute("data-send-changes") ?? false,
-      next: box("[data-next-unreviewed]").width > 0,
-      // The item's step shrinks with the others rather than going to nothing.
-      item: box("[data-breadcrumb] span[aria-current=page]").width >= 48,
+      updates: box("[data-title-settings] + [data-update-button]").width > 0,
+      clear: !document.querySelector("[data-topbar] :is([data-page-back], [data-breadcrumb], [data-review-switcher], [data-next-unreviewed])"),
     };
   });
-  same(header, { overlap: false, past: false, last: true, next: true, item: true }, "the header at the window's smallest width");
+  same(header, { overlap: false, past: false, last: true, updates: true, clear: true }, "the header at the window's smallest width");
   await shot("round-header-narrow");
   await resizeWindow(app, firstWidth);
-  await say("at the window's smallest width the breadcrumb gives way, and Send changes stays the last control in the header");
+  await say("at the window's smallest width the tools fit with Send changes last");
 }
 
 /** On a settled review, Send changes is off and says why. */

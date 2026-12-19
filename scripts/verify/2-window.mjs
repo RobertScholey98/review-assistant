@@ -103,14 +103,15 @@ try {
   const card = page.locator(`[data-review-card="${seed.review}"]`);
   await card.locator("[data-card-threads]").waitFor();
   const cardThreads = `${await card.locator("[data-card-failed]").innerText()} · ${await card.locator("[data-card-threads]").innerText()}`;
-  if (cardThreads !== "1 couldn't start · 5 threads open") throw new Error(`the card says "${cardThreads}"`);
+  if (cardThreads !== "1 thread couldn't start · 5 threads open") throw new Error(`the card says "${cardThreads}"`);
   say("the card counts the threads that started, and the start that failed apart from them");
 
-  const row = page.locator(`[data-review-row="${seed.review}"]`);
-  const rowText = (await row.innerText()).split(/\s*\n\s*/).join(" | ");
-  if (!/^Storefront UI refresh \| 1 thread couldn't start \| (now|\d+[mhd])$/.test(rowText)) throw new Error(`the sidebar row reads "${rowText}"`);
-  if ((await row.locator('[data-status-mark="failed"]').count()) !== 1) throw new Error("the sidebar row has no mark for the failed start");
-  say("the sidebar row shows the review's age, and marks the start that failed");
+  if (await page.locator("[data-slot=sidebar], [data-sidebar=trigger]").count()) throw new Error("Home still shows a sidebar");
+  if (await page.locator("[data-new-review]").count() !== 1) throw new Error("Home should have one New review action");
+  if (await card.locator("[data-card-open]").innerText() !== "Storefront UI refresh") throw new Error("the Home row lost the review title");
+  if (!/^(now|\d+[mhd])$/.test(await card.locator("[data-card-age]").innerText())) throw new Error("the Home row lost the review age");
+  if (await card.locator('[data-status-mark="failed"]').count() !== 1) throw new Error("the Home row has no mark for the failed start");
+  say("Home shows one list with the review's title, age and failed start");
 
   await card.locator("[data-card-open]").click();
   await page.locator("[data-overview]").first().waitFor();
@@ -282,7 +283,7 @@ try {
   await page.locator('[data-item-page="errors-say-what-failed"]').waitFor();
   // From here the next item the user hasn't reviewed is button-two-sizes by the reading order, and toast-becomes-notice without it.
   await openItem("retry-with-backoff");
-  await page.locator("[data-next-unreviewed]").click();
+  await page.keyboard.press("n");
   await page.locator('[data-item-page="button-two-sizes"]').waitFor();
   await page.locator('[data-path-group-items="3"] [data-item-row="button-two-sizes"][aria-current="true"]').waitFor();
   await shot("3g-in-order-item");
@@ -501,11 +502,11 @@ try {
   step = "a title that names code";
   const renamed = "Toast is renamed Notice, and nothing about it changes";
   same(await codeIn(page.locator('[data-item-row="toast-becomes-notice"]'), renamed, "the item's row in the sidebar"), [], "the code in a sidebar row's title");
-  same(await codeIn(page.locator("[data-breadcrumb]"), renamed, "the top bar"), [], "the code in the top bar's title");
+  same(await page.locator("[data-topbar]").getByText(renamed).count(), 0, "the title is absent from the top bar");
   const head = itemPage.locator("[data-item-head]");
   same(await codeIn(head, renamed, "the item's heading"), ["Toast", "Notice"], "the code in the item's heading");
   same(await codeIn(page.locator("[data-item-bar] [data-item-place]"), "When get() fails", "the item's chapter line"), [], "the code in the item bar's chapter line");
-  say("a title that names code is one plain line in the sidebar, the top bar and the item bar, and the item page draws the code in it");
+  say("a title that names code is one plain line in the sidebar and the item bar, and the item page draws the code in it");
 
   step = "a screenshot whose label and note name code";
   await section("shot").locator('[data-shot-open="0"]').first().click();

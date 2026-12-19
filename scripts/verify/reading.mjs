@@ -578,7 +578,7 @@ async function sameKind(w) {
 async function panelLight(w) {
   await w.openItem(QUESTION);
   // Keep the guide open so the document has to fit between the two panes.
-  await w.page.locator("[data-guide-pin]").click();
+  await w.page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });
   await w.page.locator('[data-item-page] [data-section="shot"] [data-shot-open="0"]').first().click();
   await until(() => w.page.locator("[data-viewer='shot'] [data-side]").count(), (n) => n > 0, "the panel's screenshot");
   await w.settled();

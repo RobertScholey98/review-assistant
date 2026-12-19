@@ -6,36 +6,15 @@
   height: var(--spacing-6);
   width: 1px;
 }
-:is([data-window-start], [data-breadcrumb]) > [data-header-hints] { left: 0; }
+[data-window-start] > [data-header-hints] { left: 0; }
 [data-header-actions] > [data-header-hints] { right: 0; }
 
 /* Fit the space left by the resizable guide and the native window controls. */
 [data-topbar] { container: review-bar / inline-size; }
-/* The review and switcher keep their places on Overview and throughout
-   reading. Use the second line for scope until the heading scrolls away. */
-[data-breadcrumb] {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, max-content) max-content minmax(0, 1fr);
-  align-content: center;
-  row-gap: 0;
-  margin-inline-end: var(--spacing-3);
-}
-[data-breadcrumb] [data-review-title] { justify-self: start; max-width: 100%; }
-[data-breadcrumb] [data-review-switcher] { grid-column: 2; grid-row: 1; }
-[data-review-location] { grid-column: 1 / -1; justify-self: start; max-width: 100%; }
-[data-page-name] + [data-refs] { display: none; }
-[data-slot="sidebar-inset"]:has([data-item-head] [data-heading-visible]:not([data-chapter-active="false"] *))
-  [data-review-location]:has([data-refs]) {
-  [data-page-name] { display: none; }
-  [data-refs] { display: block; }
-}
 [data-topbar] [data-header-actions] { gap: var(--spacing-2); }
-/* Settings remains at the foot of an open sidebar. */
-[data-topbar][data-sidebar-state=expanded] :is([data-progress], [data-title-settings]) { display: none; }
+[data-topbar][data-sidebar-state=expanded] [data-progress] { display: none; }
 
-/* One quiet surface for the panel triggers. Requests keeps its own joined
-   action when there's a batch to send. Leave all four destinations direct. */
+/* The pending batch appears to the left of Activity and Verify. */
 [data-work-panels] {
   background: color-mix(in oklab, var(--card) 68%, var(--app));
   box-shadow: inset 0 0 0 1px var(--border);
@@ -46,7 +25,7 @@
 [data-work-panels] :is([data-status-open], [data-activity-open], [data-rounds-menu="none"]):not(:hover, :focus-visible, [aria-expanded=true]) {
   color: var(--fg-muted);
 }
-[data-header-actions] + [data-global-actions] { padding-inline-start: var(--spacing-1); }
+[data-header-actions] + [data-global-actions] { margin-inline-start: 0; padding-inline-start: var(--spacing-1); }
 [data-topbar] [data-rounds-menu="none"]:not(:hover, [aria-expanded=true]) { background: transparent; border-color: transparent; }
 [data-rounds] [data-send-changes]:disabled {
   background: transparent;
@@ -55,18 +34,6 @@
   opacity: 1;
 }
 [data-send-changes]:disabled [data-send-count] { color: inherit; }
-[data-page-back] { max-width: min(19cqi, 15rem); }
-[data-page-back] [data-back-target] { display: none; }
-@container review-bar (min-width: 68rem) {
-  [data-page-back][data-return] [data-back-target] { display: block; }
-}
-[data-page-back][data-return] {
-  color: var(--accent);
-  font-weight: var(--font-weight-medium);
-}
-
-/* Reserve room for a pending batch even when it's empty. Requests and Activity
-   keep the same right edge whether or not Send changes is available. */
 @container review-bar (max-width: 80rem) {
   [data-header-actions] [data-progress] { display: none; }
   [data-send-detail] { display: none; }
@@ -81,15 +48,13 @@
   }
 }
 @container review-bar (max-width: 52rem) {
-  [data-next-unreviewed] > span { display: none; }
-  [data-header-actions] [data-next-unreviewed] { width: var(--spacing-7); }
   [data-send-changes] > svg { display: none; }
 }
 /* Icons and window actions have fixed widths even at standard text size.
    Leave room for the review, Send count and private context at every zoom. */
 @container review-bar (max-width: 736px) or (max-width: 38rem) {
-  [data-window-start] [data-mark], [data-page-back] > span { display: none; }
-  [data-header-actions] [data-rounds-menu] > span { display: none; }
+  [data-window-start] [data-mark] { display: none; }
+  [data-header-actions] [data-activity-count] { display: none; }
   [data-header-actions] [data-rounds-menu] { width: var(--spacing-7); }
 }
 @container review-bar (max-width: 600px) or (max-width: 31rem) {
@@ -103,13 +68,10 @@
 /* The Mac window buttons occupy part of this row, even when the sidebar is wide. */
 [data-slot="sidebar-header"][data-window-start] { container: sidebar-title / inline-size; }
 @container sidebar-title (max-width: 9rem) {
-  [data-window-start] [data-mark], [data-window-start] [data-title-home] span { display: none; }
-}
-@container sidebar-title (max-width: 5.5rem) {
-  [data-sidebar-title] { visibility: hidden; }
+  [data-window-start] [data-title-home] span { display: none; }
 }
 
-:is([data-topbar], [data-sidebar=sidebar], [data-verdict-bar], [data-home], [data-slot=toast-stack], [data-notification-list], [data-catch-up], [data-review-picker])
+:is([data-topbar], [data-sidebar=sidebar], [data-verdict-bar], [data-home], [data-slot=toast-stack], [data-notification-list], [data-catch-up])
   :is(button, [tabindex]):focus-visible,
 [data-review-page] button:focus-visible {
   outline: 2px solid var(--ring);
@@ -124,33 +86,20 @@
 [data-slot=dialog-content] > [data-slot=toast-stack] { order: -1; }
 [data-slot=dialog-content]:has(> [data-slot=toast-stack]) > [data-slot=dialog-header] { order: -2; }
 
-[data-verdict-column] { container: verdict / inline-size; }
-[data-verdict-decisions] { flex: 1; max-width: 58%; gap: var(--spacing-3); }
-[data-verdict-controls] [data-next] {
-  flex: 1;
-  height: auto;
-  min-height: var(--spacing-7);
-  padding-block: var(--spacing-1);
+/* The outline retains its own scroll area below long lists of evidence. */
+[data-item-detail] { max-height: min(8rem, 18svh); }
+[data-review-panel-head] {
+  container: guide-head / inline-size;
+  max-height: 56svh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-[data-next] [data-next-title] { white-space: normal; text-align: left; }
-[data-verdict-controls] [data-reading-action] { min-height: var(--spacing-7); font-weight: var(--font-weight-medium); }
-@container verdict (max-width: 40rem) {
-  [data-verdict-controls] { flex-wrap: wrap; gap: var(--spacing-1); }
-  [data-verdict-decisions] { flex: 1 0 100%; max-width: 100%; }
-  [data-reading-actions] { flex: 1; justify-content: space-between; max-width: 28rem; }
-}
-@container verdict (max-width: 21rem) {
-  [data-reading-action] svg { display: none; }
-}
-@container verdict (max-width: 17rem) {
-  [data-reading-action] span { display: none; }
-  [data-reading-action] svg { display: block; }
-  [data-verdict-decisions] { flex-wrap: wrap; }
-  [data-verdict-controls] [data-next] { flex-basis: 100%; }
-}
+[data-guide-tabs] { border-bottom: 1px solid var(--border); padding-block: var(--spacing-1); }
+[data-item-context] [data-lines] { flex-wrap: wrap; justify-content: flex-end; max-width: 50%; }
 
-/* Give the overview the remaining space next to Find. */
-[data-review-panel-head] { container: guide-head / inline-size; }
+/* Keep the switch's extra click area inside the tab row. */
+[data-guide-tabs] [data-in-order]::after { right: 0; }
 [data-review-panel-head] [data-sync] {
   height: auto;
   min-height: var(--spacing-8);
@@ -161,23 +110,15 @@
 [data-review-panel-head] [data-sync] [data-sync-scope] { white-space: normal; text-wrap: balance; }
 @container guide-head (max-width: 15.5rem) {
   [data-sync-label] + span { display: none; }
-  [data-guide-tabs] label { font-size: var(--text-xs); gap: var(--spacing-1); }
+  [data-review-panel-head] label { font-size: var(--text-xs); gap: var(--spacing-1); }
 }
-@container guide-head (max-width: 12rem) {
-  [data-guide-find] span { display: none; }
+@container guide-head (max-width: 12.5rem) {
+  [data-review-panel-head] label > svg { display: none; }
   [data-sidebar-tab] { padding-inline: var(--spacing-1); }
-  [data-guide-tabs] { gap: var(--spacing-1); }
 }
 @container guide-head (max-width: 10.5rem) {
-  [data-guide-find] kbd, [data-guide-tabs] label > svg { display: none; }
   [data-sidebar-tab] { padding-inline: var(--spacing-0\.5); font-size: var(--text-xs); }
 }
-[data-review-panel-head] > [data-slot=sidebar-menu] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-}
-[data-review-panel-head] [data-slot=sidebar-menu-item]:has([data-sync]) { grid-column: 1 / -1; grid-row: 2; }
 
 /* Leave space for the sticky chapter and Messages when focus scrolls a row into view. */
 [data-sidebar-panel=review] { scroll-padding-block: 4rem var(--spacing-12); }
@@ -285,10 +226,12 @@
   font-weight: var(--font-weight-medium);
 }
 [data-settings-body] [data-slot=select-trigger] { max-width: min(100%, 16rem); }
-
-[data-guide-search] [data-reference-search] { flex-basis: 100%; }
-[data-guide-search] [data-reference-results] { max-height: min(45vh, 22rem); overscroll-behavior: contain; }
-[data-guide-search] [data-reference-list] select { max-width: min(100%, 9rem); }
+/* While the picker owns the space below this setting, keep the next row
+   out of the clipped edge without changing the scroll range. */
+[data-setting]:has([data-settings-model][aria-expanded=true]) ~ [data-setting],
+[data-settings-body] section:has([data-settings-model][aria-expanded=true]) ~ section {
+  visibility: hidden;
+}
 
 /* Keep the complete scope readable without reflowing the row under focus. */
 [data-slot=tooltip-content]:has([data-scope-hint]) {
