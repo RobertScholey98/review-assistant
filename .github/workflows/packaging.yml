@@ -1,0 +1,39 @@
+name: Installer checks
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/packaging.yml
+      - .github/workflows/release.yml
+      - electron-builder.yml
+      - package.json
+      - package-lock.json
+      - runtime/build.mjs
+      - runtime/package.json
+      - runtime/pnpm-*.yaml
+      - runtime/patches/**
+      - runtime/scripts/stage.mjs
+      - scripts/after-pack.mjs
+      - scripts/build.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm install --global pnpm@10.33.0
+      - run: pnpm --dir runtime install --frozen-lockfile
+      - run: npm run dist -- --publish never

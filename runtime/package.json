@@ -25,6 +25,7 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "yaml": "catalog:"
   }
 }
