@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { contrast, mixOklab } from "../../src/core/design";
-import { REVIEW_THEMES, windowColours } from "../../src/renderer/appearance/reviewTheme";
+import { REVIEW_THEMES, windowColours } from "../../src/core/appearance/reviewTheme";
 import { clearOfControls } from "../../src/renderer/components/ui/selection-position";
 import { clearPlace } from "../../src/renderer/document/selectionPlace";
 

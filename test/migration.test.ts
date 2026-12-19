@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { Reviews } from "../src/core/reviews";
+import { reviewMigrations } from "../src/core/storage/reviewSchema";
 import type { ItemId, ReviewId, ThreadN } from "../src/core/types";
-import { dbFile } from "../src/server/appData";
+import { checkReviewHome, dbFile, reviewHome } from "../src/server/appData";
+import { readV1Archive } from "../src/server/v1";
 import { startServer } from "../src/server/index";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, makeReviewedRepo, tempDir } from "./helpers";
 
 afterAll(disposeTemps);
@@ -104,7 +106,7 @@ const LATER = "2026-01-02T00:00:00.000Z";
 const NOON = "2026-01-01T12:00:00.000Z";
 const START_ERROR = "t3 did not answer within 15 s";
 /** What a start reads once the app has closed before T3 answered it. */
-const UNANSWERED = "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start.";
+const UNANSWERED = "Review Assistant closed before it could confirm the session started. Check Activity before retrying.";
 const CONTENT = JSON.stringify({
   chapter: 1,
   title: "Constants grow a fourth",
@@ -336,13 +338,111 @@ function v4Home(): { home: string; dbPath: string } {
 const REVIEW_COLUMNS = "SELECT name FROM pragma_table_info('review') ORDER BY cid";
 
 /** A T3 that gives no thread's page until a test lets it, so a link read here is one the migration kept. */
-function quietT3(): FakeBridge {
-  const bridge = new FakeBridge();
+function quietT3(): FakeRuntime {
+  const bridge = new FakeRuntime();
   bridge.linkAnswers = false;
   return bridge;
 }
 
-const open = (home: string, bridge: FakeBridge = quietT3()) => Reviews.open({ dbPath: dbFile(home), blobsDir: join(home, "blobs"), bridge });
+const open = (home: string, bridge: FakeRuntime = quietT3()) => Reviews.open({ dbPath: dbFile(home), blobsDir: join(home, "blobs"), bridge });
+
+describe("v1 summaries on the v2 home screen", () => {
+  function profiles() {
+    const root = tempDir("upgrade-");
+    const env = { HOME: root, XDG_CONFIG_HOME: root, APPDATA: root };
+    const home = reviewHome(env);
+    const legacy = join(dirname(home), "review-assistant");
+    mkdirSync(legacy, { recursive: true });
+    return { home, legacy, env };
+  }
+
+  it("reads the old archived flag and committed WAL entries without changing the source or exposing drafts", () => {
+    const { home, legacy, env } = profiles();
+    const db = new DatabaseSync(dbFile(legacy));
+    try {
+      db.exec(V1);
+      db.exec("PRAGMA journal_mode=WAL");
+      db.prepare("INSERT INTO project VALUES ('p', 'git', 'gone', 'Shop', ?)").run(AT);
+      db.prepare("INSERT INTO review VALUES (?, 'p', 'Feature', 'main', 'feature', ?, ?)").run(REVIEW, AT, LATER);
+      db.prepare("INSERT INTO draft VALUES (?, 'item', 'private draft')").run(REVIEW);
+      const contents = () => readdirSync(legacy).map(file => [file, readFileSync(join(legacy, file))]);
+      const before = contents();
+      expect(readV1Archive(home, env)).toEqual({ reviews: [{
+        id: REVIEW, title: "Feature", path: "gone", projectName: "Shop", base: "main", tip: "feature", activeAt: AT, settledAt: LATER,
+      }] });
+      expect(contents()).toEqual(before);
+      expect(readV1Archive(home + "-preview", env)).toBeUndefined();
+      expect(readV1Archive(home, { ...env, REVIEW_HOME: home })).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([14, 15, 16])("lists only summaries after an external build marked the old profile at schema %i", version => {
+    const { home, legacy, env } = profiles();
+    const db = new DatabaseSync(dbFile(legacy));
+    try {
+      for (const step of reviewMigrations.slice(0, version)) db.exec(step);
+      db.exec(`PRAGMA user_version = ${version}`);
+      db.prepare("INSERT INTO project VALUES ('p', 'git', 'gone', 'Shop', ?)").run(AT);
+      db.prepare("INSERT INTO review(id, project_id, title, base, tip, created_at) VALUES (?, 'p', 'Feature', 'main', 'feature', ?)").run(REVIEW, AT);
+      if (version === 16) db.prepare("INSERT INTO review_private VALUES (?, 'test', 'name', 'private')").run(REVIEW);
+    } finally {
+      db.close();
+    }
+    const marker = join(legacy, "runtime-mode");
+    const before = readFileSync(dbFile(legacy));
+    if (version > 14) expect(readV1Archive(home, env)?.problem).toBeTruthy();
+    writeFileSync(marker, "external");
+    expect(readV1Archive(home, env)).toEqual({ reviews: [{
+      id: REVIEW, title: "Feature", path: "gone", projectName: "Shop", base: "main", tip: "feature", activeAt: AT, settledAt: null,
+    }] });
+    expect(readFileSync(dbFile(legacy))).toEqual(before);
+    expect(readFileSync(marker, "utf8")).toBe("external");
+    for (const other of ["private", "fixture", "unknown"]) {
+      writeFileSync(marker, other);
+      expect(readV1Archive(home, env)).toBeUndefined();
+    }
+  });
+
+  it("does not inventory a v2 database even with an external marker", async () => {
+    const { home, legacy, env } = profiles();
+    await open(legacy).close();
+    writeFileSync(join(legacy, "runtime-mode"), "external");
+    expect(readV1Archive(home, env)).toMatchObject({ problem: expect.any(String), reviews: [] });
+  });
+
+  it("ignores private profiles and reports an unreadable or unrelated database without blocking startup", () => {
+    const { home, legacy, env } = profiles();
+    expect(readV1Archive(home, env)).toBeUndefined();
+    writeFileSync(dbFile(legacy), "damaged");
+    expect(readV1Archive(home, env)).toMatchObject({ problem: expect.any(String), reviews: [] });
+    writeFileSync(join(legacy, "runtime-mode"), "external");
+    expect(readV1Archive(home, env)).toMatchObject({ problem: expect.any(String), reviews: [] });
+    writeFileSync(join(legacy, "runtime-mode"), "private");
+    expect(readV1Archive(home, env)).toBeUndefined();
+  });
+
+  it("backs up an existing v2 profile before adding the v1 decisions table", () => {
+    const { home, dbPath } = v1Home();
+    open(home).close();
+    const prior = new DatabaseSync(dbPath);
+    prior.exec("DROP TABLE v1_resolution; PRAGMA user_version=16");
+    prior.close();
+    open(home).close();
+    const backup = new DatabaseSync(join(home, "review.v16.db"), { readOnly: true });
+    const current = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = "SELECT * FROM review ORDER BY id";
+      expect(current.prepare(rows).all()).toEqual(backup.prepare(rows).all());
+      expect(current.prepare("SELECT * FROM v1_resolution").all()).toEqual([]);
+      expect(backup.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    } finally {
+      backup.close();
+      current.close();
+    }
+  });
+});
 
 describe("a database from v0.1", () => {
   it("keeps each thread's link, drops what T3 said of it, and works as before", async () => {
@@ -355,7 +455,7 @@ describe("a database from v0.1", () => {
       [7, "A snapshot whose link isn't words", T3(7), null, { kind: "started" }],
       [6, "A snapshot with an empty link", T3(6), null, { kind: "started" }],
       [5, "A snapshot with no link", T3(5), null, { kind: "started" }],
-      [4, "Still starting when the app closed", null, null, { kind: "start_failed", error: "Review Assistant closed before T3 answered. Look in T3 before retrying, in case the thread did start." }],
+      [4, "Still starting when the app closed", null, null, { kind: "start_failed", error: "Review Assistant closed before it could confirm the session started. Check Activity before retrying." }],
       [3, "Lost, with a snapshot that isn't JSON", T3(3), null, { kind: "closed" }],
       [2, "Never checked", T3(2), null, { kind: "started" }],
       [1, "Checked by the old tracker", T3(1), LINK, { kind: "started" }],
@@ -370,21 +470,21 @@ describe("a database from v0.1", () => {
       [[8, "worktree", ITEM_THREAD.branch]],
     ]);
 
-    // An old thread whose start failed still starts, with its link, and each of the user's actions works on an old one.
+    // Historical threads can be closed but cannot start an external session.
     bridge.linkAnswers = true;
     const started = await service.act(REVIEW, { kind: "retry_start", thread: 4 as ThreadN });
-    expect(started.ok).toBe(true);
+    expect(started.ok).toBe(false);
     await service.idle();
     const closed = await service.act(REVIEW, { kind: "close_thread", thread: 1 as ThreadN });
-    const NEW_LINK = "https://app.t3.codes/threads/fake/f0000000-0000-4000-8000-000000000001";
+    const NEW_LINK = null;
     expect(closed.ok && closed.data.threads.map((t) => [t.n, t.phase.kind, t.link]).filter(([n]) => n === 4 || n === 1)).toEqual([
-      [4, "started", NEW_LINK],
+      [4, "start_failed", NEW_LINK],
       [1, "closed", LINK],
     ]);
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -433,6 +533,7 @@ describe("a database from v0.1", () => {
       "sqlite_sequence",
       "thread",
       "ui_pref",
+      "v1_resolution",
       "verdict",
       "verification_choice",
       "verification_run",
@@ -465,7 +566,6 @@ describe("a database from v0.1", () => {
     service = open(home);
     const again = await service.view(REVIEW);
     expect(again.ok && again.data.threads.map((t) => [t.n, t.link]).filter(([, link]) => link !== null)).toEqual([
-      [4, NEW_LINK],
       [1, LINK],
     ]);
     service.close();
@@ -517,7 +617,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     db.close();
   });
 
@@ -651,12 +751,12 @@ describe("a database from before reviews were settled", () => {
     ]);
     // Of the threads with a T3 id and no link, only the one whose review isn't settled was asked about. No thread the
     // migration closed was sent a message.
-    expect(bridge.linked).toEqual([T3(2)]);
+    expect(bridge.linked).toEqual([]);
     expect(bridge.sent).toEqual([]);
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json", "author_n", "pr_json"]);
     expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
@@ -760,7 +860,7 @@ describe("a database from before reviews had a reading order", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual([...V3_COLUMNS, "path_json", "author_n", "pr_json"]);
     expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
@@ -870,7 +970,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(columns(db, "dive")).toEqual([
       "review_id",
       "n",
@@ -1032,11 +1132,11 @@ describe("a database from before dives", () => {
 
     const service = open(home);
     const item = await service.item(REVIEW, ITEM as ItemId);
-    expect(item.ok && item.data.dives.map((d) => [d.n, d.section, d.quote, d.diff, d.state === "open" ? d.phase.kind : d.state])).toEqual([[1, "risk", "b is 42", null, "start_failed"]]);
+    expect(item.ok && item.data.dives).toEqual([]);
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(columns(db, "dive").at(-1)).toBe("diff_json");
     expect(db.prepare("SELECT n, diff_json FROM dive").all()).toEqual([{ n: 1, diff_json: null }]);
     db.close();
@@ -1063,7 +1163,7 @@ describe("a database from before Update all", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(columns(db, "thread").at(-1)).toBe("settles");
     expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null, settles: 0 }]);
     db.close();
@@ -1101,7 +1201,7 @@ describe("a database from before comment chains", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect([db.prepare("SELECT * FROM item_revision").all(), db.prepare("SELECT * FROM verdict").all(), db.prepare("SELECT * FROM thread WHERE review_id = ?").all(REVIEW)]).toEqual([
       [REVISION],
       [VERDICT],
@@ -1223,7 +1323,7 @@ describe("a database from before rounds", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(db.prepare("SELECT id, author_n FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, author_n: null },
       { id: REVIEW, author_n: 2 },
@@ -1293,7 +1393,7 @@ describe("a database from before Asks", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect([
       db.prepare("SELECT n, item_id, ask_thread_id, ask_link, ask_start_error FROM chain").all(),
       db.prepare("SELECT seq, kind, text, sent_at, send_error FROM chain_entry ORDER BY seq").all(),
@@ -1372,7 +1472,7 @@ describe("a database from before disposable threads", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect([
       db.prepare("SELECT n, ask_thread_id, ask_link, approved_at FROM chain ORDER BY n").all(),
       db.prepare("SELECT chain_n, seq, who, kind, text, sent_at FROM chain_entry ORDER BY chain_n, seq").all(),
@@ -1431,12 +1531,13 @@ describe("a database from before disposable threads", () => {
 describe("a database a newer build wrote", () => {
   it("is refused at startup in plain words, and left as it was", async () => {
     const home = tempDir("review-newer-");
+    checkReviewHome(home, true);
     const dbPath = dbFile(home);
     const newer = new DatabaseSync(dbPath);
     newer.exec("CREATE TABLE thread(n INTEGER PRIMARY KEY, shape TEXT); PRAGMA user_version = 99;");
     newer.close();
 
-    const refused = await startServer({ home, bridge: new FakeBridge(), trackerMs: 0 }).then(
+    const refused = await startServer({ home, trackerMs: 0 }).then(
       () => "started",
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );
@@ -1493,7 +1594,7 @@ describe("a database from before drafts became comments", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'draft'").all()).toEqual([]);
     const chains = db.prepare("SELECT n, item_id, section, quote, diff_json, approved_at, created_at FROM chain WHERE review_id = ? ORDER BY n").all(REVIEW);
     expect(chains.map(({ created_at, ...chain }) => chain)).toEqual([
@@ -1543,7 +1644,7 @@ describe("a database from before sync and tighten rounds", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     // No round knew the author's latest run, so each is read as the app reads a round sent before a restart it saw nothing of.
     expect(db.prepare("SELECT n, author_n, sent_at, send_error, kind, over_at, prior_known, prior_run, ran_at FROM round WHERE review_id = ? ORDER BY n").all(REVIEW)).toEqual([
       { n: 1, author_n: 8, sent_at: AT, send_error: null, kind: "changes", over_at: null, prior_known: 0, prior_run: null, ran_at: null },
@@ -1622,7 +1723,7 @@ describe("a database from before PR descriptions", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
     expect(db.prepare("SELECT id, pr_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, pr_json: null },
       { id: REVIEW, pr_json: JSON.stringify(PR) },

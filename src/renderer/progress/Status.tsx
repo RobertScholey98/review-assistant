@@ -78,7 +78,7 @@ export function ReadingList({ progress: p, items, ...rest }: RevisitProps) {
     {remaining.length > 0 && <details className="border-t border-border pt-3">
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Still to approve · {remaining.length}</summary>
       {remaining.map((i) => <Button variant="ghost" size="choice" key={i.id} onClick={() => p.item(i.id)}>
-        <span className="min-w-0 flex-1 wrap-anywhere">{progressLabel(p.review, i.title)}</span>
+        <span className="min-w-0 flex-1 wrap-anywhere">{progressLabel(i.title)}</span>
         <span className="text-xs text-fg-muted">{read.has(i.id) ? "Read" : "Unread"}</span>
       </Button>)}
     </details>}

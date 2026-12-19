@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { reviewRuntime } from "../src/server/launchRuntime";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parseThreadId } from "../src/core/types";
 import { createPrivateRuntime } from "../src/core/bridge/private";
-import { checkReviewHome, dbFile, readApi, reviewHome } from "../src/server/appData";
+import { apiFile, checkReviewHome, dbFile, readApi, reviewHome } from "../src/server/appData";
 import { startServer } from "../src/server/index";
 import { disposeTemps, git, makeReviewedRepo, tempDir, until } from "./helpers";
 
@@ -20,7 +21,7 @@ function fixture(overrides: NodeJS.ProcessEnv = {}, startupMs = 5000) {
   const log = join(home, "calls");
   mkdirSync(dir, { recursive: true });
   writeFileSync(entry, `
-    import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
     const args = process.argv.slice(2);
     const env = process.env;
     const message = args[0] === "thread" ? readFileSync(0, "utf8") : "";
@@ -42,22 +43,71 @@ function fixture(overrides: NodeJS.ProcessEnv = {}, startupMs = 5000) {
   runtimes.push(runtime);
   type Call = { args: string[]; env: NodeJS.ProcessEnv; message: string; cwd: string; pid: number };
   const calls = (): Call[] => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
-  return { home, runtime, state, calls };
+  return { home, entry, runtime, state, calls };
 }
 
 describe("private runtime", () => {
   it("isolates the default profile and refuses to mix thread ids in custom homes", () => {
     for (const platform of ["darwin", "win32", "linux"] as const) {
-      expect(reviewHome({ REVIEW_RUNTIME: "private" }, platform)).not.toBe(reviewHome({}, platform));
+      expect(reviewHome({}, platform)).toMatch(/review-assistant-v2$/);
+      expect(reviewHome({ REVIEW_RUNTIME: "private" }, platform)).toBe(reviewHome({}, platform));
     }
     const home = tempDir("existing-");
     writeFileSync(dbFile(home), "legacy");
-    expect(() => checkReviewHome(home, "private", true)).toThrow("different runtime");
+    expect(() => checkReviewHome(home, true)).toThrow("different runtime");
     expect(readFileSync(dbFile(home), "utf8")).toBe("legacy");
     const fresh = tempDir("fresh-");
-    checkReviewHome(fresh, "private", true);
-    expect(() => checkReviewHome(fresh, undefined)).toThrow("different runtime");
-    expect(() => checkReviewHome(fresh, "privat")).toThrow("REVIEW_RUNTIME");
+    checkReviewHome(fresh, true);
+    checkReviewHome(fresh);
+    writeFileSync(join(fresh, "runtime-mode"), "fixture");
+    expect(() => checkReviewHome(fresh)).toThrow("different runtime");
+    expect(() => reviewRuntime({ REVIEW_RUNTIME: "privat" })).toThrow("REVIEW_RUNTIME");
+    expect(() => reviewRuntime({ REVIEW_RUNTIME: "external" })).toThrow("REVIEW_RUNTIME");
+    expect(() => reviewRuntime({ REVIEW_RUNTIME: "fixture" })).toThrow("REVIEW_RUNTIME");
+  });
+
+  it("starts a private empty home by default and reopens it without an author session", async () => {
+    const home = tempDir("default-v2-");
+    for (let launch = 0; launch < 2; launch++) {
+      const server = await startServer({ home, trackerMs: 0 });
+      try {
+        expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe("private");
+        expect(readApi(home)?.port).toBe(server.port);
+      } finally {
+        await server.close();
+      }
+    }
+  });
+
+  it("leaves unmarked legacy databases and running servers untouched", async () => {
+    for (const file of [apiFile, dbFile]) {
+      const home = tempDir("legacy-");
+      writeFileSync(file(home), "legacy");
+      await expect(startServer({ home })).rejects.toThrow("different runtime");
+      expect(() => checkReviewHome(home, true)).toThrow("different runtime");
+      expect(readFileSync(file(home), "utf8")).toBe("legacy");
+      expect(existsSync(join(home, "runtime-mode"))).toBe(false);
+      expect(existsSync(join(home, "blobs"))).toBe(false);
+    }
+  });
+
+  it("keeps even an explicit fake runtime separate from a marked v1 profile", () => {
+    const home = tempDir("marked-v1-");
+    writeFileSync(join(home, "runtime-mode"), "external");
+    expect(() => reviewRuntime({ REVIEW_HOME: home, REVIEW_RUNTIME: "fixture" })).toThrow("REVIEW_RUNTIME");
+    expect(() => checkReviewHome(home, true)).toThrow("different runtime");
+    expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe("external");
+  });
+
+  it("retries the same private runtime after the missing bundle is restored", async () => {
+    const { entry, runtime, calls } = fixture();
+    const source = readFileSync(entry);
+    unlinkSync(entry);
+    await expect(runtime.ready()).rejects.toThrow(/Private runtime missing.*pnpm.*retry/);
+    expect(calls()).toEqual([]);
+    writeFileSync(entry, source);
+    await runtime.ready();
+    expect(calls().map(call => call.args[0])).toEqual(["serve"]);
   });
 
   it("coalesces starts, ignores the caller's environment and keeps local thread links private", async () => {
@@ -76,6 +126,9 @@ describe("private runtime", () => {
     }
     expect(actions[2]?.args).toEqual(expect.arrayContaining(["codex", "gpt-6.3-astra", "reasoningEffort=low"]));
     expect(actions[2]?.message).toMatch(/^inspect\n.*use-review/);
+    expect(actions[2]?.message).toContain(JSON.stringify(resolve("skills/use-review/SKILL.md")));
+    expect(actions[2]?.message).toContain("Use node " + JSON.stringify(resolve("bin/review.mjs")));
+    expect(actions[2]?.message).not.toContain("REVIEW_RUNTIME=");
     expect(actions[5]?.message).toBe("reply");
     await runtime.close();
     await expect(runtime.ready()).rejects.toThrow("closing");
@@ -96,6 +149,7 @@ describe("private runtime", () => {
       expect(created.ok).toBe(true);
       await server.service.idle();
       const call = calls().find((c) => c.args[1] === "start");
+      expect(calls().filter(c => c.args[1] === "show")).toEqual([]);
       expect(call?.cwd).toBe(path);
       expect(call?.args).not.toContain("--worktree");
       expect(call?.args).toEqual(expect.arrayContaining(["claudeAgent", "claude-opus-5-5", "effort=low", "approval-required"]));

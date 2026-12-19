@@ -4,23 +4,20 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { WriterModel } from "../src/core/bridge/models";
 import { ReviewSessions } from "../src/core/bridge/registry";
-import { createTables } from "../src/core/coordination/schema";
+import { migrate } from "../src/core/storage/migrate";
 import { Reviews } from "../src/core/reviews";
 import { Store } from "../src/core/store";
 import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type StatusResult, type ThreadId } from "../src/core/types";
 import type { RunAnswer, SessionControl } from "../src/core/bridge/session";
 import { QUIET_POLLS } from "../src/core/machines";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
 const R = "r1" as ReviewId;
 const ask: AgentChoice = { provider: "codex", model: "example", effort: "low", access: "ask" };
 
 /** A private runtime that names the run of each start and send, and answers for one run at a time, as the real one does. */
-class PrivateBridge extends FakeBridge {
-  readonly registersCheckout = true;
-  readonly over = new Set<string>();
-  namesRuns = true;
+class LeaseRuntime extends FakeRuntime {
   refusal: string | null = null;
   latest(thread: ThreadId): string | null {
     const read = this.statuses.get(thread);
@@ -33,31 +30,19 @@ class PrivateBridge extends FakeBridge {
   override async start(input: StartInput): Promise<StartResult> {
     if (this.refusal !== null) return { kind: "failed", error: this.refusal };
     const done = await super.start(input);
-    if (done.kind === "started" && input.title === "Plan change requests") this.finish(done.thread);
-    return done.kind === "started" && this.namesRuns ? { ...done, run: this.latest(done.thread)! } : done;
-  }
-  override async send(thread: ThreadId, message: string): Promise<SendResult> {
-    const done = await super.send(thread, message);
-    return done.kind === "sent" && this.namesRuns ? { ...done, run: this.latest(thread)! } : done;
-  }
-  override finish(thread: ThreadId, failed = false): void {
-    const read = this.statuses.get(thread);
-    if (read?.kind === "ok" && read.status.activeRunId !== null) this.over.add(read.status.activeRunId);
-    super.finish(thread, failed);
+    if (done.kind === "started" && input.title === "Plan change requests") this.finish(done.thread, false, JSON.stringify({ groups: [["1.1"]], conflicts: [] }));
+    return done;
   }
   /** What the runtime says of any run, in place of how it really came out. */
   told: Result<RunAnswer | null> | null = null;
-  async answer(_thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
-    if (this.started.some(s => s.thread === _thread && s.title === "Plan change requests") && this.over.has(run))
-      return ok({ kind: "text", text: JSON.stringify({ groups: [["1.1"]], conflicts: [] }) });
-    if (this.told !== null) return this.told;
-    return ok(this.over.has(run) ? { kind: "text", text: "Done" } : null);
+  override async answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+    return this.told ?? super.answer(thread, run);
   }
 }
 
 class App {
   readonly repo: TestRepo;
-  readonly bridge: PrivateBridge;
+  readonly bridge: LeaseRuntime;
   readonly path: string;
   readonly store: Store;
   readonly sessions: ReviewSessions;
@@ -67,7 +52,7 @@ class App {
 
   constructor(from?: App) {
     this.repo = from?.repo ?? makeRepo();
-    this.bridge = from?.bridge ?? new PrivateBridge();
+    this.bridge = from?.bridge ?? new LeaseRuntime();
     this.path = from?.path ?? join(tempDir("review-leases-"), "reviews.db");
     if (!from) {
       this.repo.write("a.ts", "export const a = 1;\n");
@@ -209,10 +194,11 @@ describe("sending more to a session", () => {
     await app.sessions.poll();
     expect(app.lease).toBeNull();
 
+    const previous = app.bridge.latest(thread);
     expect((await app.send(thread)).kind).toBe("sent");
     expect(app.lease?.state).toBe("active");
     // A reading from before the send says the thread is idle on the run before it.
-    app.bridge.set(thread, { status: "completed", activeRunId: null, latestRunId: [...app.bridge.over].at(-1) });
+    app.bridge.set(thread, { status: "completed", activeRunId: null, latestRunId: previous });
     await app.sessions.poll();
     expect(app.lease?.state).toBe("active");
   });
@@ -479,7 +465,7 @@ describe("a session that stopped without a result", () => {
   it("holds nothing when it only reads, but says that its result is lost", async () => {
     const app = new App();
     const thread = await app.started("read-only");
-    app.bridge.finish(thread);
+    app.bridge.finish(thread, false, "Done");
     app.bridge.told = missing;
     await app.poll(1);
     expect(app.row(thread).status).toBe("idle");
@@ -515,22 +501,23 @@ describe("controlling a session", () => {
     const app = new App();
     const thread = await app.started();
     const asked = app.bridge.latest(thread)!;
-    app.bridge.finish(thread);
+    app.bridge.finish(thread, false, "Which file?");
     app.bridge.set(thread, { pending: 1 });
     await app.poll(QUIET_POLLS + 1);
     expect([app.lease?.state, app.row(thread)]).toEqual(["active", expect.objectContaining({ status: "blocked", pending: 1 })]);
     Object.assign(app.bridge, { control: async (_: ThreadId, input: SessionControl) => {
-      app.bridge.set(thread, { pending: 0, status: "running", activeRunId: "next", latestRunId: "next" });
+      app.bridge.begin(thread, "next");
       return ok({ action: input.action, request: "q", status: "recorded" });
     } });
     const key = app.sessions.key(R, thread);
     expect((await app.sessions.control(R, key, { action: "answer", request: "q", answers: { a: "Blue" } })).ok).toBe(true);
-    expect(app.bridge.over).toEqual(new Set([asked]));
+    expect(await app.bridge.answer(thread, asked)).toEqual(ok({ kind: "text", text: "Which file?" }));
     // The first run's answer is known, and is not the end of the one at work.
     app.bridge.set(thread, { status: "completed", activeRunId: null });
     await app.poll(1);
     expect(app.lease?.state).toBe("active");
-    app.bridge.over.add("next");
+    app.bridge.set(thread, { activeRunId: "next" });
+    app.bridge.finish(thread);
     await app.poll(1);
     expect([app.lease, app.row(thread).status]).toEqual([null, "idle"]);
   });
@@ -596,8 +583,8 @@ describe("a session with no known checkout", () => {
     const thread = await app.started();
     const key = app.sessions.key(R, thread);
     app.book.endSession(app.book.sessions()[0]!.id);
-    const { checkout: _, ...old } = app.store.local<{ checkout?: string }>(R, "sessions", key)!;
-    app.store.setLocal(R, "sessions", key, old);
+    const { checkout: _, ...old } = app.store.records.get(R, "sessions", key)!;
+    app.store.records.set(R, "sessions", key, old);
     app = app.restart();
     expect(failure(await app.send(thread))).toContain("still at work");
     await app.sessions.poll();
@@ -627,13 +614,14 @@ describe("a session with no known checkout", () => {
 });
 
 it("adds sessions to a journal an earlier version wrote, and keeps its leases", () => {
-  const db = new DatabaseSync(join(tempDir("review-journal-"), "reviews.db"));
-  createTables(db);
+  const path = join(tempDir("review-journal-"), "reviews.db");
+  const db = new DatabaseSync(path);
+  migrate(db, path);
   for (const column of ["session_state", "review_id", "thread_id", "run_id", "known_run"]) db.exec(`ALTER TABLE coordination_operation DROP COLUMN ${column}`);
   db.exec("UPDATE coordination_version SET version = 1");
   db.exec("INSERT INTO coordination_operation(checkout, reason, token, pid, state, started_at) VALUES ('/x', 'Edit', 't', 1, 'running', 'now')");
   db.exec("INSERT INTO coordination_lease(checkout, operation_id, reason, since) VALUES ('/x', 1, 'Edit', 'now')");
-  createTables(db);
+  migrate(db, path);
   expect(db.prepare("SELECT l.checkout, o.session_state FROM coordination_lease l JOIN coordination_operation o ON o.id = l.operation_id").get()).toEqual({ checkout: "/x", session_state: null });
   db.close();
 });
@@ -644,7 +632,7 @@ describe("the whole service", () => {
     repo.write("a.ts", "export const a = 2;\n");
     repo.commit("feature work");
     const home = tempDir("review-service-");
-    const bridge = new PrivateBridge();
+    const bridge = new LeaseRuntime();
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
     try {
@@ -699,7 +687,7 @@ describe("the whole service", () => {
   it("asks for attention when a writer's result is lost, and starts the next one once the user releases it", async () => {
     const { repo } = new App();
     const home = tempDir("review-receipt-service-");
-    const bridge = new PrivateBridge();
+    const bridge = new LeaseRuntime();
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
     try {
@@ -717,6 +705,7 @@ describe("the whole service", () => {
       expect(stuck.attention?.filter(a => a.id.startsWith("session/"))).toEqual([]);
       const action = { kind: "release_session", operation: held.holder.id, confirmedStopped: true } as const;
       good(await service.coordinate(review, action));
+      bridge.told = null;
       const freed = good(await service.view(review));
       expect([freed.coordination?.leases, (freed.attention ?? []).filter((a) => a.id.startsWith("session/"))]).toEqual([[], []]);
       expect(await service.coordinate(review, action)).toMatchObject({ ok: false, error: { code: "not_found" } });
@@ -736,7 +725,7 @@ describe("the whole service", () => {
     const { repo } = new App();
     const second = new App().repo;
     const home = tempDir("review-lost-service-");
-    const bridge = new PrivateBridge();
+    const bridge = new LeaseRuntime();
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     const good = <T>(done: Result<T>): T => { if (!done.ok) throw new Error(JSON.stringify(done.error)); return done.data; };
     try {
@@ -763,20 +752,4 @@ describe("the whole service", () => {
     }
   });
 
-  it("takes no lease with external T3", async () => {
-    const { repo } = new App();
-    const home = tempDir("review-service-");
-    const bridge = new FakeBridge();
-    const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
-    try {
-      for (const title of ["One", "Two"]) expect((await service.createReview({ path: repo.root, title, base: "main", tip: "feature", instructions: "" })).ok).toBe(true);
-      await service.idle();
-      expect(bridge.started).toHaveLength(2);
-    } finally {
-      await service.close();
-    }
-    const db = new DatabaseSync(join(home, "reviews.db"));
-    expect(db.prepare("SELECT count(*) AS n FROM coordination_operation").get()).toEqual({ n: 0 });
-    db.close();
-  });
 });

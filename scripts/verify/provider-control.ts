@@ -456,6 +456,9 @@ async function carriesOn(provider: Provider) {
   assert.deepEqual(await runtime.bridge.answer(thread, run), { ok: true, data: null }, "the work reads as over while another run has it");
   const { runs, activeRun, agent: kept } = await until(thread, "the run that carries on", (s) => s.activeRun !== null && s.activeRun !== run);
   assert.deepEqual(runs.map((r) => r.id === run ? r.status : r.id), [activeRun, "cancelled"]);
+  assert.equal(runs[0]?.restartOf, run, "the CLI identifies the run being continued");
+  assert.equal(runs[1]?.restartOf, null, "an independent turn has no restart parent");
+  assert.equal(runs[0]?.restartPending, false);
   assert.equal(kept.access, "read-only");
   while (hung.size === 0) await sleep(100);
   await onlyChosen(provider, before, 1, "a run carried on after a restart");
@@ -565,7 +568,7 @@ async function recovers(provider: Provider) {
     assert.ok(answered.last!.events.length > 0 && answered.last!.events.every((e) => e.position !== null), JSON.stringify(answered.last));
     const status = await app.bridge.status(working.thread);
     assert.ok(status.kind === "ok");
-    assert.deepEqual(await app.sessions.final(id, working.thread, status.status), { kind: "text", text: "carried over" });
+    assert.deepEqual(await app.sessions.final(id, working.thread), { kind: "text", text: "carried over" });
     await onlyChosen(provider, from, 1, "a message whose reply was lost");
 
     const target = join(project, `${provider}-recovered`);
@@ -665,6 +668,8 @@ async function writes(provider: Provider) {
 }
 
 try {
+  // Use the selected Git binary even when the isolated PATH would pick an unconfigured system shim.
+  symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(bin, "git"));
   execFileSync("git", ["init", "-q", project], { env: options.env });
   writeFileSync(join(project, "notes.txt"), "inside words");
   symlinkSync(process.execPath, join(bin, "node"));

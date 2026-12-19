@@ -18,7 +18,7 @@ if (output) mkdirSync(output, { recursive: true });
 const temp = tempDir("review-migration-");
 const home = join(temp, "review");
 const report = {
-  generation: "Scripted generation via an in-process private AgentBridge and the real review commit service. No live model.",
+  generation: "Scripted generation via an in-process AgentRuntime and the real review commit service. No live model.",
   providers: "Synthetic provider data from temporary gh and az executables. No live accounts or remote requests.",
   status: "running", checks: [], files: [], rendererErrors: 0, externalRequests: 0,
 };
@@ -70,7 +70,7 @@ async function setup() {
   // Bundle the server's library entry so we can supply a bridge without spawning any runtime.
   const outfile = join(temp, "server.mjs");
   await build({
-    stdin: { contents: 'export { startServer } from "./src/server/index"; export { FakeBridge } from "./test/fakeBridge";', resolveDir: root },
+    stdin: { contents: 'export { startServer } from "./src/server/index"; export { FakeRuntime } from "./test/fakeRuntime";', resolveDir: root },
     bundle: true, platform: "node", format: "esm", outfile,
     define: { "import.meta.url": JSON.stringify(import.meta.url) },
   });
@@ -90,8 +90,7 @@ async function setup() {
   providers(bin, fixture);
   const lib = await import(pathToFileURL(outfile).href);
   startServer = lib.startServer;
-  bridge = new lib.FakeBridge();
-  bridge.registersCheckout = true;
+  bridge = new lib.FakeRuntime();
   bridge.linkAnswers = false;
   bridge.defaultAgent = () => ({ provider: "codex", model: "scripted-writer", effort: "low" });
   stage = "Launch Playwright Chromium";

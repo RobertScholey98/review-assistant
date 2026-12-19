@@ -14,7 +14,6 @@ import { checkoutOf, commitsBetween, readCheckout, type CheckoutState, type Comm
 import { claimOf } from "./claim";
 import { routingId, type Routing } from "./orchestrator";
 import { plan } from "./plan";
-import { createTables } from "./schema";
 import {
   accountedFor,
   CheckoutBusyError,
@@ -116,7 +115,6 @@ export class Coordinator {
   constructor(db: DatabaseSync, now: () => Date = () => new Date()) {
     this.#db = db;
     this.#now = now;
-    createTables(db);
   }
 
   // ---- what the app writes ----

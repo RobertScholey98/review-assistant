@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { besideParagraph } from "../../src/renderer/components/ui/selection-position";
 import { contrast, mixOklab } from "../../src/core/design";
-import { REVIEW_THEMES, windowColours } from "../../src/renderer/appearance/reviewTheme";
+import { REVIEW_THEMES, windowColours } from "../../src/core/appearance/reviewTheme";
 
 describe("selection actions in a narrow reading pane", () => {
   const pane = { left: 32, right: 320, top: 72, bottom: 500 };

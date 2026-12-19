@@ -11,7 +11,7 @@ import type { ItemId, ReviewId, ReviewView, UnaskedClass, UnaskedThread, UserAct
  * Undo.
  */
 export type Notice = {
-  /** A transient action that belongs only to the workspace that issued it. */
+  /** Scope a message to its review. Actions are bound to the workspace that issued them. */
   readonly review?: ReviewId;
   readonly title: string;
   readonly detail: string;
@@ -79,7 +79,7 @@ export function worktreeNotice(thread: UnaskedThread): Notice {
   return { title: `T3 gave ${UNASKED[thread]} a worktree`, ...UNASKED_NEWS[UNASKED_CLASS[thread]] };
 }
 
-type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "comment" | "question" | "discussion" | "ask_again" | "update" | "check" | "download";
+type Step = "list" | "load" | "item" | "diff" | "new_review" | "repo" | "dive" | "comment" | "question" | "discussion" | "ask_again" | "update" | "check" | "download";
 
 const STEP: Record<Step, string> = {
   list: "Couldn't refresh the reviews",
@@ -87,7 +87,6 @@ const STEP: Record<Step, string> = {
   item: "Couldn't load the item",
   diff: "Couldn't load the diff",
   new_review: "Couldn't start the review",
-  skill: "Couldn't reinstall the skill",
   repo: "Couldn't read that folder",
   dive: "Couldn't start the dive",
   comment: "Couldn't add your comment",
@@ -121,16 +120,6 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't rename the review";
     case "settle":
       return action.settled ? "Couldn't settle the review" : "Couldn't bring the review back";
-    case "answer_dive":
-      return "Couldn't send your words to the dive";
-    case "retry_dive":
-      return "Couldn't retry the dive";
-    case "drop_dive":
-      return "Couldn't discard the dive";
-    case "remove_dive":
-      return "Couldn't remove the dive";
-    case "restore_dive":
-      return "Couldn't put the dive back";
     case "request_chain":
       return "Couldn't add your request";
     case "approve_chain":
@@ -149,7 +138,5 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't send your question";
     case "retry_ask":
       return "Couldn't send your question again";
-    case "discuss_chain":
-      return "Couldn't start a thread to discuss the comment";
   }
 }

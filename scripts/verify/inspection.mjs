@@ -4,18 +4,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { initFakeT3 } from "../../test/fake-t3/control.mjs";
-import { cliJson, commit, git, initRepo, readJson, removeQuietly, runEnv, startHeadless, tempDir, uiClient, write } from "../lib/harness.mjs";
+import { privateFixture } from "../lib/privateFixture.mjs";
+import { commit, git, initRepo, removeQuietly, tempDir, write } from "../lib/harness.mjs";
 
 const output = process.argv[2];
 if (output) mkdirSync(output, { recursive: true });
 const temp = tempDir("inspection-");
 const home = join(temp, "review");
-const state = join(temp, "bridge.json");
-mkdirSync(home);
-initFakeT3(state);
-const env = runEnv(home, state, { REVIEW_RUNTIME: "external" });
-const server = await startHeadless(env);
+const { server, ui, create, publish } = await privateFixture(home);
 const browser = await chromium.launch();
 const page = await browser.newPage({ colorScheme: "light", viewport: { width: 1480, height: 920 }, reducedMotion: "reduce" });
 page.setDefaultTimeout(10000);
@@ -42,7 +38,7 @@ const shot = async (name, label) => {
   files.push({ file, masked, label, ...page.viewportSize(), theme: "light", reduced: true });
 };
 
-function prepare() {
+async function prepare() {
   const repo = initRepo(join(temp, "fleet"));
   const path = "src/validation.ts";
   const line = (n) => "export const maximumInterval = " + n + ";";
@@ -56,38 +52,28 @@ function prepare() {
   write(repo, "package.json", JSON.stringify({ private: true, scripts: { test: "node verify.cjs" } }));
   write(repo, "verify.cjs", "require('assert').match(require('fs').readFileSync('src/validation.ts', 'utf8'), /maximumInterval = [0-9]+;/);\n");
   commit(repo, "Define the validation interval");
-  git(repo, "checkout", "-qb", "fleet");
+  git(repo, "checkout", "-qb", "feature");
   write(repo, path, body(300));
   const consumers = ["telematics", "diagnostics", "trips"];
   const fields = (slug) => "src/" + slug + ".ts";
   const contents = (slug) => 'import React from "react";\nimport { validateInterval } from "@fleet/shared";\nexport const save' + slug + ' = (n: number) => validateInterval(n);\n';
   for (const slug of consumers) write(repo, fields(slug), contents(slug));
   const original = commit(repo, "Validate intervals across vehicle forms");
-  const cli = (...args) => {
-    const { result } = cliJson(env, args, { cwd: repo });
-    if (!result.ok) throw Error(JSON.stringify(result.error));
-    return result.data;
-  };
-  const thread = "56666202-8888-4011-9101-333333333333";
-  const id = cli("new", "--title", "Shared interval validation", "--base", "main", "--tip", "fleet", "--project", repo, "--thread", thread).review.id;
-  const copy = join(temp, "guide");
-  cli("pull", id, "--out", copy);
-  const manifest = readJson(join(copy, "review.json"));
+  const author = await create(repo, "Shared interval validation");
+  const items = {};
   const chapters = [{ n: 1, title: "Polling intervals", blurb: "Follow the new limit into the three vehicle forms." }];
-  write(copy, "review.json", JSON.stringify({ ...manifest, chapters, items: ["polling", ...consumers] }));
   function add(slug, title, summary, file, before, after) {
-    write(copy, "items/" + slug + "/item.json", JSON.stringify({ chapter: 1, visible: false, title, summary, files: [file],
-      excerpts: [{ file, before, after, caption: summary }] }));
+    items[slug] = { chapter: 1, visible: false, title, summary, files: [file],
+      excerpts: [{ file, before, after, caption: summary }] };
   }
   add("polling", "Limit polling to five minutes", "Reject intervals longer than 300 seconds when validating a vehicle form.", path, line(900), line(300));
   for (const slug of consumers) add(slug, "Check the " + slug + " interval", "The " + slug + " form uses the shared interval check before saving.", fields(slug), null, contents(slug).trim());
-  cli("commit", id, "--from", copy, "--thread", thread, "--note", "Describe the limit and its consumers");
-  return { repo, id, path, original, body, consumers };
+  await publish(author, chapters, items);
+  return { repo, id: author.id, path, original, body, consumers };
 }
 
-const ui = uiClient(server);
 try {
-  const { repo, id, path, original, body, consumers } = prepare();
+  const { repo, id, path, original, body, consumers } = await prepare();
   const head = () => git(repo, "rev-parse", "HEAD");
   const read = () => readFileSync(join(repo, path), "utf8");
   const base = "/v1/ui/reviews/" + id;
@@ -295,6 +281,6 @@ try {
 } finally {
   if (output) writeFileSync(join(output, "inspection.json"), JSON.stringify({ checks, files, errors }, null, 2) + "\n");
   await browser.close();
-  await server.stop();
+  await server.close();
   removeQuietly(temp);
 }

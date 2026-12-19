@@ -1,5 +1,5 @@
 import { scriptPlanner } from "../lib/scriptPlanner.mjs";
-// The editorial walk: the reading seed's review in Chromium, served by the integrated server with a FakeBridge, checking
+// The editorial walk: the reading seed's review in Chromium, served by the integrated server with a FakeRuntime, checking
 // what the reader can do with an item's story without anything being sent.
 //
 //   node scripts/verify/editorial.mjs [--keep] [--strict] [--renderer <built dist/renderer>]
@@ -368,14 +368,11 @@ await walk("literal-markup", async ({ page, openItem }) => {
 });
 
 // The lightweight agent is scripted. Drive actual starts, polls, storage and item overlays.
-const responses = new Map();
-bridge.final = async thread => responses.get(thread) ?? null;
 scriptPlanner(bridge);
 async function complete(index, text) {
   const started = await until(async () => bridge.started[index], Boolean, "read-only start");
   need(started.agent.access === "read-only", "an advisory session could write");
-  responses.set(started.thread, {kind:"text", text});
-  bridge.finish(started.thread);
+  bridge.finish(started.thread, false, text);
   for (let i = 0; i < 4; i++) {
     await server.service.pollAsks();
     await server.service.idle();

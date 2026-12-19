@@ -5,11 +5,11 @@ description: Hand finished work to Review Assistant, where an independent agent 
 
 # Start a review
 
-You made the change, so you don't write its review. One command hands it to a separate writer that reads the code fresh. Each run starts another paid thread, so run it only when the user asked for a review, and once.
+You made the change, so you don't write its review. Run `review handoff` from your current tool. Review Assistant starts its own writer with the bundled instructions. Leave the caller’s thread ID out of the command. Each run starts another paid thread, so run it only when the user asked for a review, and once.
 
 1. Check that the intended work is committed. The review excludes uncommitted changes. Leave unrelated changes alone. Review Assistant fetches nothing, so both branches must be local and up to date.
 2. Pick the two branches by name: the **base** the work merges into and the **tip** that holds it. `HEAD` is refused, since it names a different commit in each worktree.
-3. For the private runtime preview, set `REVIEW_RUNTIME=private` in the environment. Run the command from the repo or worktree, or pass `--project <path>`:
+3. Run the command from the repo or worktree, or pass `--project <path>`. Review Assistant starts its own writer.
 
    ```sh
    review handoff --title "Retry failed uploads" --base main --tip upload-retry --context-file - <<'CONTEXT'

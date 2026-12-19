@@ -1,13 +1,13 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { RunAnswer, SessionControl } from "../src/core/bridge/session";
+import type { SessionControl } from "../src/core/bridge/session";
 import { lightEffort } from "../src/core/bridge/models";
 import { Reviews } from "../src/core/reviews";
 import { ok, fail, type Result, type ThreadId } from "../src/core/types";
 import { readSetupFacts } from "../src/core/verification/setupFacts";
 import { FACTS_MAX, parseSetup, REASON_MAX, suggestMessage, type SetupFacts, type SetupRun } from "../src/core/verification/suggest";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 
 const ANSWER = { setup: "npm install", command: 'npm run dev -- --port "$PORT"', previewUrl: "/", reason: "Vite ignores PORT, so its dev script gets a port flag." };
@@ -147,24 +147,23 @@ it("asks at low or medium effort wherever the model has one", () => {
   expect(lightEffort([], "default")).toBe("low");
 });
 
-class Bridge extends FakeBridge {
-  readonly registersCheckout = true;
-  answers = new Map<ThreadId, Result<RunAnswer | null>>();
+class Bridge extends FakeRuntime {
+  offline = false;
   readonly controls: { thread: ThreadId; input: SessionControl }[] = [];
   reads = 0;
-  override async start(input: Parameters<FakeBridge["start"]>[0]) {
-    const started = await super.start(input);
-    return started.kind === "started" ? { ...started, run: `run:${started.thread}:ordinal:1` } : started;
+  override async answer(thread: ThreadId, run: string) {
+    this.reads += 1;
+    return this.offline ? fail("unavailable", "no server") : super.answer(thread, run);
   }
-  async answer(thread: ThreadId) { this.reads += 1; return this.answers.get(thread) ?? ok(null); }
-  async control(thread: ThreadId, input: SessionControl) {
+  override async control(thread: ThreadId, input: SessionControl) {
     this.controls.push({ thread, input });
-    return ok({ action: "interrupt" as const, run: "", status: "stopped" as const });
+    return super.control(thread, input);
   }
 }
 
 describe("a suggestion from the service", () => {
-  function setup(bridge: FakeBridge = new Bridge()) {
+  function setup() {
+    const bridge = new Bridge();
     const repo = makeRepo();
     repo.write("package.json", JSON.stringify({ scripts: { dev: "vite" } }));
     repo.write("web/index.ts", "");
@@ -173,7 +172,7 @@ describe("a suggestion from the service", () => {
     let time = Date.now();
     const service = Reviews.open({ dbPath: join(home, "db"), blobsDir: join(home, "blobs"), bridge, log: () => {}, now: () => new Date(time) });
     services.add(service);
-    return { repo, service, bridge: bridge as Bridge, later: (ms: number) => { time += ms; } };
+    return { repo, service, bridge, later: (ms: number) => { time += ms; } };
   }
   async function read<T>(value: Result<T> | Promise<Result<T>>): Promise<T> {
     const result = await value;
@@ -194,7 +193,7 @@ describe("a suggestion from the service", () => {
     expect(started).toMatchObject({ cwd: repo.root, worktree: null, agent: { access: "read-only", model: "short-model" } });
     expect(started!.message).toContain('"dev":"vite"');
     expect((await read(service.readSetup(run.key))).state).toEqual({ kind: "working" });
-    bridge.answers.set(started!.thread, ok({ kind: "text", text: JSON.stringify(ANSWER) }));
+    bridge.finish(started!.thread, false, JSON.stringify(ANSWER));
     const done = await read(service.readSetup(run.key));
     expect(done.state).toEqual({ kind: "ready", suggestion: { environment: { setup: ANSWER.setup, command: ANSWER.command, previewUrl: "/" }, reason: ANSWER.reason } });
     const { reads } = bridge;
@@ -219,7 +218,7 @@ describe("a suggestion from the service", () => {
     await service.idle();
     expect((await read(service.suggestSetup(repo.root))).key).toBe(first.key);
     expect(bridge.started).toHaveLength(1);
-    bridge.answers.set(bridge.started[0]!.thread, ok({ kind: "text", text: "no" }));
+    bridge.finish(bridge.started[0]!.thread, false, "no");
     expect(error(await read(service.readSetup(first.key)))).toBe("The model didn't answer with a setup that can be used.");
     expect((await read(service.suggestSetup(repo.root))).key).not.toBe(first.key);
     await service.idle();
@@ -237,9 +236,10 @@ describe("a suggestion from the service", () => {
     await service.idle();
     const { thread } = bridge.started.at(-1)!;
     // A runtime that can't be reached for a moment says nothing of the run.
-    bridge.answers.set(thread, fail("unavailable", "no server"));
+    bridge.offline = true;
     expect(error(await read(service.readSetup(run.key)))).toBe("working");
-    bridge.answers.set(thread, ok({ kind: "failed", error: "The agent failed before it answered." }));
+    bridge.offline = false;
+    bridge.finish(thread, true);
     expect(error(await read(service.readSetup(run.key)))).toBe("No setup was suggested: The agent failed before it answered.");
   });
 
@@ -299,10 +299,11 @@ describe("a suggestion from the service", () => {
     expect(bridge.started.map(s => s.cwd)).toEqual([tree]);
   });
 
-  it("needs the private runtime", async () => {
-    const { repo, service, bridge } = setup(new FakeBridge());
+  it("reports a misconfigured runtime before launching a suggestion", async () => {
+    const { repo, service, bridge } = setup();
+    bridge.defaultAgent = () => { throw new Error("Invalid provider configuration"); };
     for (const result of [await service.setupModel(), await service.suggestSetup(repo.root)])
-      expect(result).toEqual(fail("unavailable", "Suggestions need the private runtime."));
+      expect(result).toEqual(fail("invalid_action", "Invalid provider configuration"));
     expect(bridge.started).toEqual([]);
   });
 });

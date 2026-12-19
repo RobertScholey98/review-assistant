@@ -174,7 +174,7 @@ function CommentsRow({ review, active, onComments }: { review: ReviewView; activ
   const button = (
     <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} onClick={onComments} data-comments-entry>
       <MessagesSquare aria-hidden />
-      <span>{review.privateRuntime ? "Messages" : "Comments"}</span>
+      <span>{"Messages"}</span>
       {waiting > 0 && (
         <>
           <span aria-hidden className="ml-auto">
@@ -268,9 +268,9 @@ export function ReviewPanel({
   const files = useMemo(() => tab === "files" && review?.git.kind === "ok"
     ? fileProgress(review, decisions, treeFilter) : null, [tab, review, decisions, treeFilter]);
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
-  const names = useMemo(() => review?.privateRuntime ? outlineNames(review, groups) : [], [review, groups]);
+  const names = useMemo(() => (review != null) ? outlineNames(review, groups) : [], [review, groups]);
   const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
-  const changes = useMemo(() => review?.privateRuntime ? changeVisits(statusFacts(review), order) : [], [review, order]);
+  const changes = useMemo(() => (review != null) ? changeVisits(statusFacts(review), order) : [], [review, order]);
   const [visited, setVisited] = useState<string>();
   const { currentGroup, activeItem, checkpointLabel } = guideSelection(groups, current, checkpoint);
   const next = nextVisit(changes, order, current, visited);
@@ -360,7 +360,6 @@ export function ReviewPanel({
               aria-current={overview ? "page" : undefined}
               onClick={onOverview}
               data-overview-entry
-              data-overview={review && !review.privateRuntime ? true : undefined}
             >
               <LayoutDashboard aria-hidden />
               <span>Overview</span>
@@ -468,7 +467,7 @@ export function ReviewPanel({
                   const expanded = open === group.key;
                   const short = expanded ? repeatedTitles(group) : null;
                   const atCheckpoint = checkpoint && currentGroup === group.key;
-                  const direct = review.privateRuntime && all.length === 1 ? all[0] : null;
+                  const direct = (all.length === 1) ? all[0] : null;
                   if (direct) {
                     const title = plainLabel(direct.title);
                     const details = [name !== title && title, STATUS_LABEL[direct.status], flag, parked.has(direct.id) && "Parked"].filter(Boolean);
@@ -496,7 +495,7 @@ export function ReviewPanel({
                       {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
                       <div data-current-group={currentGroup === group.key || undefined} className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
                         <Hint side="right" label={<span data-scope-hint>{name}{name !== plainLabel(group.title) && " · " + plainLabel(group.title)} · {approved} of {all.length} approved{flagged > 0 && " · " + flagged + " worth checking"}</span>}>
-                          <SidebarMenuButton render={<CollapsibleTrigger />} isActive={atCheckpoint || (!!review.privateRuntime && !expanded && currentGroup === group.key)}
+                          <SidebarMenuButton render={<CollapsibleTrigger />} isActive={atCheckpoint || (!expanded && currentGroup === group.key)}
                             aria-current={atCheckpoint ? "page" : undefined} {...hook(group, "-label")}>
                             {atCheckpoint && <span className="sr-only">Reading checkpoint</span>}
                             <span className="min-w-4 shrink-0 text-right text-xs text-fg-muted tabular-nums" data-group-number>{group.n}</span>
@@ -505,7 +504,7 @@ export function ReviewPanel({
                                 <span className="line-clamp-2 min-w-0 flex-1 font-medium wrap-anywhere" data-group-title>
                                   {name}
                                 </span>
-                                {review.privateRuntime && !expanded && <>
+                                {!expanded && <>
                                   {flag && <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" data-group-cautions={flagged} aria-label={flag} />}
                                   {threads && <StatusMark status={threads} />}
                                   {diving && <DiveMark mark={diving} />}
@@ -513,31 +512,11 @@ export function ReviewPanel({
                                   {all.some(item => unread.has(item.id)) && <span className="size-1.5 self-center rounded-full bg-accent" aria-label="New chat reply" />}
                                 </>}
                                 <span aria-hidden data-group-count>
-                                  <Count className={cn("text-xs", approved === all.length && "text-success")}>{review.privateRuntime ? all.length : `${approved}/${all.length}`}</Count>
+                                  <Count className={cn("text-xs", approved === all.length && "text-success")}>{all.length}</Count>
                                 </span>
                                 <span className="sr-only">{approved} of {all.length} approved</span>
                               </span>
-                              {!review.privateRuntime && (flagged > 0 || threads !== null || diving !== null || replied) && (
-                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  {flagged > 0 && (
-                                    <span className="flex min-w-0 items-center gap-1 text-xs text-warning wrap-anywhere" data-group-cautions={flagged}>
-                                      <TriangleAlert aria-hidden />
-                                      <span aria-hidden>{flag}</span>
-                                      <span className="sr-only">{flagged} worth checking{flagged === 1 && flags[0] !== "Worth checking" && " · " + flags[0]}</span>
-                                    </span>
-                                  )}
-                                  <span className="ml-auto flex shrink-0 items-center gap-1.5 empty:hidden">
-                                    {threads !== null && (
-                                      <>
-                                        <StatusMark status={threads} />
-                                        <span className="sr-only">{STATUS_LABEL[threads]}</span>
-                                      </>
-                                    )}
-                                    {diving !== null && <DiveMark mark={diving} />}
-                                    {replied && <ReplyMark />}
-                                  </span>
-                                </span>
-                              )}
+
                             </span>
                             <ChevronRight aria-hidden className="text-fg-muted transition-transform group-data-[panel-open]/menu-button:rotate-90" />
                           </SidebarMenuButton>
@@ -627,7 +606,7 @@ export function ReviewPanel({
             </button>
           </Hint>}
           <GuideTrack groups={groups} progress={progress} position={checkpointLabel ?? position}
-            summary={itemApprovals(review.tally)} onProgress={review.privateRuntime ? onProgress : undefined}
+            summary={itemApprovals(review.tally)} onProgress={onProgress}
             ready={ready} onItem={onItem} />
           <div className="flex min-w-0 flex-wrap items-center gap-y-1 text-fg-muted empty:hidden">
             {ready && (progress.parked > 0 || noteCount > 0) && (

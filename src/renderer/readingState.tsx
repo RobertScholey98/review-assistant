@@ -63,7 +63,7 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
     writes.current = request.then(() => {});
     return request.then((r) => {
       if (!r.ok) {
-        notify({ title: "Couldn't save your review progress", detail: r.error.message });
+        notify({ review: id, title: "Couldn't save your review progress", detail: r.error.message });
         return false;
       }
       setMarks((old) => {

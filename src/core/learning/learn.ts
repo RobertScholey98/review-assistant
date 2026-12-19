@@ -10,7 +10,9 @@
  *
  * The rows are private to the review and no agent's context reads them.
  */
-import { SETTLED_REFUSAL, WORDS_MAX, type TipReading } from "../dives";
+import type { AgentRuntime } from "../agentRuntime";
+import { SETTLED_REFUSAL, WORDS_MAX } from "../conversation";
+import { type TipReading } from "../tip";
 import { fingerprint, type Git } from "../git";
 import { CLOSED_BEFORE_START, Lanes, unfinished } from "../lanes";
 import { QUIET_POLLS, roundAtRest } from "../machines";
@@ -20,7 +22,6 @@ import {
   fail,
   ok,
   reason,
-  type AgentBridge,
   type AskStatus,
   type ChainAnchor,
   type ItemContent,
@@ -44,7 +45,7 @@ import type { LearnAction, LearnDocument, LearnN, LearnQuestion, LearnQuote, Lea
 export type LearnHost = {
   readonly store: Store;
   readonly git: Git;
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status">;
   readonly sessions: PrivateSessions;
   readonly now: () => Date;
   readonly log: (line: string) => void;
@@ -67,7 +68,7 @@ type Question = Omit<LearnQuestion, "state"> & {
   readonly refused: Refused | null;
 };
 type StoredSuggestions = Exclude<Suggestions, { readonly kind: "working" }> | { readonly kind: "working"; readonly thread: ThreadId | null };
-type Row = {
+export type Row = {
   /** Chat uses the same private read-only queue, without generating a document or suggestions. */
   readonly chat?: true;
   readonly n: LearnN;
@@ -132,20 +133,20 @@ export class Learn {
     return this.#host.now().toISOString();
   }
   #row(id: ReviewId, n: LearnN): Row | null {
-    return this.#store.local<Row>(id, LEARN, String(n));
+    return this.#store.records.get(id, LEARN, String(n));
   }
   #rows(id: ReviewId): Row[] {
-    return [...this.#store.locals<Row>(id, LEARN).values()].sort((a, b) => a.n - b.n);
+    return [...this.#store.records.all(id, LEARN).values()].sort((a, b) => a.n - b.n);
   }
   #save(id: ReviewId, row: Row): void {
-    this.#store.setLocal(id, LEARN, String(row.n), row);
+    this.#store.records.set(id, LEARN, String(row.n), row);
   }
   #setQuestion(id: ReviewId, n: LearnN, question: number, change: Partial<Question>): void {
     const row = this.#row(id, n);
     if (row !== null) this.#save(id, { ...row, questions: row.questions.map((one) => (one.n === question ? { ...one, ...change } : one)) });
   }
   #revision(id: ReviewId, n: LearnN, revision: number | null): LearnRevision | null {
-    return revision === null ? null : this.#store.local<LearnRevision>(id, REVISION, `${n}/${revision}`);
+    return revision === null ? null : this.#store.records.get(id, REVISION, `${n}/${revision}`);
   }
   #revisions(id: ReviewId, n: LearnN): LearnRevision[] {
     const found: LearnRevision[] = [];
@@ -173,7 +174,7 @@ export class Learn {
       ...(behind.length === 0 ? {} : { behind }),
       at: this.#at(),
     };
-    this.#store.setLocal(id, REVISION, `${row.n}/${revision.n}`, revision);
+    this.#store.records.set(id, REVISION, `${row.n}/${revision.n}`, revision);
     this.#save(id, { ...row, current: revision.n, nextPassage: change.next });
     return revision;
   }
@@ -222,21 +223,21 @@ export class Learn {
       if (item !== null && !this.#store.item(id, item)) return fail("not_found", "This review item no longer exists.");
       const image = isChatImage(file.mimeType);
       if (file.sizeBytes < 1 || file.sizeBytes > (image ? CHAT_IMAGE_BYTES : CHAT_BYTES) || image !== (file.type === "image") ||
-          Buffer.from(data, "base64").length !== file.sizeBytes || this.#store.local(id, "chat-file", file.id)) {
+          Buffer.from(data, "base64").length !== file.sizeBytes || this.#store.records.get(id, "chat-file", file.id)) {
         return fail("usage", "This file could not be attached. Choose it again.");
       }
       this.#store.transaction(() => {
-        this.#store.setLocal(id, "chat-file", file.id, { item, file });
-        this.#store.setLocal(id, "chat-bytes", file.id, data);
+        this.#store.records.set(id, "chat-file", file.id, { item, file });
+        this.#store.records.set(id, "chat-bytes", file.id, data);
       });
       return ok(null);
     }
     if (action.kind === "detach") {
-      const saved = this.#store.local<{ item: ItemId | null }>(id, "chat-file", action.id);
+      const saved = this.#store.records.get(id, "chat-file", action.id);
       if (saved?.item === item && !found?.questions.some(q => q.chat?.files?.some(f => f.id === action.id))) {
         this.#store.transaction(() => {
-          this.#store.setLocal(id, "chat-file", action.id, null);
-          this.#store.setLocal(id, "chat-bytes", action.id, null);
+          this.#store.records.set(id, "chat-file", action.id, null);
+          this.#store.records.set(id, "chat-bytes", action.id, null);
         });
       }
       return ok(null);
@@ -250,7 +251,7 @@ export class Learn {
     if (found?.questions.some(q => q.state.kind === "working" || q.state.kind === "waiting")) return fail("invalid_action", "Wait for the current answer or stop it first.");
     const files: ChatFile[] = [];
     for (const key of action.files ?? []) {
-      const saved = this.#store.local<{ item: ItemId | null; file: ChatFile }>(id, "chat-file", key);
+      const saved = this.#store.records.get(id, "chat-file", key);
       if (!saved || saved.item !== item) return fail("invalid_action", "A file is missing from this chat. Remove it and attach it again.");
       files.push(saved.file);
     }
@@ -543,7 +544,7 @@ export class Learn {
       if (source.ok) this.#setQuestion(id, n, question.n, { read: deliveredOf(source.data) });
       const attachments: ChatUpload[] = [];
       for (const file of question.chat?.files ?? []) {
-        const data = this.#store.local<string>(id, "chat-bytes", file.id);
+        const data = this.#store.records.get(id, "chat-bytes", file.id);
         if (data) attachments.push({ ...file, data });
       }
       const started: StartResult = attachments.length !== (question.chat?.files?.length ?? 0)

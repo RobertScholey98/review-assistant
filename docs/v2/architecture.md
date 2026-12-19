@@ -13,6 +13,69 @@ Keep the Electron app and repository. Extract a one-time copy of the required T3
 
 Start with Codex and Claude. Select providers by capability and role. Keep model-specific settings behind drivers. Preserve a lightweight text role for prompts and short copy. Source control adapters are a separate concern from model providers.
 
+## Application imports
+
+Each directory under `src/` can import its own modules. Keep dependencies between directories in this direction.
+
+| Directory | Other application directories it can import |
+| --- | --- |
+| `core` | None |
+| `server` | `core` |
+| `cli` and `electron` | `core`, `server` |
+| `renderer` | `core` |
+
+The renderer calls the server through the HTTP contracts and uses the preload bridge for desktop operations. Keep React in the renderer and imports of `electron` and `electron-updater` in the desktop process and preload. A core module used by the browser must also work there. Storage and Git code in core can still use Node.
+
+- **Appearance.** `core/appearance` holds the shared palettes, file parser, theme selection and colour calculations. Preferences validate the same colour roles that the desktop and renderer display. The renderer reads user-selected files and applies the CSS to each document. Keep the copied T3 sources with their licence.
+- **Dictation.** `electron/dictation.ts` validates IPC requests and owns cancellation. `electron/speechRuntime.ts` selects the pinned models, starts the worker and returns a text stream. Only this adapter imports the built worker, the vendored speech catalogue and Silero metadata. `electron/speechModels.ts` verifies files and manages the local cache. The build places the worker in `dist/electron/speech.mjs` beside the main bundle for loading on demand.
+
+Run `npx vitest run test/architecture.test.ts` to check direct imports, including re-exports and type imports. The renderer entry uses a Vite glob for its demo fixture. The check cannot resolve computed paths there. The v2 checks also exercise theme persistence and speech startup. After a build, run `node scripts/verify/speech.mjs` to exercise the bundled worker with synthetic audio and simulated models.
+
+## Agent runtime
+
+The review service uses the required `AgentRuntime` interface in `src/core/agentRuntime.ts`. The CLI adapter in `src/core/bridge/private.ts` owns provider configuration, catalog reads and transport. A passive catalog read never starts a provider. The app can request discovery explicitly.
+
+`ReviewSessions` tracks ownership, checkout leases and acknowledged run IDs. Send review work through that service. Read the answer for the acknowledged run, even after another turn starts on the same thread. A pending answer keeps the lease in place. The runtime links each restart or retry to its parent run and reports whether a continuation is pending. A failed continuation marked `mayResume` keeps the checkout until a later reading confirms the outcome or the user confirms that the writer stopped.
+
+Run `npx vitest run test/providerControl.test.ts` for the contract shared by the CLI adapter and `FakeRuntime`. Use `npm run verify:providers` for the installed Codex and Claude CLIs against local mock endpoints.
+
+## HTTP contracts
+
+The CLI and renderer build requests from `src/core/http/agent.ts` and `src/core/http/ui.ts`. Each route declares its method, path, access group, transport and TypeScript input and success types. Path arguments come first in template order. A GET can take query fields, including repeated values. A JSON POST takes its body last.
+
+Register a handler under the same name in `src/server/http.ts`. TypeScript checks handler coverage, path parameter names and success types. The server still authenticates the caller, enforces byte limits, decodes identifiers and validates untrusted input. The CLI and renderer each keep their own bearer token. Image bytes and the UI event stream use their own transport. Health is public.
+
+Keep the agent wire format stable for existing writers. The compatibility test compares every method, access group, transport and path pattern against the pre-refactor server in `test/fixtures/httpRoutes.txt`. The reviews-only UI listing remains available to the verification harness while the window uses Home. Run `npx vitest run test/http test/renderer/httpClient.test.ts` to exercise the routes and clients.
+
+## Renderer
+
+The app keys each workspace by review ID. In `src/renderer/workspace`, `useReviewData` orders overlapping reads, checks and actions. A later view does not invalidate a write receipt. A successful action may clear only the notice visible when it started. Leaving a review retires its views and page callbacks. The app holds the latest action refusal, progress save failure or comment outcome that arrives while the review is closed and shows it on return. `useReviewDecisions` checks the displayed item and decision token before approval. Pane layout, focus and movement live in `panes/useWorkspacePanes.ts` and `panes/usePaneMoves.ts`.
+
+`Chains.tsx` places conversations beside the document. Components under `feedback/` render cards, entries and whole-review comments. They use `WordsBox` and share delivery state by review and draft key in the renderer. A pending send follows the draft between placements. Only an accepted send clears the matching words. A refusal appears inline when the matching box is open and in a notice otherwise. Cards and the rounds toolbar share one pending retry per round.
+
+Run `npm run verify:workspace` and `npm run verify:restore` for reading and draft continuity. The pane walkthroughs are `npm run verify:panes`, `npm run verify:pane-windows` and `npm run verify:pane-drags`.
+
+## Review storage
+
+`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4 and any missing verification tables or index are brought up to date in one transaction. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
+
+Keep the historical sequences fixed. For the next schema change, define the SQL or migration function with its feature and append it to `updates` in the runner. All features share SQLite’s `user_version` from 18 onwards. Test upgrades and rollback in `test/storage.test.ts` and `test/migration.test.ts`.
+
+`store.records` reads and writes private JSON on the same connection and transaction as the review. Declare fixed keys or named collections in `src/core/storage/records.ts`. Names are part of the stored format. A null write deletes the value. Types constrain callers at compile time. Keep defaults for older rows and any runtime validation in the owning feature.
+
+## Review service
+
+`Reviews.open` creates one set of services for a store. HTTP and CLI callers continue to use `Reviews`. It wires the feature services, owns startup and shutdown, and collects the item facts used for writing suggestions. The review page types and user actions live in `src/core/review/contracts.ts` and remain available from `src/core/types.ts`.
+
+- `ReviewActions` applies settlement and ownership rules before selecting a handler. Its handler map must cover every `UserAction` kind. Only `check` bypasses the write queue. The response view is read after the action releases its turn. Approval and fix receipts belong only to that response.
+- `ReviewIndex` builds Home and project listings. `ReviewViews` builds overview and item responses. Use `view` for a consistent overview. Only call `readView` inside a larger consistent read, such as Finish. The overview and Finish use the same decision calculation, but only Finish rechecks readiness against the current checkout.
+
+- `ReviewContext` owns the store, clock, events and per-review queue. Put ordered writes in `inTurn` once, at the entry point. Awaiting a second turn on the same review from inside a turn would deadlock. Different reviews can progress independently.
+- `ReviewReadings` shares Git comparisons, item contents and watch state across features. A write that changes the comparison invalidates the cached reading. A review event also invalidates in-flight reads. Wrap a multi-step read in `consistent` so it can retry if a publication crosses an await.
+- Writers, session controls, planning, feedback and publication share the same session registry and round coordinator. Each service receives the operations it needs from its collaborators. Keep the runtime transport and checkout leases behind their existing owners.
+
+Use `npx vitest run test/reviewContext.test.ts test/reviewDispatch.test.ts test/http` to exercise the queue, overlapping reads, notifications and the HTTP contract. The HTTP suites share server setup and disposal in `test/httpHarness.ts`.
+
 ## Investigation of the existing code
 
 - The current service stores projects, items, chains and rounds in SQLite. The CLI and UI share the service, but the external author creation route binds the caller as writer. The handoff must go through the independent writer route. Validate project/ref scope before allocating a run.

@@ -1,9 +1,7 @@
-import { ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, Check, CircleHelp, GraduationCap, MessageSquare, StickyNote } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, Check, CircleHelp, MessageSquare, StickyNote } from "lucide-react";
 import { useId, useState, type ComponentProps, type ReactNode } from "react";
 import { ActionBar } from "@/components/ui/action-bar";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
 import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import type { ChainN, ItemView, ReviewView } from "../core/types";
@@ -14,7 +12,7 @@ import type { Context as NoteHost } from "./feedback/conversation";
 import { useBusy } from "./hooks";
 import { ReminderBar } from "./Reminder";
 import { useReading } from "./readingState";
-import type { Act } from "./Threads";
+import type { Act } from "./api";
 
 function Action({ label, text, shortcut, onClick, pressed, children, hint, ...attrs }: {
   label: string; text: string; shortcut?: string; onClick: () => void; pressed?: boolean; children: ReactNode;
@@ -51,7 +49,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
   const { kind, changes, files } = approvalLabel(review, item);
   const unavailable = !!itemError || kind === "unknown";
   const approved = !unavailable && item.approval.state === "approved";
-  const revisit = !unavailable && review.privateRuntime && item.approval.state === "stale";
+  const revisit = !unavailable && item.approval.state === "stale";
   const approveLabel = revisit ? "Approve again" : "Approve item";
   const approvalHint = unavailable ? "Approval needs the current item and a matching comparison. Reopen the item to check again."
     : approved ? "Reopen this item and keep the code decisions"
@@ -62,10 +60,8 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
   const blocked = settled || unavailable;
   const ApprovalHint = blocked ? BlockedHint : Hint;
   const { notes, parked, ready, save } = useReading();
-  const privateTools = review.privateRuntime || review.ownership === "peer";
   const [deciding, decide] = useBusy();
   const [draft, setDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const held = parked.has(item.id);
   const note = notes.get(item.id);
   const destination = nextTitle && plainLabel(nextTitle);
@@ -94,8 +90,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
               </Action>
               <Action text="Note" label="Private note" disabled={!ready} data-item-note onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
               {!settled && <>
-                {!review.privateRuntime && <Action text="Learn" label={privateTools ? "Learn about this item or a selection" : "Learn from a selection"}
-                  hint={review.privateRuntime ? "Open the item’s private explanation. A new explanation starts a read-only session for suggestions." : undefined} shortcut="D" onClick={onLearn} data-learn-new><GraduationCap /></Action>}
+
                 <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
               </>}
             </div>
@@ -134,25 +129,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
           </div>
         </ActionBar>
       </div>
-      {review.privateRuntime || review.ownership === "peer" ? (draft !== null && <NoteDialog about={{ kind: "item", item: item.id }} host={noteHost} close={() => setDraft(null)} />)
-        : <Dialog open={draft !== null} onOpenChange={(open) => { if (!open) setDraft(null); }}>
-        <DialogContent size="form">
-          <DialogHeader heading="Private note" />
-          <DialogBody>
-            <DialogDescription>{plainLabel(item.content.title)}</DialogDescription>
-            <Textarea autoFocus aria-label="Note" placeholder="What would you like to remember?" maxLength={16000} value={draft ?? ""} onChange={(e) => setDraft(e.target.value)} />
-            <p className="text-xs text-fg-muted">Saved locally. Agents won’t receive this note.</p>
-          </DialogBody>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
-            <Button variant="accent" disabled={saving || (!note && !draft?.trim())} onClick={async () => {
-              setSaving(true);
-              if (await save({ kind: "note", item: item.id, value: draft?.trim() ?? "" })) setDraft(null);
-              setSaving(false);
-            }}>{note && !draft?.trim() ? "Remove note" : "Save note"}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>}
+      {(draft !== null && <NoteDialog about={{ kind: "item", item: item.id }} host={noteHost} close={() => setDraft(null)} />)}
     </div>
   );
 }

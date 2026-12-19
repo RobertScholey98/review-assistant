@@ -1,10 +1,11 @@
+import type { AgentRuntime } from "../agentRuntime";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { fail, ok, parseThreadId, type AgentBridge, type Result, type SendResult, type StartInput, type StartResult, type ThreadId } from "../types";
+import { fail, ok, parseThreadId, type Result, type StartInput, type StartResult, type ThreadId } from "../types";
 import { packageRoot } from "../packageRoot";
 import {
   agentOptionsShape, carriedOn, controlMessage, PROVIDERS, readActivity, readAnswer, readControl, RUNTIME_MODE, safeText, sessionControlShape, shownShape,
@@ -12,22 +13,7 @@ import {
 } from "./session";
 import { savedModels } from "./modelCache";
 import { EFFORT_OPTION, findModel, providerChoice, refreshedCatalog, supportsEffort, type ModelCatalog } from "./models";
-import { createThreadBridge, type Run } from "./t3";
-
-/** The bridge the private runtime gives the service: the external one, plus choosing an agent and controlling it. */
-export type PrivateBridge = Omit<AgentBridge, "activity" | "start" | "send"> & {
-  start(input: StartInput & { readonly agent?: AgentOptions }): Promise<StartResult & { readonly run?: string }>;
-  send(thread: ThreadId, message: string): Promise<SendResult & { readonly run?: string }>;
-  activity(thread: ThreadId): Promise<Result<ControllableActivity>>;
-  control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>>;
-  /** The final text of a run that `start` or `send` named, or of the one that carried on from it after a restart. Null while it is under way. */
-  answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>>;
-  /**
-   * A passive read never starts a process. A scheduled or manual refresh opens the
-   * runtime if needed and checks the providers without starting a model turn.
-   */
-  models(options?: { readonly start?: boolean }): Promise<ModelCatalog>;
-};
+import { createThreadBridge, type Run } from "./threads";
 
 /** The runtime starts the run that carries on just after it opens, so a cancelled run is read again after this long. */
 const RESUME_MS = 1500;
@@ -108,7 +94,7 @@ export function createPrivateRuntime(options: Options) {
   let closing: Promise<void> | undefined;
 
   async function launch() {
-    if (!existsSync(entry)) throw new Error("Private runtime missing. Run pnpm --dir runtime install and pnpm --dir runtime build.");
+    if (!existsSync(entry)) throw new Error("Private runtime missing. Reinstall Review Assistant, or run pnpm --dir runtime install --frozen-lockfile and pnpm --dir runtime build from source. Then retry.");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     openedAt = Date.now();
     const child = spawn(node, [entry, "serve", "--host", "127.0.0.1", "--base-dir", dir], {
@@ -294,7 +280,7 @@ export function createPrivateRuntime(options: Options) {
     const instructions = access === "read-only"
       ? "You can read files here and nothing else. Give your whole answer in your last message."
       : `Read the bundled use-review instructions at ${JSON.stringify(skill)} before starting.` +
-        `\nUse REVIEW_RUNTIME=private and node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
+        `\nUse node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
     return createThreadBridge(
       ([command = "start", ...args], message, timeoutMs, cwd) => command === "start" && attachments?.length
         ? invoke([command, ...flags, "--review-files", ...args], JSON.stringify({ message, attachments }), timeoutMs, cwd)
@@ -303,7 +289,7 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: [input.message, instructions, ...grants].join("\n") });
   }
 
-  const bridge: PrivateBridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models, registersCheckout: true };
+  const bridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models } satisfies AgentRuntime;
 
   return {
     bridge, ready, register,

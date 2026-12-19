@@ -477,8 +477,8 @@ describe("a private question", () => {
       const r = await rig();
       await start(r, BOTH);
       await replies(r, "Do you want it changed?");
-      const { explained: _explained, dismissed: _dismissed, ...before } = r.store.local<Record<string, unknown>>(r.id, "question", "1")!;
-      r.store.setLocal(r.id, "question", "1", before);
+      const { explained: _explained, dismissed: _dismissed, ...before } = r.store.records.get(r.id, "question", "1")!;
+      r.store.records.set(r.id, "question", "1", before);
       expect(pending(r)[0]).toEqual({ question: 1, reply: 2 });
     });
 
@@ -648,7 +648,6 @@ describe("a private question", () => {
       const r = await rig();
       await start(r, "Why?");
       r.store.updateReview(r.id, { settledAt: "2026-01-02" });
-      r.asks.settled(r.id);
       r.provider.say(r.provider.session().thread, "Late.");
       await r.polls(2);
       expect([ask(r)?.status, log(r), r.bridge.sent]).toEqual([{ kind: "stopped" }, ["ask: Why?"], []]);
@@ -660,8 +659,8 @@ describe("a private question", () => {
 
   it("takes no reply by command, and reads a chain answered before private sessions as answered", async () => {
     const r = await rig();
-    const { chain } = await start(r, "Why?");
-    expect(r.asks.reply(r.id, r.store.chain(r.id, chain)!, { chain, text: "By hand" })).toMatchObject({ ok: false });
+    await start(r, "Why?");
+    expect(r.asks.refuseReply(r.id)).toMatchObject({ ok: false });
     const old = r.store.transaction(() => {
       const n = r.store.insertChain(r.id, { kind: "item", item: ITEM as ItemId }, { kind: "ask", text: "Old?" }, "2026-01-01");
       r.store.insertChainEntry(r.id, n, { kind: "reply", text: "Old.", by: { kind: "ask" } }, "2026-01-01");

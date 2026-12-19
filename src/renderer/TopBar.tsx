@@ -1,11 +1,9 @@
-import { ChartNoAxesColumn } from "lucide-react";
-import { useContext, type ReactNode } from "react";
-import { Button } from "@/components/ui/button";
+import { type ReactNode } from "react";
 import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Hint } from "@/components/ui/tooltip";
 import type { Tally } from "../core/types";
-import { GlobalActions, HeaderHints, HomeButton, WindowControls } from "./navigation/Controls";
+import { GlobalActions, HeaderHints, HomeButton } from "./navigation/Controls";
 import { itemApprovals, tallyText } from "./Meter";
 
 /** Home has no guide. Keep window dragging and global controls in the same place on both screens. */
@@ -56,7 +54,7 @@ export function ReviewBar({
 }) {
   // A pending private batch grows to the left of all panel triggers.
   // The external workflow always keeps Send changes last.
-  const privateRuntime = useContext(WindowControls)?.privateRuntime;
+
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1" data-header-actions>
       <HeaderHints>
@@ -68,12 +66,10 @@ export function ReviewBar({
           </Hint>
         )}
         <div role="group" aria-label="Review tools" data-work-panels className="flex shrink-0 items-center rounded-lg">
-          {privateRuntime && rounds}
+          {rounds}
           {verify}
-          {!privateRuntime && <Hint label="Review status and progress" side="left">
-            <Button variant="ghost" onClick={onStatus} aria-label="Status" aria-haspopup="dialog" data-status-open><ChartNoAxesColumn aria-hidden /><span>Status</span></Button>
-          </Hint>}
-          {!privateRuntime && rounds}
+
+
         </div>
       </HeaderHints>
     </div>

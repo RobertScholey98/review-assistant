@@ -53,6 +53,8 @@ const electronMain = () =>
     platform: "node",
     target: "node22",
     packages: "external",
+    // Keep the speech worker as an adjacent ESM file, loaded only for dictation.
+    external: ["./speech.mjs"],
     define: { "import.meta.url": "__import_meta_url" },
     banner: { js: 'const __import_meta_url = require("node:url").pathToFileURL(__filename).href;' },
     logLevel: "error",

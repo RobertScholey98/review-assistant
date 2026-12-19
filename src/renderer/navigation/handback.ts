@@ -36,7 +36,7 @@ export function matchesPreview(review: ReviewView, chain: ChainView, preview: Fi
  * A question, on the other hand, can require intervention during the run. */
 export function returnedWork(review: ReviewView): Map<ChainN, Returned> {
   const result = new Map<ChainN, Returned>();
-  if (!review.privateRuntime || !review.coordination) return result;
+  if (!review.coordination) return result;
   const replies = new Map<ChainN, number>();
   for (const chain of [...review.chains, ...review.itemChains]) {
     const seq = writerReply(chain);

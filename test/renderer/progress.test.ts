@@ -22,7 +22,7 @@ describe("review progress", () => {
     const chain = current.itemChains[0]!;
     expect(batchProblem(key, { ...current, itemChains: [{ ...chain, entries: [{ kind: "request", seq: 2, text: "Repeated words but a new ending", at: "later", round: null }] }] })).toMatch(/changed/);
     expect(batchProblem(key, { ...current, git: { kind: "ok", tipSha: "other", baseSha: "first", mergeBase: "first" } })).toMatch(/changed/);
-    expect(batchProblem(key, { ...current, rounds: { open: [], underway: [] } })).toMatch(/Nothing to send/);
+    expect(batchProblem(key, { ...current, rounds: { open: [], underway: [] } })).toMatch(/No pending changes/);
     expect(batchProblem(key, { ...current, ownership: "peer" })).toMatch(/someone else/);
     expect(batchBlocked({ ...current, review: { ...current.review, settledAt: "today" } })).toMatch(/settled/);
   });
@@ -41,11 +41,11 @@ describe("review progress", () => {
     const lease: Lease = { holder: { kind: "assignment", id: 4 }, checkout: "/repo", state: "unknown", reason: "Round 3", since: "today" };
     const current = { ...review(), coordination: { assignments: [], writers: {}, leases: [lease] } };
     expect(batchBlocked(current)).toMatch(/may still be writing/);
-    expect(writeBlocked(current, 3)).toContain("Assignment 4");
+    expect(writeBlocked(current, 3)).toContain("A fix writer");
     expect(writeBlocked(current, 4)).toBeNull();
     expect(batchBlocked({ ...current, tipCheckout: "/different" })).toBeNull();
-    expect(batchBlocked({ ...current, tipCheckout: null })).toMatch(/check it out/i);
-    expect(writeBlocked({ ...current, coordination: { ...current.coordination, leases: [{ ...lease, holder: { kind: "operation", id: 4 } }] } }, 4)).toMatch(/Operation 4/);
+    expect(batchBlocked({ ...current, tipCheckout: null })).toMatch(/check out feature/i);
+    expect(writeBlocked({ ...current, coordination: { ...current.coordination, leases: [{ ...lease, holder: { kind: "operation", id: 4 } }] } }, 4)).toMatch(/Another operation/);
   });
 
   it("keeps private sessions without a thread, gives input priority and avoids duplicate numbered sessions", () => {

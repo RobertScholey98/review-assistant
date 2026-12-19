@@ -37,7 +37,7 @@ function Confirmation({ progress: p, lease, session }: Props & { session?: Revie
     setError("");
     try {
       const result = await p.api.coordinate(id, { kind: "release_session", operation: lease.holder.id, confirmedStopped: true });
-      if (!result.ok) setError(progressLabel(p.review, result.error.message));
+      if (!result.ok) setError(progressLabel(result.error.message));
     } catch {
       setError("Couldn’t confirm the checkout was released. Check its status before trying again.");
     } finally {
@@ -57,7 +57,7 @@ function Confirmation({ progress: p, lease, session }: Props & { session?: Revie
       <code className="text-xs">{lease.checkout}</code>
       <details className="text-xs text-fg-muted">
         <summary className="cursor-pointer py-1">Checkout details</summary>
-        <p>Reserved since {localTimestamp(lease.since, "second")} · {progressLabel(p.review, lease.reason)}</p>
+        <p>Reserved since {localTimestamp(lease.since, "second")} · {progressLabel(lease.reason)}</p>
       </details>
     </div>
     {session ? <>

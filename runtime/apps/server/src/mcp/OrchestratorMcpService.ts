@@ -120,6 +120,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { appManagedSessions } from "../orchestration-v2/appManagedSessions.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -1532,6 +1533,7 @@ const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const managed = yield* appManagedSessions;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -4061,13 +4063,28 @@ const make = Effect.gen(function* () {
         firstPage,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
-      const recentRuns =
-        effectiveRunLimit === 0
-          ? []
-          : target.runs
-              .toSorted((left, right) => right.ordinal - left.ordinal)
-              .slice(0, effectiveRunLimit)
-              .map((run) => threadRun(target, run));
+      const recentRuns: OrchestratorMcpThreadRun[] = [];
+      if (effectiveRunLimit > 0) {
+        const runs = target.runs
+          .toSorted((left, right) => right.ordinal - left.ordinal)
+          .slice(0, effectiveRunLimit);
+        for (const run of runs) {
+          const summary = threadRun(target, run);
+          if (!managed || view !== "activity") {
+            recentRuns.push(summary);
+            continue;
+          }
+          const mayContinue =
+            run.status === "cancelled" ||
+            (run.status === "failed" && run.restartContinuationOfRunId !== undefined);
+          recentRuns.push({
+            ...summary,
+            restartContinuationOfRunId: run.restartContinuationOfRunId ?? null,
+            restartContinuationPending:
+              run === runs[0] && mayContinue && (yield* threadManagement.reviewContinuationPending(run)),
+          });
+        }
+      }
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,

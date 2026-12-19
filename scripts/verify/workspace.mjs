@@ -4,11 +4,18 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { chromium } from "playwright";
-import { removeQuietly, root, runEnv, startHeadless } from "../lib/harness.mjs";
+import { privateFixture } from "../lib/privateFixture.mjs";
+import { removeQuietly, root, selectInSummary } from "../lib/harness.mjs";
 
 const log = execFileSync(process.execPath, [join(root, "scripts/seed-demo.mjs"), "--no-open"], { encoding: "utf8" });
 const seed = JSON.parse(/^SEED (.+)$/m.exec(log)[1]);
-const server = await startHeadless(runEnv(seed.home, seed.state));
+const { server, ui } = await privateFixture(seed.home, bridge => {
+  bridge.models = async () => ({ providers: [], problem: null });
+  bridge.activity = async () => ({ ok: true, data: {
+    thread: { status: "completed", model: "gpt-6.1-terra", providerInstanceId: "codex", pendingRequestCount: 0 },
+    messages: [], error: null,
+  } });
+});
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 920 }, colorScheme: "light" });
 const errors = [];
@@ -16,6 +23,10 @@ page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 const find = (s) => page.locator(s).first();
 const click = (s) => find(s).click();
+const status = async () => {
+  await click("[data-activity-open]");
+  await click('[data-progress-tab="status"]');
+};
 const shot = async (name) => {
   await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations === 1).map((a) => a.finished.catch(() => {}))));
   if (process.env.REVIEW_SHOTS) await page.screenshot({ path: join(process.env.REVIEW_SHOTS, name + ".png") });
@@ -109,6 +120,14 @@ try {
   await find('[data-settings-page=updates][aria-current=page]').waitFor();
   await page.keyboard.press("Escape");
   await find("[data-settings]").waitFor({ state: "hidden" });
+  await click("[data-settings-open]");
+  await click("[data-settings-page=agent]");
+  await find("[data-setting=defaultProvider]").waitFor();
+  assert.equal(await page.locator('[data-setting^="skill"], [data-skill-install]').count(), 0);
+  await click("[data-settings-page=files]");
+  assert.equal(await find("[data-open-folder=home]").getAttribute("href"), "/open-folder/home");
+  await page.keyboard.press("Escape");
+  await find("[data-settings]").waitFor({ state: "hidden" });
   await checkSidebar();
   await shot("reading");
   await click('[aria-label="Park for later"]');
@@ -116,15 +135,15 @@ try {
   await click('button[aria-label="Private note"]');
   await find('textarea[aria-label="Note"]').fill("Check the fallback colour");
   await page.getByRole("button", {name: "Save note"}).click();
-  await click("[data-status-open]");
+  await status();
   await find("[data-review-status]").waitFor();
   assert.match(await find("[data-review-status]").innerText(), /Check the fallback colour/);
   await page.keyboard.press("Escape");
   await click("[data-diff-open]");
   await find("[data-full-file] [data-row]").waitFor();
-  await find('[data-sidebar-state="collapsed"]').waitFor();
+  await find('[data-sidebar-state="expanded"]').waitFor();
   // Escape dismisses an overlay first, leaving the open file and its decisions alone.
-  for (const [button, panel] of [["[data-notifications]", "[data-notification-list]"], ["[data-status-open]", "[data-review-status]"]]) {
+  for (const [button, panel] of [["[data-notifications]", "[data-notification-list]"], ["[data-activity-open]", "[data-review-status]"]]) {
     await click(button);
     await find(panel).waitFor();
     await page.keyboard.press("Escape");
@@ -158,14 +177,18 @@ try {
   await click('[data-viewer-layout="file"]');
   await find('[data-full-file]').waitFor();
   await page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });
-  await find('[data-sidebar-state="collapsed"]').waitFor();
+  await find('[data-guide-pinned=false]').waitFor();
+  await click("[data-guide-pinned]");
   const toggle = find("[data-topbar] [data-sidebar=trigger]");
+  await find('[data-sidebar-state="collapsed"]').waitFor();
   assert.ok(await toggle.evaluate((node) => document.activeElement === node));
   await toggle.hover();
   await find("[data-topbar] [data-sidebar=trigger][data-popup-open]").waitFor();
   await page.keyboard.press("Escape");
+  await find("[data-viewer]").waitFor({state: "hidden"});
+  await toggle.click();
   await find('[data-sidebar-state="expanded"]').waitFor();
-  assert.equal(await find("[data-viewer]").count(), 0);
+
   await open();
   await find('[aria-label="Unpark"]').waitFor();
   await click('button[aria-label="Private note"]');
@@ -177,7 +200,7 @@ try {
   await find('[data-approve-file][aria-pressed="true"]').waitFor();
   const accepted = await page.locator('[data-approve-block][aria-pressed="true"]').count();
   assert.ok(accepted > 0);
-  await page.keyboard.press("Escape");
+  await click("[data-viewer-close]");
   await click('[data-item-row="spinner-busy-state"]');
   await find('[data-item-page="spinner-busy-state"]').waitFor();
   await click("[data-next]");
@@ -191,13 +214,25 @@ try {
   assert.equal(file, "src/theme/colors.css");
   appendFileSync(join(seed.repo, file), "\n:root { --extra: #abc; }\n");
   git("commit", "-qm", "Change the approved palette", "--", file);
+  await ui.act(seed.review, { kind: "check" });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await click("[data-status-open]");
+  await status();
   await page.getByRole("button", { name: file, exact: true }).click();
   await find('[data-approve-file][aria-pressed="false"]').waitFor();
   await page.getByText("This file changed. Review it again.", { exact: true }).waitFor();
   assert.equal(await page.locator('[data-approve-block][aria-pressed="true"]').count(), accepted);
   assert.equal(await page.locator('[data-approve-block][aria-pressed="false"]').count(), 1);
+  await open();
+  const selection = "five tokens";
+  await selectInSummary(page, selection);
+  await click("[data-pill-cite]");
+  const note = find("[data-chat-citation] textarea");
+  await note.fill("Check the dark theme");
+  await note.press("Enter");
+  const citation = JSON.parse(await find("[data-chat-editor] [data-chat-quote]").getAttribute("data-chat-quote"));
+  assert.equal(citation.source, "review");
+  assert.equal(citation.quote, selection);
+  assert.equal(citation.note, "Check the dark theme");
   assert.deepEqual(errors, []);
   console.log("Review workspace passed");
 } catch (e) {
@@ -206,7 +241,7 @@ try {
   throw e;
 } finally {
   await browser.close();
-  await server.stop();
+  await server.close();
   removeQuietly(seed.home);
   removeQuietly(dirname(seed.repo));
 }

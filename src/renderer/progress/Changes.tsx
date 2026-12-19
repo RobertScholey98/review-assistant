@@ -41,7 +41,7 @@ export function useJournal(api: Api | undefined, review: ReviewView, turn: numbe
     let current = true;
     const fail = (error: string) => { if (current) setJournal({ effects: [], events: [], error }); };
     void api.journal(review.review.id).then((result) => {
-      if (!result.ok) return fail(progressLabel(review, result.error.message));
+      if (!result.ok) return fail(progressLabel(result.error.message));
       if (current) setJournal(saved => ({
         ...refreshEvents(saved, { events: result.data.events.toSorted((a, b) => b.seq - a.seq), older: result.data.older }),
         effects: result.data.effects.toSorted((a, b) => b.id - a.id),
@@ -58,7 +58,7 @@ export function useJournal(api: Api | undefined, review: ReviewView, turn: numbe
     report("");
     try {
       const page = await api.journal(review.review.id, before);
-      if (!page.ok) return report(progressLabel(review, page.error.message));
+      if (!page.ok) return report(progressLabel(page.error.message));
       setJournal(saved => ({ ...saved, ...earlierEvents(saved, before, page.data) }));
     } catch {
       report("Couldn’t read earlier events. Try again.");
@@ -166,7 +166,7 @@ function RequestRow({ row, progress: p }: { row: RequestHistory; progress: Progr
       onClick={() => p.chain(r.chain, reply.seq)} data-journal-reply={reply.seq}>
       <span className="line-clamp-2 min-w-0 wrap-anywhere">
         {r.recovered ? "Open recovered reply" : responder?.agent ? providerName(responder.agent.provider) + " replied" : "Reply"}
-        {!r.recovered && <> · {progressLabel(p.review, reply.text)}</>} <ArrowRight aria-hidden className="inline size-3" />
+        {!r.recovered && <> · {progressLabel(reply.text)}</>} <ArrowRight aria-hidden className="inline size-3" />
       </span>
     </button>}
     <details className="min-w-0 text-xs text-fg-muted">

@@ -2,8 +2,6 @@
 export function scriptPlanner(bridge) {
   const plans = new Map();
   const start = bridge.start.bind(bridge);
-  const answer = bridge.answer?.bind(bridge);
-  const final = bridge.final?.bind(bridge);
   bridge.start = async input => {
     const result = await start(input);
     if (result.kind === "started" && input.title === "Plan change requests") {
@@ -18,12 +16,9 @@ export function scriptPlanner(bridge) {
       const writers = allowedWriters && Array.from(groups.keys(), (_, index) => allowedWriters[index % allowedWriters.length].id);
       const text = JSON.stringify({ groups: [...groups.values()], writers, conflicts: [] });
       plans.set(result.thread, { kind: "text", text });
-      bridge.finish(result.thread);
+      bridge.finish(result.thread, false, text);
     }
     return result;
   };
-  if (answer) bridge.answer = async (thread, run) => plans.has(thread) && bridge.statuses.get(thread)?.status.latestRunId === run
-    ? { ok: true, data: plans.get(thread) } : answer(thread, run);
-  else bridge.final = async (thread, ...rest) => plans.get(thread) ?? final?.(thread, ...rest) ?? null;
   return plans;
 }

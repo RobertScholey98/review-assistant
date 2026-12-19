@@ -26,7 +26,7 @@ const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
  * no reading of a branch it says that instead, so a count of none never reads as every branch merged. `review` is
  * null while the dialog is shut.
  */
-export function SettleDialog({ api, review, onClose, onSettled, privateRuntime }: { privateRuntime?: boolean; api: Api; review: ReviewSummary | null; onClose: () => void; onSettled: (id: ReviewId) => void }) {
+export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; review: ReviewSummary | null; onClose: () => void; onSettled: (id: ReviewId) => void }) {
   const shown = useLast(review);
   const [counts, setCounts] = useState<Threads>({ kind: "reading" });
   const [settling, setSettling] = useState(false);
@@ -59,7 +59,7 @@ export function SettleDialog({ api, review, onClose, onSettled, privateRuntime }
   return (
     <Dialog open={review !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent size="confirm" data-settle-dialog>
-        <DialogHeader heading={privateRuntime ? "Archive this review?" : "Settle this review?"} />
+        <DialogHeader heading={"Archive this review?"} />
         {shown !== null && (
           <DialogBody>
             {/* The warnings arrive once the threads are read. Their box is in the dialog from the start, so a screen reader
@@ -85,37 +85,15 @@ export function SettleDialog({ api, review, onClose, onSettled, privateRuntime }
                 </Callout>
               )}
             </div>
-            {privateRuntime ? <>
+            {<>
               <DialogDescription className="wrap-anywhere">
                 <span className="font-medium">{shown.title}</span> moves to Archived. Your decisions, messages and notes stay here. Restore it at any time to continue.
               </DialogDescription>
               <p>Archiving skips the completion checks and stops local tests and services. To check readiness and prepare a draft, choose Finish in Run and verify.</p>
               {counts.kind === "reading" && <p className="text-fg-muted" role="status">Checking sessions…</p>}
-            </> : <>
-            <DialogDescription className="wrap-anywhere">
-              <span className="font-medium">{shown.title}</span> moves to Settled. Your approvals stay as you gave them, and git is no longer read for it.
-            </DialogDescription>
-            <div aria-live="polite">
-              {counts.kind === "reading" ? (
-                <p className="flex items-center gap-1.5 text-fg-muted" data-settle-threads="reading">
-                  <Spinner aria-hidden className="size-3.5" />
-                  Reading its threads
-                </p>
-              ) : counts.kind === "unread" ? (
-                <p className="text-fg-muted wrap-anywhere" data-settle-threads="unread">
-                  Its threads couldn't be read, so they can't be counted here: {counts.message} Settling still closes every open one.
-                </p>
-              ) : (
-                <p data-settle-threads="read">
-                  {counts.open === 0 ? "It has no open threads to close." : `It closes ${count(counts.open, "open thread")} here.`}
-                  {counts.told > 0 && ` ${counts.told === 1 ? "One T3 thread is asked to settle itself." : `${counts.told} T3 threads are asked to settle themselves.`}`}
-                </p>
-              )}
-            </div>
-            <p className="text-fg-muted">Nothing in git changes. Bring back undoes the settle, and leaves the threads closed.</p>
             </>}
             {error !== null && (
-              <Callout tone="danger" heading={privateRuntime ? "Couldn’t archive the review" : "The review wasn't settled"} data-settle-error>
+              <Callout tone="danger" heading={"Couldn’t archive the review"} data-settle-error>
                 <p className="wrap-anywhere">{error}</p>
               </Callout>
             )}
@@ -127,7 +105,7 @@ export function SettleDialog({ api, review, onClose, onSettled, privateRuntime }
           </Button>
           <Button variant="accent" disabled={counts.kind === "reading" || settling} onClick={() => void settle()} data-settle-confirm>
             {settling && <Spinner data-icon="inline-start" aria-hidden />}
-            {privateRuntime ? "Archive" : "Settle"}
+            {"Archive"}
           </Button>
         </DialogFooter>
       </DialogContent>

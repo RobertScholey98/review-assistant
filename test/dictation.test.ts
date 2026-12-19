@@ -17,7 +17,7 @@ function setup() {
   vi.stubGlobal("fetch", request);
   const status = vi.fn();
   const controller = new AbortController();
-  const load = () => speechFile(model, local, t3, controller.signal, status);
+  const load = () => speechFile(model, "English dictation", local, t3, controller.signal, status);
   return { local, t3, request, load, controller, status };
 }
 afterEach(() => {

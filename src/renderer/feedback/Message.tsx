@@ -56,7 +56,7 @@ export function Message({ review, chain, api, refresh }: { review: ReviewView; c
         {!expanded && latest?.kind === "request" && <span>{commentLabel({ chain: n, seq: latest.seq })}</span>}
         <OriginLabel origin={origin} chain={chain} />
         {summary?.session && <ReplySession session={summary.session} />}
-        {api && review.privateRuntime && opinions > 0 && comparisons().map(({ entry, identity }) => {
+        {api && opinions > 0 && comparisons().map(({ entry, identity }) => {
           const info = entryDetails(review, details ?? chain, entry);
           return <ReplyQuestion key={identity} savedOnly identity={identity} api={api} review={review} chain={n}
             entry={entry.seq} label={info.label} requestLabel={info.requestLabel} quote={info.text} refresh={refresh ?? (() => {})} />;

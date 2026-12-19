@@ -288,7 +288,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
                     refresh={refresh} finish={() => dialog.current?.querySelector<HTMLButtonElement>('[data-verify-tab="finish"]')?.focus()}
                     decision={!!current?.completedAt} blockers={state.readiness.blockers} data={data} execute={execute} busy={checking} />
                   : <ServiceCommands data={data} route={route} execute={execute} busy={busy}
-                      items={review.items} setup={review.privateRuntime && <ProjectSetup api={api} onSaved={refresh}
+                      items={review.items} setup={<ProjectSetup api={api} onSaved={refresh}
                         project={{ id: review.project.id, name: review.project.name, path: review.project.repoPath, environment: data.environment ?? null }} />} />}
               </>
             )}

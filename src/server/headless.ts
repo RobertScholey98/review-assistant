@@ -1,5 +1,7 @@
+import { configureLaunch } from "./appData";
 import { startServer } from "./index";
 
+configureLaunch();
 const server = await startServer();
 process.stdout.write(`Review Assistant is running at ${server.url}\n`);
 

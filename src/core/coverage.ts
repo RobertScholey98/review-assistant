@@ -206,12 +206,9 @@ export class Coverage {
 
   /** Called inside the transaction that will append the decision. Distinct blocks can change
    * independently. Never treat the other checks in an old window as fresh instructions. */
-  decide(id: ReviewId, proof: FileProof, mark: FileMark, privateRuntime: boolean, legacy: () => FileMark | undefined) {
+  decide(id: ReviewId, proof: FileProof, mark: FileMark, legacy: () => FileMark | undefined) {
     const { previous, value, block } = mark;
-    if (previous === undefined) {
-      // Only the original external API accepts an unguarded whole selection.
-      return privateRuntime || block !== undefined ? null : this.manual(proof, value);
-    }
+    if (previous === undefined) return null;
     const prior = this.#history.file(id, proof.file.path);
     const old = prior ? undefined : legacy();
     const actual = prior ? selection(proof, prior) : old?.fingerprint === proof.version ? old.value : [];

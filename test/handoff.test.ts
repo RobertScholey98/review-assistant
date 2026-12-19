@@ -7,7 +7,7 @@ import { HANDOFF_CONTEXT_MAX_BYTES } from "../src/core/handoff";
 import type { Result, ReviewId, ReviewView, ThreadId } from "../src/core/types";
 import { readApi } from "../src/server/appData";
 import { startServer, type RunningServer } from "../src/server/index";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeReviewedRepo, tempDir, until, type TestRepo } from "./helpers";
 
 /** The thread of the agent that hands off, which must reach nothing the app stores or starts. */
@@ -27,7 +27,7 @@ beforeAll(async () => {
   });
 });
 
-type Ctx = { repo: TestRepo; home: string; bridge: FakeBridge; server: RunningServer; agentToken: string };
+type Ctx = { repo: TestRepo; home: string; bridge: FakeRuntime; server: RunningServer; agentToken: string };
 const open: RunningServer[] = [];
 afterEach(async () => {
   for (const server of open.splice(0)) await server.close();
@@ -35,9 +35,9 @@ afterEach(async () => {
 afterAll(disposeTemps);
 
 async function setup(): Promise<Ctx> {
+  const bridge = new FakeRuntime();
   const repo = makeReviewedRepo();
   const home = tempDir("review-home-");
-  const bridge = new FakeBridge();
   const server = await startServer({ home, bridge, trackerMs: 0, log: () => {} });
   open.push(server);
   const api = readApi(home);
@@ -49,7 +49,10 @@ type Run = { code: number | null; stdout: string; stderr: string };
 /** The real command, run as an agent in a T3 thread would run it. It is async since the server it calls is in this process. */
 function review(ctx: Ctx, args: readonly string[], options: { cwd?: string; stdin?: string } = {}): Promise<Run> {
   return new Promise((done, reject) => {
-    const child = spawn(process.execPath, [cli, ...args], { cwd: options.cwd ?? ctx.repo.root, env: { ...process.env, REVIEW_HOME: ctx.home, T3CODE_THREAD_ID: CALLER } });
+    const child = spawn(process.execPath, [cli, ...args], {
+      cwd: options.cwd ?? ctx.repo.root,
+      env: { ...process.env, REVIEW_HOME: ctx.home, REVIEW_RUNTIME: "private", T3CODE_THREAD_ID: CALLER },
+    });
     const run: Run = { code: null, stdout: "", stderr: "" };
     child.stdout.on("data", (d) => (run.stdout += String(d)));
     child.stderr.on("data", (d) => (run.stderr += String(d)));
@@ -84,7 +87,46 @@ async function made(ctx: Ctx): Promise<{ reviews: number; starts: number }> {
   return { reviews: listed.ok ? listed.data.length : -1, starts: ctx.bridge.started.length };
 }
 
+/** The private runtime admits one writer per checkout. End the first turn before comparing another launch. */
+async function finishWriter(ctx: Ctx) {
+  await ctx.server.service.idle();
+  ctx.bridge.finish(ctx.bridge.started[0]!.thread);
+  await ctx.server.service.pollAsks();
+  await ctx.server.service.idle();
+}
+
 describe("review handoff", () => {
+  it("uses the private writer in the linked checkout after the calling CLI exits", async () => {
+    const ctx = await setup();
+    git(ctx.repo.root, "branch", "side", "feature");
+    const cwd = ctx.repo.worktree("side");
+    const run = await review(ctx, ["handoff", "--title", "Side", "--base", "main", "--tip", "side", "--json"], { cwd });
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    await ctx.server.service.idle();
+    const id = JSON.parse(run.stdout).data.review;
+    expect(ctx.bridge.started).toHaveLength(1);
+    const writer = ctx.bridge.started[0]!;
+    expect(writer).toMatchObject({ cwd, worktree: null });
+    expect(writer.thread).not.toBe(CALLER);
+    expect((await view(ctx, id)).threads[0]?.thread).toBe(writer.thread);
+    expect(writer.message).not.toContain(CALLER);
+  });
+
+  it("does not search for external links on writer startup or restart", async () => {
+    const ctx = await setup();
+    const result = await review(ctx, ["handoff", ...REFS]);
+    expect(result.code).toBe(0);
+    await finishWriter(ctx);
+    expect(ctx.bridge.linked).toEqual([]);
+    await ctx.server.close();
+    open.splice(open.indexOf(ctx.server), 1);
+    const restarted = await startServer({ home: ctx.home, bridge: ctx.bridge, trackerMs: 0 });
+    open.push(restarted);
+    await restarted.service.idle();
+    expect(ctx.bridge.linked).toEqual([]);
+    expect(ctx.bridge.started).toHaveLength(1);
+  });
+
   it("makes a review whose author is a new thread, and never the caller's", async () => {
     const ctx = await setup();
     const run = await review(ctx, ["handoff", ...REFS, "--context-file", "-", "--json"], { stdin: "Goal: b is 20.\n" });
@@ -106,6 +148,7 @@ describe("review handoff", () => {
   it("starts the author as the New review dialog does", async () => {
     const ctx = await setup();
     await ctx.server.service.createReview({ path: ctx.repo.root, title: "Feature work", base: "main", tip: "feature", instructions: "" });
+    await finishWriter(ctx);
     expect((await review(ctx, ["handoff", ...REFS])).code).toBe(0);
     await ctx.server.service.idle();
     const shape = ctx.bridge.started.map(({ cwd, title, worktree }) => ({ cwd, title, worktree }));
@@ -119,13 +162,13 @@ describe("review handoff", () => {
     const tree = ctx.repo.worktree("side");
     const refs = ["--title", "Side", "--base", "main", "--tip", "side"];
     expect((await review(ctx, ["handoff", ...refs, "--project", tree])).code).toBe(0);
+    await finishWriter(ctx);
     expect((await review(ctx, ["handoff", ...refs], { cwd: tree })).code).toBe(0);
     await ctx.server.service.idle();
     expect(ctx.bridge.started).toHaveLength(2);
     for (const start of ctx.bridge.started) {
       expect(start.message).toContain(`at ${JSON.stringify(ctx.repo.root)}\nHanded off from: ${JSON.stringify(tree)}, on branch "side"\n`);
-      // The author gets a tree of its own, and never works in the caller's.
-      expect(start.worktree?.base).toBe("side");
+      expect(start).toMatchObject({ cwd: tree, worktree: null });
       expect(start.message).toContain("That agent gave no context.");
     }
   });

@@ -36,7 +36,7 @@ export function Passage({ text, story }: {text:string; story?:Story}) {
 }
 
 function editable({review}:Host) {
-  return review.privateRuntime && review.ownership !== "peer" && !review.review.settledAt;
+  return (review.ownership !== "peer") && !review.review.settledAt;
 }
 function Proposal({ host, label, words, about }: {host: Host; label:string; words:string; about?:ChainAnchor}) {
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -248,9 +248,9 @@ export function ReadingExtras({ host, onTests, open, tools }: {
     {!!topics.length && prefs?.settings.furtherLearning !== false && learn && !review.review.settledAt &&
       <section className="grid justify-items-start gap-2" data-no-dive data-further-learning>
         <h3 className="text-sm font-medium text-fg-muted">Further learning</h3>
-        {topics.map((topic, i) => <Hint key={i} side="top" label={learnHint} disabled={!review.privateRuntime}>
+        {topics.map((topic, i) => <Hint key={i} side="top" label={learnHint} >
           <button type="button" className="text-left text-base hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            aria-description={review.privateRuntime ? learnHint : undefined}
+            aria-description={learnHint}
             onClick={() => learn.open({about:{kind:"item",item:item.id},seen:seenIn(review)},topic)}>{plainProse(topic)}</button>
         </Hint>)}
       </section>}

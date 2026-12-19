@@ -31,7 +31,7 @@ import {
   type DiveQuestion,
   type DiscussFacts,
   type DisposableThread,
-  type DiveReadIn,
+  type TipLocation,
   type DiveSpot,
   type DiveTurn,
   type Freshness,
@@ -342,12 +342,6 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   set_refs: false,
   rename: true,
   settle: true,
-  // Settling drops every dive in progress, and a landed dive stays as it landed.
-  answer_dive: false,
-  retry_dive: false,
-  drop_dive: false,
-  remove_dive: false,
-  restore_dive: false,
   request_chain: false,
   approve_chain: false,
   withdraw_chain: false,
@@ -357,7 +351,6 @@ export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>>
   send_tighten: false,
   ask_chain: false,
   retry_ask: false,
-  discuss_chain: false,
 };
 
 /**
@@ -1133,7 +1126,7 @@ export function disposableThread(facts: DiscussFacts): DisposableThread {
 export const discussTitle = (words: string): string => chainThreadTitle("DISP - ", words);
 
 /** Where an agent that changes nothing reads the tip's code. T3 runs its thread in the project's folder, which may have another branch out. */
-export function readInText(readIn: DiveReadIn, tip: string): string {
+export function readInText(readIn: TipLocation, tip: string): string {
   switch (readIn.kind) {
     case "checkout":
       return `Read in ${readIn.path}, which has ${tip} out. Change no file.`;

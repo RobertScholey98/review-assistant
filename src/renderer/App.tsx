@@ -4,12 +4,13 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { Toast, ToastStack } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
+import type { HomeReviews, V1Review } from "../core/home";
 import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
 import { applyReviewTheme } from "./appearance/applyReviewTheme";
-import { chosenTheme } from "./appearance/themeChoice";
+import { chosenTheme } from "../core/appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
 import { onDesktopClose } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
@@ -111,7 +112,8 @@ export function App({ api }: { api: Api }) {
 }
 
 function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs: (patch: UiPrefsPatch) => void }) {
-  const [reviews, setReviews] = useState<readonly ReviewListing[] | null>(null);
+  const [overview, setOverview] = useState<HomeReviews | null>(null);
+  const reviews = overview?.reviews ?? null;
   const [listError, setListError] = useState<string | null>(null);
   const [nav, setNav] = useState<Nav>({ kind: "home" });
   const [revision, setRevision] = useState(0);
@@ -121,12 +123,14 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("appearance");
   const [projectsOpen, setProjectsOpen] = useState(false);
-  const [projectPath, setProjectPath] = useState("");
+  const [newSource, setNewSource] = useState<string | V1Review>("");
+  const legacy = typeof newSource === "string" ? undefined : newSource;
   const [newOpen, setNewOpen] = useState(false);
   /** The review each confirm dialog is asking about, from a card or from the open review. */
   const [settling, setSettling] = useState<ReviewSummary | null>(null);
   const [deleting, setDeleting] = useState<ReviewSummary | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
+
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [homeQuery, setHomeQuery] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -134,6 +138,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A failure stays until the user closes it or the next call they make succeeds; a success says what it did and goes, and so
   // does any notice that says how long it shows.
   const clearNotice = useCallback(() => setNotice(null), []);
+  // A write may clear only the notice visible when the caller started it.
+  // This also protects notices posted by App itself, such as unsent words on settlement.
+  const clearAfterSuccess = useCallback(() => setNotice(at => at === rawNotice ? null : at), [rawNotice]);
   const clearReceipt = useCallback((id: ReviewId) => setNotice(n => n?.review === id ? null : n), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
   useEffect(() => {
@@ -144,9 +151,27 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   }, [rawNotice]);
 
   const reviewId = nav.kind === "review" ? nav.id : null;
-  useEffect(() => {
-    setNotice(current => current?.review && current.review !== reviewId ? null : current);
+  // Completion messages outlive a keyed workspace. Keep one per absent review,
+  // without keeping any callbacks bound to a retired page.
+  const pendingOutcomes = useRef(new Map<ReviewId, Notice>());
+  const activeReview = useRef<ReviewId | null>(null);
+  useLayoutEffect(() => {
+    activeReview.current = reviewId;
+    const waiting = reviewId ? pendingOutcomes.current.get(reviewId) : undefined;
+    if (reviewId && waiting) {
+      pendingOutcomes.current.delete(reviewId);
+      setNotice(waiting);
+    } else {
+      setNotice(current => current?.review && current.review !== reviewId ? null : current);
+    }
   }, [reviewId]);
+  const workspaceNotice = useCallback((notice: Notice) => {
+    if (notice.review && notice.review !== activeReview.current) {
+      if (!notice.action) pendingOutcomes.current.set(notice.review, notice);
+      return;
+    }
+    setNotice(notice);
+  }, []);
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
@@ -297,22 +322,23 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       return;
     }
     const flight = (reading.current = { again: false });
-    const list = await api.reviews();
+    const list = await api.home();
     reading.current = null;
     if (flight.again) void refreshList();
     if (list.ok) {
+      const { reviews } = list.data;
       loaded.current = true;
       if (lastList.current !== null) {
-        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: list.data.some(r => r.id === id && r.activity !== undefined) }));
-        const remaining = new Set(list.data.map((r) => r.id));
+        raise(alertsBetween(lastList.current, reviews), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: true }));
+        const remaining = new Set(reviews.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
           store.forget(row.id);
           if (row.id === current.current) home();
         }
       }
-      lastList.current = list.data;
-      setReviews(list.data);
+      lastList.current = reviews;
+      setOverview(list.data);
       setListError(null);
       // A refresh runs on every server event, so it clears only the notice it raised itself.
       setNotice((n) => (n?.title === failedTitle("list") ? null : n));
@@ -373,8 +399,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   };
 
   useEffect(() => {
-    if (about === null && (reviews?.length === 0 || settingsOpen || newOpen)) void api.about().then((r) => r.ok && setAbout(r.data));
-  }, [api, settingsOpen, newOpen, about, reviews?.length]);
+    if (about === null) void api.about().then((r) => r.ok && setAbout(r.data));
+  }, [api, settingsOpen, newOpen, about]);
   // Ctrl+, opens Settings, as it does in T3 Code and most desktop apps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -389,17 +415,6 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   useEffect(() => {
     if (prefs.settings.notifications !== "off" && typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission();
   }, [prefs.settings.notifications]);
-
-  const reinstallSkill = useCallback(async (): Promise<string | null> => {
-    const result = await api.installSkill();
-    if (!result.ok) {
-      setNotice({ title: failedTitle("skill"), detail: result.error.message });
-      return null;
-    }
-    const done = result.data;
-    if (done.kind === "current") return "The installed skill already matches this version.";
-    return done.backup === null ? "Installed the skill this version ships with." : "Installed the skill this version ships with, and backed up the copy you had changed.";
-  }, [api]);
 
   const bringBack = useCallback(
     async (r: ReviewListing) => {
@@ -428,6 +443,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A deleted review has no page left to show.
   const deleted = useCallback(
     (id: ReviewId) => {
+      pendingOutcomes.current.delete(id);
       store.forget(id);
       setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
       void refreshList();
@@ -454,13 +470,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       {panel}
     </AppSidebar>
   );
-  // A notice's action is taken once, and the notice goes with it.
-  const privateMode = about?.privateRuntime ?? reviews?.some((r) => r.activity !== undefined);
   useEffect(() => {
-    if (privateMode && api.models) return providerCache(api.models).start();
-  }, [privateMode, api.models]);
+    if (api.models) return providerCache(api.models).start();
+  }, [api.models]);
   const localNotice = rawNotice?.review && rawNotice.review !== reviewId ? null : rawNotice;
-  const notice = localNotice && privateMode ? privateNotice(localNotice) : localNotice;
+  const notice = localNotice ? privateNotice(localNotice) : localNotice;
   const action = notice?.action;
   const noticeAction =
     action === undefined
@@ -480,7 +494,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       )}
     >
       {standing.map((n) => {
-        const copy = privateMode ? privateNotice(n) : n;
+        const copy = privateNotice(n);
         return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
       })}
     </ToastStack>
@@ -489,7 +503,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   return (
     <TooltipProvider>
-      <WindowControls.Provider value={{ current: reviewId, privateRuntime: privateMode, reviews, onHome: home, onSettings: () => setSettingsOpen(true), onReview: openReview, news, updates: updateActions }}>
+      <WindowControls.Provider value={{ current: reviewId, reviews, onHome: home, onSettings: () => setSettingsOpen(true), onReview: openReview, news, updates: updateActions }}>
         {nav.kind === "home" ? (
           <div className="flex h-svh flex-col overflow-hidden bg-canvas px-2">
             <WindowBar>
@@ -503,12 +517,21 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
                 onQuery={setHomeQuery}
                 archiveOpen={archiveOpen}
                 onArchiveOpen={setArchiveOpen}
-                privateRuntime={privateMode}
+
                 reviews={reviews}
                 error={listError}
                 onRetry={() => void refreshList()}
                 onReview={openReview}
-                onNew={() => { setProjectPath(""); setNewOpen(true); }}
+                onNew={() => { setNewSource(""); setNewOpen(true); }}
+                legacy={overview?.legacy && {
+                  ...overview.legacy,
+                  regenerate: review => { setNewSource(review); setNewOpen(true); },
+                  settle: async id => {
+                    const result = await api.settleV1(id);
+                    if (!result.ok) return setNotice({ title: "Couldn’t settle the v1 review", detail: result.error.message });
+                    void refreshList();
+                  },
+                }}
                 onProjects={() => setProjectsOpen(true)}
                 onSettle={setSettling}
                 onBringBack={(r) => void bringBack(r)}
@@ -547,8 +570,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               onSettle={setSettling}
               onDelete={setDeleting}
               prefs={prefs}
-              showNotice={showNotice}
-              clearNotice={clearNotice}
+              showNotice={workspaceNotice}
+              clearNotice={clearAfterSuccess}
               clearReceipt={clearReceipt}
               toast={toast}
             />
@@ -563,22 +586,26 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           prefs={prefs}
           save={savePrefs}
           about={about}
-          onSkill={reinstallSkill}
           updates={updateActions}
         />
-        <SettleDialog privateRuntime={about?.privateRuntime === true} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+        <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
         <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
         {projectsOpen && <Projects api={api} reviews={reviews ?? []} close={() => setProjectsOpen(false)}
-          create={path => { setProjectsOpen(false); setProjectPath(path); setNewOpen(true); }}
+          create={path => { setProjectsOpen(false); setNewSource(path); setNewOpen(true); }}
           launch={id => { setProjectsOpen(false); openReview(id, { page: { kind: "overview" }, verify: "application" }); }}
         />}
-        <NewReviewDialog key={projectPath} initialPath={projectPath}
+        <NewReviewDialog key={typeof newSource === "string" ? newSource : newSource.id}
+          initialPath={typeof newSource === "string" ? newSource : newSource.path}
+          legacy={legacy}
           reviews={reviews ?? []}
-          privateRuntime={about?.privateRuntime === true}
+
           api={api}
           open={newOpen}
           finalFocus={startDestination}
-          onOpenChange={setNewOpen}
+          onOpenChange={open => {
+            setNewOpen(open);
+            if (!open && legacy) setNewSource("");
+          }}
           onStarted={(id) => {
             setHomeQuery("");
             void refreshList();

@@ -4,7 +4,7 @@ import { inspectPlan } from "../src/core/planning";
 import { Reviews } from "../src/core/reviews";
 import type { Result } from "../src/core/types";
 import type { VerificationAction } from "../src/core/verification";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 
 afterAll(disposeTemps);
@@ -21,7 +21,7 @@ it("keeps project setup local to a Git repository across worktrees and restarts"
   repo.commit("initialise");
   const other = join(home, "feature");
   git(repo.root, "worktree", "add", "-q", "-b", "feature", other);
-  const open = () => Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge: new FakeBridge(), log: () => undefined });
+  const open = () => Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge: new FakeRuntime(), log: () => undefined });
   const environment = { command: "npm run demo", previewUrl: "/demo" };
   let service = open();
   try {
@@ -48,7 +48,7 @@ it("finishes a review only with the suites it requires now, and ties the receipt
   repo.write("index.ts", "export const value = 12;\n");
   const tip = repo.commit("feature");
   const home = tempDir("verification-service-");
-  const bridge = Object.assign(new FakeBridge(), { registersCheckout: true });
+  const bridge = new FakeRuntime();
   const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
   try {
     const input = { path: repo.root, base: "main", tip };

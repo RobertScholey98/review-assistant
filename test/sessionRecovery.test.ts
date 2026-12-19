@@ -4,10 +4,10 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { ReviewSessions } from "../src/core/bridge/registry";
 import { withCurrentWriters } from "../src/core/bridge/choices";
 import type { AssignmentView } from "../src/core/coordination/types";
-import { readAnswer, type ControlAck, type ControllableActivity, type RunAnswer, type SessionControl, type SessionRun } from "../src/core/bridge/session";
+import { type ControlAck, type ControllableActivity, type SessionControl } from "../src/core/bridge/session";
 import { Store } from "../src/core/store";
 import { fail, ok, type AgentChoice, type ProjectId, type Result, type ReviewId, type SendResult, type StartInput, type StartResult, type ThreadId, type ThreadN } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, type TestRepo } from "./helpers";
 
 const R = "r1" as ReviewId;
@@ -15,13 +15,11 @@ const ask: AgentChoice = { provider: "codex", model: "example", effort: "low", a
 const LOST = "t3 did not answer within 30 s";
 
 /** A runtime of which one connection can be cut, or one reply lost after the runtime did what it was asked. */
-class Runtime extends FakeBridge {
-  readonly registersCheckout = true;
+class Runtime extends FakeRuntime {
   cut = false;
   /** Loses the reply to the next send or control. */
   loses = false;
   supportsActivity = true;
-  runs: SessionRun[] = [];
   requests: string[] = [];
   /** What an answer starts: a run of its own, or none when the run that asked goes on. */
   answerRun: string | null = null;
@@ -35,15 +33,7 @@ class Runtime extends FakeBridge {
   set(thread: ThreadId, change: object) {
     this.statuses.set(thread, { kind: "ok", status: { ...this.now(thread), ...change } });
   }
-  begin(thread: ThreadId, id: string) {
-    this.runs.unshift({ id, status: "running", reroutedTo: null, answer: null });
-    this.set(thread, { status: "running", activeRunId: id, latestRunId: id, pending: 0 });
-  }
-  end(thread: ThreadId, word = "completed", answer: string | null = "Done") {
-    const id = this.now(thread).activeRunId;
-    this.runs = this.runs.map((r) => (r.id === id ? { ...r, status: word, answer: word === "completed" ? answer : null } : r));
-    this.set(thread, { status: word, activeRunId: null });
-  }
+  protected override runId(_thread: ThreadId, ordinal: number) { return `run-${ordinal}`; }
   #reply<T>(value: T, lost: T): T {
     if (!this.loses) return value;
     this.loses = false;
@@ -52,42 +42,36 @@ class Runtime extends FakeBridge {
   override async start(input: StartInput): Promise<StartResult> {
     const done = await super.start(input);
     if (done.kind !== "started") return done;
-    this.begin(done.thread, "run-1");
-    return { ...done, run: "run-1" };
+    this.run(done.thread);
+    return done;
   }
   override async send(thread: ThreadId, message: string): Promise<SendResult> {
     if (this.cut) return { kind: "failed", error: LOST };
-    this.sent.push({ thread, message });
-    const run = `run-${this.runs.length + 1}`;
-    this.begin(thread, run);
-    return this.#reply<SendResult>({ kind: "sent", run }, { kind: "failed", error: LOST });
+    return this.#reply<SendResult>(await super.send(thread, message), { kind: "failed", error: LOST });
   }
   override async status(thread: ThreadId) {
     return this.cut ? { kind: "unreachable" as const, error: LOST } : super.status(thread);
   }
-  async activity(thread: ThreadId): Promise<Result<ControllableActivity>> {
+  override async activity(thread: ThreadId): Promise<Result<ControllableActivity>> {
     if (this.cut || !this.supportsActivity) return fail("unavailable", "Unable to read session activity.");
-    const { status, activeRunId, pending } = this.now(thread);
+    const read = await super.activity(thread);
+    if (!read.ok || !read.data.session) return read;
+    const { activeRun, runs } = read.data.session;
     return ok({
-      thread: { status, model: "example", providerInstanceId: "codex", pendingRequestCount: pending }, messages: [{ role: "assistant", text: "private words" }], error: null,
+      ...read.data, messages: [{ role: "assistant", text: "private words" }],
       session: {
-        agent: { provider: "codex", model: "example", effort: "low", access: "ask", runtimeMode: "approval-required" }, activeRun: activeRunId, runs: this.runs,
-        requests: this.requests.map((id) => ({ id, run: activeRunId, kind: "command", at: "", answerable: true, summary: "rm private", reason: null, questions: [] })),
-        events: this.runs.toReversed().map((r, position) => ({ id: `item-${position}`, position, run: r.id, kind: "command", status: r.status, at: "2026-12-16T10:00:00.000Z" })),
+        ...read.data.session,
+        requests: this.requests.map((id) => ({ id, run: activeRun, kind: "command", at: "", answerable: true, summary: "rm private", reason: null, questions: [] })),
+        events: runs.toReversed().map((r, position) => ({ id: `item-${position}`, position, run: r.id, kind: "command", status: r.status, at: "2026-12-16T10:00:00.000Z" })),
       },
     });
   }
-  async answer(thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
-    const read = await this.activity(thread);
-    return read.ok ? readAnswer(read.data, run) : read;
-  }
-  async control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
+  override async control(thread: ThreadId, input: SessionControl): Promise<Result<ControlAck>> {
     const lost = fail("unavailable", "The session did not confirm in time. Check its state before trying again.");
     if (this.cut) return lost;
     this.controls.push(input);
     if (input.action === "interrupt") {
-      this.end(thread, "interrupted");
-      return this.#reply<Result<ControlAck>>(ok({ action: "interrupt", run: input.run, status: "stopped" }), lost);
+      return this.#reply<Result<ControlAck>>(await super.control(thread, input), lost);
     }
     if (!this.requests.includes(input.request)) return fail("invalid_action", "That request was already decided.");
     this.requests = this.requests.filter(request => request !== input.request);
@@ -138,7 +122,7 @@ class App {
   async poll(times = 1) { for (let i = 0; i < times; i++) await this.sessions.poll(); }
   get row() { return this.sessions.list(R)[0]!; }
   control(thread: ThreadId, action: SessionControl) { return this.sessions.control(R, this.sessions.key(R, thread), action); }
-  final(thread: ThreadId) { return this.sessions.final(R, thread, this.runtime.now(thread)); }
+  final(thread: ThreadId) { return this.sessions.final(R, thread); }
   close() {
     if (this.#closed) return;
     this.#closed = true;
@@ -197,8 +181,8 @@ describe("what a session last did", () => {
     await app.sessions.send(R, thread, "More");
     expect(app.row.last).toMatchObject({ state: "working", run: { id: "run-2", outcome: "open" }, error: null, events: [] });
     // A version that knows no records sends again, and leaves the old one behind.
-    const saved = app.store.local<object>(R, "sessions", app.row.key)!;
-    app.store.setLocal(R, "sessions", app.row.key, { ...saved, run: "run-3" });
+    const saved = app.store.records.get(R, "sessions", app.row.key)!;
+    app.store.records.set(R, "sessions", app.row.key, { ...saved, run: "run-3" });
     expect(app.row.last).toBeUndefined();
   });
 
@@ -344,7 +328,7 @@ it("stops the run that carries on when the restart hasn't started it yet", async
   const thread = await app.started();
   app.runtime.end(thread, "cancelled");
   const { answer } = app.runtime;
-  app.runtime.answer = async (...args) => { app.runtime.begin(thread, "run-2"); return answer.apply(app.runtime, args); };
+  app.runtime.answer = async (...args) => { app.runtime.begin(thread, "run-2", "run-1"); return answer.apply(app.runtime, args); };
   await app.sessions.stop(R, thread);
   expect(app.runtime.controls).toEqual([{ action: "interrupt", run: "run-2" }]);
 });
@@ -372,7 +356,7 @@ describe("session decisions", () => {
       { action: "approve_once", kind: "command", run: "run-1", outcome: "recorded" },
     ]);
     expect(JSON.stringify(app.row.controls)).not.toContain("private");
-    expect(JSON.stringify(app.store.local(R, "session_controls", app.row.key))).not.toContain("private");
+    expect(JSON.stringify(app.store.records.get(R, "session_controls", app.row.key))).not.toContain("private");
     expect(app.runtime.controls).toHaveLength(4);
     // A second review can't read the record, and other sessions in the same review start empty.
     expect(app.sessions.list("other" as ReviewId)).toEqual([]);

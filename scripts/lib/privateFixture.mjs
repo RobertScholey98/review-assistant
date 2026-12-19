@@ -13,20 +13,20 @@ export async function privateFixture(home, configure = () => {}) {
   try {
     await build({
       stdin: {
-        contents: 'export {startServer} from "./src/server/index.ts"; export {FakeBridge} from "./test/fakeBridge.ts";',
+        contents: 'export {startServer} from "./src/server/index.ts"; export {FakeRuntime} from "./test/fakeRuntime.ts";',
         resolveDir: process.cwd(),
       },
       bundle: true, platform: "node", format: "esm", packages: "external", outfile: path,
     });
-    const { startServer, FakeBridge } = await import(pathToFileURL(path).href);
-    const bridge = Object.assign(new FakeBridge(), { registersCheckout: true });
+    const { startServer, FakeRuntime } = await import(pathToFileURL(path).href);
+    const bridge = new FakeRuntime();
     configure(bridge);
     const start = async () => {
       const server = await startServer({ home, bridge, trackerMs: 0 });
       const origin = new URL(server.url).origin;
       const ui = uiClient({ ...server, origin });
-      const create = async (repo, title, ownership = "mine") => {
-        const input = { path: repo, base: "main", tip: "feature" };
+      const create = async (repo, title, ownership = "mine", tip = "feature") => {
+        const input = { path: repo, base: "main", tip };
         const inspected = await ui.call("POST", "/v1/ui/plans", input);
         const { review } = await ui.call("POST", "/v1/ui/plans/create", {
           input, token: inspected.token, choice: { kind: "skip" }, title, ownership,
@@ -43,7 +43,7 @@ export async function privateFixture(home, configure = () => {}) {
         for (const [slug, body] of Object.entries(items)) files["items/" + slug + "/item.json"] = wire(body);
         const result = await server.service.commit(id, { thread, files, note: null });
         if (!result.ok) throw Error(JSON.stringify(result.error));
-        bridge.finish(thread);
+        if (thread !== null) bridge.finish(thread);
         await server.service.pollAsks();
         await server.service.idle();
       };

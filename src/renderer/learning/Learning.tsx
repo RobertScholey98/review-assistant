@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { LearnN, LearnStart, LearnView } from "../../core/learning/types";
-import type { ChainAnchor, ItemId, ReviewId, ReviewView, SectionId } from "../../core/types";
+import type { ItemId, ReviewView, SectionId } from "../../core/types";
 import type { Api } from "../api";
 import { LearnIntegration } from "./integration";
 import { privateProblem, seenIn, targetName } from "../feedback/conversation";
@@ -46,7 +46,7 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
     const previous = itemExplanation(review.learning ?? [], id, n => readDraft(store.load("draft", n)));
     open(previous?.n ?? { about: { kind: "item", item: id }, seen: seenIn(review) });
   };
-  const tools = review.privateRuntime || review.ownership === "peer" ? { review, item, open } : null;
+  const tools = { review, item, open };
   const close = () => { setActive(undefined); search(""); dismiss?.(); };
   // The Diff can ask for this as well as the page it belongs to, from another window.
   const asked = useAskedIn(!!active);
@@ -83,19 +83,14 @@ export function ResumeLearning({ n, dismiss, ...props }: Props & { n: LearnN; di
 
 export function LibraryButton() {
   const tools = useContext(LearnContext);
-  return tools && (!tools.review.privateRuntime || !!tools.review.learning?.length) && <Button size="xs" variant="ghost" onClick={() => tools.open("library")} data-learn-library><Library />Library</Button>;
+  return tools && (!!tools.review.learning?.length) && <Button size="xs" variant="ghost" onClick={() => tools.open("library")} data-learn-library><Library />Library</Button>;
 }
 
-export function LearnTools({ about }: { about: ChainAnchor }) {
+export function LearnTools() {
   const tools = useContext(LearnContext);
   if (!tools) return null;
-  const { review, open } = tools;
   return (
     <>
-      {!review.privateRuntime && !review.review.settledAt && <Hint side="top" label={learnHint} disabled={!review.privateRuntime}>
-        <Button variant="ghost" size="xs" aria-description={review.privateRuntime ? learnHint : undefined} aria-haspopup="dialog"
-          onClick={() => open({ about, seen: seenIn(review) })} data-learn-new><BookOpen />Learn{review.privateRuntime && " · Suggest questions"}</Button>
-      </Hint>}
       <LibraryButton />
       <SourceLinks />
     </>

@@ -1,12 +1,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { createT3Bridge, resolveT3Cli, safeTitle } from "../src/core/bridge/t3";
-import type { AgentBridge, ThreadId } from "../src/core/types";
+import { safeTitle } from "../src/core/bridge/threads";
+import { createFixtureBridge } from "./fixtureBridge";
+import type { ThreadId } from "../src/core/types";
 import { disposeTemps, tempDir } from "./helpers";
 
-const CLI = fileURLToPath(new URL(process.platform === "win32" ? "./fake-t3/t3.cmd" : "./fake-t3/t3", import.meta.url));
 /** The id the fake gives the first thread it starts. */
 const FIRST = "5a000000-0000-4000-8000-000000000001" as ThreadId;
 
@@ -19,7 +18,7 @@ const setFirst = (patch: Record<string, unknown>) => setState({ threads: { ...st
 const FIRST_LINK = "https://app.t3.codes/threads/fake/5a000000-0000-4000-8000-000000000001";
 const run = (ordinal: number) => `run:${FIRST}:ordinal:${ordinal}`;
 /** The link a `thread show` gives, or null when it gives none or fails. */
-const linkOf = async (bridge: AgentBridge, thread: ThreadId) => (await bridge.show(thread))?.link ?? null;
+const linkOf = async (bridge: ReturnType<typeof createFixtureBridge>, thread: ThreadId) => (await bridge.show(thread))?.link ?? null;
 
 beforeEach(() => {
   folder = tempDir("review-bridge-");
@@ -31,7 +30,7 @@ afterAll(disposeTemps);
 
 describe("the T3 bridge", () => {
   it("starts a thread in the folder it is given, with the message on stdin", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     const message = '[review] review r_8f2k3a · thread 1 · item a\nMake "it" 100% better & safer\n\nHandle with the use-review skill.';
     const result = await bridge.start({ cwd: folder, title: 'Colours: "named" for their job & more', message, worktree: null });
     expect(result).toEqual({ kind: "started", thread: "5a000000-0000-4000-8000-000000000001" });
@@ -43,7 +42,7 @@ describe("the T3 bridge", () => {
   });
 
   it("asks for a worktree by base and branch, and refuses a ref that isn't a name", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     const result = await bridge.start({ cwd: folder, title: "T", message: "m", worktree: { base: "ui/refresh", branch: "review/r_8f2k3a/ds-card-2" } });
     expect(result.kind).toBe("started");
     expect(state().started[0]?.worktree).toEqual({ base: "ui/refresh", branch: "review/r_8f2k3a/ds-card-2" });
@@ -54,25 +53,25 @@ describe("the T3 bridge", () => {
 
   it("reports why a start failed", async () => {
     setState({ projects: [join(folder, "elsewhere")] });
-    const result = await createT3Bridge({ cli: CLI }).start({ cwd: folder, title: "T", message: "m", worktree: null });
+    const result = await createFixtureBridge().start({ cwd: folder, title: "T", message: "m", worktree: null });
     expect(result).toEqual({ kind: "failed", error: expect.stringContaining("No T3 Code project matches") });
   });
 
   it("says where a thread's page is in T3", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
     expect(await linkOf(bridge, FIRST)).toBe("https://app.t3.codes/threads/fake/5a000000-0000-4000-8000-000000000001");
   });
 
   it("starts a thread while show prints something other than JSON, and gives it no link", async () => {
     setState({ garble: ["show"] });
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     expect(await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null })).toEqual({ kind: "started", thread: FIRST });
     expect(await linkOf(bridge, FIRST)).toBeNull();
   });
 
   it("gives no link when T3 fails, or names one that is empty or isn't a web address", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
     setState({ fail: ["show"] });
     expect(await linkOf(bridge, FIRST)).toBeNull();
@@ -89,7 +88,7 @@ describe("the T3 bridge", () => {
   });
 
   it("reads the worktree a thread runs in from the same show, in both readings, and none from a field T3 reshaped", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
     expect(await bridge.show(FIRST)).toEqual({ link: FIRST_LINK, worktreePath: null });
     setFirst({ worktreePath: "C:\\Users\\user\\.t3\\worktrees\\repo\\t3-1" });
@@ -103,11 +102,11 @@ describe("the T3 bridge", () => {
   it("asks T3 nothing about an id that isn't a thread id", async () => {
     // The fake would answer for this id, so a null shows the bridge never ran the command.
     setState({ threads: { "not-a-thread": {} } });
-    expect(await linkOf(createT3Bridge({ cli: CLI }), "not-a-thread" as ThreadId)).toBeNull();
+    expect(await linkOf(createFixtureBridge(), "not-a-thread" as ThreadId)).toBeNull();
   });
 
   it("sends a thread one more message on stdin, says why a send failed, and says when T3 no longer has the thread", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
     const message = '[review] review r_8f2k3a · thread 1 · settled\nThe user settled this "review" & it is 100% done.\n\nHandle with the use-review skill.';
     expect(await bridge.send(FIRST, message)).toEqual({ kind: "sent" });
@@ -125,7 +124,7 @@ describe("the T3 bridge", () => {
   });
 
   it("reads a thread's status as its run moves: just started, queued behind it, idle, and started again by a send", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
     // A start leaves run 1 preparing, with both ids set.
     expect(await bridge.status(FIRST)).toEqual({ kind: "ok", status: { status: "preparing", activeRunId: run(1), latestRunId: run(1), pending: 0, link: FIRST_LINK, worktreePath: null } });
@@ -151,7 +150,7 @@ describe("the T3 bridge", () => {
   });
 
   it("says a thread T3 no longer has is gone, and that T3 is unreachable when a show fails, hangs or is garbled", async () => {
-    const bridge = createT3Bridge({ cli: CLI });
+    const bridge = createFixtureBridge();
     await bridge.start({ cwd: folder, title: "T", message: "m", worktree: null });
     expect(await bridge.status("5a000000-0000-4000-8000-000000000009" as ThreadId)).toEqual({ kind: "gone" });
     setState({ fail: ["show"] });
@@ -161,7 +160,7 @@ describe("the T3 bridge", () => {
     // A show that never answers is given up on after the status limit, which is shorter than a send's. Only this call
     // gets a limit of 1 s, so a slow machine fails none of the calls that should answer.
     setState({ garble: [], hold: ["show"] });
-    expect(await createT3Bridge({ cli: CLI, statusTimeoutMs: 1000 }).status(FIRST)).toEqual({ kind: "unreachable", error: "t3 did not answer within 1 s" });
+    expect(await createFixtureBridge({ statusTimeoutMs: 1000 }).status(FIRST)).toEqual({ kind: "unreachable", error: "t3 did not answer within 1 s" });
     setState({ hold: [] });
     // A show whose active run is neither a run id nor null has changed shape, and says nothing of the run.
     setFirst({ activeRunId: 7 });
@@ -171,13 +170,9 @@ describe("the T3 bridge", () => {
     expect(await bridge.status("not-a-thread" as ThreadId)).toEqual({ kind: "unreachable", error: '"not-a-thread" is not a T3 thread id' });
   });
 
-  it("keeps only plain characters in a title, and finds the CLI from the environment", () => {
+  it("keeps only plain characters in a title", () => {
     expect(safeTitle('a "quoted" %PATH% & | title')).toBe("a quoted PATH title");
     expect(safeTitle("§±")).toBeNull();
     expect(safeTitle("x".repeat(200))).toHaveLength(80);
-    expect(resolveT3Cli({ REVIEW_T3_CLI: "C:\\x\\t3.cmd", T3CODE_CLI_PATH: "C:\\y\\t3.cmd" }, "win32")).toBe("C:\\x\\t3.cmd");
-    expect(resolveT3Cli({ T3CODE_CLI_PATH: "C:\\y\\t3.cmd" }, "win32")).toBe("C:\\y\\t3.cmd");
-    expect(resolveT3Cli({ USERPROFILE: "C:\\Users\\user" }, "win32")).toBe("C:\\Users\\user\\.t3\\bin\\t3.cmd");
-    expect(resolveT3Cli({ HOME: "/home/user" }, "linux")).toBe("/home/user/.t3/bin/t3");
   });
 });

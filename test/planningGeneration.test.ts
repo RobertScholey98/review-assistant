@@ -11,7 +11,7 @@ import { checkChoice, generationMessage, inspectPlan, type Plan, type ReviewGuid
 import { contentHash, emitWorkingCopy, guideIssues, itemChecks, parseWorkingCopy } from "../src/core/workingCopy";
 import type { Excerpt, ItemId, PathGroup, Result, ReviewId, WireFiles } from "../src/core/types";
 import { startServer, type RunningServer } from "../src/server/index";
-import { FakeBridge } from "./fakeBridge";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, makeReviewedRepo, tempDir, until, type TestRepo } from "./helpers";
 
 const open: RunningServer[] = [];
@@ -183,7 +183,7 @@ function write(review: string, from: Plan, leaveOut: readonly string[] = []): Wi
 
 describe("a migration review from plan to commit", () => {
   it("covers all 305 files with evidence the app can match, and shows the gap while one is left out", async () => {
-    const bridge = new FakeBridge();
+    const bridge = new FakeRuntime();
     const server = await startServer({ home: tempDir("review-home-"), bridge, trackerMs: 0, log: () => {} });
     open.push(server);
     const { service } = server;
@@ -270,7 +270,7 @@ describe("the guide and the route in a working copy", () => {
     const sha = project.commit(message);
     project.write("b.ts", "export const next = 1;\n");
     project.commit("Another change");
-    const bridge = new FakeBridge();
+    const bridge = new FakeRuntime();
     const server = await startServer({ home: tempDir("review-reasons-"), bridge, trackerMs: 0, log: () => {} });
     open.push(server);
     const { service } = server;

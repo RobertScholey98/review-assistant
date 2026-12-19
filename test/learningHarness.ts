@@ -1,26 +1,27 @@
+import type { AgentRuntime } from "../src/core/agentRuntime";
 import { join } from "node:path";
 import { Asks } from "../src/core/asks";
 import { Chains } from "../src/core/chains";
-import type { TipReading } from "../src/core/dives";
+import type { TipReading } from "../src/core/tip";
 import { Git } from "../src/core/git";
-import { Tells } from "../src/core/lanes";
 import { Conversations } from "../src/core/learning/conversation";
 import { Learn } from "../src/core/learning/learn";
 import type { Starter } from "../src/core/learning/session";
 import { SourceCache, type SourceLimits } from "../src/core/learning/source";
 import type { FinalAnswer, PrivateRole, PrivateSessions, SourceRequest, StartAgent } from "../src/core/learning/types";
 import { Store, type ProjectRow } from "../src/core/store";
-import { fail, NOT_WRITTEN, ok, reason, type AgentBridge, type ChapterN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type ThreadId } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { fail, NOT_WRITTEN, ok, reason, type ChapterN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type ThreadId } from "../src/core/types";
+import { FakeRuntime } from "./fakeRuntime";
 import { makeReviewedRepo, tempDir, type TestRepo } from "./helpers";
 
 export const ITEM = "app-constants" as ItemId;
 export const NOTE = "PRIVATE-NOTE ask Sarah whether the old exports matter";
 export const LIGHT: StartAgent = { provider: "codex", model: "configured-light", effort: "low", access: "write" };
 
-/** The private provider: `FakeBridge`'s runs, with the last message each run ended on. */
+/** The private provider: `FakeRuntime`'s runs, with the last message each run ended on. */
 export class FakePrivate implements PrivateSessions {
-  readonly bridge = new FakeBridge();
+  readonly bridge = new FakeRuntime();
+  readonly send = (_review: ReviewId, thread: ThreadId, message: string) => this.bridge.send(thread, message);
   readonly roles: PrivateRole[] = [];
   /** What each run ended with. A run with no entry has written nothing down. */
   readonly finals = new Map<string, FinalAnswer>();
@@ -34,7 +35,10 @@ export class FakePrivate implements PrivateSessions {
     this.roles.push(role);
     return this.configured ? ok(LIGHT) : fail("unavailable", "No model is set up for questions. Choose one in Settings.");
   };
-  readonly final = async (_thread: ThreadId, status: { readonly latestRunId: string | null }) => this.finals.get(status.latestRunId ?? "") ?? null;
+  readonly final = async (thread: ThreadId) => {
+    const read = this.bridge.statuses.get(thread);
+    return read?.kind === "ok" ? this.finals.get(read.status.latestRunId ?? "") ?? null : null;
+  };
 
   /** Ends a thread's newest run on these words. */
   say(thread: ThreadId, text: string): void {
@@ -95,7 +99,7 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
   let closed = false;
   const work = new Set<Promise<void>>();
   const logs: string[] = [];
-  const bridge: AgentBridge = provider.bridge;
+  const bridge: AgentRuntime = provider.bridge;
   const tip = async (review: ReviewSummary, p: ProjectRow): Promise<TipReading> => {
     const state = await git.state(p.repoPath, review.base, review.tip).catch((e: unknown) => ({ kind: "unavailable" as const, reason: reason(e) }));
     if (state.kind !== "ok") return { git: state, files: [], tipBlobs: null, tipCheckout: null };
@@ -118,8 +122,8 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
       return row === null ? null : store.content(review, item, row.revision);
     },
   };
-  const asks = new Asks({ ...host, tells: new Tells(host), private: {
-    agent: provider.agent, final: provider.final, source: (request) => provider.source!(request), tip,
+  const asks = new Asks({ ...host, private: {
+    agent: provider.agent, send: provider.send, final: provider.final, source: (request) => provider.source!(request), tip,
     citations: (_review, delivered, body) => cache.citations(repo.root, delivered, body),
   } });
   const chains = new Chains(host);

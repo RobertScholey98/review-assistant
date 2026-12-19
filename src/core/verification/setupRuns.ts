@@ -3,9 +3,10 @@
  * come before its project is saved, so nothing of it is stored: the window asks for the answer by the run's key, and an
  * answer nobody waits for is forgotten. The thread stays in the private runtime, where no review lists it.
  */
+import type { AgentRuntime } from "../agentRuntime";
 import { randomBytes } from "node:crypto";
 import { safeText } from "../bridge/session";
-import { fail, ok, reason, type AgentBridge, type AgentChoice, type Result, type ThreadId } from "../types";
+import { fail, ok, reason, type AgentChoice, type Result, type ThreadId } from "../types";
 import { parseSetup, plainReason, suggestMessage, type SetupFacts, type SetupRun } from "./suggest";
 
 /** How long a run may take. A runtime that stopped answering reads as a run still under way, which must end some time. */
@@ -23,7 +24,7 @@ type Job = {
   reading: Promise<void> | null;
 };
 export type SetupRunsHost = {
-  readonly bridge: AgentBridge;
+  readonly bridge: AgentRuntime;
   readonly closed: () => boolean;
   /** Keeps work where the service can wait for it. It never rejects. */
   readonly track: (work: Promise<void>) => void;
@@ -102,7 +103,7 @@ export class SetupRuns {
 
   async #collect(job: Job, { thread, run }: NonNullable<Job["session"]>): Promise<void> {
     const { bridge } = this.#host;
-    const answer = await bridge.answer!(thread, run).catch(() => null);
+    const answer = await bridge.answer(thread, run).catch(() => null);
     if (!this.#awaited(job)) return;
     if (answer?.ok === false && answer.error.code !== "unavailable") return this.#failed(job, answer.error.message);
     if (answer?.ok && answer.data) {
@@ -131,6 +132,6 @@ export class SetupRuns {
   }
 
   async #stop({ thread, run }: NonNullable<Job["session"]>): Promise<void> {
-    await this.#host.bridge.control?.(thread, { action: "interrupt", run }).catch(() => undefined);
+    await this.#host.bridge.control(thread, { action: "interrupt", run }).catch(() => undefined);
   }
 }

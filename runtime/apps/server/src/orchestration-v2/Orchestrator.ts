@@ -514,6 +514,8 @@ export interface OrchestratorV2Shape {
     { readonly run: OrchestrationV2Run; readonly dispatch?: OrchestratorV2DispatchResult },
     OrchestratorV2Error
   >;
+  /** Includes the interval between a failed continuation and scheduling its retry. */
+  readonly reviewContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
@@ -19878,6 +19880,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelDelegatedTask,
     delegatedTaskResultPending,
     interruptRunFollowingRestart,
+    reviewContinuationPending: Effect.fn("OrchestratorV2.reviewContinuationPending")(
+      function (run) {
+        return Effect.gen(function* () {
+          if (yield* restartBlocksAutoSettlement(run)) return true;
+          // The outbox can settle after the caller read the runs. Wait for a fresh
+          // snapshot before releasing a checkout if a new run arrived meanwhile.
+          const shell = yield* projectionStore.getThreadShell(run.threadId);
+          return shell === null || shell.latestRunId !== run.id;
+        }).pipe(Effect.orElseSucceed(() => true));
+      },
+    ),
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {
         return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));

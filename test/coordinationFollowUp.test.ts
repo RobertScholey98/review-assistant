@@ -6,12 +6,9 @@ import { Git } from "../src/core/git";
 import { Rounds } from "../src/core/rounds";
 import { Store, type ProjectRow } from "../src/core/store";
 import { NOT_WRITTEN, type ChainAnchor, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type StoredImage, type ThreadId, type UserAction } from "../src/core/types";
-import { FakeBridge } from "./fakeBridge";
+import { testRouting } from "./testRouting";
+import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, git, makeRepo, tempDir, type TestRepo } from "./helpers";
-
-class PrivateBridge extends FakeBridge {
-  readonly registersCheckout = true;
-}
 
 const FILES = { a: ["src/a.ts"], b: ["src/b.ts"], c: ["src/c.ts"] } as const;
 const item = (id: keyof typeof FILES): ChainAnchor => ({ kind: "item", item: id as string as ItemId });
@@ -19,7 +16,7 @@ type Send = Extract<UserAction, { readonly kind: "send_round" }> & { readonly pl
 
 class App {
   readonly repo: TestRepo = makeRepo();
-  readonly bridge = new PrivateBridge();
+  readonly bridge = new FakeRuntime();
   readonly store: Store;
   readonly rounds: Rounds;
   #closed = false;
@@ -36,6 +33,7 @@ class App {
     this.rounds = new Rounds({
       store: this.store,
       bridge: this.bridge,
+      managed: this.bridge.writers,
       cli: null,
       agentHome: null,
       now: () => new Date(),
@@ -51,8 +49,6 @@ class App {
       sync: () => Promise.reject(new Error("unused")),
       tighten: () => null,
       start: () => Promise.reject(new Error("a private writer starts in the checkout it was given")),
-      link: () => Promise.resolve(),
-      settled: () => undefined,
     });
     open.push(this);
     this.rounds.reopen();
@@ -83,8 +79,8 @@ class App {
     this.store.insertChainEntry(review, chain, { kind: "request", text }, new Date().toISOString());
     return this.store.chain(review, chain)?.facts.entries.at(-1)?.seq ?? 0;
   }
-  async send(review: ReviewId, action: Omit<Send, "kind"> = {}): Promise<string> {
-    const done = await this.rounds.act(this.summary(review), this.project, { kind: "send_round", ...action } as Send);
+  async send(review: ReviewId, action: Omit<Send, "kind"> = {}, routing = testRouting(this.rounds, review, action.only)): Promise<string> {
+    const done = await this.rounds.act(this.summary(review), this.project, { kind: "send_round", ...action } as Send, routing);
     await this.idle();
     return done.ok ? "ok" : done.error.message;
   }
@@ -128,16 +124,17 @@ afterEach(() => {
 afterAll(disposeTemps);
 
 /** A review whose chain 1 was sent, changed and answered, with its writer's run over. */
-async function answered(app: App): Promise<{ readonly r: ReviewId; readonly one: ChainN }> {
+async function answered(app: App): Promise<{ readonly r: ReviewId; readonly one: ChainN; readonly original: ReturnType<typeof testRouting> }> {
   const r = app.review("r1");
   const one = app.ask(r, item("a"), "Rename the constant");
-  expect(await app.send(r)).toBe("ok");
+  const original = testRouting(app.rounds, r);
+  expect(await app.send(r, {}, original)).toBe("ok");
   app.repo.write("src/a.ts", "export const renamed = 2;\n");
   app.repo.commit(`Rename\n\nReview-Comment: ${r}/${one}`);
   app.reply(r, one, "I've renamed it.");
   app.bridge.finish(app.writer());
   await app.poll();
-  return { r, one };
+  return { r, one, original };
 }
 
 describe("Send now on one follow-up", () => {
@@ -198,9 +195,9 @@ describe("Send now on one follow-up", () => {
 
   it("refuses a request that was already sent, and a batch that changed since it was shown", async () => {
     const app = new App();
-    const { r, one } = await answered(app);
+    const { r, one, original } = await answered(app);
     app.ask(r, item("b"), "Log the value");
-    expect(await app.send(r, { only: { chain: one, seq: 1 } })).toBe(SEND_ALONE.gone);
+    expect(await app.send(r, { only: { chain: one, seq: 1 } }, original)).toBe(SEND_ALONE.gone);
     expect(await app.send(r, { batchToken: "stale" })).toBe("The pending requests changed. Review the batch before sending.");
     expect(app.waiting(r)).toHaveLength(1);
   });

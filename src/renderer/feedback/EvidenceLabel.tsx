@@ -89,7 +89,7 @@ function RequestRevision({ request }: { request: CoordinatedRequest }) {
 export function ReplyEvidence({ review, chain, entry, api, refresh }: {
   review: ReviewView; chain: ListedChain | ChainView; entry: ChainEntry; api?: Api; refresh?: () => void;
 }) {
-  if (entry.kind !== "reply" || !(review.privateRuntime || review.ownership === "peer")) return null;
+  if (entry.kind !== "reply" || !(true)) return null;
   if (entry.by.kind === "ask") {
     const source = chain.ask?.sources?.[entry.seq];
     const impact = <span data-reply-impact>{chain.ask?.clarification?.reply === entry.seq ? "Read-only · No change requested" : "No code changes"}</span>;

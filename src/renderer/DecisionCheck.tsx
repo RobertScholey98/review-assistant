@@ -10,7 +10,7 @@ type Pending = { id: ItemId; title: string; check?: ItemCheck };
 
 /** Mirror the server's distinction between a delivered answer and a decision the user still owes. */
 function blockers(view: ReviewView | null, id: ItemId) {
-  if (!view?.privateRuntime) return [];
+  if (!(view != null)) return [];
   return view.itemChains.flatMap(({ n, ask, entries, anchor, state, gone }) => {
     if (gone || state === "approved" || anchor.kind === "review" || anchor.item !== id) return [];
     const clarify = ask?.clarification;

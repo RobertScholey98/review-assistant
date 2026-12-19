@@ -149,7 +149,7 @@ export async function scanImpacts(db: Store, git: Git, repo: string, review: Rev
   const { tipSha } = live.git;
   const { tipBlobs } = live;
   const approvals = db.decisions.latest(review, "item");
-  const acknowledged = db.locals<unknown>(review, "impact");
+  const acknowledged = db.records.all(review, "impact");
   const notes = new Set<Note>();
   const ready = listings.flatMap((item) => {
     const decided = approvals.get(item.id);

@@ -1,5 +1,5 @@
 /** Where the user's words came from, written once as they arrive and never changed, however far the code moves after. */
-import type { TipReading } from "../dives";
+import type { TipReading } from "../tip";
 import type { ChainAnchor } from "../types";
 import type { Origin, Seen } from "./types";
 

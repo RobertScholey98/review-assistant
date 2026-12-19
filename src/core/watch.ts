@@ -3,8 +3,9 @@
  * What a reading means is theirs to say, and what to read and when is the same for both. What it saw of a thread's runs
  * since it last forgot it is handed to the thing watched, which may store it and give it back after a restart.
  */
+import type { AgentRuntime } from "./agentRuntime";
 import { runState } from "./machines";
-import { reason, type AgentBridge, type Shown, type ShownThread, type StatusResult, type T3Reading, type ThreadId } from "./types";
+import { reason, type Shown, type ShownThread, type StatusResult, type T3Reading, type ThreadId } from "./types";
 
 /** How many status calls a poll makes at once. */
 const POLLS_AT_ONCE = 4;
@@ -34,7 +35,7 @@ export type Watched<P extends { readonly kind: string }> = {
 };
 
 export type WatchHost<Phase> = {
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status">;
   readonly closed: () => boolean;
   /** Keeps background work where the service's `idle` can wait for it. `work` never rejects. */
   readonly track: (work: Promise<void>) => void;

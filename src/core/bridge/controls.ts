@@ -4,7 +4,7 @@ import { fail, type Result, type ReviewId } from "../types";
 import type { ControlAck, ControlReceipt, SessionControl, SessionRequest } from "./session";
 
 type Host = { store: Store; at(): string; changed(id: ReviewId): void; closed(): boolean };
-type Stored = ControlReceipt & { readonly request: string | null };
+export type Stored = ControlReceipt & { readonly request: string | null };
 const space = "session_controls";
 const limit = 32;
 const reference = (key: string, request: string) => digest([key, request]);
@@ -28,7 +28,7 @@ export class ControlHistory {
 
   list(store: Store, id: ReviewId) {
     const result = new Map<string, ControlReceipt[]>();
-    for (const [key, rows] of store.locals<Stored[]>(id, space)) {
+    for (const [key, rows] of store.records.all(id, space)) {
       result.set(key, rows.map(({ at, action, run, kind, outcome }) => ({ at, action, run, kind, outcome })));
     }
     return result;
@@ -38,7 +38,7 @@ export class ControlHistory {
     deliver: () => Promise<Result<ControlAck>>): Promise<Result<ControlAck>> {
     if (this.#pending.has(key)) return fail("invalid_action", "A response to this session is still being sent. Check Activity before trying again.");
     const request = action.action === "interrupt" ? null : reference(key, action.request);
-    const before = host.store.local<Stored[]>(id, space, key) ?? [];
+    const before = host.store.records.get(id, space, key) ?? [];
     if (request && before.some(row => row.request === request && row.outcome === "recorded"))
       return fail("invalid_action", "The provider already recorded a response to this request. Refresh Activity.");
     const observed = request ? this.#seen.get(request) : undefined;
@@ -47,7 +47,7 @@ export class ControlHistory {
       run: action.action === "interrupt" ? action.run : observed?.run ?? null,
       kind: action.action === "answer" ? "question" : observed?.kind ?? null,
     };
-    const save = (row: Stored) => host.store.setLocal(id, space, key, [row, ...before.slice(0, limit - 1)]);
+    const save = (row: Stored) => host.store.records.set(id, space, key, [row, ...before.slice(0, limit - 1)]);
     // A process exit during delivery must never look like either approval or refusal on restart.
     save(receipt);
     this.#pending.add(key);

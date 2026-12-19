@@ -3,7 +3,7 @@ import type { ChainN, ChainView, ItemId, ReviewView } from "../../core/types";
 import type { WorkTarget } from "../../core/verification/types";
 import type { Page } from "../ReviewWorkspace";
 import { commentLabel } from "../progress/work";
-import { plainLabel, privateLabel } from "./copy";
+import { privateLabel } from "./copy";
 import { exactQuestions } from "../feedback/conversation";
 import { replyRequests } from "../feedback/evidence";
 import { returnedWork } from "./handback";
@@ -47,7 +47,7 @@ function replyQuestion(review: ReviewView, chain: Pick<ChainView, "n" | "anchor"
 export function statusFacts(review: ReviewView): Fact[] {
   if (review.review.settledAt !== null) return [];
   const facts: Fact[] = [];
-  const label = review.privateRuntime ? privateLabel : plainLabel;
+  const label = privateLabel;
   const items = new Map(review.items.map((item) => [item.id, item]));
   const chains = new Map([...review.chains, ...review.itemChains].map(chain => [chain.n, chain]));
   const files = new Set(review.files?.map(file => file.path));
@@ -113,15 +113,15 @@ export function statusFacts(review: ReviewView): Fact[] {
     const context = item ? label(item.title) : id ? "Comment on a removed item" : "Review discussion";
     const subject = returned?.kind === "fix" ? returned.request.text
       : returned?.kind === "question" ? chain.entries.find(e => e.seq === returned.request.replySeq)?.text : latest?.text;
-    const preview = review.privateRuntime && subject ? label(subject.slice(0, 200)).replace(/\s+/g, " ").trim() : "";
+    const preview = subject ? label(subject.slice(0, 200)).replace(/\s+/g, " ").trim() : "";
     if (kind === "fix" && id) changed.add(id);
     const returnedSeq = returned?.kind !== "working" ? returned?.request.replySeq : undefined;
-    const seq = review.privateRuntime && latest?.kind === "reply" ? clarification?.reply ?? returnedSeq ?? latest.seq : undefined;
+    const seq = (latest?.kind === "reply") ? clarification?.reply ?? returnedSeq ?? latest.seq : undefined;
     const entry = seq ? chain.entries.find(e => e.seq === seq) : latest;
     if (returnedSeq && latest?.kind === "reply" && latest.seq > returnedSeq) {
       facts.push({
         key: JSON.stringify(["reply", chain.n, latest.seq, latest.at]), kind: "reply", title: "Reply waiting",
-        origin: context, question: review.privateRuntime ? replyQuestion(review, chain, latest.seq) : undefined,
+        origin: context, question: replyQuestion(review, chain, latest.seq),
         detail: label(latest.text.slice(0, 200)), target: conversation(chain.n, latest.seq),
       });
     }
@@ -150,11 +150,11 @@ export function statusFacts(review: ReviewView): Fact[] {
   }
   for (const thread of review.threads) {
     if (thread.phase.kind !== "start_failed") continue;
-    if (review.privateRuntime && review.agentSetup?.retry?.thread === thread.n &&
+    if ((review.agentSetup?.retry?.thread === thread.n) &&
         review.attention?.some(event => event.target?.kind === "agent" || event.target?.kind === "release")) continue;
     const item = thread.scope.kind === "item" && items.get(thread.scope.item);
     facts.push({
-      key: "failed:" + thread.n, kind: "failure", title: review.privateRuntime ? "A session couldn’t start" : "A thread couldn’t start", detail: label(review.privateRuntime && item ? item.title : thread.title),
+      key: "failed:" + thread.n, kind: "failure", title: "A session couldn’t start", detail: label(item ? item.title : thread.title),
       target: thread.scope.kind === "item" ? destination(thread.scope.item) : { page: overview },
     });
   }

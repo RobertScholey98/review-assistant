@@ -1,4 +1,4 @@
-# Packages the built app (npm run build first) into release/. The release workflow runs it on Windows and macOS.
+# npm run dist packages the app and its native runtime for the host platform and CPU.
 appId: io.github.robertscholey98.review-assistant
 # src/core/installedApp.ts finds the executable by this name, so the two change together.
 productName: Review Assistant
@@ -7,6 +7,7 @@ directories:
   output: release
 # Agents run the CLI as `node <install>/resources/app/bin/review.mjs`, and node can't read inside an asar archive.
 asar: false
+afterPack: ./scripts/after-pack.mjs
 icon: assets/owl.png
 files:
   - package.json
@@ -29,9 +30,7 @@ publish:
   releaseType: release
 
 win:
-  target:
-    - target: nsis
-      arch: [x64]
+  target: nsis
 nsis:
   oneClick: true
   perMachine: false
@@ -41,11 +40,7 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: Dictate text into private chat. Audio is transcribed on this Mac.
   category: public.app-category.developer-tools
-  target:
-    - target: dmg
-      arch: [arm64, x64]
-    - target: zip
-      arch: [arm64, x64]
+  target: [dmg, zip]
   # Ad-hoc signed until there is a Developer ID: Apple silicon won't run an unsigned app at all. Ad-hoc signing needs
   # the hardened runtime off.
   identity: "-"

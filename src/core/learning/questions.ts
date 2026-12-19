@@ -9,12 +9,12 @@
  * A session reads the committed files of one commit, in a folder it can't leave. Once the code moves, the next question
  * starts another session on the new files, which is given the whole conversation and told what each answer was read at.
  */
-import type { TipReading } from "../dives";
+import type { AgentRuntime } from "../agentRuntime";
+import type { TipReading } from "../tip";
 import { askDelivery, askTitle, roundAtRest } from "../machines";
 import type { ChainRow, ProjectRow, Store } from "../store";
 import {
   reason,
-  type AgentBridge,
   type AskStatus,
   type ChainEntry,
   type ChainN,
@@ -31,14 +31,14 @@ import { T3Watch, type Watched } from "../watch";
 import { asksForChange, forbidsChange } from "./intent";
 import { closing, questionPrompt } from "./prompt";
 import { answerOf, deliveredOf, NO_ANSWER, runStand, sourceFor, startReadOnly, type Starter } from "./session";
-import type { Clarification, Delivered, Origin, PrivateSessions } from "./types";
+import type { Clarification, Delivered, PrivateSessions } from "./types";
 
 /** The private provider and the reading of git, which a question names its commits from. */
 export type PrivateQuestions = PrivateSessions & { readonly tip: (review: ReviewSummary, project: ProjectRow) => Promise<TipReading> };
 
 export type QuestionsHost = {
   readonly store: Store;
-  readonly bridge: AgentBridge;
+  readonly bridge: Pick<AgentRuntime, "status">;
   readonly private: PrivateQuestions;
   readonly now: () => Date;
   readonly log: (line: string) => void;
@@ -53,7 +53,7 @@ export type QuestionsHost = {
 };
 
 /** What the chain's rows can't say of its questions. */
-type Asked = {
+export type Asked = {
   /** The last question answered, by seq. */
   readonly answered: number;
   /** The newest run the session had when the words now with it were sent. */
@@ -123,7 +123,7 @@ export class Questions {
   }
 
   #asked(id: ReviewId, n: ChainN): Asked {
-    const asked = this.#store.local<Asked>(id, ASKED, String(n));
+    const asked = this.#store.records.get(id, ASKED, String(n));
     if (asked !== null) return { ...NOTHING, ...asked };
     // A chain from before private sessions answered by themselves: its last reply answered every question above it.
     const entries = this.#store.chain(id, n)?.facts.entries ?? [];
@@ -131,7 +131,7 @@ export class Questions {
     return { ...NOTHING, answered: entries.findLast((entry, i) => i < reply && entry.kind === "ask")?.seq ?? 0 };
   }
   #save(id: ReviewId, n: ChainN, change: Partial<Asked>): void {
-    this.#store.setLocal(id, ASKED, String(n), { ...this.#asked(id, n), ...change });
+    this.#store.records.set(id, ASKED, String(n), { ...this.#asked(id, n), ...change });
   }
 
   /** The chain's questions with no answer, oldest first. */
@@ -238,7 +238,7 @@ export class Questions {
       if (this.#host.closed()) return;
       const source = await sourceFor(this.#host.private, project, tip.git, {
         about: waiting.anchor,
-        origin: this.#store.local<Origin>(id, ORIGIN, String(n)),
+        origin: this.#store.records.get(id, ORIGIN, String(n)),
         item: this.#itemOf(id, waiting),
         files: [],
         // The newest words first, since only so many of the files they name are looked for.
@@ -282,7 +282,7 @@ export class Questions {
       const owed = new Set(asks.map((ask) => ask.seq));
       const { anchor } = row;
       const message = questionPrompt({
-        subject: { about: anchor, origin: this.#store.local<Origin>(id, ORIGIN, String(n)), item: this.#itemOf(id, row), source: source.data },
+        subject: { about: anchor, origin: this.#store.records.get(id, ORIGIN, String(n)), item: this.#itemOf(id, row), source: source.data },
         fresh: thread === null,
         conversation: entries.filter((entry, i) => !owed.has(entry.seq) && (thread === null || i > answeredAt)),
         clarifying: new Set(clarifications(asked).map((one) => one.reply)),
@@ -309,7 +309,7 @@ export class Questions {
         return;
       }
 
-      const sent = await (this.#host.private.send?.(id, thread, message) ?? this.#host.bridge.send(thread, message)).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
+      const sent = await this.#host.private.send(id, thread, message).catch((e: unknown): SendResult => ({ kind: "failed", error: reason(e) }));
       if (this.#host.closed()) return;
       if (sent.kind === "gone") {
         // A new session is given the whole conversation, so nothing is lost with the old one.

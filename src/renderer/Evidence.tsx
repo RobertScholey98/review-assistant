@@ -10,7 +10,7 @@ import { Code } from "@/components/ui/kbd";
 import { chip } from "@/components/ui/chip";
 import type { ItemChanges } from "../core/history/types";
 import type { Api } from "./api";
-import { SectionDives } from "./Dives";
+
 import { Absent, BlobImage, Lines, PageSection, Prose } from "./page";
 import { CodeSample, UnifiedSample } from "./document/CodeSample";
 import { excerptRows, type Sources } from "./document/excerpt";
@@ -382,14 +382,14 @@ export function Evidence({
   }, [original, changed]);
   const list = useRef<HTMLUListElement>(null);
   const preview = useMemo(() => {
-    if (!review.privateRuntime || review.git.kind !== "ok" || !decisionToken) return null;
+    if ((review.git.kind !== "ok") || !decisionToken) return null;
     const current = review.items.find(i => i.id === item);
     if (current?.decisionToken !== decisionToken) return null;
     // Bindings are for the current comparison. Only fresh examples can
     // support a claim of an identical pattern across files.
     return coveragePreview(item, review.files, current.freshness === "current" ? e.files : []);
   }, [review, item, decisionToken, e.files]);
-  const simple = (continuous || review.privateRuntime) && e.parts.length === 1 && e.parts[0] === "files" && e.files.length === 1;
+  const simple = (e.parts.length === 1) && e.parts[0] === "files" && e.files.length === 1;
   const directory = preview?.pattern && e.files[0]?.path.includes("/") ? folder(e.files[0].path) : null;
   const grouped = !!directory && e.files.every(row => folder(row.path) === directory);
   const expandable = e.files.filter(row => row.excerpts.length);
@@ -401,7 +401,7 @@ export function Evidence({
     if (Array.isArray(saved)) return new Set(strings(saved));
     if (inlineExcerpts) return new Set<string>();
     // A pair of short, related edits can be read together without opening a second row.
-    if (review.privateRuntime && e.files.length === 2 && e.files.every(shortExample)) {
+    if ((e.files.length === 2) && e.files.every(shortExample)) {
       return new Set(e.files.map(row => row.path));
     }
     return new Set(e.open === null ? [] : [e.open]);
@@ -433,12 +433,12 @@ export function Evidence({
               </span>
             </p>
           )}
-          <SectionDives section="shot" />
+
         </div>
         {e.showMore && (
           <div className="grid min-w-0 gap-4" {...sectionAttr("shots")}>
             {e.more.map((shot, i) => pair(shot, i + 1))}
-            <SectionDives section="shots" />
+
           </div>
         )}
       </Part>
@@ -448,12 +448,12 @@ export function Evidence({
         {earlier && <span className="text-xs font-medium text-fg-muted" data-no-dive data-earlier-revision>Earlier revision</span>}
         <div className="grid min-w-0 gap-3" {...sectionAttr("steps")}>
           {e.steps !== null ? <StepsList steps={e.steps} /> : <p className="text-base text-fg-muted">Nothing here now.</p>}
-          <SectionDives section="steps" />
+
         </div>
       </Part>
     ),
     files: (
-      <Part key="files" icon={<Code2 aria-hidden className="size-3.5" />} title={e.parts.length > 1 && !review.privateRuntime ? "Files" : undefined} data-evidence="files">
+      <Part key="files" icon={<Code2 aria-hidden className="size-3.5" />} title={undefined} data-evidence="files">
         <div className="grid min-w-0 gap-3" {...sectionAttr("files")} data-section-holds={IN_FILE_ROWS.join(" ")}>
           {review.git.kind !== "ok" && (
             <p className="text-sm text-fg-muted">{settled ? "Restore this review to compare files." : "Git is unavailable. File comparisons and line counts are missing."}</p>
@@ -462,8 +462,8 @@ export function Evidence({
             {preview.pattern && <span className="text-fg" data-matching-examples>{preview.pattern} </span>}
             {preview.description}
           </p>}
-          {(e.files.length >= LONG_LIST || (review.privateRuntime && expandable.length > 2)) && <div data-no-dive className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-            {review.privateRuntime && expandable.length > 2 && <button type="button" className="rounded-sm text-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          {(e.files.length >= LONG_LIST || ((expandable.length > 2))) && <div data-no-dive className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+            {(expandable.length > 2) && <button type="button" className="rounded-sm text-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               data-expand-evidence aria-expanded={allShown} onClick={() => remember(new Set(allShown ? [] : expandable.map(row => row.path)))}>
               {allShown ? "Collapse all examples" : "Expand all examples"}
             </button>}
@@ -494,7 +494,7 @@ export function Evidence({
                 earlier={earlier}
                 sharedRevision={sharedRevision}
                 changed={changed.has(row.path)}
-                quiet={!!review.privateRuntime}
+                quiet={true}
                 grouped={grouped}
                 links={links}
                 preview={preview}
@@ -509,10 +509,10 @@ export function Evidence({
           </ul>
           {IN_FILE_ROWS.map((id) => (
             <div key={id} className="grid min-w-0 empty:hidden" {...sectionAttr(id)}>
-              <SectionDives section={id} />
+
             </div>
           ))}
-          <SectionDives section="files" />
+
         </div>
       </Part>
     ),
@@ -528,7 +528,7 @@ export function Evidence({
         </p>
       )}
       {e.parts.length > 0 && <div className="grid min-w-0 gap-4">{e.parts.map((part) => parts[part])}</div>}
-      <SectionDives section="evidence" />
+
     </PageSection>
   );
 }

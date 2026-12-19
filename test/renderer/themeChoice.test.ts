@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { solidColours } from "../../src/core/design";
 import { applyPrefs, DEFAULT_SETTINGS, NO_PREFS, prefRows, readPrefs, uiPrefsPatch, type AppSettings, type UiPrefs } from "../../src/core/prefs";
-import { parseThemeFile, ThemeFileError, windowColours } from "../../src/renderer/appearance/reviewTheme";
-import { chosenTheme, nativeThemeSource, paletteNames, readThemeFile, THEME_FILE_MAX_BYTES } from "../../src/renderer/appearance/themeChoice";
+import { parseThemeFile, ThemeFileError, windowColours } from "../../src/core/appearance/reviewTheme";
+import { chosenTheme, nativeThemeSource } from "../../src/core/appearance/themeChoice";
+import { paletteNames, readThemeFile, THEME_FILE_MAX_BYTES } from "../../src/renderer/appearance/themeSettings";
 
 const NIGHT = { name: "Night", appearance: "dark", canvas: "#101418", accent: "#ff9d4d" };
 const night = parseThemeFile(NIGHT);

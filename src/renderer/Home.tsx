@@ -16,6 +16,7 @@ import type { ReviewId, ReviewListing } from "../core/types";
 import type { Target } from "./navigation/notifications";
 import { plainLabel } from "./navigation/copy";
 import { Meter, tallyCounts } from "./Meter";
+import type { V1Archive, V1Review } from "../core/home";
 import { matchingReviews } from "./navigation/reviewList";
 import { arrowFocus } from "./arrowFocus";
 import { StatusMark, TONE_TEXT } from "./status";
@@ -32,6 +33,7 @@ function ReviewRow({
   onDelete,
 }: {
   review: ReviewListing;
+
   now: number;
   onOpen: () => void;
   onStatus: () => void;
@@ -43,12 +45,12 @@ function ReviewRow({
 }) {
   const settled = r.settledAt !== null;
   const t = r.tally;
-  const privateReview = r.activity !== undefined;
-  const waiting = !settled && r.activity?.waiting;
+  const activity = r.activity;
+  const waiting = !settled && activity?.waiting;
   const title = plainLabel(r.title);
-  const archive = privateReview ? "Archive" : "Settle";
+  const archive = "Archive";
   const timestamp = r.settledAt ?? r.activeAt;
-  const timeLabel = settled ? privateReview ? "Archived" : "Settled" : "Updated";
+  const timeLabel = settled ? "Archived" : "Updated";
   const counts = tallyCounts(t, "changed");
   return (
     <div
@@ -74,21 +76,17 @@ function ReviewRow({
           {!settled && r.threads.failed > 0 && (
             <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.danger)} data-card-failed>
               <StatusMark status="failed" />
-              {r.threads.failed} {privateReview ? "session" : "thread"}{r.threads.failed === 1 ? "" : "s"} couldn't start
+              {r.threads.failed} {"session"}{r.threads.failed === 1 ? "" : "s"} couldn't start
             </span>
           )}
           {waiting ? (
             <button type="button" className="relative rounded-sm font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" data-card-sessions onClick={onStatus}>
               {waiting} {waiting === 1 ? "needs" : "need"} attention · Open Activity
             </button>
-          ) : !settled && !r.generating && r.activity && r.activity.active > 0 && (
-            <span data-card-sessions>{r.activity.active} {r.activity.active === 1 ? "session" : "sessions"} running</span>
+          ) : !settled && !r.generating && activity && activity.active > 0 && (
+            <span data-card-sessions>{activity.active} {activity.active === 1 ? "session" : "sessions"} running</span>
           )}
-          {!settled && !privateReview && r.threads.open > 0 && (
-            <span data-card-threads>
-              {r.threads.open} thread{r.threads.open === 1 ? "" : "s"} open
-            </span>
-          )}
+
         </span>
         {r.merged && (
           <span className="relative flex min-w-0 items-center gap-2 text-sm" data-card-merged>
@@ -105,7 +103,7 @@ function ReviewRow({
       <span className="grid w-meter max-w-1/3 shrink-0 justify-items-end gap-1.5 text-right text-xs tabular-nums">
         {r.generating ? (
           <span data-card-writing>
-            {privateReview ? waiting ? "Waiting for input" : "Writing the review…" : "A thread was started to write it"}
+            {(waiting ? "Waiting for input" : "Writing the review…")}
           </span>
         ) : t.total === 0 ? "No items yet" : (
           <>
@@ -121,7 +119,7 @@ function ReviewRow({
         <span className="relative flex items-center gap-1 text-fg-muted">
           {settled ? (
             <>
-              <Hint label={privateReview ? "Restore this review" : "Bring it back among the reviews. Its threads stay closed."} side="top" align="end">
+              <Hint label={"Restore this review"} side="top" align="end">
                 <Button variant="ghost" size="icon" onClick={onBringBack} aria-label={`Bring back ${title}`} data-bring-back={r.id}>
                   <Undo2 aria-hidden />
                 </Button>
@@ -133,9 +131,9 @@ function ReviewRow({
               </Hint>
             </>
           ) : (
-            <Hint label={privateReview ? "Archive without finishing. Keep all decisions." : "Settle and close threads. Keep all approvals."} side="top" align="end">
+            <Hint label={"Archive without finishing. Keep all decisions."} side="top" align="end">
               <Button variant="ghost" size="icon" onClick={onSettle} aria-label={archive + " " + title} data-settle={r.id}>
-                {privateReview ? <Archive aria-hidden /> : <CircleCheck aria-hidden />}
+                {<Archive aria-hidden />}
               </Button>
             </Hint>
           )}
@@ -150,8 +148,8 @@ export function HomeOverview({
   query,
   onQuery,
   archiveOpen,
+  legacy,
   onArchiveOpen,
-  privateRuntime = false,
   reviews,
   error,
   onRetry,
@@ -165,8 +163,9 @@ export function HomeOverview({
   query: string;
   onQuery: (value: string) => void;
   archiveOpen: boolean;
+  legacy?: V1Archive & { settle: (id: ReviewId) => void; regenerate: (review: V1Review) => void };
   onArchiveOpen: (open: boolean) => void;
-  privateRuntime?: boolean;
+
   /** Null while the first list is loading. */
   reviews: readonly ReviewListing[] | null;
   error: string | null;
@@ -188,15 +187,33 @@ export function HomeOverview({
     onQuery("");
     search.current?.focus();
   };
-  const privateMode = privateRuntime || reviews?.some(review => !!review.activity);
   const failed = reviews === null && error !== null;
-  const empty = reviews !== null && reviews.length === 0;
+  const empty = reviews !== null && reviews.length === 0 && !legacy?.reviews.length;
+  const old = matchingReviews(legacy?.reviews ?? [], query);
+  const pending = old.filter(r => !r.settledAt);
+  const retired = old.filter(r => r.settledAt);
+  const matchCount = matches.length + old.length;
+  const archivedCount = settled.length + retired.length;
+  const v1Rows = (rows: V1Review[]) => legacy && rows.length > 0 && (
+    <ul className="mb-3 grid divide-y divide-border rounded-xl border border-border bg-card p-1">
+      {rows.map(r => (
+        <li key={r.id} data-v1-review={r.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+          <div className="mr-auto min-w-0 flex-1 basis-menu wrap-anywhere">
+            <p className="text-sm font-medium">{r.title}</p>
+            <p className="text-xs text-fg-muted">V1 · {r.projectName} · {r.tip} into {r.base}</p>
+          </div>
+          {!r.settledAt && <Button variant="ghost" onClick={() => legacy.settle(r.id)}>Settle</Button>}
+          <Button variant="outline" onClick={() => legacy.regenerate(r)}>Regenerate</Button>
+        </li>
+      ))}
+    </ul>
+  );
   const row = (r: ReviewListing) => (
     <li key={r.id} className="grid min-w-0">
-      <ReviewRow review={r} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
+      <ReviewRow review={r}  now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
     </li>
   );
-  const projects = privateMode && onProjects && (
+  const projects = onProjects && (
     <Button variant="outline" size="body" onClick={onProjects} data-projects-open>
       <FolderGit2 aria-hidden />Projects
     </Button>
@@ -207,7 +224,7 @@ export function HomeOverview({
       New review
     </Button>
   );
-  const archiveLabel = privateMode ? "Archived" : "Settled";
+  const archiveLabel = "Archived";
   const list = (rows: ReviewListing[]) => (
     <ul className="grid divide-y divide-border rounded-xl border border-border bg-card p-1">{rows.map(row)}</ul>
   );
@@ -261,6 +278,7 @@ export function HomeOverview({
         )}
       >
         <div className="mx-auto flex min-h-full max-w-page flex-col pt-1 pb-6">
+          {legacy?.problem && <p role="alert" className="py-3 text-sm text-warning">{legacy.problem}</p>}
           {failed ? (
             <Empty align="start" tone="danger" className="flex-none pt-0" data-home-error>
               <EmptyHeader>
@@ -281,15 +299,12 @@ export function HomeOverview({
               <EmptyHeader data-home-head>
                 <PageHeader heading="Start your first review" />
                 <EmptyDescription>
-                  {privateMode ? "Compare local branches or review a pull request from GitHub or Azure DevOps." :
-                    "Choose a repository and two branches. An agent will guide you through the changes."}
+                  {"Compare local branches or review a pull request from GitHub or Azure DevOps."}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent className="gap-3">
                 <div className="flex flex-wrap gap-2">{projects}{create}</div>
-                <p className="text-xs text-fg-muted">{privateMode
-                  ? <>Or run <Code>/start-review</Code> in your coding agent.</>
-                  : <>Or run <Code>/use-review</Code> in a T3 thread.</>}</p>
+                <p className="text-xs text-fg-muted">{<>Or run <Code>/start-review</Code> in your coding agent.</>}</p>
               </EmptyContent>
             </Empty>
           ) : reviews === null ? (
@@ -303,9 +318,13 @@ export function HomeOverview({
             </ul>
           ) : (
             <>
-              <span role="status" className="sr-only">{filtering && `${matches.length} matching review${matches.length === 1 ? "" : "s"}`}</span>
+              <span role="status" className="sr-only">{filtering && `${matchCount} matching review${matchCount === 1 ? "" : "s"}`}</span>
+              {pending.length > 0 && (
+                <p className="pb-2 text-sm text-fg-muted">V1 reviews are retired. Settle moves them to Archived. Regenerate lets you check the comparison before starting a new review.</p>
+              )}
+              {v1Rows(pending)}
               {active.length > 0 && list(active)}
-              {filtering && !matches.length ? (
+              {filtering && !matchCount ? (
                 <Empty>
                   <EmptyHeader>
                     <EmptyTitle>No matching reviews</EmptyTitle>
@@ -313,12 +332,12 @@ export function HomeOverview({
                   </EmptyHeader>
                   <EmptyContent><Button onClick={clear}>Clear search</Button></EmptyContent>
                 </Empty>
-              ) : !active.length && !filtering && (
+              ) : !active.length && !pending.length && !filtering && (
                 <p className="py-3 text-sm text-fg-muted" data-all-settled>
-                  {privateMode ? "All reviews are archived." : "Every review is settled."}
+                  {"All reviews are archived."}
                 </p>
               )}
-              {settled.length > 0 && (
+              {archivedCount > 0 && (
                 <Collapsible open={filtering || archiveOpen} onOpenChange={onArchiveOpen} data-settled-group>
                   {filtering ? (
                     <h2 className="mt-4 text-sm font-medium text-fg-muted">{archiveLabel}</h2>
@@ -326,10 +345,13 @@ export function HomeOverview({
                     <CollapsibleTrigger className="group/fold mt-4 flex h-7 items-center gap-1 rounded-md pr-2 text-sm font-medium text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring" data-home-settled>
                       <ChevronRight aria-hidden className="size-4 transition-transform group-data-[panel-open]/fold:rotate-90" />
                       {archiveLabel}
-                      <Count className="pl-1">{settled.length}</Count>
+                      <Count className="pl-1">{archivedCount}</Count>
                     </CollapsibleTrigger>
                   )}
-                  <CollapsibleContent className="pt-3">{list(settled)}</CollapsibleContent>
+                  <CollapsibleContent className="pt-3">
+                    {v1Rows(retired)}
+                    {settled.length > 0 && list(settled)}
+                  </CollapsibleContent>
                 </Collapsible>
               )}
             </>

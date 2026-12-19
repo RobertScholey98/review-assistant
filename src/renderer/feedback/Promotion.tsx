@@ -65,7 +65,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
   about: ChainAnchor; text: string; tip?: string | null; review: ReviewView; host?: Context; seen?: Seen; close: () => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
-  const copy = !host || review.ownership === "peer" || !review.privateRuntime;
+  const copy = !host || review.ownership === "peer";
   const location = targetName(about, review) + (tip ? " · " + tip.slice(0, 8) : "");
   const [value, edit] = useState(text && copy ? location + "\n\n" + text : text);
   const [busy, setBusy] = useState(false);
@@ -197,7 +197,7 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
               <Button autoFocus variant="ghost" onClick={() => { confirmDiscard(false); field.current?.focus(); }}>Keep editing</Button>
               <Button variant="destructive" onClick={close}>Discard edits</Button>
             </> : <>
-              {!review.review.settledAt && <PreviewButton note copy={review.ownership === "peer" || !review.privateRuntime}
+              {!review.review.settledAt && <PreviewButton note copy={(review.ownership === "peer")}
                 disabled={busy || !value.trim()} open={() => show(true)} />}
               <Button variant={remove ? "destructive" : "accent"} aria-keyshortcuts={remove ? undefined : "Control+Enter Meta+Enter"} disabled={!canSave} onClick={() => void save()} data-save-note>{remove ? "Remove note" : "Save note"}</Button>
             </>}

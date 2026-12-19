@@ -570,6 +570,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
 export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Type;
 
 export const OrchestratorMcpThreadRun = Schema.Struct({
+  restartContinuationOfRunId: Schema.optional(Schema.NullOr(RunId)),
+  restartContinuationPending: Schema.optional(Schema.Boolean),
   runId: RunId,
   ordinal: PositiveInt,
   status: OrchestrationV2RunStatus,

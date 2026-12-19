@@ -1,8 +1,9 @@
 import type { ReviewListing } from "../../core/types";
 import { plainLabel } from "./copy";
 
-/** Home opens the first matching review on Enter. */
-export function matchingReviews(reviews: readonly ReviewListing[], query: string) {
+type Searchable = Pick<ReviewListing, "title" | "projectName" | "tip" | "base" | "settledAt" | "activeAt">;
+
+export function matchingReviews<T extends Searchable>(reviews: readonly T[], query: string) {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return reviews.filter(review => {
     if (!terms.length) return true;
