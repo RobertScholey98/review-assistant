@@ -105,6 +105,17 @@ try {
   await click('[data-excerpt-location="1"]');
   await wait("[data-approve-file][aria-pressed=true]");
   await wait('[data-diff-line][data-new="1"][aria-current="location"]');
+  check("The comparison mode is above the file and file actions stay below the scroll area", await find("[data-viewer=diff]").evaluate(panel => {
+    const bounds = selector => panel.querySelector(selector).getBoundingClientRect();
+    const body = bounds("[data-viewer-body]");
+    const footer = bounds("[data-file-footer]");
+    return bounds("[data-viewer-layout]").bottom <= bounds("[data-viewer-title]").top &&
+      body.bottom <= footer.top && Math.abs(panel.getBoundingClientRect().bottom - footer.bottom) <= 1 &&
+      ["[data-edit-source]", "[data-approve-file]"].every(selector => {
+        const button = bounds(selector);
+        return button.height > 0 && button.top >= footer.top && button.bottom <= footer.bottom;
+      });
+  }), true);
   await click("[data-viewer-pin]");
   check("The cited line starts on the exact approval", [
     await find('[data-diff-line][data-new="1"]').textContent(), await page.locator("[data-citation-moved]").count(),

@@ -1,5 +1,6 @@
 import { Check, ChevronDown, ChevronUp, LocateFixed, Pencil } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import type { FileChange, ItemView, ReviewId } from "../core/types";
@@ -19,6 +20,8 @@ import "./inspection/inspection.css";
 type Props = Pick<InspectionDiff, "path" | "text" | "objects" | "metadata" | "fingerprint" | "annotations" | "changedSinceApproval" | "focusBlock"> & ItemActions & {
   item: ItemView | null;
   wrap: boolean;
+  /** The live pane owns a fixed footer. Read-only history keeps navigation above its patch. */
+  footer?: HTMLDivElement | null;
   positions: Positions;
   positionKey: string;
   focusLine?: number;
@@ -46,7 +49,7 @@ function NoText({ change }: { change?: FileChange | null }) {
 
 /** The comparison owns its decisions and position. Only the rows below the controls vary by layout. */
 export function FullFile({
-  text, path, objects, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, positions, positionKey,
+  text, path, objects, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, footer, positions, positionKey,
   layout = "file", from = "", to = "", change, metadata = metadataFor(change), reviewId, onItem, describeItem, onApproveItem, onEdit, onCompare, onConflict, draft,
 }: Props) {
   const reading = useReading();
@@ -161,72 +164,77 @@ export function FullFile({
   };
   const note = item?.content.fileNotes[path];
   const stale = fingerprint && !marks.all && (marks.stale || changedSinceApproval);
+  const hintSide = footer ? "top" : "bottom";
+  const navigation = (blocks.length > 0 || onEdit || fingerprint) && (
+    <div className="flex min-h-10 flex-wrap items-center gap-1 px-2 py-1 text-xs" data-change-nav data-no-dive>
+      {blocks.length > 1 && (
+        <>
+          <Hint label="Previous change" shortcut={modifier + " ↑"} side={hintSide}>
+            <Button size="icon-xs" variant="ghost" aria-label="Previous change" aria-keyshortcuts="Alt+ArrowUp" disabled={index === 0} onClick={() => jump(index - 1)}><ChevronUp aria-hidden /></Button>
+          </Hint>
+          <Hint label="Next change" shortcut={modifier + " ↓"} side={hintSide}>
+            <Button size="icon-xs" variant="ghost" aria-label="Next change" aria-keyshortcuts="Alt+ArrowDown" disabled={index + 1 >= blocks.length} onClick={() => jump(index + 1)}><ChevronDown aria-hidden /></Button>
+          </Hint>
+        </>
+      )}
+      {blocks.length > 0 && (
+        <Hint label={`Go to change ${index + 1} of ${blocks.length}`} side={hintSide}>
+          <Button size="xs" variant="ghost" onClick={() => jump(index)} data-go-to-change
+            aria-label={`Go to change ${index + 1} of ${blocks.length}`}>
+            <LocateFixed aria-hidden />
+            <span className="tabular-nums" aria-live="polite">
+              {blocks.length === 1 ? "Go to change" : <><span data-change-word>Change </span>{index + 1} / {blocks.length}</>}
+            </span>
+          </Button>
+        </Hint>
+      )}
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+        {fingerprint && !marks.all && !metadata.length && !stale && marks.approved > 0 && (
+          <span className="mr-1 flex items-center gap-1 text-fg-muted tabular-nums" data-block-count
+            role="status" aria-label={`${marks.approved} of ${blocks.length} blocks approved`}>
+            <Check className="size-3.5 text-success" aria-hidden />
+            <span>{marks.approved}/{blocks.length} <span data-block-unit>blocks </span><span data-block-state>approved</span></span>
+          </span>
+        )}
+        {onEdit && <Button variant="ghost" size="xs" disabled={busy} onClick={() => onEdit(editLine(model, index))} data-edit-source><Pencil aria-hidden />{draft ? "Resume draft" : "Edit"}</Button>}
+        {fingerprint && (
+          <Hint side={hintSide} label={marks.all ? "Undo approval for this file" :
+            metadata.length ? "Approve all changes, including file metadata" : "Approve all changes in this file"}>
+            <Button
+              size="xs" variant="outline" disabled={busy || (!complete && !marks.all)} aria-pressed={marks.all}
+              aria-description={metadata.length ? "Covers text and file metadata" : undefined}
+              aria-label={marks.all ? "Undo file approval" : "Approve file"} onClick={() => toggle()} data-approve-file
+            >
+              <Check aria-hidden />{marks.all ? "File approved" : "Approve file"}
+            </Button>
+          </Hint>
+        )}
+      </div>
+    </div>
+  );
   return (
     <div ref={file} className={layout !== "split" && !wrap && text ? "w-max min-w-full" : undefined} data-diff-view data-inspection={text ? layout : "metadata"} data-full-file={layout === "file" ? "" : undefined}>
-      <div className="sticky top-0 left-0 z-sticky border-b border-border bg-card text-xs" data-no-dive data-inspection-controls>
+      {footer && navigation && createPortal(navigation, footer)}
+      <div className="sticky top-0 left-0 z-sticky bg-card text-xs" data-no-dive data-inspection-controls>
         {initial.line && <span role="status" className="sr-only">Showing line {initial.line} in {path}</span>}
-        {(blocks.length > 0 || onEdit || fingerprint) && <div className="flex flex-wrap items-center gap-1 px-2 py-1" data-change-nav>
-          {blocks.length > 1 && (
-            <>
-              <Hint label="Previous change" shortcut={modifier + " ↑"} side="bottom">
-                <Button size="icon-xs" variant="ghost" aria-label="Previous change" aria-keyshortcuts="Alt+ArrowUp" disabled={index === 0} onClick={() => jump(index - 1)}><ChevronUp aria-hidden /></Button>
-              </Hint>
-              <Hint label="Next change" shortcut={modifier + " ↓"} side="bottom">
-                <Button size="icon-xs" variant="ghost" aria-label="Next change" aria-keyshortcuts="Alt+ArrowDown" disabled={index + 1 >= blocks.length} onClick={() => jump(index + 1)}><ChevronDown aria-hidden /></Button>
-              </Hint>
-            </>
-          )}
-          {blocks.length > 0 && (
-            <Hint label={`Go to change ${index + 1} of ${blocks.length}`} side="bottom">
-              <Button size="xs" variant="ghost" onClick={() => jump(index)} data-go-to-change
-                aria-label={`Go to change ${index + 1} of ${blocks.length}`}>
-                <LocateFixed aria-hidden />
-                <span className="tabular-nums" aria-live="polite">
-                  {blocks.length === 1 ? "Go to change" : <><span data-change-word>Change </span>{index + 1} / {blocks.length}</>}
-                </span>
-              </Button>
-            </Hint>
-          )}
-          {stale && (
-            <div className="flex flex-wrap items-center gap-x-2 px-1" role="status" data-file-stale>
-              <FileName path={path} />
-              <span className="text-warning">This file changed. Review it again.</span>
-              {!metadata.length && marks.approved > 0 && <span>{marks.approved} of {blocks.length} text blocks approved.</span>}
-              {onCompare && <Button size="xs" variant="outline" onClick={onCompare} data-changes-since>Changes since approval</Button>}
-            </div>
-          )}
-          {metadata.length > 0 && fingerprint && !marks.all && (
-            <p data-metadata-pending className="px-1 text-fg-muted">
-              {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}
-              <span className="text-warning">Metadata pending</span>{!blocks.length && " · Approve file to include it"}
-            </p>
-          )}
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-            {fingerprint && !marks.all && !metadata.length && !stale && marks.approved > 0 && (
-              <span className="mr-1 flex items-center gap-1 text-fg-muted tabular-nums" data-block-count
-                role="status" aria-label={`${marks.approved} of ${blocks.length} blocks approved`}>
-                <Check className="size-3.5 text-success" aria-hidden />
-                <span>{marks.approved}/{blocks.length} <span data-block-unit>blocks </span><span data-block-state>approved</span></span>
-              </span>
-            )}
-            {onEdit && <Button variant="ghost" size="xs" disabled={busy} onClick={() => onEdit(editLine(model, index))} data-edit-source><Pencil aria-hidden />{draft ? "Resume draft" : "Edit"}</Button>}
-            {fingerprint && (
-              <Hint side="bottom" label={marks.all ? "Undo approval for this file" :
-                metadata.length ? "Approve all changes, including file metadata" : "Approve all changes in this file"}>
-                <Button
-                  size="xs" variant="outline" disabled={busy || (!complete && !marks.all)} aria-pressed={marks.all}
-                  aria-description={metadata.length ? "Covers text and file metadata" : undefined}
-                  aria-label={marks.all ? "Undo file approval" : "Approve file"} onClick={() => toggle()} data-approve-file
-                >
-                  <Check aria-hidden />{marks.all ? "File approved" : "Approve file"}
-                </Button>
-              </Hint>
-            )}
+        {footer === undefined && navigation}
+        {stale && (
+          <div className="flex flex-wrap items-center gap-x-2 px-3 py-1" role="status" data-file-stale>
+            <FileName path={path} />
+            <span className="text-warning">This file changed. Review it again.</span>
+            {!metadata.length && marks.approved > 0 && <span>{marks.approved} of {blocks.length} text blocks approved.</span>}
+            {onCompare && <Button size="xs" variant="outline" onClick={onCompare} data-changes-since>Changes since approval</Button>}
           </div>
-        </div>}
-        {error && <p className="px-3 pb-2 text-danger" role="alert">{error}</p>}
+        )}
+        {metadata.length > 0 && fingerprint && !marks.all && (
+          <p data-metadata-pending className="px-3 py-1 text-fg-muted">
+            {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}
+            <span className="text-warning">Metadata pending</span>{!blocks.length && " · Approve file to include it"}
+          </p>
+        )}
+        {error && <p className="px-3 py-1 text-danger" role="alert">{error}</p>}
         {!complete && (
-          <div className="flex flex-wrap items-center gap-1 px-3 pb-1.5 text-fg-muted">
+          <div className="flex flex-wrap items-center gap-1 px-3 py-1 text-fg-muted">
             Showing {start + 1}–{end} of {rows.length} lines
             <Button size="xs" variant="ghost" onClick={() => { jumping.current = start > 0; setAnchor(rows.length); }} data-diff-all>Show all lines</Button>
           </div>

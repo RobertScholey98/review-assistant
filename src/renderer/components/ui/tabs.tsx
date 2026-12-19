@@ -40,11 +40,12 @@ function Tabs<T extends string>({
   const closable = onClose !== undefined
   useLayoutEffect(() => {
     const viewport = list.current
-    const active = viewport?.querySelector('[aria-selected="true"]')?.closest("[data-slot=tab]")
-    if (!viewport || !active) return
+    const selected = viewport?.querySelector<HTMLElement>('[role=tab][aria-selected="true"]')
+    const active = selected?.closest("[data-slot=tab]")
+    if (!viewport || !selected || !active) return
     if (returnFocus.current) {
       returnFocus.current = false
-      active.querySelector<HTMLElement>("[role=tab]")?.focus({ preventScroll: true })
+      selected.focus({ preventScroll: true })
     }
     // Fit an integral number of equal slots when scrolling. Both edges then
     // land in a gap, including after a resize or a keyboard selection.
@@ -53,9 +54,11 @@ function Tabs<T extends string>({
       if (closable) {
         const style = getComputedStyle(viewport)
         const gap = parseFloat(style.columnGap)
-        // Reserve room for a filename, pin and close target before admitting
-        // another tab. The chooser still reaches every offscreen tab.
-        const slots = Math.max(1, Math.floor((bounds.width + gap) / (parseFloat(style.fontSize) * 14 + gap)))
+        // Allow nine em for the filename plus the actual space reserved
+        // around it (including the close target), even at larger text sizes.
+        const tabStyle = getComputedStyle(selected)
+        const width = parseFloat(tabStyle.fontSize) * 9 + parseFloat(tabStyle.paddingLeft) + parseFloat(tabStyle.paddingRight)
+        const slots = Math.max(1, Math.floor((bounds.width + gap) / (width + gap)))
         viewport.toggleAttribute("data-paged", slots < tabs.length)
         viewport.style.setProperty("--tab-slots", String(slots))
       }
