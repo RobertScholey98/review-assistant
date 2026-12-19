@@ -381,17 +381,20 @@ export class Delivery {
       const { thread, threadId, run } = session;
       const sent = await this.#host.managed.send(a.review, threadId, message, a).catch((e: unknown): SendResult => ({ kind: "failed", error: `The send broke off: ${reason(e)}` }));
       if (this.#host.closed()) return;
+      let accepted = sent.kind === "sent" ? sent.run ?? null : null;
       if (sent.kind === "failed") {
         if (neverSent(sent.error)) return this.#book.undelivered(a.id, sent.error);
         // T3 may have taken it and lost the answer. A run it did not have before says so.
         const read = await this.#status(threadId);
         if (this.#host.closed()) return;
-        if (read.kind !== "ok" || read.status.latestRunId === run) return this.#book.uncertain(a.id, `${sent.error}. T3 may still have the message.`);
+        if (read.kind !== "ok" || read.status.latestRunId === null || read.status.latestRunId === run)
+          return this.#book.uncertain(a.id, `${sent.error}. T3 may still have the message.`);
+        accepted = read.status.latestRunId;
       }
       if (sent.kind !== "gone") {
         this.#store.transaction(() => {
           this.#host.reached(a.review, a.round, thread);
-          this.#book.delivered(a.id, thread, threadId, (sent.kind === "sent" ? sent.run : null) ?? null);
+          this.#book.delivered(a.id, thread, threadId, accepted);
         });
         return;
       }
@@ -533,7 +536,7 @@ export class Delivery {
       }
     } else if (a.state === "unknown" || a.state === "working") {
       Object.assign(this.#memoryOf(id), { polls: 0, ended: null });
-      // Two readings can be what it takes to tell that a run ended.
+      // Refresh both the current run and any quiet-poll progress before reporting recovery options.
       await this.#read(id);
       await this.#read(id);
     }

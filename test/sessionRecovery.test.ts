@@ -328,7 +328,7 @@ it("stops the run that carries on when the restart hasn't started it yet", async
   const thread = await app.started();
   app.runtime.end(thread, "cancelled");
   const { answer } = app.runtime;
-  app.runtime.answer = async (...args) => { app.runtime.begin(thread, "run-2"); return answer.apply(app.runtime, args); };
+  app.runtime.answer = async (...args) => { app.runtime.begin(thread, "run-2", "run-1"); return answer.apply(app.runtime, args); };
   await app.sessions.stop(R, thread);
   expect(app.runtime.controls).toEqual([{ action: "interrupt", run: "run-2" }]);
 });

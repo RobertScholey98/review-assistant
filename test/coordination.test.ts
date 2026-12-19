@@ -940,6 +940,43 @@ describe("a send T3 gives no clear answer for", () => {
     expect(app.states(r)).toEqual(["done", "working"]);
   });
 
+  it.each([false, true])("pins the observed run when the send reply is lost (already restarted: %s)", async restarted => {
+    const app = new App();
+    const review = app.review("r1");
+    const one = app.ask(review, item("a"), "Rename the constant");
+    await app.send(review);
+    const writer = app.writer();
+    app.reply(review, one, "Not changed.");
+    app.bridge.finish(writer);
+    await app.poll();
+    app.again(review, one, "Try once more");
+    let original = "";
+    const restart = () => {
+      app.bridge.end(writer, "cancelled", null, true);
+      app.bridge.begin(writer, "resumed", original);
+      app.bridge.end(writer, "failed", null, true);
+    };
+    const send = app.bridge.send.bind(app.bridge);
+    app.bridge.send = async (thread, message) => {
+      await send(thread, message);
+      original = app.bridge.latest(thread);
+      if (restarted) restart();
+      return { kind: "failed", error: "t3 did not answer within 30 s" };
+    };
+    await app.send(review);
+    expect(app.assignments(review)[1]?.attempts.at(-1)?.run).toBe(restarted ? "resumed" : original);
+    app.reply(review, one, "Not changed.", writer);
+    if (!restarted) restart();
+    await app.poll(12);
+    expect(app.states(review)).toEqual(["done", "unknown"]);
+    expect(app.book.leases()).toHaveLength(1);
+    app.bridge.begin(writer, "retry", "resumed");
+    app.bridge.finish(writer);
+    await app.poll();
+    expect(app.states(review)).toEqual(["done", "done"]);
+    expect(app.book.leases()).toHaveLength(0);
+  });
+
   it("starts a new session when T3 no longer has the last one", async () => {
     const app = new App();
     const r = app.review("r1");
@@ -1173,16 +1210,18 @@ describe("the end of a writer's run", () => {
     await app.send(review);
     const writer = app.writer();
     app.reply(review, first, "Not changed.");
-    app.bridge.finish(writer, true);
-    let resumable = true;
-    app.bridge.answer = async () => resumable
-      ? ok({ kind: "failed", error: "Continuation failed", mayResume: true })
-      : ok({ kind: "text", text: "Done" });
+    const original = app.bridge.latest(writer);
+    app.bridge.end(writer, "cancelled", null, true);
+    app.bridge.begin(writer, "continuation", original);
+    app.bridge.end(writer, "failed", null, true);
     await app.poll(12);
     expect(app.states(review)).toEqual(["unknown", "queued"]);
     expect(app.book.leases()).toHaveLength(1);
     expect(app.bridge.started).toHaveLength(1);
-    resumable = false;
+    app.bridge.begin(writer, "retry", "continuation");
+    await app.poll(1);
+    expect(app.states(review)).toEqual(["working", "queued"]);
+    app.bridge.finish(writer, false, "Done");
     await app.poll(1);
     expect(app.states(review)).toEqual(["done", "working"]);
   });

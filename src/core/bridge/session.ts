@@ -96,6 +96,9 @@ export type SessionEvent = {
 };
 
 export type SessionRun = {
+  /** Null marks a new turn. Older runtimes omit both restart fields. */
+  readonly restartOf?: string | null;
+  readonly restartPending?: boolean;
   readonly id: string;
   readonly status: string;
   /** The model the provider says it used, when that is not the one asked for. */
@@ -156,7 +159,10 @@ export const shownShape = z.object({
   messages: z.array(z.object({ role: z.enum(["user", "assistant", "system"]), runId: z.string().nullish(), text: z.string() })).max(20),
   error: z.string().nullable().default(null),
   modelSelection: z.object({ options: z.array(z.object({ id: z.string(), value: z.union([z.string(), z.boolean()]) })).optional() }).optional(),
-  runs: z.array(z.object({ runId: z.string(), status: z.string(), model: z.string(), executedModel: z.string().nullish() })).max(10).optional(),
+  runs: z.array(z.object({
+    runId: z.string(), status: z.string(), model: z.string(), executedModel: z.string().nullish(),
+    restartContinuationOfRunId: z.string().nullish(), restartContinuationPending: z.boolean().optional(),
+  })).max(10).optional(),
   events: z.array(z.object({ itemId: z.string(), position: z.number().int().optional(), runId: z.string().nullable(), type: z.string(), status: z.string(), updatedAt: z.string() })).max(50).optional(),
   requests: z
     .array(
@@ -220,6 +226,8 @@ export function readActivity(shown: z.infer<typeof shownShape>): ControllableAct
       runs: runs.map((run) => ({
         id: run.runId,
         status: run.status,
+        ...(run.restartContinuationOfRunId !== undefined && { restartOf: run.restartContinuationOfRunId }),
+        ...(run.restartContinuationPending !== undefined && { restartPending: run.restartContinuationPending }),
         reroutedTo:
           // A provider may add a release date to the name it was given.
           run.executedModel && !run.executedModel.startsWith(run.model) ? run.executedModel : null,
@@ -266,15 +274,17 @@ const UNANSWERED: Record<string, string> = {
   rolled_back: "This question was undone.",
 };
 
-/**
- * The run that has the work of `run` now. A restart cancels the run at work, and the runtime then starts another that
- * carries on from it. Only the app sends to its sessions, and it asks about the last run it was given, so a run after a
- * cancelled one is that other. `runs` are newest first. Undefined when `run` isn't among them.
- */
+/** Runs arrive newest first. Follow only this turn's continuation chain, including retries. */
 export function carriedOn(runs: readonly SessionRun[], run: string): SessionRun | undefined {
-  let at = runs.findIndex(({ id }) => id === run);
-  while (at > 0 && runs[at]?.status === "cancelled") at -= 1;
-  return runs[at];
+  const at = runs.findIndex(r => r.id === run);
+  let current = runs[at];
+  if (!current) return;
+  for (let i = at - 1; i >= 0; i--) {
+    const next = runs[i]!;
+    // Old snapshots only identified a continuation by its position after a cancellation.
+    if (next.restartOf === current.id || (next.restartOf === undefined && current.status === "cancelled")) current = next;
+  }
+  return current;
 }
 
 /** The answer of one run, or null while it is still under way. A run among the newest ten is found. */
@@ -286,10 +296,12 @@ export function readAnswer({ error, session }: ControllableActivity, run: string
     if (found.answer?.trim()) return ok({ kind: "text", text: found.answer });
     return ok({ kind: "failed", error: latest ? "The agent finished without an answer." : "The agent finished, but its answer is no longer among the session's recent messages." });
   }
+  if (found.status === "cancelled" && found.restartPending) return ok(null);
   const unanswered = UNANSWERED[found.status];
   if (unanswered === undefined) return ok(null);
   // The runtime's error is the latest run's. It tries a run that failed to carry on again, up to minutes later.
-  return ok({ kind: "failed", error: (latest ? error : null) ?? unanswered, ...(found.id !== run && found.status === "failed" ? { mayResume: true } : {}) });
+  const mayResume = found.status === "failed" && (found.restartPending ?? (found.restartOf != null || found.id !== run));
+  return ok({ kind: "failed", error: (latest ? error : null) ?? unanswered, ...(mayResume ? { mayResume: true } : {}) });
 }
 
 const controlShape = z.union([

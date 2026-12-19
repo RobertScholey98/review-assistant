@@ -17,7 +17,7 @@ Start with Codex and Claude. Select providers by capability and role. Keep model
 
 The review service uses the required `AgentRuntime` interface in `src/core/agentRuntime.ts`. The CLI adapter in `src/core/bridge/private.ts` owns provider configuration, catalog reads and transport. A passive catalog read never starts a provider. The app can request discovery explicitly.
 
-`ReviewSessions` tracks ownership, checkout leases and acknowledged run IDs. Send review work through that service. Read the answer for the acknowledged run, even after another turn starts on the same thread. A pending answer keeps the lease in place.
+`ReviewSessions` tracks ownership, checkout leases and acknowledged run IDs. Send review work through that service. Read the answer for the acknowledged run, even after another turn starts on the same thread. A pending answer keeps the lease in place. The runtime links each restart or retry to its parent run and reports whether a continuation is pending. A failed continuation marked `mayResume` keeps the checkout until a later reading confirms the outcome or the user confirms that the writer stopped.
 
 Run `npx vitest run test/providerControl.test.ts` for the contract shared by the CLI adapter and `FakeRuntime`. Use `npm run verify:providers` for the installed Codex and Claude CLIs against local mock endpoints.
 

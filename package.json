@@ -18,7 +18,7 @@
     "lint:skill": "node scripts/lint-skill.mjs",
     "design:tokens": "node scripts/design/tokens.mjs",
     "seed": "node scripts/seed-demo.mjs",
-    "test:v2": "vitest run test/migration.test.ts test/privateRuntime.test.ts test/handoff.test.ts test/pinnedCheckout.test.ts test/sessionRecovery.test.ts test/sessionLeases.test.ts test/coordination.test.ts test/orchestrator.test.ts test/preview.test.ts test/renderer/homeRuntime.test.ts",
+    "test:v2": "vitest run test/migration.test.ts test/privateRuntime.test.ts test/providerControl.test.ts test/handoff.test.ts test/pinnedCheckout.test.ts test/sessionRecovery.test.ts test/sessionLeases.test.ts test/coordination.test.ts test/orchestrator.test.ts test/preview.test.ts test/renderer/homeRuntime.test.ts",
     "verify:v2": "npm run build && npm run test:v2 && npm run verify:v1-upgrade && npm run verify:writer-recovery && npm run verify:orchestration && npm run verify:migration && npm run verify:restore && npm run verify:inspection && npm run verify:workspace",
     "verify:package:mac": "node runtime/scripts/smoke.mjs --review --desktop",
     "verify:handoff": "node runtime/scripts/smoke.mjs --review",

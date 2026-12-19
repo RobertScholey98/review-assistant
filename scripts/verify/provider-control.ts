@@ -456,6 +456,9 @@ async function carriesOn(provider: Provider) {
   assert.deepEqual(await runtime.bridge.answer(thread, run), { ok: true, data: null }, "the work reads as over while another run has it");
   const { runs, activeRun, agent: kept } = await until(thread, "the run that carries on", (s) => s.activeRun !== null && s.activeRun !== run);
   assert.deepEqual(runs.map((r) => r.id === run ? r.status : r.id), [activeRun, "cancelled"]);
+  assert.equal(runs[0]?.restartOf, run, "the CLI identifies the run being continued");
+  assert.equal(runs[1]?.restartOf, null, "an independent turn has no restart parent");
+  assert.equal(runs[0]?.restartPending, false);
   assert.equal(kept.access, "read-only");
   while (hung.size === 0) await sleep(100);
   await onlyChosen(provider, before, 1, "a run carried on after a restart");

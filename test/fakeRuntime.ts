@@ -140,7 +140,7 @@ export class FakeRuntime implements AgentRuntime {
     this.started.push({ ...input, thread });
     this.#runs.set(thread, 1);
     const run = this.runId(thread, 1);
-    this.#history.set(thread, [{ id: run, status: "preparing", answer: null, reroutedTo: null }]);
+    this.#history.set(thread, [{ id: run, status: "preparing", answer: null, reroutedTo: null, restartOf: null }]);
     const worktreePath = input.worktree !== null || this.everyThreadWorktree ? `/fake/worktrees/${thread}` : null;
     this.#worktrees.set(thread, worktreePath);
     this.statuses.set(thread, { kind: "ok", status: { status: "preparing", activeRunId: run, latestRunId: run, pending: 0, link: `https://app.t3.codes/threads/fake/${thread}`, worktreePath } });
@@ -165,7 +165,7 @@ export class FakeRuntime implements AgentRuntime {
       const history = this.#history.get(thread);
       const busy = this.statuses.get(thread);
       const queued = busy?.kind === "ok" && busy.status.activeRunId !== null;
-      history?.unshift({ id: run, status: queued ? "queued" : "running", answer: null, reroutedTo: null });
+      history?.unshift({ id: run, status: queued ? "queued" : "running", answer: null, reroutedTo: null, restartOf: null });
       // T3 has made the run by the time send returns: active at once on an idle thread, queued behind the run on a busy one.
       this.#change(thread, (status) => (status.activeRunId === null ? { ...status, status: "running", activeRunId: run, latestRunId: run } : { ...status, latestRunId: run }));
     }
@@ -182,8 +182,12 @@ export class FakeRuntime implements AgentRuntime {
   }
 
   /** Start another run, including the continuation of a cancelled turn. */
-  begin(thread: ThreadId, id: string): void {
-    this.#history.get(thread)?.unshift({ id, status: "running", answer: null, reroutedTo: null });
+  begin(thread: ThreadId, id: string, restartOf: string | null = null): void {
+    const history = this.#history.get(thread) ?? [];
+    this.#history.set(thread, [
+      { id, status: "running", answer: null, reroutedTo: null, restartOf },
+      ...history.map(r => r.id === restartOf ? { ...r, restartPending: false } : r),
+    ]);
     const before = this.statuses.get(thread);
     const location = before?.kind === "ok" ? before.status : { link: null, worktreePath: this.#worktrees.get(thread) ?? null };
     this.statuses.set(thread, { kind: "ok", status: { ...location, status: "running", activeRunId: id, latestRunId: id, pending: 0 } });
@@ -196,18 +200,18 @@ export class FakeRuntime implements AgentRuntime {
     });
   }
 
-  finish(thread: ThreadId, failed = false, text?: string): void {
-    this.end(thread, failed ? "failed" : "completed", text ?? null);
+  finish(thread: ThreadId, failed = false, text = "Done"): void {
+    this.end(thread, failed ? "failed" : "completed", text);
   }
 
   /** Complete only the active run, then start the oldest waiting turn. */
-  end(thread: ThreadId, word = "completed", answer: string | null = "Done"): void {
+  end(thread: ThreadId, word = "completed", answer: string | null = "Done", restartPending = false): void {
     this.#change(thread, status => {
       if (!status.activeRunId) return status;
       const history = this.#history.get(thread) ?? [];
       const next = history.findLast(r => r.status === "queued");
       this.#history.set(thread, history.map(r => {
-        if (r.id === status.activeRunId) return { ...r, status: word, answer: word === "completed" ? answer : null };
+        if (r.id === status.activeRunId) return { ...r, status: word, restartPending, answer: word === "completed" ? answer : null };
         return r === next ? { ...r, status: "running" } : r;
       }));
       return { ...status, status: next ? "running" : word, activeRunId: next?.id ?? null };

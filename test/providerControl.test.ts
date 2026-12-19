@@ -52,6 +52,10 @@ function fixture(options: { env?: NodeJS.ProcessEnv; show?: object; offline?: "g
     const message = args[0] === "thread" ? readFileSync(0, "utf8") : "";
     appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, message, pid: process.pid, mode: process.env.REVIEW_RUNTIME }) + "\\n");
     const offline = ${JSON.stringify(options.offline ?? null)};
+    if (offline === "gone" && args[1] === "send") {
+      console.error("Thread " + args[2] + " was not found.");
+      process.exit(1);
+    }
     if (offline && ["show", "control"].includes(args[1])) {
       console.error(offline === "gone" ? "The session is no longer available." : "Could not reach the T3 Code server.");
       process.exit(1);
@@ -167,6 +171,7 @@ describe.each(["CLI", "in memory"] as const)("AgentRuntime contract (%s)", imple
     fake?.[offline](thread);
     const unavailable = { ok: false, error: { code: "unavailable" } };
     expect(await runtime.status(thread)).toMatchObject({ kind: offline });
+    if (offline === "gone") expect(await runtime.send(thread, "more")).toMatchObject({ kind: "gone" });
     expect(await runtime.activity(thread)).toMatchObject(unavailable);
     expect(await runtime.answer(thread, run)).toMatchObject(unavailable);
     expect(await runtime.control(thread, { action: "interrupt", run })).toMatchObject(unavailable);
@@ -175,18 +180,51 @@ describe.each(["CLI", "in memory"] as const)("AgentRuntime contract (%s)", imple
   it.each(["failed", "completed"] as const)("reads a %s continuation by the cancelled run ID", async status => {
     const { runtime, fake, cwd } = subject({ show: {
       ...shown, thread: { ...shown.thread, status, activeRunId: null, pendingRequestCount: 0 },
-      requests: [], runs: [{ ...shown.runs[0], status }, { ...shown.runs[1], status: "cancelled" }],
+      requests: [], runs: [
+        { ...shown.runs[0], status, restartContinuationOfRunId: "run-1", restartContinuationPending: status === "failed" },
+        { ...shown.runs[1], status: "cancelled", restartContinuationOfRunId: null },
+      ],
       messages: [{ role: "assistant", runId: "run-2", text: "continued" }],
     } });
     const start = await runtime.start({ cwd, title: "Read", message: "read", worktree: null, agent: codex });
     if (start.kind !== "started" || !start.run) throw new Error("Expected a run");
     const { thread, run } = start;
     fake?.end(thread, "cancelled");
-    fake?.begin(thread, "run-2");
-    fake?.end(thread, status, "continued");
+    fake?.begin(thread, "run-2", run);
+    fake?.end(thread, status, "continued", status === "failed");
     expect(await runtime.answer(thread, run)).toEqual({ ok: true, data: status === "failed"
       ? { kind: "failed", error: "The agent failed before it answered.", mayResume: true }
       : { kind: "text", text: "continued" } });
+  });
+
+  it.each([true, false])("follows only linked retries and recognises terminal failures (retry: %s)", async retry => {
+    const row = (runId: string, status: string, parent: string | null) => ({
+      runId, status, model: codex.model, restartContinuationOfRunId: parent, restartContinuationPending: false,
+    });
+    const { runtime, fake, cwd } = subject({ show: {
+      ...shown, thread: { ...shown.thread, activeRunId: null, latestRunId: "later", status: "completed", pendingRequestCount: 0 },
+      requests: [], runs: [row("later", "completed", null), ...(retry ? [row("retry", "completed", "resumed")] : []),
+        row("resumed", "failed", "run-1"), row("run-1", "cancelled", null)],
+      messages: [{ role: "assistant", runId: "retry", text: "recovered" }, { role: "assistant", runId: "later", text: "unrelated" }],
+    } });
+    const first = await runtime.start({ cwd, title: "Read", message: "first", worktree: null, agent: codex });
+    if (first.kind !== "started" || !first.run) throw new Error("Expected a run");
+    const { thread, run } = first;
+    fake?.end(thread, "cancelled");
+    fake?.begin(thread, "resumed", run);
+    fake?.end(thread, "failed", null, retry);
+    if (retry) {
+      fake?.begin(thread, "retry", "resumed");
+      fake?.finish(thread, false, "recovered");
+    }
+    fake?.begin(thread, "later");
+    fake?.finish(thread, false, "unrelated");
+    for (const id of [run, "resumed"]) {
+      const response = await runtime.answer(thread, id);
+      expect(response).toEqual({ ok: true, data: retry
+        ? { kind: "text", text: "recovered" }
+        : { kind: "failed", error: "The agent failed before it answered." } });
+    }
   });
 });
 
