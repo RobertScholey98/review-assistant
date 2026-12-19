@@ -12,22 +12,27 @@ const MAX_BUFFER = 256 * 1024 * 1024;
 /** How deep a submodule in a submodule is followed. */
 const MAX_DEPTH = 4;
 
-/**
- * Settings of the repo that would let git skip a changed file, or run a program of the repo's choosing, are overridden.
- * Git then compares size, inode and change time, which no tool can set back, and reads the content when in doubt.
- */
+// Ignore the repo's stat shortcuts and filesystem monitor. Even then a coarse
+// change timestamp can hide a same-size edit.
 const CONFIG = ["core.fsmonitor=false", "core.untrackedCache=false", "core.trustctime=true", "core.checkStat=default", "core.quotepath=off"].flatMap((c) => ["-c", c]);
 
-function git(folder: string, args: readonly string[]): Promise<string> {
+function git(folder: string, args: readonly string[], input?: string): Promise<string> {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
   // The app may be started from a git hook, or with settings of git's own that point at another repo or hide files.
   for (const name of Object.keys(env)) if (/^GIT_(?!EXEC_PATH$|OPTIONAL_LOCKS$)/i.test(name)) delete env[name];
   return new Promise((done, failed) => {
-    execFile("git", [...CONFIG, ...args], { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true, encoding: "utf8" }, (error, stdout, stderr) => {
+    const child = execFile("git", [...CONFIG, ...args], { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, windowsHide: true, encoding: "utf8" }, (error, stdout, stderr) => {
       if (error === null) done(stdout);
       else failed(new Error(stderr.trim().split(/\r?\n/)[0] || error.message));
     });
+    if (input !== undefined) child.stdin?.on("error", failed).end(input);
   });
+}
+
+/** Git reads one C-quoted path per line with --stdin-paths. */
+function quotePath(path: string): string {
+  const escaped = path.replace(/["\\]/g, "\\$&").replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+  return `"${escaped}"\n`;
 }
 
 /** A digest of one path's content, whatever it is. */
@@ -77,34 +82,41 @@ async function changesIn(folder: string, depth: number): Promise<Changes> {
   const { head, branch, changed } = parseStatus(status);
   const tracked = new Set<string>();
   const flagged = new Map<string, { blob: string; sparse: boolean }>();
+  const compare = new Map<string, string>();
   for (const record of index.split("\0")) {
     const tab = record.indexOf("\t");
     if (tab < 0) continue;
-    const [tag = "", , blob = ""] = record.slice(0, tab).split(" ");
+    const [tag = "", mode, blob = ""] = record.slice(0, tab).split(" ");
     const path = record.slice(tab + 1);
     tracked.add(path);
     // `git status` never reports these: a lower-case tag is assume-unchanged, and S is skip-worktree.
     if (tag.toUpperCase() === "S" || tag !== tag.toUpperCase()) flagged.set(path, { blob, sparse: tag.toUpperCase() === "S" });
+    // A rewrite that restores mtime can look clean to Git. Compare ordinary files
+    // with their index blobs, leaving links and submodules to their own handling.
+    else if (tag === "H" && (mode === "100644" || mode === "100755") && !changed.has(path)) compare.set(path, blob);
   }
 
   const contents = new Map<string, string>();
-  for (const path of changed) contents.set(path, await contentOf(join(folder, path), depth));
-  const present: string[] = [];
-  for (const [path, { sparse }] of flagged) {
+  for (const [path, { blob, sparse }] of flagged) {
     const content = await contentOf(join(folder, path), depth);
     // A sparse checkout leaves these out by design.
     if (content === "missing" && sparse) continue;
     contents.set(path, content);
     if (content === "missing") changed.add(path);
-    else present.push(path);
+    else compare.set(path, blob);
   }
-  for (let i = 0; i < present.length; i += 200) {
-    const paths = present.slice(i, i + 200);
-    const blobs = (await git(folder, ["hash-object", "--", ...paths])).trim().split("\n");
+  if (compare.size) {
+    // One Git process applies checkout filters (including CRLF) without writing
+    // objects or putting a repository's worth of paths on the command line.
+    const paths = [...compare.keys()];
+    const input = paths.map(quotePath).join("");
+    const blobs = (await git(folder, ["hash-object", "--stdin-paths"], input)).trim().split(/\r?\n/);
+    if (blobs.length !== paths.length) throw new Error("Git couldn't check every tracked file.");
     paths.forEach((path, n) => {
-      if (blobs[n] !== flagged.get(path)?.blob) changed.add(path);
+      if (blobs[n] !== compare.get(path)) changed.add(path);
     });
   }
+  for (const path of changed) if (!contents.has(path)) contents.set(path, await contentOf(join(folder, path), depth));
   if (depth === 0) {
     // Ignored files that decide what a command does: its settings, and which dependencies are installed.
     const settings = (await readdir(folder)).filter((name) => /^\.env(\.|$)/.test(name));

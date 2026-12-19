@@ -95,6 +95,10 @@ node scripts/stage.mjs <dir>   # dist/ plus a production node_modules for this p
 The empty user config avoids pnpm 10 rejecting npm settings it does not support, such as a relative `tokenHelper`. All packages here are public.
 
 `dist/` needs the packages in the root `dependencies` beside it at run time. Everything else is bundled.
+Staging uses the build dependency `yaml` to keep only the root importer in a temporary copy of the lockfile.
+The offline install uses the locked versions, patches and platform binaries from the pnpm store recorded in
+`node_modules/.modules.yaml`, even when the temporary staging directory is on a different drive.
+It checks the native modules before packaging so a missing optional binary fails the build.
 
 ## Browser pane
 
