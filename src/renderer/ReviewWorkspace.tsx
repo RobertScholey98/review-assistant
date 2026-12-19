@@ -11,37 +11,32 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "cn";
 import { nextUnreviewed, walkOrder } from "../core/machines";
 import { applyPrefs, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
-import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary, type ReviewView, type UserAction } from "../core/types";
-import { dropBounds, PANE_FRAME } from "../core/panes/window";
+import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, type ReviewId, type ReviewSummary } from "../core/types";
+import { dropBounds } from "../core/panes/window";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
 import type { PageShift } from "./chainPage";
 import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
 import type { MessageFilter } from "./commentsPage";
-import { DecisionCheck, useDecisionCheck } from "./DecisionCheck";
-import { approvalLabel } from "./document/coverage";
+import { DecisionCheck } from "./DecisionCheck";
 import { ChatPane } from "./chat/ChatPane";
-import { BrowserPane, type BrowserRequest } from "./browser/BrowserPane";
-import { browserHost } from "./browser/host";
+import { BrowserPane } from "./browser/BrowserPane";
 import { BrowserLinks, RunningCopy } from "./browser/links";
-import { ItemChat, type ChatHandle } from "./chat/context";
-import { ItemNavigator, PanelFooter, paneLabels } from "./chat/PaneControls";
-import { paneNames, usePanels, type Pane } from "./chat/panes";
+import { ItemChat } from "./chat/context";
+import { ItemNavigator, PanelFooter } from "./chat/PaneControls";
+import { type Pane } from "./chat/panes";
 import "./chat/chat.css";
-import { hasToItself, landing, listed, MAIN, mayMove, movePane, step, USUAL, windowOf } from "./panes/arrangement";
+import { landing, MAIN, mayMove } from "./panes/arrangement";
 import { PaneDrag } from "./panes/PaneDrag";
-import { movable, PaneGrip, PaneMoves, type PaneMove } from "./panes/PaneGrip";
-import { paneIn, PanePlaces, PaneRow, usePaneSlots } from "./panes/PaneRow";
+import { movable, PaneGrip, PaneMoves } from "./panes/PaneGrip";
+import { paneIn, PanePlaces, PaneRow } from "./panes/PaneRow";
 import { PaneWindow, WaitingRow } from "./panes/PaneWindow";
-import { useOnScreen, usePaneWindows, useSettled, type Destination } from "./panes/usePaneWindows";
-import { adrift, boundsOf, canOpenWindows, find, focused, isElement, isHTMLElement, listen, mainWindow, outOfSight, raise, viewOf, windowOfNode } from "./panes/windows";
+import { adrift, boundsOf, find, focused, isElement, isHTMLElement, listen, mainWindow, viewOf, windowOfNode } from "./panes/windows";
 import type { SelectionHandle } from "./Selection";
 import { OwnerWindow } from "./hooks/use-owner-window";
-import { clampWidth, usePaneWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ItemPage } from "./ItemPage";
 import type { NeedsHandle } from "./NeedsYou";
-import { watchComposer } from "./navigation/drafts";
 import { CatchUp } from "./navigation/Controls";
 import type { Target } from "./navigation/notifications";
 import type { Target as ActivityTarget } from "./progress/model";
@@ -50,19 +45,17 @@ import "./workspace.css";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
 import { useCatchUp, type Notifications } from "./navigation/useNotifications";
-import { approvalDetail, failedTitle, type Notice } from "./notice";
+import { approvalDetail, type Notice } from "./notice";
 import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
 import { ReadingContext, useReviewReading } from "./readingState";
 import { ChapterCheckpoint, ChapterLayout } from "./chapter/Chapter";
-import { defaultViewerWidth } from "./chapter/reading";
 import { activeArticle, canApprove, useChapter, useItemWindow } from "./chapter/useChapter";
 import { contentsGroups } from "./contents";
 import { ReviewStatus } from "./ReviewStatus";
 import { useItemContext } from "./navigation/ItemContext";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
 import { RoundsControls } from "./Rounds";
-import type { Act } from "./api";
 import { useNow } from "./time";
 import { ReviewBar, TopBar } from "./TopBar";
 import { RouteLink } from "./verification/RouteLink";
@@ -76,28 +69,12 @@ import { sourceLink } from "./sourceLink";
 import { useNotePassage } from "./feedback/notePassage";
 import { stepViewer, Viewer, type ViewerState } from "./Viewer";
 import { availableTabs, closeTab, followItem, itemDiffs, NO_TABS, openTab, readTabs, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
+import { useReviewData } from "./workspace/useReviewData";
+import { useReviewDecisions } from "./workspace/useReviewDecisions";
+import { useWorkspacePanes } from "./panes/useWorkspacePanes";
+import { usePaneMoves } from "./panes/usePaneMoves";
 
-/** How often the open review asks git for news, besides on window focus. */
-const CHECK_MS = 15_000;
 const NO_PANES: readonly Pane[] = [];
-/** What a pane window draws beside its panes, left and right, and how far a new one stands from the pane it came from. */
-const FRAME = 2 * PANE_FRAME.side;
-const STEP = 24;
-const VIEWER: PaneLimits = { fallback: 640, min: 360, max: 1600 };
-/** The least the page keeps beside the panel, so an item is still readable with a diff open. */
-const PAGE_MIN = 400;
-
-type Display = { item: ItemView | null; view: ReviewView | null; ready: boolean };
-
-/** An annotation can refer to a different item from the reading pane.
- * Neither surface may borrow a newer token from the listing. */
-function canDecide(display: Display | null, source: "document" | "annotation", id: ItemId, expected?: string) {
-  if (!expected || !display?.view || display.view.review.settledAt !== null) return false;
-  return source === "document"
-    ? display.ready && display.item?.id === id && display.item.decisionToken === expected
-    : approvalLabel(display.view, { id, decisionToken: expected }).kind !== "unknown";
-}
-
 /** A page of the review. The Comments page keeps the chain it last opened, whose row takes the focus when Back returns to it. */
 export type Page = { readonly kind: "overview" } | { readonly kind: "item"; readonly item: ItemId; readonly checkpoint?: true } | { readonly kind: "comments"; readonly filter: MessageFilter; readonly at?: ChainN };
 
@@ -235,14 +212,13 @@ export function ReviewWorkspace({
   const showNotice = useCallback((notice: Notice) => {
     presentNotice(notice.action ? { ...notice, review: reviewId } : notice);
   }, [presentNotice, reviewId]);
-  const [view, setView] = useState<ReviewView | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const data = useReviewData(api, reviewId, revision, showNotice, clearNotice);
+  const { view, loadError, itemTurn, refreshView, refreshItem, checkoutCheck, tell, mounted, retryLoad } = data;
   const { page } = route;
   const itemId = page.kind === "item" ? page.item : null;
   const listing = view?.items.find(row => row.id === itemId);
   const known = !!listing;
   const [prefs, setPrefs] = useState(() => reviewPrefs(memory.fields, defaults));
-  const [itemTurn, setItemTurn] = useState(0);
   const groups = useMemo(() => view ? contentsGroups(view, prefs.inOrder).filter((g) => g.items.length > 0) : [], [view, prefs.inOrder]);
   const atGroup = groups.findIndex((group) => group.items.some((i) => i.id === itemId));
   const current = groups[atGroup];
@@ -274,43 +250,6 @@ export function ReviewWorkspace({
     return tabs === at.tabs ? at : { ...at, tabs };
   }), [onRoute]);
   const viewer = shownTab(tabs);
-  const [sourceOnly, setSourceOnly] = useState(() => memory.fields.sourceOnly === true);
-  // A notification can briefly reveal a passage beside a maximised file. Back
-  // restores the file's layout unless the reviewer explicitly changes it here.
-  const [layoutChoice, setLayoutChoice] = useState<Target | undefined>();
-  const revealPassage = jump && jump !== layoutChoice && (jump.chain || jump.page.kind !== "overview");
-  const workspace = !!(view != null) && page.kind !== "comments" && !checkpoint;
-  const chatRef = useRef<ChatHandle>(null);
-  const [chatEnabled, enableChat] = useState(() => memory.fields.chatOpen === true);
-  const chatOpen = workspace && chatEnabled;
-  // The Browser pane exists where Electron can host a page. In a plain browser a page link opens a tab, as before.
-  const canBrowse = useMemo(() => browserHost() !== null, []);
-  const [browserEnabled, enableBrowser] = useState(() => memory.fields.browserOpen === true);
-  const [browserRequest, askBrowser] = useState<BrowserRequest | null>(null);
-  const browserOpen = workspace && canBrowse && browserEnabled;
-  const slots = usePaneSlots();
-  /** Set by the Browser pane, to keep its pages' histories as it leaves a window. */
-  const leavePages = useRef<((hidden: boolean) => void) | null>(null);
-  const paneWindows = usePaneWindows(memory, leavePages);
-  const { windows, live, rowOf, go: sendPane } = paneWindows;
-  // Review can make way for the panes beside it, but never leave its window with nothing in it.
-  const beside = (workspace ? windowOf(windows, "review").id === MAIN ? windows[0].panes : paneNames : paneNames)
-    .some(pane => pane === "diff" ? !!viewer : pane === "chat" ? chatOpen : pane === "browser" && browserOpen);
-  const maximised = sourceOnly && beside && !revealPassage;
-  const open = { review: !maximised, diff: !!viewer, chat: chatOpen, browser: browserOpen };
-  useOnScreen(paneWindows, workspace, open);
-  const [, updateSeen] = useState(0);
-  const seenField = "chatSeen/" + JSON.stringify(itemId);
-  const recent = view?.chats?.find(c => c.item === itemId)?.turns.at(-1);
-  const answered = recent?.answer ? recent.key : undefined;
-  const maximise = useCallback((value: boolean) => {
-    setSourceOnly(value);
-    setLayoutChoice(jump);
-    memory.patch({ sourceOnly: value });
-  }, [memory, jump]);
-  useEffect(() => {
-    if (view && !beside && sourceOnly && (viewer || !route.tabs.open.length)) maximise(false);
-  }, [view, viewer, beside, sourceOnly, maximise, route.tabs.open.length]);
   const [treeFilter, changeTreeFilter] = useState<TreeFilter>(() => {
     const filter = memory.fields.treeFilter;
     return filter === "open" || filter === "uncovered" ? filter : "all";
@@ -319,8 +258,6 @@ export function ReviewWorkspace({
     changeTreeFilter(treeFilter);
     memory.patch({ treeFilter });
   };
-  const [attempt, setAttempt] = useState(0);
-  const [viewTurn, setViewTurn] = useState(0);
   const [shift, setShift] = useState<PageShift>({ px: 0, glide: false });
   // All visible pages share a margin. A page without comments must not
   // reclaim the space occupied by the next page's open conversation.
@@ -337,76 +274,14 @@ export function ReviewWorkspace({
   const sheet = !!view && !!(status || verifying || origin);
   // The window the sheet is over. The others carry on as they were.
   const sheetAt = !sheet ? null : status || verifying ? MAIN : windowOfNode(origin?.document).id;
-  const row = useRef<HTMLDivElement>(null);
-  /** The width of each window's row, and which of its panes shows where there is only room for one. */
-  const [rooms, setRooms] = useState<Readonly<Record<string, number>>>({});
-  const [turns, setTurns] = useState<Readonly<Record<string, number>>>({});
-  const onRoom = useCallback((id: string, room: number) => setRooms(all => all[id] === room ? all : { ...all, [id]: room }), []);
-  const onTurn = useCallback((id: string, turn: number) => setTurns(all => (all[id] ?? 0) === turn ? all : { ...all, [id]: turn }), []);
-  useLayoutEffect(() => {
-    if (itemId) return watchComposer(Object.values(slots), memory, itemId);
-  }, [memory, itemId, slots]);
-  useLayoutEffect(() => {
-    const el = row.current;
-    // The code viewer keeps its layout while the dialog borrows its space.
-    if (el === null || sheetAt === MAIN) return;
-    const read = () => onRoom(MAIN, el.clientWidth);
-    // A guide toggle changes the available width in this very commit.
-    // Measure before paint instead of waiting for the next resize delivery.
-    read();
-    const sizes = new ResizeObserver(read);
-    sizes.observe(el);
-    return () => sizes.disconnect();
-  }, [guideOpen, temporary, sheetAt, onRoom]);
-  const layoutOf = usePanels(memory);
-  // Messages and a checkpoint are one page with perhaps a file beside it, in that order wherever the panes stand.
-  const desks = (workspace ? windows : USUAL).map(({ id, panes: order, bounds }) => {
-    const opened = live.find(window => window.id === id);
-    // A window on its way has no row to measure yet, but its width is known.
-    const room = id !== MAIN && !opened && bounds ? bounds.width - FRAME : rooms[id] ?? 0;
-    const panels = layoutOf(room, order.filter(p => open[p]));
-    const wrap = workspace && room > 0 && panels.wrap && sheetAt !== id;
-    return { id, order, room, panels, wrap, window: id === MAIN ? mainWindow : opened, current: wrap ? Math.max(0, Math.min(turns[id] ?? 0, panels.panes.length - 1)) : 0 };
-  });
-  const [mainDesk] = desks as [typeof desks[number]];
-  const { order, room, panels, wrap } = mainDesk;
-  const deskOf = (pane: Pane) => desks.find(desk => desk.order.includes(pane)) ?? mainDesk;
-  const reviewDesk = deskOf("review");
-  const sizing = { ...VIEWER, fallback: clampWidth(defaultViewerWidth(room), VIEWER) };
-  const [viewerWidth, setViewerWidth] = usePaneWidth(prefs.panes.viewer, sizing, (viewerWidth) => memory.patch({ viewerWidth }));
-  // Reserve room for the workspace frame as well as the open panes.
-  const paneMinimum = !(view != null) ? null : workspace && panels.panes.length > 1 ? panels.minimum + 24 : 0;
-  useLayoutEffect(() => onPaneMinimum(paneMinimum), [onPaneMinimum, paneMinimum]);
-  // The visible slot can hold a different pane after a toggle, even
-  // when the scroller stays at the same horizontal offset.
-  const readSlot = useCallback(() => {
-    onTurn(MAIN, wrap && row.current ? Math.round(row.current.scrollLeft / room) : 0);
-  }, [wrap, room, onTurn]);
-  useLayoutEffect(readSlot, [readSlot]);
-  const chatDesk = deskOf("chat");
-  const chatVisible = chatOpen && !!chatDesk.window && (!chatDesk.wrap || chatDesk.panels.panes[chatDesk.current] === "chat");
-  const focusPane = useCallback((name: Pane) => {
-    requestAnimationFrame(() => {
-      const row = slots[name].closest("[data-zones]");
-      if (row?.hasAttribute("data-chat-wrap")) paneIn(slots[name])?.scrollIntoView({ block: "nearest", inline: "start" });
-      // What was asked for can be in a window behind this one. It is shown, and the keyboard stays where it is.
-      if (row) raise(windowOfNode(row));
-    });
-  }, [slots]);
-  const changeChat = useCallback((show: boolean) => {
-    enableChat(show);
-    memory.patch({ chatOpen: show });
-    if (show) focusPane("chat");
-  }, [memory, focusPane]);
-  const changeBrowser = useCallback((show: boolean) => {
-    enableBrowser(show);
-    memory.patch({ browserOpen: show });
-    if (show) focusPane("browser");
-  }, [memory, focusPane]);
-  const rememberBrowserTabs = useCallback((browserTabs: { urls: string[]; active: number }) => {
-    const before = memory.fields.browserTabs;
-    if (JSON.stringify(before ?? { urls: [], active: 0 }) !== JSON.stringify(browserTabs)) memory.patch({ browserTabs });
-  }, [memory]);
+  const layout = useWorkspacePanes({ memory, view, route, itemId, checkpoint, viewer, jump, prefs, sheetAt, onPaneMinimum });
+  const {
+    workspace, slots, windows, live, rowOf, desks, mainDesk, reviewDesk, deskOf, layoutOf, row, onRoom, onTurn, readSlot,
+    open, maximised, maximise, focusPane, chatRef, chatOpen, chatDesk, sourceOnly, answered, seenField, changeChat,
+    browserRow, browserHosted, browserOpen, browserRequest, askBrowser, canBrowse, changeBrowser, rememberBrowserTabs, leavePages,
+    limits, stacked, width, setViewerWidth,
+  } = layout;
+  const { order, panels, wrap } = mainDesk;
   // A page link anywhere in the review opens here, over whatever dialog offered it.
   const openInBrowser = useCallback((url: string) => {
     askBrowser(last => ({ url, n: (last?.n ?? 0) + 1 }));
@@ -416,20 +291,8 @@ export function ReviewWorkspace({
   const running = view?.service?.state.kind === "ready" ? view.service.state : null;
   const [copyOrigin, usualPort] = [running?.origin, running?.moved?.from];
   const runningCopy = useMemo(() => copyOrigin && usualPort ? { usual: usualPort, origin: copyOrigin } : null, [copyOrigin, usualPort]);
-  useEffect(() => {
-    if (answered && chatVisible && memory.fields[seenField] !== answered) {
-      memory.patch({ [seenField]: answered });
-      updateSeen(n => n + 1);
-    }
-  }, [memory, answered, chatVisible, seenField]);
-  const legacyLimits = useMemo<PaneLimits>(() => ({ ...sizing, max: Math.max(VIEWER.min, room - PAGE_MIN) }), [room]);
-  const limits = workspace ? deskOf("diff").panels.limits.diff : legacyLimits;
-  const stacked = !workspace && (maximised || room > 0 && room < PAGE_MIN + VIEWER.min);
-  const width = workspace ? deskOf("diff").panels.diff : stacked ? room : clampWidth(viewerWidth, legacyLimits);
-
   const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view);
   const settled = view !== null && view.review.settledAt !== null;
-  const loaded = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const visitPage = useCallback((page: Page, replace = false, top = scroller.current?.scrollTop) => {
     if (sourceOnly && (!workspace || page.kind === "comments")) maximise(false);
@@ -489,134 +352,11 @@ export function ReviewWorkspace({
   /** The chain asked to open, on its item or on the overview for one about the whole review, until that page meets the ask or drops it. */
   const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId | null; readonly n: ChainN } | null>(null);
   const now = useNow();
-  // Reads, focus checks and actions can overlap. A late response must not roll back
-  // the Status facts, the list of valid destinations or the next review's notices.
-  const mounted = useRef(true);
-  const issued = useRef(0);
-  const applied = useRef(0);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  const accept = useCallback((number: number, data: ReviewView) => {
-    if (!mounted.current || number < applied.current || data.review.id !== reviewId) return;
-    applied.current = number;
-    loaded.current = true;
-    setView(data);
-    setLoadError(null);
-  }, [reviewId]);
-
-  // The review, read again whenever the server says it changed.
-  useEffect(() => {
-    let live = true;
-    const number = ++issued.current;
-    void api.view(reviewId).then((r) => {
-      if (!live) return;
-      if (r.ok) accept(number, r.data);
-      else if (loaded.current) showNotice({ title: failedTitle("load"), detail: r.error.message });
-      else setLoadError(r.error.message);
-    });
-    return () => {
-      live = false;
-    };
-  }, [api, reviewId, revision, attempt, viewTurn, showNotice, accept]);
-
-  // The key listener can outlive a render. Check against the committed
-  // document, including when only the guide changed under the same words.
-  const decisionReady = !!view && !!shown && !itemError && !settled && !checkpoint && !maximised &&
-    approvalLabel(view, shown).kind !== "unknown";
-  const displayed = useRef<Display | null>(null);
-  useLayoutEffect(() => {
-    displayed.current = { item: shown, view, ready: decisionReady };
-    return () => { displayed.current = null; };
-  }, [shown, view, decisionReady]);
-  const decision = useDecisionCheck(view);
-  const { checkItem } = decision;
-  const send = useCallback(
-    async (action: UserAction, source: "document" | "annotation" = "document"): Promise<ReviewView | null> => {
-      let request = action;
-      // Quick undo is bound to its receipt, even after advancing.
-      if (action.kind === "approve" || (action.kind === "unapprove" && !action.restore)) {
-        if (source === "document" && shown !== displayed.current?.item) return null;
-        const expected = action.expected ?? (source === "document" ? shown?.decisionToken : undefined);
-        if (!canDecide(displayed.current, source, action.item, expected)) {
-          showNotice({ title: "Review the item again", detail: "Couldn’t verify the current scope. No approval changed.", tone: "info" });
-          setViewTurn(n => n + 1);
-          setItemTurn(n => n + 1);
-          return null;
-        }
-        request = { ...action, expected };
-      }
-      if (request.kind === "approve") {
-        const confirmed = await checkItem(request.item);
-        if (confirmed === null || !mounted.current) return null;
-        if (confirmed) {
-          // A question may have stayed open through another refresh.
-          // Keep the original consent and recheck its scope before writing.
-          if (!canDecide(displayed.current, source, request.item, request.expected)) {
-            showNotice({ title: "Review the item again", detail: "The item or comparison changed. Nothing was approved.", tone: "info" });
-            return null;
-          }
-          request = { ...request, confirmed };
-        }
-      }
-      const number = ++issued.current;
-      const result = await api.act(reviewId, request);
-      if (!mounted.current) return result.ok ? result.data : null;
-      if (!result.ok) {
-        if (result.error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
-          setViewTurn(n => n + 1);
-          setItemTurn(n => n + 1);
-        }
-        showNotice({ title: failedTitle(action), detail: result.error.message });
-        return null;
-      }
-      clearNotice();
-      accept(number, result.data);
-      setItemTurn((n) => n + 1);
-      return result.data;
-    },
-    [api, reviewId, showNotice, clearNotice, shown, accept, checkItem],
-  );
-  const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
+  const { decision, decisionReady, displayed, send, act } = useReviewDecisions(data, shown, !itemError && !settled && !checkpoint && !maximised, showNotice);
   // Skip removed items in history and fall back to Overview if the current item disappeared.
   useLayoutEffect(() => {
     if (view) onRoute((at) => reconcile(at, view));
   }, [view, onRoute, page]);
-  // A dive's chat shows a refusal itself, beside the words it could not send, so this raises no notice. The item is read
-  // again either way, since a refusal says the dive is not where the page thought.
-  const tell = useCallback(
-    async (action: UserAction): Promise<string | null> => {
-      const number = ++issued.current;
-      const result = await api.act(reviewId, action);
-      if (result.ok) accept(number, result.data);
-      setItemTurn((n) => n + 1);
-      return result.ok ? null : result.error.message;
-    },
-    [api, reviewId, accept],
-  );
-  const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
-  const refreshView = useCallback(() => setViewTurn((n) => n + 1), []);
-
-  // Uncommitted edits can invalidate a test run even when the review is unchanged.
-  // Verify handles window focus itself and shares the workspace's periodic check.
-  const [checkoutCheck, setCheckoutCheck] = useState(0);
-  useEffect(() => {
-    const check = (periodic: boolean) => {
-      if (outOfSight()) return;
-      if (periodic) setCheckoutCheck(n => n + 1);
-      const number = ++issued.current;
-      void api.act(reviewId, { kind: "check" }).then((r) => r.ok && accept(number, r.data));
-    };
-    const timer = setInterval(() => check(true), CHECK_MS);
-    const onFocus = () => check(false);
-    const stop = listen("window", "focus", onFocus);
-    return () => {
-      clearInterval(timer);
-      stop();
-    };
-  }, [api, reviewId, accept]);
-
   // The panel can disappear via Escape, Close, or its last tab. Return to
   // the invoking passage only if focus left with it. Never select a different
   // article or scroll back to a passage the reader has since left.
@@ -1030,7 +770,7 @@ export function ReviewWorkspace({
           <EmptyDescription>{loadError}</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button onClick={() => setAttempt((a) => a + 1)} data-review-retry>
+          <Button onClick={retryLoad} data-review-retry>
             Try again
           </Button>
         </EmptyContent>
@@ -1110,7 +850,7 @@ export function ReviewWorkspace({
           <EmptyDescription>{itemError}</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button onClick={() => setItemTurn((n) => n + 1)}>Try again</Button>
+          <Button onClick={refreshItem}>Try again</Button>
           <Button variant="ghost" onClick={() => onPage({ kind: "overview" })}>
             Back to the overview
           </Button>
@@ -1236,62 +976,9 @@ export function ReviewWorkspace({
       focusPane("diff");
     }
   }
-  const [announced, announce] = useState("");
-  const namesOf = (desk: typeof mainDesk) => listed(desk.panels.panes.map(p => paneLabels[p]));
-  /** Moves a pane to a place in any window, or to a new one. The menu and a drag both end here. */
-  const relocate = async (pane: Pane, to: Destination, dragged = false) => {
-    rememberPassage();
-    const from = deskOf(pane);
-    const alone = hasToItself(windows, open, pane);
-    const target = "window" in to ? desks.find(desk => desk.id === to.window) : undefined;
-    if ("window" in to && target === from) {
-      const shown = windowOf(movePane(windows, pane, to.window, to.index), pane).panes.filter(p => open[p]);
-      from.panels.carry(shown);
-      void sendPane(pane, to);
-      announce(`${paneLabels[pane]} is pane ${shown.indexOf(pane) + 1} of ${shown.length}`);
-    } else {
-      if (!await sendPane(pane, to)) return;
-      announce(paneLabels[pane] + (!target ? alone ? "'s window has moved" : " is in a new window" : target === mainDesk ? " is in the main window" : " is in the window with " + namesOf(target)));
-      // A pane that left with its menu open takes the keyboard to its grip, so the next key has somewhere to go. One that was
-      // dragged leaves it be: a ring and a hint on the grip would only tell the reviewer what they have just done.
-      if (!dragged && adrift(slots[pane])) slots[pane].querySelector<HTMLElement>("[data-pane-grip]")?.focus({ preventScroll: true });
-    }
-    focusPane(pane);
-  };
-  /** A window of its own for a pane: as wide as the pane is now, as tall as its window, and a step down from where it stood. */
-  const boundsFor = (pane: Pane) => {
-    const { x, y, height } = boundsOf(windowOfNode(slots[pane]));
-    const box = paneIn(slots[pane])?.getBoundingClientRect();
-    return { x: Math.round(x + (box?.left ?? 0)) + STEP, y: y + STEP, width: Math.max(480, Math.round(box?.width ?? 0) + FRAME), height };
-  };
-  const paneMoves = (pane: Pane): readonly PaneMove[] => {
-    const desk = deskOf(pane);
-    const alone = desk.panels.panes.length === 1;
-    const steps = alone ? [] : ([["left", -1], ["right", 1]] as const).map(([way, by]) => {
-      const index = step(desk.order, desk.panels.panes, pane, by);
-      return { id: way, label: "Move " + way, disabled: index === null, run: () => { if (index !== null) void relocate(pane, { window: desk.id, index }); } };
-    });
-    const others = desks.filter(other => other !== desk && other.window && other.panels.panes.length);
-    if (!canOpenWindows()) return steps;
-    // The only pane open anywhere stays where it is, and there is nothing to explain.
-    if (alone && desk === mainDesk && !others.length) return [];
-    const reason = mayMove(windows, open, pane, null) ? undefined : "Keep one pane in the main window";
-    return [...steps,
-      ...(alone && desk !== mainDesk ? [] : [{ id: "out", label: "Move to new window", disabled: !!reason, reason, run: () => void relocate(pane, { bounds: boundsFor(pane) }) }]),
-      ...others.map(other => ({
-        id: other === mainDesk ? "main" : "window:" + other.id, disabled: !!reason, reason,
-        label: other === mainDesk ? "Move to main window" : "Move to the window with " + namesOf(other),
-        run: () => void relocate(pane, { window: other.id, index: other.order.length }),
-      })),
-    ];
-  };
-  /** Whether a pane can be closed from its own header. The main window keeps one open. */
-  const canHide = (pane: Pane) => deskOf(pane) !== mainDesk || panels.panes.length > 1;
+  const { announced, paneMoves, relocate, canHide } = usePaneMoves(layout, rememberPassage);
   const reviewPanels = reviewDesk.panels;
   const reviewWidth = workspace && !pageHeld && reviewPanels.limits.review ? reviewPanels.review : undefined;
-  // A page in the Browser pane is made where the pane stands, once it stands there.
-  const browserRow = rowOf("browser", workspace);
-  const browserHosted = useSettled(browserRow) === browserRow && !!deskOf("browser").window;
   const mainContext = contextOf(mainDesk);
   const navigator = position >= 0 && <ItemNavigator position={position + 1} total={items.length}
     previous={position > 0 ? () => go(items[position - 1]!.id) : undefined}
@@ -1410,7 +1097,7 @@ export function ReviewWorkspace({
                 await send({ kind: "approve", item, expected }, "annotation");
               }}
               onConflict={() => { refreshView(); refreshItem(); }}
-              onSaved={() => { setViewTurn((v) => v + 1); setItemTurn((i) => i + 1); }}
+              onSaved={() => { refreshView(); refreshItem(); }}
             />
           )}</OwnerWindow>, slots.diff)}
         {createPortal(<OwnerWindow value={drawn("chat")}>{workspace && view && <ChatPane key={JSON.stringify(itemId)} handle={chatRef}
