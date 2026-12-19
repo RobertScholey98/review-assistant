@@ -9,20 +9,38 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-/** Build a commit without a checkout. Valid Git paths may contain characters Windows can't put on disk. */
+/** Build a commit without a checkout or index. Git for Windows also checks
+ * fast-import paths against NTFS rules, so write the tree objects directly. */
 export function commitFiles(repo: TestRepo, branch: string, parent: string | null, files: Record<string, string | Buffer | null>): void {
-  const chunks = [Buffer.from(`commit refs/heads/${branch}\ncommitter Test <test@example.invalid> 1700000000 +0000\ndata 7\nfixture\n`)];
-  if (parent !== null) chunks.push(Buffer.from(`from ${repo.sha(parent)}\n`));
-  for (const [path, content] of Object.entries(files)) {
-    const name = JSON.stringify(path);
-    if (content === null) chunks.push(Buffer.from(`D ${name}\n`));
-    else {
-      const bytes = Buffer.from(content);
-      chunks.push(Buffer.from(`M 100644 inline ${name}\ndata ${bytes.length}\n`), bytes, Buffer.from("\n"));
+  const write = (args: string[], input: string | Buffer) =>
+    execFileSync("git", args, { cwd: repo.root, input, encoding: "utf8" }).trim();
+  const entries = new Map<string, string>();
+  if (parent !== null) {
+    for (const row of git(repo.root, "ls-tree", "-r", "-z", parent).split("\0")) {
+      if (!row) continue;
+      const tab = row.indexOf("\t");
+      entries.set(row.slice(tab + 1), row.slice(0, tab));
     }
   }
-  chunks.push(Buffer.from("\ndone\n"));
-  execFileSync("git", ["fast-import", "--quiet"], { cwd: repo.root, input: Buffer.concat(chunks) });
+  for (const [path, content] of Object.entries(files)) {
+    if (content === null) entries.delete(path);
+    else entries.set(path, "100644 blob " + write(["hash-object", "-w", "--stdin"], content));
+  }
+
+  // mktree accepts one directory at a time. NUL separators preserve tabs and newlines.
+  function tree(prefix: string): string {
+    const children = new Map<string, string>();
+    for (const [path, entry] of entries) {
+      if (!path.startsWith(prefix)) continue;
+      const [name = "", rest] = path.slice(prefix.length).split("/", 2);
+      if (children.has(name)) continue;
+      children.set(name, rest === undefined ? entry : "040000 tree " + tree(prefix + name + "/"));
+    }
+    return write(["mktree", "-z"], Array.from(children, ([name, entry]) => entry + "\t" + name + "\0").join(""));
+  }
+
+  const commit = git(repo.root, "commit-tree", tree(""), "-m", "fixture", ...(parent === null ? [] : ["-p", parent]));
+  git(repo.root, "update-ref", "refs/heads/" + branch, commit);
 }
 
 export type TestRepo = {
