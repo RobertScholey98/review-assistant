@@ -1,18 +1,9 @@
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { english, SILERO_VAD, speechFile } from "./speechModels";
+import { startSpeech, type SpeechSession } from "./speechRuntime";
 
-interface SpeechModel {
-  begin(options: { timestamps: "none" }, filterSilence: boolean, vad: string): Promise<void>;
-  feed(pcm: Float32Array): Promise<{ text: { committed: string; tentative: string } | null }>;
-  finish(): Promise<string>;
-}
-type Recording = { id: string; controller: AbortController; model?: SpeechModel };
+type Recording = { id: string; controller: AbortController; model?: SpeechSession };
 
 export function registerDictation(contents: WebContents, origin: string, cache: string) {
-  const t3 = join(homedir(), ".t3", "userdata", "speech", "models");
   let active: Recording | undefined;
   function check(event: IpcMainInvokeEvent, id: string) {
     if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
@@ -35,13 +26,7 @@ export function registerDictation(contents: WebContents, origin: string, cache: 
       contents.send("dictation:progress", id, label);
     };
     try {
-      status("Checking speech files…");
-      const path = await speechFile(english, cache, t3, signal, status);
-      const vad = await speechFile(SILERO_VAD, cache, t3, signal, status);
-      status("Starting dictation…");
-      const engine = await import(pathToFileURL(join(__dirname, "speech.mjs")).href);
-      const model: SpeechModel = await engine.loadNativeSpeechModel(path, signal, undefined, "auto", vad);
-      await model.begin({ timestamps: "none" }, true, vad);
+      const model = await startSpeech(cache, signal, status);
       signal.throwIfAborted();
       session.model = model;
     } catch (error) {
@@ -52,8 +37,7 @@ export function registerDictation(contents: WebContents, origin: string, cache: 
   ipcMain.handle("dictation:feed", async (event, id: string, pcm: Float32Array) => {
     check(event, id);
     if (active?.id !== id || !active.model || !(pcm instanceof Float32Array) || pcm.length > 16000) throw new Error("Invalid audio frame.");
-    const { text } = await active.model.feed(pcm);
-    return text ? text.committed + text.tentative : "";
+    return active.model.feed(pcm);
   });
   ipcMain.handle("dictation:finish", async (event, id: string) => {
     check(event, id);

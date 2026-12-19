@@ -2,12 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import catalog from "../../runtime/apps/server/src/speech/catalog.json";
-import { SILERO_VAD } from "../../runtime/apps/server/src/speech/silero";
 
-type Model = Pick<typeof SILERO_VAD, "id" | "filename" | "revision" | "sha256" | "size">;
-export const english = catalog.models.find(m => m.id === "handy-computer/parakeet-unified-en-0.6b-gguf")!;
-export { SILERO_VAD };
+type Model = {
+  readonly id: string;
+  readonly filename: string;
+  readonly revision: string;
+  readonly sha256: string;
+  readonly size: number;
+};
 
 // Only the desktop process chooses the model, source and destination. Never modify a T3 installation.
 const verified = new Map<string, string>();
@@ -23,14 +25,14 @@ async function valid(path: string, model: Model, signal: AbortSignal) {
   return true;
 }
 
-export async function speechFile(model: Model, directory: string, t3: string, signal: AbortSignal, status: (s: string) => void) {
+export async function speechFile(model: Model, name: string, directory: string, sharedDirectory: string, signal: AbortSignal, status: (s: string) => void) {
   const target = join(directory, model.filename);
-  const shared = join(t3, model.filename);
+  const shared = join(sharedDirectory, model.filename);
   signal.throwIfAborted();
   if (await valid(target, model, signal)) return target;
   if (await valid(shared, model, signal).catch(() => false)) return shared;
   signal.throwIfAborted();
-  const label = "Downloading " + (model.id === SILERO_VAD.id ? "voice detection" : "English dictation");
+  const label = "Downloading " + name;
   const total = Math.ceil(model.size / 1e6);
   status(`${label} · 0 of ${total} MB`);
   await mkdir(directory, { recursive: true, mode: 0o700 });
