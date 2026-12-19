@@ -1,6 +1,6 @@
-import { reviewThemeCss, type ThemeDefinition } from "./reviewTheme";
+import { reviewThemeCss, type ThemeDefinition } from "../../core/appearance/reviewTheme";
 
-// Apart from reviewTheme.ts, which the main process reads too and which so touches no DOM.
+// Construct the stylesheet in the renderer that owns its document.
 let sheet: CSSStyleSheet | null = null;
 let css = "";
 const painters = new Set<() => void>();

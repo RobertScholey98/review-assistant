@@ -1,5 +1,5 @@
 // Paths from T3 Code 0a4c948249c, apps/mobile-nitro/src/features/modelPicker/icons.
-// Copyright (c) 2026 T3 Tools Inc. MIT, see ../appearance/t3/LICENSE.
+// Copyright (c) 2026 T3 Tools Inc. MIT, see ../../core/appearance/t3/LICENSE.
 import type { AgentChoice } from "../../core/types";
 
 const icons = {

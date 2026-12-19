@@ -1,8 +1,8 @@
 import { insightSchema, type Insight } from "./reading";
 import { EFFORT, MODEL, providerChoice, writerKey, type WriterModel, type ProviderModels } from "./bridge/models";
 import { z } from "zod";
-import { themeColorToHex } from "../renderer/appearance/t3/themeColors";
-import { MOBILE_THEME_IDS, THEME_COLOR_ROLES, type ThemeDefinition } from "../renderer/appearance/t3/themePalettes";
+import { themeColorToHex } from "./appearance/t3/themeColors";
+import { MOBILE_THEME_IDS, THEME_COLOR_ROLES, type ThemeDefinition } from "./appearance/t3/themePalettes";
 import { FOLD_SECTIONS, type FoldId } from "./types";
 
 /**

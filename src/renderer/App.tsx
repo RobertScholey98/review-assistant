@@ -10,7 +10,7 @@ import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/p
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
 import { applyReviewTheme } from "./appearance/applyReviewTheme";
-import { chosenTheme } from "./appearance/themeChoice";
+import { chosenTheme } from "../core/appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
 import { onDesktopClose } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";

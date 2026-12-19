@@ -2,7 +2,7 @@
  * T3 themes as Review Assistant's own colour tokens. A theme replaces the solid tokens in design.css and nothing else:
  * the derived ones (hover, selected, the subtle fills) are var() mixes there, so they follow by themselves.
  */
-import { mixOklab, solidColours } from "../../core/design";
+import { mixOklab, solidColours } from "../design";
 import { isDarkThemeColor, opaqueThemeColor, readableThemeColorOn } from "./t3/themeColors";
 import {
   BUILT_IN_THEMES,

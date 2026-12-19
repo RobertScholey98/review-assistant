@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { contrast, mixOklab } from "../../src/core/design";
-import { REVIEW_THEMES, windowColours } from "../../src/renderer/appearance/reviewTheme";
+import { REVIEW_THEMES, windowColours } from "../../src/core/appearance/reviewTheme";
 import { besideSelection } from "../../src/renderer/components/ui/selection-position";
 
 const pane = { left: 420, right: 724, top: 100, bottom: 646 };

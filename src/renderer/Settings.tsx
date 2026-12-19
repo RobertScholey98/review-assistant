@@ -18,8 +18,9 @@ import { MODEL_GUIDANCE_LIMIT, modelDefaultKey, preferredModel } from "../core/p
 import { useProviders } from "./planning/providerCache";
 import { ModelPicker } from "./planning/ModelPicker";
 import { providerName, type ReadModels } from "./planning/modelCatalog";
-import { onlyAppearance, ThemeFileError } from "./appearance/reviewTheme";
-import { chosenTheme, paletteNames, readThemeFile } from "./appearance/themeChoice";
+import { onlyAppearance, ThemeFileError } from "../core/appearance/reviewTheme";
+import { chosenTheme } from "../core/appearance/themeChoice";
+import { paletteNames, readThemeFile } from "./appearance/themeSettings";
 import { backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
 import { updateMove, updateStatus, type UpdateActions } from "./Update";

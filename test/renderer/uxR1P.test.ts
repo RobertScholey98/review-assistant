@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ReviewId } from "../../src/core/types";
 import { noticeDialog } from "../../src/renderer/components/ui/toast";
 import { contrast, mixOklab } from "../../src/core/design";
-import { REVIEW_THEMES, windowColours } from "../../src/renderer/appearance/reviewTheme";
+import { REVIEW_THEMES, windowColours } from "../../src/core/appearance/reviewTheme";
 
 describe("selected rows in menus and the review guide", () => {
   for (const theme of [null, ...REVIEW_THEMES]) {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { contrast, mixOklab, solidColours } from "../../src/core/design";
-import { onlyAppearance, parseThemeFile, parseThemeFileText, REVIEW_THEMES, reviewThemeColours, reviewThemeCss, ThemeFileError } from "../../src/renderer/appearance/reviewTheme";
-import { themeColorToHex } from "../../src/renderer/appearance/t3/themeColors";
-import { getThemeColorsForAppearance, type ThemeDefinition } from "../../src/renderer/appearance/t3/themePalettes";
+import { onlyAppearance, parseThemeFile, parseThemeFileText, REVIEW_THEMES, reviewThemeColours, reviewThemeCss, ThemeFileError } from "../../src/core/appearance/reviewTheme";
+import { themeColorToHex } from "../../src/core/appearance/t3/themeColors";
+import { getThemeColorsForAppearance, type ThemeDefinition } from "../../src/core/appearance/t3/themePalettes";
 
 const APPEARANCES = ["light", "dark"] as const;
 const tokens = (theme: ThemeDefinition, appearance: "light" | "dark" = theme.appearance) => reviewThemeColours(getThemeColorsForAppearance(theme, appearance)!);
