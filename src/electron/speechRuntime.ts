@@ -11,7 +11,8 @@ export interface SpeechSession {
   finish(): Promise<string>;
 }
 
-/** The worker is built separately and loaded only when the user starts dictation. */
+/** Load the separate worker on demand. The caller owns its lifetime through
+ * the signal and must abort on failure, cancellation or completion. */
 export async function startSpeech(cache: string, signal: AbortSignal, status: (label: string) => void): Promise<SpeechSession> {
   signal.throwIfAborted();
   if (!english) throw new Error("The bundled speech catalog is missing the English dictation model.");

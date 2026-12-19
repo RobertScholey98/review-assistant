@@ -1,6 +1,6 @@
 # Review Assistant v0.3 design
 
-This document records the v0.3 design. For the current app, see the [v2 product contract](v2/README.md) and the [v2 architecture guide](v2/architecture.md).
+This document records the v0.3 design. For the current app, see the [v2 product contract](v2/README.md) and the [v2 architecture guide](v2/architecture.md). When the code and its contract disagree, correct the code or update the relevant contract in the same commit and explain why.
 
 ## What it is
 

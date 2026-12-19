@@ -1,6 +1,6 @@
 /**
  * The contract every part of Review Assistant builds against: the ids, what an agent writes, what the window reads, and
- * what the user can do. See docs/v2/architecture.md for the modules that own these contracts.
+ * what the user can do. See docs/v2/architecture.md for ownership. Keep code and contract docs in sync in the same commit.
  */
 
 import type { UserAction } from "./review/contracts";

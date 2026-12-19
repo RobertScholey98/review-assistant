@@ -14,12 +14,13 @@ const layers: Record<string, string[]> = {
 };
 const speech = "src/electron/speechRuntime.ts";
 const speechInputs = new Set([
+  "src/electron/speech.mjs",
   "runtime/apps/server/src/speech/catalog.json",
   "runtime/apps/server/src/speech/silero",
 ]);
 
 function allowedPackage(layer: string, file: string, specifier: string) {
-  if (/^electron($|\/)/.test(specifier)) return layer === "electron";
+  if (/^electron(-updater)?($|\/)/.test(specifier)) return layer === "electron";
   if (/^(react|react-dom)($|\/)/.test(specifier)) return layer === "renderer";
   if (layer === "renderer" || file.startsWith("src/core/appearance/")) return !isBuiltin(specifier);
   return true;
@@ -39,8 +40,9 @@ function violations(file: string, source: string): string[] {
       : specifier.startsWith(".") ? posix.join(posix.dirname(file), specifier) : null;
     if (target !== null) {
       const [src, dest] = target.split("/");
-      if (src === "src" && dest && (dest === layer || layers[layer]?.includes(dest))) continue;
-      if (file === speech && speechInputs.has(target)) continue;
+      if (speechInputs.has(target)) {
+        if (file === speech) continue;
+      } else if (src === "src" && dest && (dest === layer || layers[layer]?.includes(dest))) continue;
     } else if (allowedPackage(layer, file, specifier)) continue;
     errors.push(file + " imports " + specifier);
   }
@@ -53,6 +55,14 @@ describe("application import boundaries", () => {
       .filter(name => /\.[cm]?[jt]sx?$/.test(name))
       .flatMap(name => violations("src/" + name.split(sep).join("/"), readFileSync(join(root, "src", name), "utf8")));
     expect(errors.sort()).toEqual([]);
+  });
+
+  it("reserves the updater for Electron and the built worker for its adapter", () => {
+    const load = 'import("./speech.mjs")';
+    expect(violations("src/server/example.ts", 'import "electron-updater";')).toHaveLength(1);
+    expect(violations("src/electron/example.ts", 'import "electron-updater";')).toEqual([]);
+    expect(violations("src/electron/example.ts", load)).toHaveLength(1);
+    expect(violations(speech, load)).toEqual([]);
   });
 
   it("recognises cross-layer imports through aliases, re-exports and dynamic loads", () => {
