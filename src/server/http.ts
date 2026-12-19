@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { readV1Archive } from "./v1";
-import type { AppAbout, SkillHost } from "../core/about";
+import type { AppAbout } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
 import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
 import { agentOptionsShape, sessionControlShape } from "../core/bridge/session";
@@ -319,8 +319,6 @@ export type HttpOptions = {
   readonly home: string;
   /** The `review` command's launcher in this install. */
   readonly cli: string;
-  /** The agent skill the app keeps, or null where it leaves the user's skills alone. */
-  readonly skill?: SkillHost | null;
   /** Told the settings each time a save changes any, so the main process can act on its own. */
   readonly onSettings?: (settings: AppSettings) => void;
   /** Opens an item's files in VS Code. */
@@ -892,30 +890,14 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       path: /^\/v1\/ui\/about$/,
       auth: "ui",
       handle: async () => {
-        const skill = options.skill ?? null;
         const about: AppAbout = {
           ...(service.privateRuntime ? { privateRuntime: true } : {}),
           version: options.version,
           platform: process.platform,
           home: options.home,
           cli: options.cli,
-          skill: skill === null ? null : { target: skill.target, backups: skill.backups },
         };
         return { ok: true, data: about };
-      },
-    },
-    {
-      method: "POST",
-      path: /^\/v1\/ui\/skill\/install$/,
-      auth: "ui",
-      handle: async () => {
-        const skill = options.skill ?? null;
-        if (skill === null) return { ok: false, error: { code: "unavailable", message: "Only the app on your own home manages the agent skill." } };
-        try {
-          return { ok: true, data: skill.install() };
-        } catch (e) {
-          return { ok: false, error: { code: "unavailable", message: `The skill didn't install: ${e instanceof Error ? e.message : String(e)}` } };
-        }
       },
     },
     { method: "GET", path: /^\/v1\/ui\/update$/, auth: "ui", handle: async () => ({ ok: true, data: updates.state() }) },

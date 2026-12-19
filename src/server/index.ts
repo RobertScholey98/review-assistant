@@ -3,7 +3,6 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
-import type { SkillHost } from "../core/about";
 import { createRuntime, reviewRuntime } from "./launchRuntime";
 import type { Git } from "../core/git";
 import { updatesOff, type AppUpdates } from "../core/appUpdate";
@@ -26,8 +25,6 @@ export type ServerOptions = {
   readonly trackerMs?: number;
   /** The app's native folder dialog, resolving to the chosen folder or null when cancelled; the headless server has none. */
   readonly pickFolder?: () => Promise<string | null>;
-  /** The agent skill the app keeps; the headless server and an app on another home have none. */
-  readonly skill?: SkillHost;
   /** Called with the stored settings once the database opens, before the server listens, and again on each change. */
   readonly onSettings?: (settings: AppSettings) => void;
   /** The installed app's updater; the headless server has none. */
@@ -93,7 +90,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const stored = service.prefs();
   options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
   const http = createHttpHandler(
-    { service, agentToken, uiToken, version, pickFolder: options.pickFolder ?? null, home, cli, skill: options.skill ?? null, onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode, updates: options.updates ?? updatesOff("The headless server has no app to update.") },
+    { service, agentToken, uiToken, version, pickFolder: options.pickFolder ?? null, home, cli, onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode, updates: options.updates ?? updatesOff("The headless server has no app to update.") },
     () => port,
   );
   const server: Server = createServer(http.listener);

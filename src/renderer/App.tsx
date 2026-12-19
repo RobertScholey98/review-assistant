@@ -395,17 +395,6 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     if (prefs.settings.notifications !== "off" && typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission();
   }, [prefs.settings.notifications]);
 
-  const reinstallSkill = useCallback(async (): Promise<string | null> => {
-    const result = await api.installSkill();
-    if (!result.ok) {
-      setNotice({ title: failedTitle("skill"), detail: result.error.message });
-      return null;
-    }
-    const done = result.data;
-    if (done.kind === "current") return "The installed skill already matches this version.";
-    return done.backup === null ? "Installed the skill this version ships with." : "Installed the skill this version ships with, and backed up the copy you had changed.";
-  }, [api]);
-
   const bringBack = useCallback(
     async (r: ReviewListing) => {
       const action = { kind: "settle", settled: false } as const;
@@ -575,7 +564,6 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           prefs={prefs}
           save={savePrefs}
           about={about}
-          onSkill={reinstallSkill}
           updates={updateActions}
         />
         <SettleDialog privateRuntime={privateMode} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />

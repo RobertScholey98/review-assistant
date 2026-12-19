@@ -11,7 +11,7 @@ import { ScrollPane } from "@/components/ui/scroll-pane";
 import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { openFolderPath, type AppAbout, type Openable } from "../core/about";
+import { OPEN_HOME_PATH, type AppAbout } from "../core/about";
 import type { AppSettings, NotifyChoice, PaletteChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { textAgent } from "../core/verification/drafts";
 import { MODEL_GUIDANCE_LIMIT, modelDefaultKey, preferredModel } from "../core/prefs";
@@ -20,7 +20,7 @@ import { ModelPicker } from "./planning/ModelPicker";
 import { providerName, type ReadModels } from "./planning/modelCatalog";
 import { onlyAppearance, ThemeFileError } from "./appearance/reviewTheme";
 import { chosenTheme, paletteNames, readThemeFile } from "./appearance/themeChoice";
-import { askShortcut, backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
+import { backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
 import { updateMove, updateStatus, type UpdateActions } from "./Update";
 
@@ -36,21 +36,6 @@ const NOTIFY: Record<NotifyChoice, string> = { off: "Off", silent: "Notification
 
 /** The app's shortcuts, as each control's hint names them. */
 const SHORTCUTS: readonly { readonly keys: string; readonly title: string; readonly description: string }[] = [
-  { keys: settingsShortcut, title: "Settings", description: "Open these settings." },
-  { keys: sidebarShortcut, title: "Toggle the sidebar", description: "Hide or show the sidebar." },
-  { keys: "A", title: "Approve and next", description: "Approve the item on the page and go to the next you haven't reviewed." },
-  { keys: "J  K", title: "Next and previous", description: "Move through the review's items, by its reading order when In order is on." },
-  { keys: "N", title: "Next unreviewed", description: "Go to the next item that isn't approved, has no thread and has no comment still to approve." },
-  { keys: backShortcut, title: "Back", description: "Go back to the page you were on, such as the Comments page after a comment it opened." },
-  { keys: "C", title: "Comment", description: "Comment on the words you selected, or put the caret in the Comments box at the foot of the item or the overview." },
-  { keys: confirmShortcut, title: "Send", description: "Request the change in a comment, send your words to a dive, or start a new review." },
-  { keys: askShortcut, title: "Ask", description: "Ask in a comment, and a T3 thread of the comment's own answers there." },
-  { keys: "B", title: "Before and after", description: "Flip the screenshot in the panel between its two sides." },
-  { keys: "[  ]", title: "Step the panel", description: "Move through the item's screenshots, or its files' diffs." },
-  { keys: "Esc", title: "Close the panel", description: "Close the screenshot and diff panel, or a dialog." },
-];
-
-const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
   { keys: "/", title: "Search reviews", description: "Focus the search field on Home." },
   { keys: settingsShortcut, title: "Settings", description: "Open these settings." },
   { keys: sidebarShortcut, title: "Toggle the sidebar", description: "Hide or show the review guide." },
@@ -66,14 +51,16 @@ const PRIVATE_SHORTCUTS: typeof SHORTCUTS = [
   { keys: confirmShortcut, title: "Send", description: "Submit a question or add a change to the pending batch." },
   { keys: "Enter", title: "Chat", description: "Send a message or save a citation. Shift+Enter adds a line." },
   { keys: dictationShortcut, title: "Dictation", description: "Start or finish dictation in Chat." },
-  ...SHORTCUTS.slice(9),
+  { keys: "B", title: "Before and after", description: "Flip the screenshot in the panel between its two sides." },
+  { keys: "[  ]", title: "Step the panel", description: "Move through the item's screenshots, or its files' diffs." },
+  { keys: "Esc", title: "Close the panel", description: "Close the screenshot and diff panel, or a dialog." },
 ];
 
-function folderButton(folder: Openable, label = "Open") {
+function openHomeButton() {
   return (
-    <Button nativeButton={false} render={<a href={openFolderPath(folder)} target="_blank" rel="noreferrer" />} data-open-folder={folder}>
+    <Button nativeButton={false} render={<a href={OPEN_HOME_PATH} target="_blank" rel="noreferrer" />} data-open-folder="home">
       <FolderOpen data-icon="inline-start" aria-hidden />
-      {label}
+      Open
     </Button>
   );
 }
@@ -178,14 +165,14 @@ function ShortWritingModel({ settings, read, save }: {
     choose={choice => save(choice ?? "review")} />;
 }
 
-function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, onSkill: () => void, skillNote: string | null, updates: UpdateActions & { now: number }, theming: Theming, readModels?: ReadModels): readonly Page[] {
+function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, updates: UpdateActions & { now: number }, theming: Theming, readModels?: ReadModels): readonly Page[] {
   const s = prefs.settings;
   const setting = <K extends keyof AppSettings>(name: K, value: AppSettings[K]) => save({ settings: { [name]: value } });
   const move = updateMove(updates.state);
   const theme = chosenTheme(s);
   const only = theme === null ? null : onlyAppearance(theme);
   const palettes = paletteNames(s.customTheme);
-  const notifications = about?.privateRuntime ? "Session notifications" : "Thread notifications";
+  const notifications = "Session notifications";
   return [
     {
       id: "general",
@@ -196,9 +183,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         {
           id: "notifications",
           title: notifications,
-          description: about?.privateRuntime
-            ? "Get an alert if a session fails to start while the app is in the background."
-            : "Get an alert if a thread fails to start while the app is in the background.",
+          description: "Get an alert if a session fails to start while the app is in the background.",
           control: (
             <Select value={s.notifications} onValueChange={(v) => v !== null && setting("notifications", v as NotifyChoice)} items={NOTIFY}>
               <SelectTrigger aria-label={notifications} data-setting-control="notifications">
@@ -352,11 +337,11 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
     },
     {
       id: "agent",
-      label: about?.privateRuntime ? "Agents" : "Agent",
+      label: "Agents",
       icon: Bot,
-      heading: about?.privateRuntime ? "Agents" : "The /use-review skill",
+      heading: "Agents",
       rows: [
-        ...(about?.privateRuntime ? [{
+        {
           id: "defaultProvider",
           title: "Default provider",
           description: "For new reviews and chats. Auto follows the review writer in Chat.",
@@ -415,38 +400,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
               <ShortWritingModel read={readModels} settings={s} save={choice => setting("textProvider", choice)} />
             </div>
           ),
-        }] : []),
-        ...(about?.skill === null
-          ? [
-              {
-                id: "skill",
-                title: "Agent skill",
-                description: "This app runs on another home, so it leaves your skills alone. Run npm run install-skill in the checkout to install the skill yourself.",
-              },
-            ]
-          : [
-              {
-                id: "skillUpdate",
-                title: "Keep the skill up to date",
-                description: "Copy the skill this version ships with to Claude's skills each time the app starts, so agents drive it the way this version expects. A copy you changed is backed up first.",
-                control: <Switch aria-label="Keep the skill up to date" checked={s.skillUpdate} onCheckedChange={(on) => setting("skillUpdate", on)} data-setting-control="skillUpdate" />,
-              },
-              {
-                id: "skillInstall",
-                title: "Installed skill",
-                description: skillNote ?? "Where agents load /use-review from.",
-                detail: about?.skill ? path(about.skill.target) : null,
-                control: (
-                  <>
-                    <Button onClick={onSkill} data-skill-install>
-                      <RefreshCw data-icon="inline-start" aria-hidden />
-                      Reinstall
-                    </Button>
-                    {folderButton("skill")}
-                  </>
-                ),
-              },
-            ]),
+        },
       ],
     },
     {
@@ -460,7 +414,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
           title: "App data",
           description: "The reviews, their screenshots and the server's log.",
           detail: about === null ? null : path(about.home),
-          control: folderButton("home"),
+          control: openHomeButton(),
         },
         {
           id: "cli",
@@ -515,7 +469,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       label: "Shortcuts",
       icon: Keyboard,
       heading: "Keyboard shortcuts",
-      rows: (about?.privateRuntime ? PRIVATE_SHORTCUTS : SHORTCUTS).map((k) => ({ id: `key-${k.title}`, title: k.title, description: k.description, control: <Kbd>{k.keys}</Kbd> })),
+      rows: SHORTCUTS.map((k) => ({ id: `key-${k.title}`, title: k.title, description: k.description, control: <Kbd>{k.keys}</Kbd> })),
     },
   ];
 }
@@ -557,7 +511,6 @@ export function SettingsDialog({
   prefs,
   save,
   about,
-  onSkill,
   updates,
 }: {
   open: boolean;
@@ -568,14 +521,11 @@ export function SettingsDialog({
   prefs: UiPrefs;
   save: (patch: UiPrefsPatch) => void;
   about: AppAbout | null;
-  /** Reinstalls the skill and resolves to a line saying what happened, or null when it failed and a notice said so. */
-  onSkill: () => Promise<string | null>;
   updates: UpdateActions;
 }) {
   const [search, setSearch] = useState("");
   const query = search.trim();
   useEffect(() => { if (!open) setSearch(""); }, [open]);
-  const [skillNote, setSkillNote] = useState<string | null>(null);
   const [themeFailure, setThemeFailure] = useState<string | null>(null);
   useEffect(() => { setThemeFailure(null); }, [open, pageId, prefs.settings.palette]);
   const importTheme = async (file: File) => {
@@ -594,13 +544,13 @@ export function SettingsDialog({
     save({ settings: { palette: "review", customTheme: null } });
   };
   const now = useNow();
-  const all = pages(prefs, save, about, () => void onSkill().then((note) => note !== null && setSkillNote(note)), skillNote, { ...updates, now }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme }, readModels);
+  const all = pages(prefs, save, about, { ...updates, now }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme }, readModels);
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
   const sections = query ? matchingPages(all, query) : [page];
   const matches = sections.reduce((count, section) => count + section.rows.length, 0);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className={about?.privateRuntime ? "min-h-dialog" : undefined} data-settings>
+      <DialogContent aria-describedby={undefined} className="min-h-dialog" data-settings>
         <DialogHeader heading={<span className="flex items-center gap-2 text-base font-medium">
           <span className="text-fg-muted">Settings</span><ChevronRight aria-hidden className="size-3.5 text-fg-muted" />
           {query ? "Search results" : page.label}

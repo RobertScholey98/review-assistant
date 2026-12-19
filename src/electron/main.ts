@@ -1,10 +1,9 @@
 import { reviewRuntime } from "../server/launchRuntime";
 import { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell, type BrowserWindowConstructorOptions, type WebContents } from "electron";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packageRoot } from "../core/packageRoot";
-import { OPENABLE, type Openable } from "../core/about";
+import { OPEN_HOME_PATH } from "../core/about";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { windowColours } from "../renderer/appearance/reviewTheme";
 import { chosenTheme, nativeThemeSource, type AppearanceSettings } from "../renderer/appearance/themeChoice";
@@ -60,17 +59,6 @@ const frame = (height: number, buttons: number): BrowserWindowConstructorOptions
     ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 16, y: height / 2 - TRAFFIC_LIGHT_RADIUS } }
     : { titleBarStyle: "hidden", titleBarOverlay: overlay(buttons) }),
 });
-
-/** The folders Settings opens, by the name its link carries, so a link can't open any other. */
-const FOLDERS: Record<Openable, string | null> = {
-  home,
-  skill: null,
-  "skill-backups": null,
-};
-const folderOf = (pathname: string): string | null => {
-  const name = /^\/open-folder\/([a-z-]+)$/.exec(pathname)?.[1];
-  return name !== undefined && (OPENABLE as readonly string[]).includes(name) ? FOLDERS[name as Openable] : null;
-};
 
 // Windows shows a notification only for an app with a model id.
 if (process.platform === "win32") app.setAppUserModelId("io.github.robertscholey98.review-assistant");
@@ -218,15 +206,13 @@ async function run(): Promise<void> {
       const granted = contents === shown.webContents ? panes?.request(details) : null;
       if (granted) return granted;
       const target = new URL(opened);
-      const folder = target.origin === origin ? folderOf(target.pathname) : null;
       if (target.origin === origin && target.pathname === "/main-window/focus") {
         // A notification's click brings back the window it came from.
         if (shown.isMinimized()) shown.restore();
         shown.show();
         shown.focus();
-      } else if (folder !== null) {
-        // A folder nothing has written yet, such as skill-backups before the first backup, opens its parent instead.
-        void shell.openPath(existsSync(folder) ? folder : dirname(folder));
+      } else if (target.origin === origin && target.pathname === OPEN_HOME_PATH) {
+        void shell.openPath(home);
       } else if (/^https?:$/.test(target.protocol) && target.origin !== origin) void shell.openExternal(opened);
       return { action: "deny" };
     });

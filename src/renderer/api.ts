@@ -1,7 +1,7 @@
 import type { Project, ProjectInput } from "../core/verification/projects";
 import type { SetupModel, SetupRun } from "../core/verification/suggest";
 import type { LearnAction, LearnN, LearnStart, LearnView, Words, Route } from "../core/learning/types";
-import type { AppAbout, SkillInstall } from "../core/about";
+import type { AppAbout } from "../core/about";
 import type { AppUpdateState } from "../core/appUpdate";
 import type { UiPrefs, UiPrefsPatch } from "../core/prefs";
 import type {
@@ -101,8 +101,6 @@ export type Api = {
   prefs(): Promise<Result<UiPrefs>>;
   setPrefs(patch: UiPrefsPatch): Promise<Result<UiPrefs>>;
   about(): Promise<Result<AppAbout>>;
-  /** Copies the bundled /use-review skill to ~/.claude now. */
-  installSkill(): Promise<Result<SkillInstall>>;
   /** Where the installed app is in updating itself. */
   update(): Promise<Result<AppUpdateState>>;
   /** Looks for a newer release now. */
@@ -251,7 +249,6 @@ export function createApi(token: string): Api {
     setPrefs: (patch) => call("POST", "/v1/ui/prefs", patch),
     settleV1: id => call("POST", `/v1/ui/legacy/${id}/settle`, {}),
     about: () => call("GET", "/v1/ui/about"),
-    installSkill: () => call("POST", "/v1/ui/skill/install"),
     update: () => call("GET", "/v1/ui/update"),
     checkUpdate: () => call("POST", "/v1/ui/update/check"),
     downloadUpdate: () => call("POST", "/v1/ui/update/download"),

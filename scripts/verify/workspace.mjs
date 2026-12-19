@@ -120,6 +120,14 @@ try {
   await find('[data-settings-page=updates][aria-current=page]').waitFor();
   await page.keyboard.press("Escape");
   await find("[data-settings]").waitFor({ state: "hidden" });
+  await click("[data-settings-open]");
+  await click("[data-settings-page=agent]");
+  await find("[data-setting=defaultProvider]").waitFor();
+  assert.equal(await page.locator('[data-setting^="skill"], [data-skill-install]').count(), 0);
+  await click("[data-settings-page=files]");
+  assert.equal(await find("[data-open-folder=home]").getAttribute("href"), "/open-folder/home");
+  await page.keyboard.press("Escape");
+  await find("[data-settings]").waitFor({ state: "hidden" });
   await checkSidebar();
   await shot("reading");
   await click('[aria-label="Park for later"]');

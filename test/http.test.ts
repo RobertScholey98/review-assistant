@@ -3023,15 +3023,20 @@ describe("the window's own routes", () => {
     // An earlier version kept the mode the user last started a thread in.
     const db = new DatabaseSync(dbFile(ctx.home));
     db.prepare("INSERT INTO ui_pref(key, value_json) VALUES ('thread.mode', ?)").run(JSON.stringify("tip"));
+    db.prepare("INSERT INTO ui_pref(key, value_json) VALUES ('setting.skillUpdate', 'true')").run();
     db.close();
     const prefs = await good(ui<UiPrefs>(ctx, "GET", "/v1/ui/prefs"));
     expect(prefs).toMatchObject({ panes: { sidebar: null, viewer: null }, settings: { theme: "system" } });
     expect(prefs).not.toHaveProperty("threadMode");
     const saved = await good(ui<UiPrefs>(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: 640 }, diff: { layout: "unified", wrap: true }, settings: { theme: "dark" } }));
-    expect(saved).toMatchObject({ panes: { sidebar: null, viewer: 640 }, diff: { layout: "unified", wrap: true }, settings: { theme: "dark", skillUpdate: true } });
+    expect(saved).toMatchObject({ panes: { sidebar: null, viewer: 640 }, diff: { layout: "unified", wrap: true }, settings: { theme: "dark" } });
     expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { panes: { viewer: "wide" } }))).toMatchObject({ status: 400 });
     expect(await bad(ui(ctx, "POST", "/v1/ui/prefs", { threadMode: "tip" }))).toMatchObject({ status: 400 });
-    expect((await good(ui<{ version: string; cli: string; skill: unknown }>(ctx, "GET", "/v1/ui/about"))).skill).toBeNull();
+    expect(saved.settings).not.toHaveProperty("skillUpdate");
+    expect(await good(ui(ctx, "GET", "/v1/ui/about"))).not.toHaveProperty("skill");
+    expect(await bad(ui(ctx, "POST", "/v1/ui/skill/install", {}))).toEqual({
+      status: 400, code: "usage", message: "no route POST /v1/ui/skill/install",
+    });
   });
 
   it("remembers whether the user reads in order, through a patch of another preference and a restart", async () => {

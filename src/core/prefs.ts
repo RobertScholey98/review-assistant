@@ -52,11 +52,6 @@ export function preferredModel(settings: AppSettings | undefined, id: SavedModel
   return pinned ? { provider: id, ...pinned } : providerChoice(id, list);
 }
 
-/**
- * The choices Settings holds. The main process acts on `theme`, `palette`, `customTheme`, `autoUpdate` and
- * `skillUpdate`, since it owns the native theme, the title bar, the updater and the skill copy; the window draws the
- * palette too, and acts on the rest.
- */
 export type AppSettings = {
   readonly sidebarMode?: "docked" | "overlay";
   readonly coverageSection?: boolean;
@@ -81,11 +76,9 @@ export type AppSettings = {
   readonly notifications: NotifyChoice;
   /** Download a newer release as soon as a check finds one. Off, a check only says there is one. */
   readonly autoUpdate: boolean;
-  /** Copy the bundled /use-review skill to ~/.claude each time the app starts. */
-  readonly skillUpdate: boolean;
 };
 
-export const DEFAULT_SETTINGS: AppSettings = { theme: "system", palette: "review", customTheme: null, notifications: "sound", autoUpdate: true, skillUpdate: true };
+export const DEFAULT_SETTINGS: AppSettings = { theme: "system", palette: "review", customTheme: null, notifications: "sound", autoUpdate: true };
 
 export type UiPrefsPatch = {
   /** Compare against what the editor saw so an old window cannot resurrect a forgotten entry. */
@@ -141,7 +134,6 @@ const SETTING = {
   customTheme: customTheme.nullable(),
   notifications: z.enum(["off", "silent", "sound"]),
   autoUpdate: z.boolean(),
-  skillUpdate: z.boolean(),
 } satisfies { [K in keyof AppSettings]: z.ZodType<AppSettings[K]> };
 const isSetting = (name: string): name is keyof AppSettings => Object.hasOwn(SETTING, name);
 

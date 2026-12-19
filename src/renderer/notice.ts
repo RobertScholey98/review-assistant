@@ -79,7 +79,7 @@ export function worktreeNotice(thread: UnaskedThread): Notice {
   return { title: `T3 gave ${UNASKED[thread]} a worktree`, ...UNASKED_NEWS[UNASKED_CLASS[thread]] };
 }
 
-type Step = "list" | "load" | "item" | "diff" | "new_review" | "skill" | "repo" | "dive" | "comment" | "question" | "discussion" | "ask_again" | "update" | "check" | "download";
+type Step = "list" | "load" | "item" | "diff" | "new_review" | "repo" | "dive" | "comment" | "question" | "discussion" | "ask_again" | "update" | "check" | "download";
 
 const STEP: Record<Step, string> = {
   list: "Couldn't refresh the reviews",
@@ -87,7 +87,6 @@ const STEP: Record<Step, string> = {
   item: "Couldn't load the item",
   diff: "Couldn't load the diff",
   new_review: "Couldn't start the review",
-  skill: "Couldn't reinstall the skill",
   repo: "Couldn't read that folder",
   dive: "Couldn't start the dive",
   comment: "Couldn't add your comment",
