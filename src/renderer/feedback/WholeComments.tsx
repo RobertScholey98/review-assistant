@@ -25,13 +25,15 @@ import { ChatSender, incomingMessage } from "./ChatSender";
 import { NEWS_MS, type Notice } from "../notice";
 import { PageSection, Prose, Section } from "../page";
 import type { Act } from "../api";
-import { type Refusal, refusedNotice, type Submission, ChainContext, chainActions, useSends } from "./chainActions";
+import { type Refusal, type Submission, ChainContext, chainActions, useSends } from "./chainActions";
 import { WordsBox } from "./WordsBox";
 import { focusClarification, ChainHead, RoundLine, AskLine, Face, Entry, noteOf, ChainWords, AlsoChanged } from "./ChainEntries";
 import { onEscape } from "./ChainCards";
 
 export const commentsCardOf = (n: ChainN) => `[data-comments-list] [data-chain-card="${n}"]`;
 
+/** Long answers belong in a reading-width thread. Keep one reply field
+ * mounted below the transcript, even as a question goes from pending to answered. */
 export function QuestionThread({ item, prompt, chain, close }: { item: ItemView; prompt: string; chain?: ChainView; close: () => void }) {
   const chains = useContext(ChainContext);
   const log = useRef<HTMLDivElement>(null);
@@ -40,7 +42,6 @@ export function QuestionThread({ item, prompt, chain, close }: { item: ItemView;
   const latest = chain?.entries.at(-1);
   const anchor = questionAnchor(item.id, prompt);
   const draft: DraftFor = chain ? { kind: "chain", n: chain.n } : anchor;
-  const key = draftKey(draft);
   useLayoutEffect(() => {
     const pane = log.current;
     if (!pane || !chain || !latest || !bottom.current) return;
@@ -87,11 +88,9 @@ export function QuestionThread({ item, prompt, chain, close }: { item: ItemView;
         {!chains.settled && <div className="max-h-1/2 shrink-0 overflow-y-auto p-3">
           <WordsBox draft={draft} label="Reply in this conversation"
             placeholder={chain ? "Ask a follow-up or request a change…" : "Reply or ask for help with this question…"}
-            confirm={async (text, as) => {
+            confirm={(text, as) => {
               bottom.current = true;
-              const refusal = await (chain ? chains.add(chain.n, text, as) : chains.start(anchor, text, as));
-              if (refusal && !chains.delivery.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
-              return refusal;
+              return chain ? chains.add(chain.n, text, as) : chains.start(anchor, text, as);
             }} />
         </div>}
       </DialogContent>
@@ -253,7 +252,6 @@ function WholeComments({ about, chains: all, shown, questions }: {
     async (text: string, as: Submission): Promise<Refusal | null> => {
       const refusal = typeof to === "number" ? await chains.add(to, text, as) : await chains.start(anchor, text, as);
       const still = pointedNow.current.to === to;
-      if (refusal !== null && !still) chains.showNotice(refusedNotice(refusal, text));
       if (refusal === null && to !== null && still) point(null, box.current === focused(box.current) ? "show" : null);
       return refusal;
     };
@@ -529,16 +527,11 @@ export const QUESTION_HINT = "Ask (Alt+Enter) is answered here. Request change (
 export function QuestionBox({ item, question, describedBy, onLeave }: { item: ItemId; question: string; describedBy: string; onLeave: () => void }) {
   const chains = useContext(ChainContext);
   const about = questionAnchor(item, question);
-  const key = draftKey(about);
   if (chains === null || chains.settled) return null;
   return (
     <WordsBox
       draft={about}
-      confirm={async (text, as) => {
-        const refusal = await chains.start(about, text, as);
-        if (refusal !== null && !chains.delivery.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
-        return refusal;
-      }}
+      confirm={(text, as) => chains.start(about, text, as)}
       label="Your answer"
       placeholder="Answer, or ask about it"
       chips={false}

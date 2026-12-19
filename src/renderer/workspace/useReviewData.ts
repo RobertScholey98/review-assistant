@@ -23,15 +23,19 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
 
   // Show, Reply and Undo close over this review's navigation and actions.
   const showNotice = useCallback((notice: Notice) => {
-    if (responses.active) presentNotice(notice.action ? { ...notice, review: reviewId } : notice);
+    if (!responses.active) return;
+    responses.presented();
+    presentNotice(notice.action ? { ...notice, review: reviewId } : notice);
   }, [presentNotice, reviewId, responses]);
 
-  const accept = useCallback((number: number, data: ReviewView) => {
-    if (!responses.accept(number, data)) return false;
+  const apply = useCallback((data: ReviewView) => {
     setView(data);
     setLoadError(null);
-    return true;
-  }, [responses]);
+  }, []);
+
+  const accept = useCallback((number: number, data: ReviewView) => {
+    if (responses.accept(number, data)) apply(data);
+  }, [responses, apply]);
 
   // The review, read again whenever the server says it changed.
   useEffect(() => {
@@ -41,7 +45,7 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
       if (!live || !responses.current(number)) return;
       if (r.ok) accept(number, r.data);
       else if (!responses.loaded) setLoadError(r.error.message);
-      else if (responses.notice(number)) showNotice({ title: failedTitle("load"), detail: r.error.message });
+      else showNotice({ title: failedTitle("load"), detail: r.error.message });
     });
     return () => {
       live = false;
@@ -51,24 +55,20 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
   const submit = useCallback(async (request: UserAction): Promise<ReviewView | null> => {
     const number = responses.issue();
     const result = await api.act(reviewId, request);
-    if (!responses.active) return result.ok ? result.data : null;
-    if (!result.ok) {
-      if (result.error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
-        setViewTurn(n => n + 1);
-        setItemTurn(n => n + 1);
-      }
-      if (responses.notice(number)) showNotice({ title: failedTitle(request), detail: result.error.message });
-      return null;
-    }
-    const accepted = accept(number, result.data);
-    const latest = responses.notice(number);
-    if (accepted && latest) clearNotice();
-    setItemTurn((n) => n + 1);
-    // A newer action owns navigation and Undo. Other callers still need the
-    // successful receipt so that they do not retry a write that landed.
-    if (!latest && ((request.kind === "approve" && request.advance) || (request.kind === "unapprove" && request.restore))) return null;
-    return result.data;
-  }, [api, reviewId, showNotice, clearNotice, accept, responses]);
+    const receipt = responses.complete(number, result, {
+      apply,
+      clearNotice,
+      refuse: error => {
+        if (error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
+          setViewTurn(n => n + 1);
+          setItemTurn(n => n + 1);
+        }
+        presentNotice({ title: failedTitle(request), detail: error.message });
+      },
+    });
+    if (responses.active && receipt) setItemTurn(n => n + 1);
+    return receipt;
+  }, [api, reviewId, presentNotice, clearNotice, apply, responses]);
 
   // Inline replies display their own refusals. Refresh the item in either case.
   const tell = useCallback(

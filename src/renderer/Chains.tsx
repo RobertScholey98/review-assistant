@@ -14,7 +14,7 @@ import { chainsOnQuestion, opensQuestion, questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
 import { type Notice } from "./notice";
 import type { Act } from "./api";
-import { type Refusal, refusedNotice, type Submission, type Chains, ChainContext, type ChainHost, beginChain, chainActions, useSends } from "./feedback/chainActions";
+import { type Refusal, type Submission, type Chains, ChainContext, type ChainHost, beginChain, chainActions, useSends } from "./feedback/chainActions";
 import { focusClarification } from "./feedback/ChainEntries";
 import { commentsCardOf, QuestionThread, useReplyNews } from "./feedback/WholeComments";
 import { type Box, CommentBox, type Paints, ChainCard, type Spot, ChainMarker, ChainItem } from "./feedback/ChainCards";
@@ -232,11 +232,7 @@ export function ChainLayer({
   const startFrom = async (open: Box, text: string, as: Submission): Promise<Refusal | null> => {
     const done = await beginChain(host, open.about, text, as);
     const still = state.current.box?.id === open.id;
-    if ("refused" in done) {
-      // A box tucked away while its start was on the way can't show the reason, so a notice quotes the words it kept.
-      if (!still) showNotice(refusedNotice(done.refused, text));
-      return done.refused;
-    }
+    if ("refused" in done) return done.refused;
     if (still) {
       paint("comment", null);
       setBox(null);

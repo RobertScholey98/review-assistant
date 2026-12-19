@@ -7,7 +7,7 @@ import { useComposerPosition } from "./position";
 import { clarificationPair, directFollowUp, seenIn } from "./conversation";
 import { chordOf, chainName, draftKey, type DraftFor } from "../chainPage";
 import { Prose } from "../page";
-import { type Refusal, type Submission, ChainContext } from "./chainActions";
+import { type Refusal, refusedNotice, type Submission, ChainContext } from "./chainActions";
 
 /**
  * Keep the draft across remounts and disable both actions while a submission is pending.
@@ -96,10 +96,16 @@ export function WordsBox({
   };
   const send = async (as: Submission) => {
     if (!said) return;
+    if (chains.drafts.get(key) !== text) {
+      redraw();
+      return;
+    }
     // The button is about to switch off, so the caret goes to the box rather than fall to the page, where Esc would miss it.
     words.current?.focus({ preventScroll: true });
-    const accepted = await chains.delivery.submit(key, text, (words) =>
-      confirm(words, typeof as === "string" ? as : { ...as, seen: "quote" in draft ? seen : seenIn(review) }));
+    const accepted = await chains.delivery.submit(key, text,
+      words => confirm(words, typeof as === "string" ? as : { ...as, seen: "quote" in draft ? seen : seenIn(review) }),
+      refusal => chains.showNotice(refusedNotice(refusal, text.trim())),
+    );
     if (accepted) select("auto");
   };
   const shown = !reveal || inside || text !== "" || sent !== undefined;

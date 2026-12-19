@@ -31,9 +31,9 @@ Keep the agent wire format stable for existing writers. The compatibility test c
 
 ## Renderer
 
-The app keys each workspace by review ID. In `src/renderer/workspace`, `useReviewData` orders overlapping reads, checks and actions. A failed action can own a notice without supplying a view. Leaving the workspace retires both channels. `useReviewDecisions` checks the displayed item and decision token before approval. Pane layout, focus and movement live in `panes/useWorkspacePanes.ts` and `panes/usePaneMoves.ts`.
+The app keys each workspace by review ID. In `src/renderer/workspace`, `useReviewData` orders overlapping reads, checks and actions. Report every refused action in the active workspace. Only a successful action started after a notice appeared can clear it. A later view does not invalidate a write receipt. Leaving the workspace retires both channels. `useReviewDecisions` checks the displayed item and decision token before approval. Pane layout, focus and movement live in `panes/useWorkspacePanes.ts` and `panes/usePaneMoves.ts`.
 
-`Chains.tsx` places conversations beside the document. Components under `feedback/` render cards, entries and whole-review comments. They use `WordsBox` and share delivery state by review and draft key in the renderer. A pending send follows the draft between placements. Only an accepted send clears the matching words. Cards and the rounds toolbar share one pending retry per round.
+`Chains.tsx` places conversations beside the document. Components under `feedback/` render cards, entries and whole-review comments. They use `WordsBox` and share delivery state by review and draft key in the renderer. A pending send follows the draft between placements. Only an accepted send clears the matching words. A refusal appears inline when the matching box is open and in a notice otherwise. Cards and the rounds toolbar share one pending retry per round.
 
 Run `npm run verify:workspace` and `npm run verify:restore` for reading and draft continuity. The pane walkthroughs are `npm run verify:panes`, `npm run verify:pane-windows` and `npm run verify:pane-drags`.
 

@@ -1,11 +1,11 @@
-import type { ReviewId, ReviewView } from "../../core/types";
+import type { Failure, Result, ReviewId, ReviewView } from "../../core/types";
 
 /** One response order per keyed workspace. A failed action owns its notice, but has no view to apply. */
 export class ReviewResponses {
   readonly #review: ReviewId;
   #issued = 0;
   #applied = 0;
-  #notice = 0;
+  #issuedAtNotice = 0;
   active = true;
 
   constructor(review: ReviewId) {
@@ -26,10 +26,28 @@ export class ReviewResponses {
     return true;
   }
 
-  notice(ticket: number) {
-    if (!this.active || ticket < this.#notice) return false;
-    this.#notice = ticket;
-    return true;
+  // Only a step started after the notice appeared may dismiss it. A passive
+  // read can supersede a write's view without superseding its outcome.
+  presented() {
+    this.#issuedAtNotice = this.#issued;
+  }
+
+  complete(ticket: number, result: Result<ReviewView>, handlers: {
+    apply: (view: ReviewView) => void;
+    refuse: (error: Failure) => void;
+    clearNotice: () => void;
+  }): ReviewView | null {
+    if (this.active) {
+      if (!result.ok) {
+        this.presented();
+        handlers.refuse(result.error);
+      } else {
+        if (this.accept(ticket, result.data)) handlers.apply(result.data);
+        if (ticket > this.#issuedAtNotice) handlers.clearNotice();
+      }
+    }
+    // The caller still needs the write receipt even if a fresher view won.
+    return result.ok ? result.data : null;
   }
 
   current(ticket: number) {

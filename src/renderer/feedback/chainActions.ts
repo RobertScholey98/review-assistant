@@ -109,9 +109,9 @@ export function chainActions(host: ChainHost): Chains {
       if (done) say("Conversation resolved.");
       return done;
     },
-    retry: (round) => host.sends.delivery.retry({ kind: "retry_round", round }, act),
+    retry: (round) => act({ kind: "retry_round", round }),
     retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
-    retryAsk: (n) => host.sends.delivery.retry({ kind: "retry_ask", chain: n }, act),
+    retryAsk: (n) => act({ kind: "retry_ask", chain: n }),
     openItem: host.openItem,
   };
 }

@@ -1,6 +1,9 @@
 import type { ReviewId, UserAction } from "../../core/types";
-import type { Act } from "../api";
 import { commentDraftsOf } from "../chainDrafts";
+
+type Retry = Extract<UserAction, { kind: "retry_round" | "retry_ask" }>;
+export type RetryTarget = Retry & { review: ReviewId };
+const retryKey = (action: Retry) => action.kind === "retry_round" ? "round/" + action.round : "ask/" + action.chain;
 
 export type Refusal = { readonly title: string; readonly why: string };
 type Sent = { readonly kind: "sending" } | { readonly kind: "refused"; readonly refusal: Refusal };
@@ -42,6 +45,10 @@ class CommentDelivery {
     if (status === null) next.delete(key);
     else next.set(key, status);
     this.#sent = next;
+    this.#notify();
+  }
+
+  #notify() {
     for (const redraw of this.#listeners) redraw();
   }
 
@@ -51,13 +58,20 @@ class CommentDelivery {
     if (this.#sent.get(key)?.kind === "refused") this.#update(key, null);
   }
 
-  async submit(key: string, text: string, confirm: (words: string) => Promise<Refusal | null>): Promise<boolean> {
+  async submit(
+    key: string, text: string, confirm: (words: string) => Promise<Refusal | null>,
+    unseen: (refusal: Refusal) => void,
+  ): Promise<boolean> {
     if (this.#sent.get(key)?.kind === "sending" || this.drafts.get(key) !== text || !text.trim()) return false;
     this.#update(key, { kind: "sending" });
     let refusal: Refusal | null = null;
     try {
       refusal = await confirm(text.trim());
-      if (refusal || this.drafts.get(key) !== text) return false;
+      if (refusal) {
+        if (!this.drawn(key) || this.drafts.get(key) !== text) unseen(refusal);
+        return false;
+      }
+      if (this.drafts.get(key) !== text) return false;
       this.drafts.delete(key);
       return true;
     } finally {
@@ -65,14 +79,21 @@ class CommentDelivery {
     }
   }
 
-  async retry(action: Extract<UserAction, { kind: "retry_round" | "retry_ask" }>, act: Act): Promise<boolean> {
-    const key = action.kind === "retry_round" ? "round/" + action.round : "ask/" + action.chain;
-    if (this.#retries.has(key)) return false;
+  retrying(action: Retry) {
+    return this.#retries.has(retryKey(action));
+  }
+
+  // Take the lock before moving focus or dispatching from any placement.
+  async retry(action: Retry, run: () => Promise<unknown>) {
+    const key = retryKey(action);
+    if (this.#retries.has(key)) return;
     this.#retries.add(key);
+    this.#notify();
     try {
-      return await act(action);
+      await run();
     } finally {
       this.#retries.delete(key);
+      this.#notify();
     }
   }
 }

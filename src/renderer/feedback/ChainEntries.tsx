@@ -24,6 +24,7 @@ import { quoteLine, type PhaseLine } from "../divePage";
 import { ChatSender, incomingMessage, outgoingMessage } from "./ChatSender";
 import { AnswerMarkdown } from "./AnswerReferences";
 import { Prose } from "../page";
+import type { RetryTarget } from "./commentDelivery";
 import { RetryButton } from "../Rounds";
 import { Tag } from "../status";
 import { type Chains, ChainContext } from "./chainActions";
@@ -128,6 +129,7 @@ export function RoundLine({ chain }: { chain: ChainView }) {
       </p>
       {!chains.settled && chains.host.review.ownership !== "peer" && (
         <RetryButton
+          target={{ review: chains.host.review.review.id, kind: "retry_round", round: round.n }}
           name={`round ${round.n}`}
           blocked={chains.retryBlocked}
           retry={() => {
@@ -160,6 +162,7 @@ export function AskLine({ chain }: { chain: ChainView }) {
   return (
     <StatusLine
       of="ask"
+      target={{ review: chains.host.review.review.id, kind: "retry_ask", chain: chain.n }}
       status={chain.ask.status.kind}
       line={chain.ask.problem ? { ...line, text: privateProblem(chain.ask.problem), tone: "danger" } : { ...line, text: message }}
       name={`question in the ${chainName(chain)}`}
@@ -168,7 +171,7 @@ export function AskLine({ chain }: { chain: ChainView }) {
   );
 }
 
-function StatusLine({ of, status, line, name, retry }: { of: "ask"; status: string; line: PhaseLine; name: string; retry: (() => Promise<boolean>) | null }) {
+function StatusLine({ of, status, line, name, target, retry }: { target: RetryTarget; of: "ask"; status: string; line: PhaseLine; name: string; retry: (() => Promise<boolean>) | null }) {
   const row = useRef<HTMLDivElement>(null);
   const data = (part: string) => ({ [`data-chain-${of}-${part}`]: true });
   return (
@@ -189,6 +192,7 @@ function StatusLine({ of, status, line, name, retry }: { of: "ask"; status: stri
       </p>
       {retry !== null && (
         <RetryButton
+          target={target}
           name={name}
           retry={() => {
             focusChainBox(row.current);
@@ -471,8 +475,6 @@ export function ChainWords({ chain, question }: { chain?: ChainView; question?: 
   );
 }
 
-/** Long answers belong in a reading-width thread. Keep one reply field
- * mounted below the transcript, even as a question goes from pending to answered. */
 function PrivateStatus({ chain, compact }: { chain: ChainView; compact?: boolean }) {
   const status = outcome(chain);
   const number = !aboutWhole(chain.anchor) && chain.entries.some(e => e.kind === "request") ? "Comment " + chain.n : undefined;

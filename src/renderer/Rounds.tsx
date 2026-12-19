@@ -1,9 +1,9 @@
-import { deliveryFor } from "./feedback/commentDelivery";
+import { deliveryFor, type RetryTarget } from "./feedback/commentDelivery";
 import { batchQuestions, SharedQuestions, sharingLabel } from "./feedback/SharedQuestions";
 import { Prose } from "./page";
 import { BatchPlan } from "./document/BatchPlan";
 import { ChevronDown, CircleAlert, Clock, History, ListChecks, RotateCw, Send, X, type LucideIcon } from "lucide-react";
-import { useContext, useEffect, useRef, useState, type ComponentProps } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
@@ -34,10 +34,11 @@ const TRIGGER_LOOK: Record<RoundsLook["kind"], { readonly icon: LucideIcon; read
  * Retry for a round or a chain's Ask that was not sent, stopped, failed or was lost, named with what it sends again. It is
  * off while its send is on its way and, with a hint, when `blocked` says why.
  */
-export function RetryButton({ name, blocked = null, retry, ...props }: { name: string; blocked?: string | null; retry: () => Promise<unknown> } & ComponentProps<typeof Button>) {
-  const [busy, run] = useBusy();
+export function RetryButton({ name, blocked = null, target, retry, ...props }: { target: RetryTarget; name: string; blocked?: string | null; retry: () => Promise<unknown> } & ComponentProps<typeof Button>) {
+  const delivery = deliveryFor(target.review);
+  const busy = useSyncExternalStore(delivery.subscribe, () => delivery.retrying(target));
   const button = (
-    <Button size="xs" aria-label={`Retry ${name}`} disabled={busy || blocked !== null} onClick={() => void run(retry)} {...props}>
+    <Button size="xs" aria-label={`Retry ${name}`} disabled={busy || blocked !== null} onClick={() => void delivery.retry(target, retry)} {...props}>
       <RotateCw aria-hidden />
       Retry
     </Button>
@@ -289,10 +290,11 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                       </p>
                       {!settled && !groups.length && roundRetries(round.status) && (
                         <RetryButton
+                          target={{ review: review.review.id, kind: "retry_round", round: round.n }}
                           name={`round ${round.n}`}
                           blocked={retryBlocked(round.kind, review.review.tip, review.tipCheckout) ?? (round.kind === "tighten" ? null : writeBlocked(review))}
                           retry={async () => {
-                            if (!(await deliveryFor(review.review.id).retry({ kind: "retry_round", round: round.n }, act))) return;
+                            if (!(await act({ kind: "retry_round", round: round.n }))) return;
                             say(`${underwayTitle(round)} was sent again.`);
                             // Retry goes once the round is at work again, so its row keeps the focus.
                             document.querySelector<HTMLElement>(`[data-underway-round="${round.n}"]`)?.focus();
