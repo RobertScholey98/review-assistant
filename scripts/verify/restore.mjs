@@ -391,4 +391,30 @@ async function delayedResponses() {
   await page.getByText("Added to pending", { exact: true }).first().waitFor();
   check("A saved request reports its outcome on return and clears its draft", !await find(draft).inputValue());
   check("Only one submission per double shortcut", requests === 3, requests);
+
+  await go(other);
+  await click("[data-open-diffs]");
+  const unapproved = '[data-approve-file][aria-pressed="false"]';
+  await wait(unapproved);
+  const fileSave = Promise.withResolvers();
+  const isFileMark = request => request.url().endsWith("/workspace") && request.method() === "POST" && request.postDataJSON().kind === "file";
+  await page.route("**/workspace", async route => {
+    if (!isFileMark(route.request())) return route.continue();
+    await fileSave.promise;
+    await route.fulfill({ status: 400, json: { ok: false, error: { code: "invalid_action", message: "File approval refused" } } });
+  });
+  const saving = page.waitForRequest(isFileMark);
+  await click(unapproved);
+  await saving;
+  await go(west);
+  const refused = page.waitForResponse(response => isFileMark(response.request()));
+  fileSave.resolve();
+  await refused;
+  await page.unroute("**/workspace");
+  await settle();
+  check("A delayed file refusal stays out of another review", !await find("[data-toast-title]").count());
+  await go(other);
+  await page.getByText("File approval refused", { exact: true }).first().waitFor();
+  await wait(unapproved);
+  check("The file refusal is visible on return and the decision is unchanged", await find("[data-toast-title]").isVisible());
 }
