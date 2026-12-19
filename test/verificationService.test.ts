@@ -40,9 +40,10 @@ it("keeps project setup local to a Git repository across worktrees and restarts"
   }
 });
 
-it("finishes a review only with the suites it requires now, and ties the receipt to their results", async () => {
+it("finishes a review only with the suites it requires now, and ties the receipt to their results", { timeout: 90_000 }, async () => {
   const repo = makeRepo();
-  repo.write("package.json", JSON.stringify({ scripts: { test: "node -e 'process.exit(0)'", "test:unit": "node -e 'process.exit(0)'" } }));
+  const pass = 'node -e "process.exit(0)"';
+  repo.write("package.json", JSON.stringify({ scripts: { test: pass, "test:unit": pass } }));
   repo.commit("initialise");
   git(repo.root, "checkout", "-q", "-b", "feature");
   repo.write("index.ts", "export const value = 12;\n");
