@@ -23,13 +23,16 @@ Run `npx vitest run test/providerControl.test.ts` for the contract shared by the
 
 ## Review service
 
-`Reviews.open` creates one set of services for a store. HTTP and CLI callers continue to use `Reviews`. It assembles the review and item views, dispatches user actions and owns startup and shutdown. The modules under `src/core/review/` implement the individual operations.
+`Reviews.open` creates one set of services for a store. HTTP and CLI callers continue to use `Reviews`. It wires the feature services and owns startup and shutdown. The review page types and user actions live in `src/core/review/contracts.ts` and remain available from `src/core/types.ts`.
+
+- `ReviewActions` applies settlement and ownership rules before selecting a handler. Its handler map must cover every `UserAction` kind. Only `check` bypasses the write queue. The response view is read after the action releases its turn. Approval and fix receipts belong only to that response.
+- `ReviewIndex` builds Home and project listings. `ReviewViews` builds overview and item responses. Use `view` for a consistent overview. Only call `readView` inside a larger consistent read, such as Finish. The overview and Finish use the same decision calculation, but only Finish rechecks readiness against the current checkout.
 
 - `ReviewContext` owns the store, clock, events and per-review queue. Put ordered writes in `inTurn` once, at the entry point. Awaiting a second turn on the same review from inside a turn would deadlock. Different reviews can progress independently.
-- `ReviewReadings` shares Git comparisons, item contents and watch state across features. A write that changes the comparison invalidates the cached reading. A review event also invalidates in-flight reads. Wrap a multi-step read in `consistent` so it can retry if a publication crosses an await. Completion uses the inner view reader because it retries the whole readiness check.
+- `ReviewReadings` shares Git comparisons, item contents and watch state across features. A write that changes the comparison invalidates the cached reading. A review event also invalidates in-flight reads. Wrap a multi-step read in `consistent` so it can retry if a publication crosses an await.
 - Writers, session controls, planning, feedback and publication share the same session registry and round coordinator. Each service receives the operations it needs from its collaborators. Keep the runtime transport and checkout leases behind their existing owners.
 
-Use `npx vitest run test/reviewContext.test.ts test/http` to exercise the queue, overlapping reads, notifications and the HTTP contract. The HTTP suites share server setup and disposal in `test/httpHarness.ts`.
+Use `npx vitest run test/reviewContext.test.ts test/reviewDispatch.test.ts test/http` to exercise the queue, overlapping reads, notifications and the HTTP contract. The HTTP suites share server setup and disposal in `test/httpHarness.ts`.
 
 ## Investigation of the existing code
 

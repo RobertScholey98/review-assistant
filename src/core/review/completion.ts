@@ -1,3 +1,4 @@
+import type { ReviewViews } from "./views";
 import type { ReviewSessions } from "../bridge/registry";
 import { digest } from "../decisions/ranges";
 import { draftMessage, localDraft, parseDraft } from "../verification/drafts";
@@ -31,11 +32,33 @@ import type { ReviewSettings } from "./settings";
 type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
 export type SavedDecision = { at: string; token: string; head?: string; ownership?: Completion["ownership"] };
 
+export function verificationTarget(review: ReviewSummary, live: Live, project: ProjectRow): VerificationTarget {
+  // A missing tip checkout cannot start a command. Its saved process may still need stopping.
+  return {
+    id: review.id,
+    folder: live.tipCheckout ?? live.pinnedCheckout?.path ?? project.repoPath,
+    branch: live.pinnedCheckout?.branch ?? review.tip,
+    head: live.git.kind === "ok" ? live.git.tipSha : "",
+  };
+}
+
+export function decisionState(ctx: ReviewContext, sessions: Pick<ReviewSessions, "key">, view: ReviewView, verification: VerificationView | null, git: GitState) {
+  const id = view.review.id;
+  const work = outstandingWork(view);
+  const testHold = checkoutHold(verification, work, ctx.store.coordination, (owner, thread) => sessions.key(owner, thread));
+  if (testHold && !work.some(w => w.id === testHold.id)) work.push(testHold);
+  const check = readiness({ review: view, marks: ctx.store.workspace(id), verification, work });
+  const ownership = view.ownership ?? "mine";
+  const token = check.ready ? digest([id, git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
+    view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
+  return { check, testHold, ownership, token };
+}
+
 type Host = {
   readonly settings: Pick<ReviewSettings, "textAgent">;
   readonly sessions: Pick<ReviewSessions, "key" | "result" | "start">;
   readonly verification: Pick<Verification, "act" | "hasRuns" | "view">;
-  readonly readView: (id: ReviewId) => Promise<Result<ReviewView>>;
+  readonly views: Pick<ReviewViews, "view" | "readView">;
   readonly forgetApproval: (id: ReviewId) => void;
 };
 
@@ -51,16 +74,6 @@ export class ReviewCompletion {
     this.#host = host;
   }
 
-  target(review: ReviewSummary, live: Live, project: ProjectRow): VerificationTarget {
-    // A missing tip checkout cannot start a command. Its saved process may still need stopping.
-    return {
-      id: review.id,
-      folder: live.tipCheckout ?? live.pinnedCheckout?.path ?? project.repoPath,
-      branch: live.pinnedCheckout?.branch ?? review.tip,
-      head: live.git.kind === "ok" ? live.git.tipSha : "",
-    };
-  }
-
   async verify(id: ReviewId, action?: VerificationAction): Promise<Result<Completion>> {
     if (!action) return this.#completion(id);
     return this.#ctx.inTurn(id, async (): Promise<Result<Completion>> => {
@@ -71,7 +84,7 @@ export class ReviewCompletion {
       const live = await this.#reads.liveOf(review, project, true);
       if ((!(live.tipCheckout || live.pinnedCheckout) || live.git.kind !== "ok") && action.kind !== "stop_service" && action.kind !== "stop_tests")
         return fail("invalid_action", "Check out the reviewed branch or exact commit before running a command.");
-      const result = await this.#host.verification.act(this.target(review, live, project), action);
+      const result = await this.#host.verification.act(verificationTarget(review, live, project), action);
       if (!result.ok) return result;
       this.#ctx.changed(id);
       return this.#completion(id);
@@ -82,31 +95,19 @@ export class ReviewCompletion {
     return this.#ctx.consistent(id, () => this.#readCompletion(id));
   }
 
-  decisionState(view: ReviewView, verification: VerificationView | null, git: GitState) {
-    const id = view.review.id;
-    const work = outstandingWork(view);
-    const testHold = checkoutHold(verification, work, this.#ctx.store.coordination, (owner, thread) => this.#host.sessions.key(owner, thread));
-    if (testHold && !work.some(w => w.id === testHold.id)) work.push(testHold);
-    const check = readiness({ review: view, marks: this.#ctx.store.workspace(id), verification, work });
-    const ownership = view.ownership ?? "mine";
-    const token = check.ready ? digest([id, git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
-      view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
-    return { check, testHold, ownership, token };
-  }
-
   async #readCompletion(id: ReviewId): Promise<Result<Completion>> {
     const found = this.#ctx.found(id);
     if (!found) return this.#ctx.missing(id);
     const { review, project } = found;
     if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
     const live = await this.#reads.liveOf(review, project, true);
-    const read = await this.#host.readView(id);
+    const read = await this.#host.views.readView(id);
     if (!read.ok) return read;
     const view = read.data;
     const head = live.git.kind === "ok" ? live.git.tipSha : null;
     const verification: VerificationView | null = live.tipCheckout || live.pinnedCheckout || this.#host.verification.hasRuns(id)
-      ? await this.#host.verification.view(this.target(review, live, project)) : null;
-    const { check, testHold, ownership, token } = this.decisionState(view, verification, live.git);
+      ? await this.#host.verification.view(verificationTarget(review, live, project)) : null;
+    const { check, testHold, ownership, token } = decisionState(this.#ctx, this.#host.sessions, view, verification, live.git);
     if (check.ready && (view.git.kind !== "ok" || live.git.kind !== "ok" || view.git.tipSha !== live.git.tipSha ||
         view.git.baseSha !== live.git.baseSha || !await this.#reads.stillCurrent(review, project, live))) {
       return fail("invalid_action", "The comparison moved while checking readiness. Check the latest version.");
@@ -157,7 +158,7 @@ export class ReviewCompletion {
       if (!head || !agent || token !== current.data.token)
         return fail("invalid_action", "Check the current review before asking for a draft.");
       if (suggestion?.kind === "writing") return current;
-      const read = await this.#ctx.consistent(id, () => this.#host.readView(id));
+      const read = await this.#host.views.view(id);
       if (!read.ok) return read;
       const v = read.data;
       const found = this.#ctx.found(id);

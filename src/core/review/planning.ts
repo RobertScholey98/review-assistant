@@ -38,7 +38,6 @@ type Host = {
   readonly source: Pick<SourceCache, "prepare">;
   readonly rounds: Pick<Rounds, "act" | "planningInput">;
   readonly sessions: Pick<ReviewSessions, "poll" | "result" | "start">;
-  readonly view: (id: ReviewId) => Promise<Result<ReviewView>>;
 };
 
 /** Plans batches of change requests and owns the temporary folder for advice. */
@@ -151,7 +150,7 @@ export class ChangePlanning {
     }
   }
 
-  async advice(id: ReviewId, job: Advice | { key: string }): Promise<Result<AdviceResult>> {
+  async advice(id: ReviewId, job: Advice | { key: string }, view: (id: ReviewId) => Promise<Result<ReviewView>>): Promise<Result<AdviceResult>> {
     const found = this.#ctx.found(id);
     if (!found) return this.#ctx.missing(id);
     if (found.review.settledAt) return fail("invalid_action", "This review is not active in the private runtime.");
@@ -170,7 +169,7 @@ export class ChangePlanning {
     let agent = this.#host.settings.textAgent(id);
     let title = "Suggest writing preferences";
     if (job.kind === "plan") {
-      const v = await this.#host.view(id);
+      const v = await view(id);
       if (!v.ok) return v;
       if (v.data.ownership === "peer" || !v.data.rounds.open.length || job.batch !== v.data.batchToken)
         return fail("invalid_action", "The pending changes have moved. Check the batch again.");

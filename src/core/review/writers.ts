@@ -1,3 +1,4 @@
+import type { ProjectRow } from "../store";
 import { authorGuide, guidance } from "../reading";
 import { createHash, randomBytes } from "node:crypto";
 import { checkChoice, confirmPlan, generationMessage, type Plan } from "../planning";
@@ -18,7 +19,7 @@ import {
   type ThreadScope,
 } from "../types";
 import type { ReviewSessions } from "../bridge/registry";
-import { agentSetup, comparisonKey } from "../bridge/choices";
+import { agentSetup, comparisonKey, retryProblem } from "../bridge/choices";
 import { agentOptionsShape } from "../bridge/session";
 import { SETTLED_REFUSAL } from "../conversation";
 import { formatThreadMessage, threadBranch, threadTitle } from "../machines";
@@ -44,7 +45,7 @@ export class ReviewWriters {
   readonly #ctx: ReviewContext;
   readonly #reads: ReviewReadings;
   readonly #host: Host;
-  /** The thread starts in flight, each as `startKey` names it. `launch` alone adds one, and takes it out when the start is over. */
+  /** The thread starts in flight, each as `startKey` names it. `#launch` alone adds one, and takes it out when the start is over. */
   readonly #starting = new Set<string>();
 
   constructor(ctx: ReviewContext, reads: ReviewReadings, host: Host) {
@@ -79,7 +80,7 @@ export class ReviewWriters {
         this.#ctx.store.updateThread(id, retry.n, { state: "closed", closedAt: this.#ctx.at() });
         return this.#queueWriter(review, live.git.tipSha, retry.message ?? "", retry.mode);
       });
-      if (queued !== null) this.launch(id, queued);
+      if (queued !== null) this.#launch(id, queued);
       this.#ctx.changed(id);
       return ok(null);
     });
@@ -153,7 +154,7 @@ export class ReviewWriters {
       return { review: review.id, thread: this.#queueWriter(review, tipSha, input.instructions, mode) };
     });
     if (queued.thread !== null) {
-      this.launch(queued.review, queued.thread);
+      this.#launch(queued.review, queued.thread);
       this.#ctx.changed(queued.review);
     }
     return ok({ review: queued.review });
@@ -183,7 +184,7 @@ export class ReviewWriters {
     return next;
   }
 
-  launch(id: ReviewId, n: ThreadN): void {
+  #launch(id: ReviewId, n: ThreadN): void {
     const key = startKey(id, n);
     this.#starting.add(key);
     const run = this.#startSession(id, n).catch((e: unknown) => {
@@ -259,7 +260,42 @@ export class ReviewWriters {
     }
   }
 
-  isStarting(review: ReviewId, thread: ThreadN): boolean {
-    return this.#starting.has(startKey(review, thread));
+  async retryStart(review: ReviewSummary, project: ProjectRow, thread: ThreadN): Promise<Result<null>> {
+    const { id } = review;
+    const row = this.#ctx.store.thread(id, thread);
+    if (row === null) return fail("not_found", `review ${id} has no thread ${thread}`);
+    if (row.purpose !== "generate" || row.item !== null) return fail("invalid_action", "Only a review writer can be restarted.");
+    if (row.state !== "start_failed") return fail("invalid_action", "Only a thread that failed to start can be started again.");
+    const live = await this.#reads.liveOf(review, project, true);
+    if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+    const conflict = retryProblem(this.#ctx.store, id, row, live.git);
+    if (conflict) return fail("invalid_action", conflict);
+    if (this.#ctx.store.items(id).length) return fail("invalid_action", "The review already has items. Continue from the overview.");
+    this.#ctx.store.updateThread(id, row.n, { state: "starting", error: null, startSha: live.git.tipSha, activeAt: this.#ctx.at() });
+    this.#launch(id, row.n);
+    this.#ctx.changed(id);
+    return ok(null);
+  }
+
+  closeThread(id: ReviewId, thread: ThreadN): Result<null> {
+    const row = this.#ctx.store.thread(id, thread);
+    if (row === null) return fail("not_found", `review ${id} has no thread ${thread}`);
+    if (row.state !== "closed") this.#ctx.store.updateThread(id, row.n, { state: "closed", closedAt: this.#ctx.at() });
+    this.#ctx.changed(id);
+    return ok(null);
+  }
+
+  reopenThread(id: ReviewId, thread: ThreadN): Result<null> {
+    const row = this.#ctx.store.thread(id, thread);
+    if (row === null) return fail("not_found", `review ${id} has no thread ${thread}`);
+    // Removing an item closes its threads for good, and only a page that is out of date still offers one for reopening.
+    if (row.item !== null && this.#ctx.store.item(id, row.item) === null) return fail("invalid_action", `Thread ${row.n}'s item was removed, so it can't be reopened.`);
+    // It goes back to what it was. That is started when T3 has a thread for it, starting while its start still waits
+    // on T3, and otherwise a start that failed. A start in flight must not read as failed, since Retry would then
+    // ask T3 for a second thread.
+    const was = row.threadId !== null ? "started" : this.#starting.has(startKey(id, row.n)) ? "starting" : "start_failed";
+    if (row.state === "closed") this.#ctx.store.updateThread(id, row.n, { state: was, closedAt: null });
+    this.#ctx.changed(id);
+    return ok(null);
   }
 }
