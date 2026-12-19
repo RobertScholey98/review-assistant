@@ -30,6 +30,7 @@ const runtimeState = path.join(root, "t3/userdata/server-runtime.json");
 
 // Built from nothing, so no T3CODE_*, API key or real home reaches the server or its agents.
 const env = {
+  ...(process.env.DEVELOPER_DIR && { DEVELOPER_DIR: process.env.DEVELOPER_DIR }),
   HOME: home,
   USER: "smoke",
   TMPDIR: dir("tmp"),

@@ -64,9 +64,9 @@ try {
   check("Keyboard search finds a Claude model from the Codex list",
     await page.locator('[data-model-option="claude-sonnet-5-5"]:focus').count() === 1);
   await page.keyboard.press("Enter");
-  check("Switching to Claude selects Sonnet at Low", await find("[data-review-model]").getAttribute("data-review-model") === "claude-sonnet-5-5"
-    && await find('[data-review-effort="low"]').isVisible());
-  await wait('[data-effort-level="low"]:focus');
+  await wait('[data-effort-level="high"]:focus');
+  check("Switching providers selects Sonnet at the advertised Claude default", await find("[data-review-model]").getAttribute("data-review-model") === "claude-sonnet-5-5"
+    && await find('[data-review-effort="high"]').isVisible());
   check("Reasoning follows the model and shows the provider default separately", await page.locator("[data-effort-level]").count() === 3
     && !(await page.locator('[data-effort-level="medium"]').count()) && (await find('[data-effort-level="high"]').innerText()).includes("Default"));
   await page.keyboard.press("End");

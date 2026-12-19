@@ -26,6 +26,7 @@ async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
     const id = JSON.parse(output).data.review;
     await page.locator(`[data-review-card="${id}"] [data-card-open]`).click({ timeout: 15_000 });
     await page.locator("[data-writer-activity]").click({ timeout: 45_000 });
+    await page.getByRole("button", { name: "Sessions & work" }).click();
     await page.locator("[data-activity-session]").first().click({ timeout: 45_000 });
     const dialog = page.locator("[data-review-activity] [data-session-panel]");
     for (let i = 0; i < 12 && !(await dialog.innerText()).includes(reply); i++) {

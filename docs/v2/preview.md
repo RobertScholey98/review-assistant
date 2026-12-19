@@ -260,6 +260,16 @@ REVIEW_RUNTIME=private npm start
 
 For an isolated, unpacked build use `REVIEW_PREVIEW_ID=hc-$(git rev-parse --short=12 HEAD) npm run package:private` on a clean checkout. The package includes the runtime and its native dependencies. Running without the ID produces the original developer preview in `release/preview` using the general `review-assistant-v2` profile.
 
+### Offline checks
+
+After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary profiles and fixture processes. For the full offline run on macOS or Linux, install Chromium once with `npx playwright install chromium`, then run `npm run verify:v2`. It builds the app and tests startup, handoff, writer recovery, interruption after a commit, a 304-file comparison and workspace restoration. Neither command requires a runtime build or provider clients.
+
+### Checks with the built runtime
+
+Use `npm run verify:private` for the runtime lifecycle. `npm run verify:handoff` and `npm run verify:package:mac` also require the installed Codex and Claude clients. Both clients use local model fixtures. Build the preview before the packaged check.
+
+### Individual checks
+
 | Check | What it exercises |
 | --- | --- |
 | `npm run verify:workspace`, `npm run verify:restore` | Guide, pins, navigation, keyboard decisions, review switching, drafts, restart and grouped events |
