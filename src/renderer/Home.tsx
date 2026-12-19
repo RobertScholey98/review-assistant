@@ -16,6 +16,7 @@ import type { ReviewId, ReviewListing } from "../core/types";
 import type { Target } from "./navigation/notifications";
 import { plainLabel } from "./navigation/copy";
 import { Meter, tallyCounts } from "./Meter";
+import type { V1Archive, V1Review } from "../core/home";
 import { matchingReviews } from "./navigation/reviewList";
 import { arrowFocus } from "./arrowFocus";
 import { StatusMark, TONE_TEXT } from "./status";
@@ -152,6 +153,7 @@ export function HomeOverview({
   query,
   onQuery,
   archiveOpen,
+  legacy,
   onArchiveOpen,
   privateRuntime,
   reviews,
@@ -167,6 +169,7 @@ export function HomeOverview({
   query: string;
   onQuery: (value: string) => void;
   archiveOpen: boolean;
+  legacy?: V1Archive & { settle: (id: ReviewId) => void; regenerate: (review: V1Review) => void };
   onArchiveOpen: (open: boolean) => void;
   privateRuntime: boolean;
   /** Null while the first list is loading. */
@@ -191,7 +194,26 @@ export function HomeOverview({
     search.current?.focus();
   };
   const failed = reviews === null && error !== null;
-  const empty = reviews !== null && reviews.length === 0;
+  const empty = reviews !== null && reviews.length === 0 && !legacy?.reviews.length;
+  const old = matchingReviews(legacy?.reviews ?? [], query);
+  const pending = old.filter(r => !r.settledAt);
+  const retired = old.filter(r => r.settledAt);
+  const matchCount = matches.length + old.length;
+  const archivedCount = settled.length + retired.length;
+  const v1Rows = (rows: V1Review[]) => legacy && rows.length > 0 && (
+    <ul className="mb-3 grid divide-y divide-border rounded-xl border border-border bg-card p-1">
+      {rows.map(r => (
+        <li key={r.id} data-v1-review={r.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+          <div className="mr-auto min-w-0 flex-1 basis-menu wrap-anywhere">
+            <p className="text-sm font-medium">{r.title}</p>
+            <p className="text-xs text-fg-muted">V1 · {r.projectName} · {r.tip} into {r.base}</p>
+          </div>
+          {!r.settledAt && <Button variant="ghost" onClick={() => legacy.settle(r.id)}>Settle</Button>}
+          <Button variant="outline" onClick={() => legacy.regenerate(r)}>Regenerate</Button>
+        </li>
+      ))}
+    </ul>
+  );
   const row = (r: ReviewListing) => (
     <li key={r.id} className="grid min-w-0">
       <ReviewRow review={r} privateRuntime={privateRuntime} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
@@ -262,6 +284,7 @@ export function HomeOverview({
         )}
       >
         <div className="mx-auto flex min-h-full max-w-page flex-col pt-1 pb-6">
+          {legacy?.problem && <p role="alert" className="py-3 text-sm text-warning">{legacy.problem}</p>}
           {failed ? (
             <Empty align="start" tone="danger" className="flex-none pt-0" data-home-error>
               <EmptyHeader>
@@ -304,9 +327,13 @@ export function HomeOverview({
             </ul>
           ) : (
             <>
-              <span role="status" className="sr-only">{filtering && `${matches.length} matching review${matches.length === 1 ? "" : "s"}`}</span>
+              <span role="status" className="sr-only">{filtering && `${matchCount} matching review${matchCount === 1 ? "" : "s"}`}</span>
+              {pending.length > 0 && (
+                <p className="pb-2 text-sm text-fg-muted">V1 reviews are retired. Settle moves them to Archived. Regenerate lets you check the comparison before starting a new review.</p>
+              )}
+              {v1Rows(pending)}
               {active.length > 0 && list(active)}
-              {filtering && !matches.length ? (
+              {filtering && !matchCount ? (
                 <Empty>
                   <EmptyHeader>
                     <EmptyTitle>No matching reviews</EmptyTitle>
@@ -314,12 +341,12 @@ export function HomeOverview({
                   </EmptyHeader>
                   <EmptyContent><Button onClick={clear}>Clear search</Button></EmptyContent>
                 </Empty>
-              ) : !active.length && !filtering && (
+              ) : !active.length && !pending.length && !filtering && (
                 <p className="py-3 text-sm text-fg-muted" data-all-settled>
                   {privateRuntime ? "All reviews are archived." : "Every review is settled."}
                 </p>
               )}
-              {settled.length > 0 && (
+              {archivedCount > 0 && (
                 <Collapsible open={filtering || archiveOpen} onOpenChange={onArchiveOpen} data-settled-group>
                   {filtering ? (
                     <h2 className="mt-4 text-sm font-medium text-fg-muted">{archiveLabel}</h2>
@@ -327,10 +354,13 @@ export function HomeOverview({
                     <CollapsibleTrigger className="group/fold mt-4 flex h-7 items-center gap-1 rounded-md pr-2 text-sm font-medium text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring" data-home-settled>
                       <ChevronRight aria-hidden className="size-4 transition-transform group-data-[panel-open]/fold:rotate-90" />
                       {archiveLabel}
-                      <Count className="pl-1">{settled.length}</Count>
+                      <Count className="pl-1">{archivedCount}</Count>
                     </CollapsibleTrigger>
                   )}
-                  <CollapsibleContent className="pt-3">{list(settled)}</CollapsibleContent>
+                  <CollapsibleContent className="pt-3">
+                    {v1Rows(retired)}
+                    {settled.length > 0 && list(settled)}
+                  </CollapsibleContent>
                 </Collapsible>
               )}
             </>

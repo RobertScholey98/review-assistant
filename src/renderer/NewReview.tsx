@@ -1,6 +1,7 @@
 import { ArrowLeft, FolderGit2, FolderOpen, GitBranch, GitPullRequest } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Callout } from "@/components/ui/callout";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -12,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Truncate } from "@/components/ui/truncate";
 import { Segmented } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
+import type { V1Review } from "../core/home";
 import type { PlannedReview, RepoInfo, ReviewId, ReviewListing } from "../core/types";
 import type { Api } from "./api";
 import { comparison, launch, proposal, type Draft } from "./planning/choices";
@@ -45,8 +47,9 @@ function BranchSelect({ label, value, onChange, branches, disabled, data }: { la
   );
 }
 
-export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus, privateRuntime, reviews = [], initialPath = "" }: {
+export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus, privateRuntime, reviews = [], legacy, initialPath = "" }: {
   initialPath?: string;
+  legacy?: V1Review;
   finalFocus?: () => HTMLElement | boolean;
   reviews?: readonly ReviewListing[];
   api: Api;
@@ -63,8 +66,9 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const [tip, setTip] = useState("");
   const [url, setUrl] = useState("");
   const [source, setSource] = useState<"local" | "pr">("local");
-  const [ownership, setOwnership] = useState<PlannedReview["ownership"]>("mine");
-  const [title, setTitle] = useState("");
+  const [ownership, setOwnership] = useState<PlannedReview["ownership"]>(legacy ? "peer" : "mine");
+  const [title, setTitle] = useState(legacy?.title ?? "");
+  const [confirmed, setConfirmed] = useState<string | null>(null);
   const [instructions, setInstructions] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,7 +82,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const info = repo.kind === "ok" ? repo.info : null;
   const recent = Array.from(new Set(reviews.flatMap(r => typeof r.checkoutPath === "string" && r.checkoutPath ? [r.checkoutPath] : []))).slice(0, 3);
   const same = base !== "" && base === tip;
-  const manualRefs = privateRuntime && info && (info.current === null || info.branches.length < 2);
+  const manualRefs = privateRuntime && info && (!!legacy || info.current === null || info.branches.length < 2);
   const input = useMemo(() => open && privateRuntime && info ? comparison(folder, base, tip, pr ? url : null) : null, [open, privateRuntime, info, folder, base, tip, pr, url]);
   const { inspection, refresh } = useInspection(api, input, !!manualRefs);
   const plan = inspection.kind === "ready" ? inspection.plan : null;
@@ -88,7 +92,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const chapterCount = chapters.length;
   const outlineOnly = revising && !plan.questions.length;
   const valid = !planned || draft.chapters.every((c) => c.title.trim());
-  const ready = !starting && !!info && (privateRuntime ? !!plan && !loading && !!agent.model.trim() : !!base && !!tip && !same);
+  const ready = !starting && !!info && (!legacy || confirmed === plan?.token) && (privateRuntime ? !!plan && !loading && !!agent.model.trim() : !!base && !!tip && !same);
   const fallbackTitle = privateRuntime ? plan?.title : tip && base ? `${tip} against ${base}` : "";
 
   useEffect(() => {
@@ -100,6 +104,11 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
       if (!result.ok) return setRepo({ kind: "failed", message: result.error.message });
       const info = result.data;
       setRepo({ kind: "ok", info });
+      if (legacy) {
+        setBase(legacy.base);
+        setTip(legacy.tip);
+        return;
+      }
       const nextTip = info.current ?? (privateRuntime ? "" : info.branches[0] ?? "");
       setTip(nextTip);
       setBase(info.defaultBase && info.defaultBase !== nextTip ? info.defaultBase : info.branches.find((b) => b !== nextTip) ?? "");
@@ -108,7 +117,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
       active = false;
       clearTimeout(timer);
     };
-  }, [api, open, folder, privateRuntime]);
+  }, [api, open, folder, privateRuntime, legacy]);
 
   const changePath = (value: string, picked = false) => {
     pickedPath.current = picked ? value.trim() : "";
@@ -138,7 +147,10 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     setError(null);
     try {
       const result = privateRuntime && input && plan
-        ? await api.createPlan(launch(input, plan, planned && !skip ? draft : null, instructions, title, ownership, agent))
+        ? await api.createPlan({
+            ...launch(input, plan, planned && !skip ? draft : null, instructions, title, ownership, agent),
+            ...(legacy && { regeneratedFrom: legacy.id }),
+          })
         : await api.newReview({ path: folder, title: title.trim() || fallbackTitle || "", base, tip, instructions: instructions.trim() });
       if (!result.ok) return setError(result.error.message);
       close();
@@ -174,9 +186,12 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
           }
         }}
       >
-        <DialogHeader heading={revising ? "Plan with me" : "New review"}>
+        <DialogHeader heading={revising ? "Plan with me" : legacy ? "Regenerate v1 review" : "New review"}>
           {revising && <PlanIdentity plan={plan} />}
-          {privateRuntime && !revising && (
+          {legacy && !revising && (
+            <p className="text-sm text-fg-muted">Branches may have moved since v1. Check the folder and revisions or enter full commit IDs. The new review uses private feedback and Ask first. Old decisions and drafts stay in v1.</p>
+          )}
+          {privateRuntime && !legacy && !revising && (
             <Segmented aria-label="Comparison source" itemData="plan-source" fit="content" value={source}
               onValueChange={value => { if (starting) return; setSource(value); setOwnership(value === "local" ? "mine" : "peer"); setError(null); }}
               options={[
@@ -243,7 +258,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                     <FieldLabel aside="optional">Title</FieldLabel>
                     <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={fallbackTitle || "Named after the comparison"} data-review-title-field />
                   </label>
-                  {privateRuntime && (
+                  {privateRuntime && !legacy && (
                     <div className="grid min-w-0 gap-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         <FieldLabel>Whose changes?</FieldLabel>
@@ -309,6 +324,13 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
             </div>
           )}
         </div>
+        {legacy && plan && (
+          <label className="flex shrink-0 items-center gap-2 px-5 py-2 text-sm">
+            <Checkbox data-v1-confirm checked={confirmed === plan.token} disabled={starting}
+              onCheckedChange={checked => setConfirmed(checked ? plan.token : null)} />
+            Review the current commits · {plan.tip.sha.slice(0, 10)} into {plan.base.sha.slice(0, 10)}
+          </label>
+        )}
         {error && (
           <Callout role="alert" tone="danger" layout="strip" heading="The review didn't start" data-new-review-error actions={plan && <Button onClick={recheck}>Refresh comparison</Button>}>
             <p className="max-h-shot overflow-y-auto wrap-anywhere">{error}</p>

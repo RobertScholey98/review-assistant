@@ -7,6 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { checkChoice, confirmPlan, generationMessage, type Plan, type ReviewGuide } from "./planning";
+import type { HomeReviews, V1Archive } from "./home";
 import type { PlannedReview } from "./types";
 import { ReviewSessions } from "./bridge/registry";
 import type { SessionControl } from "./bridge/session";
@@ -893,6 +894,25 @@ export class Reviews {
   }
 
 
+  async home(archive?: V1Archive): Promise<Result<HomeReviews>> {
+    const list = await this.list({ includeCheckout: true });
+    if (!list.ok) return list;
+    if (!archive) return ok({ reviews: list.data });
+    const decisions = this.#store.v1Resolutions();
+    const reviews = archive.reviews.flatMap(review => {
+      const decision = decisions.get(review.id);
+      if (decision?.replacement) return [];
+      return [decision ? { ...review, settledAt: decision.settledAt } : review];
+    });
+    return ok({ reviews: list.data, legacy: { ...archive, reviews } });
+  }
+
+  settleV1(source: ReviewId): Result<null> {
+    this.#store.resolveV1(source, this.#at(), null);
+    this.#emit({ kind: "reviews" });
+    return ok(null);
+  }
+
   async list({ includeCheckout = false }: { includeCheckout?: boolean } = {}): Promise<Result<ReviewListing[]>> {
     const listings: ReviewListing[] = [];
     for (const review of this.#store.reviews()) {
@@ -1451,15 +1471,15 @@ export class Reviews {
       if (setup.token !== change.token) return fail("invalid_action", "The comparison or writer settings changed. Reopen the settings to see what changed.");
       const retry = change.retry && setup.retry ? this.#store.thread(id, setup.retry.thread) : null;
       if (change.retry && (!retry || setup.retry?.blocked)) return fail("invalid_action", setup.retry?.blocked ?? "This writer can no longer be retried.");
-      this.#store.transaction(() => {
+      if (retry && live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+      const queued = this.#store.transaction(() => {
         this.#store.setLocal(id, "settings", "agent", { access: "ask", ...choice.data });
         this.#store.setLocal(id, "settings", "agentVersion", randomBytes(16).toString("hex"));
-        if (retry) this.#store.updateThread(id, retry.n, { state: "closed", closedAt: this.#at() });
+        if (!retry || live.git.kind !== "ok") return null;
+        this.#store.updateThread(id, retry.n, { state: "closed", closedAt: this.#at() });
+        return this.#queueWriter(review, live.git.tipSha, retry.message ?? "", retry.mode);
       });
-      if (retry) {
-        const started = this.#startWriter(review, live, retry.message ?? "", retry.mode);
-        if (!started.ok) return started;
-      }
+      if (queued !== null) this.#launch(id, queued);
       this.#changed(id);
       return ok(null);
     });
@@ -2133,6 +2153,8 @@ export class Reviews {
     if (request.agent?.access === "read-only") return fail("invalid_action", "The writer needs permission to save the review. Choose Ask first.");
     if (request.ownership === "peer" && request.agent?.access === "write")
       return fail("invalid_action", "Use Ask first when reviewing a teammate’s work.");
+    if (request.regeneratedFrom && (request.ownership !== "peer" || request.input.url !== undefined || !request.input.base || !request.input.tip))
+      return fail("invalid_action", "Confirm both local revisions and use private feedback for a v1 review.");
     const checked = await confirmPlan(request.input, request.token);
     if (!checked.ok) return checked;
     const plan = checked.data;
@@ -2141,11 +2163,11 @@ export class Reviews {
     const instructions = generationMessage(plan, choice.data);
     return this.createReview({
       path: plan.project.path, title: request.title, base: plan.base.ref, tip: plan.tip.ref, instructions,
-    }, { plan, ownership: request.ownership, agent: request.agent });
+    }, { plan, ownership: request.ownership, agent: request.agent, regeneratedFrom: request.regeneratedFrom });
   }
 
   /** The New review dialog: an empty review and the session that writes it. */
-  async createReview(input: NewReviewInput, settings?: Pick<PlannedReview, "agent" | "ownership"> & { plan: Plan }): Promise<Result<{ readonly review: ReviewId }>> {
+  async createReview(input: NewReviewInput, settings?: Pick<PlannedReview, "agent" | "ownership" | "regeneratedFrom"> & { plan: Plan }): Promise<Result<{ readonly review: ReviewId }>> {
     const prepared = await this.#prepare(input, true);
     if (!prepared.ok) return prepared;
     const { project, title } = prepared.data;
@@ -2157,8 +2179,16 @@ export class Reviews {
       return fail("invalid_action", "The comparison changed while starting. Refresh the preview and check it again.");
     const agent = settings?.agent ? ok(settings.agent) : this.agentDefaults();
     if (this.privateRuntime && !agent.ok) return agent;
-    this.#store.transaction(() => {
+    const checkout = live.tipCheckout ?? live.pinnedCheckout?.path;
+    const mode: ThreadMode = checkout && (this.privateRuntime || samePath(checkout, project.repoPath)) ? "tip" : "worktree";
+    const tipSha = live.git.tipSha;
+    const queued = this.#store.transaction(() => {
+      // Claim a v1 source in the same transaction as its replacement, before dispatch.
+      const source = settings?.regeneratedFrom;
+      const previous = source && this.#store.v1Resolutions().get(source)?.replacement;
+      if (previous) return { review: previous, thread: null };
       this.#store.insertReview(review);
+      if (source) this.#store.resolveV1(source, review.createdAt, review.id);
       if (this.privateRuntime && agent.ok) {
         this.#store.setLocal(review.id, "settings", "agent", { access: "ask", ...agent.data });
         this.#store.setLocal(review.id, "settings", "generationComparison", comparisonKey(live.git));
@@ -2166,51 +2196,41 @@ export class Reviews {
       if (settings) {
         this.#store.setLocal(review.id, "settings", "ownership", settings.ownership);
         this.#store.setLocal(review.id, "settings", "plan", {
+          ...(source && { instructionsHash: createHash("sha256").update(input.instructions).digest("hex") }),
           token: settings.plan.token, checkout: settings.plan.checkout.path, source: settings.plan.source, base: settings.plan.base, tip: settings.plan.tip, mergeBase: settings.plan.mergeBase,
         });
       }
+      return { review: review.id, thread: this.#queueWriter(review, tipSha, input.instructions, mode) };
     });
-    // Writing a review changes no code, so it runs in the project folder when that already has the tip out, where the
-    // app's dependencies are installed for screenshots; otherwise it gets a worktree of the tip.
-    const checkout = live.tipCheckout ?? live.pinnedCheckout?.path;
-    const mode: ThreadMode = checkout && (this.privateRuntime || samePath(checkout, project.repoPath)) ? "tip" : "worktree";
-    const started = this.#startWriter(review, live, input.instructions, mode);
-    if (!started.ok) return started;
-    this.#changed(review.id);
-    return ok({ review: review.id });
+    if (queued.thread !== null) {
+      this.#launch(queued.review, queued.thread);
+      this.#changed(queued.review);
+    }
+    return ok({ review: queued.review });
   }
 
   // ---- threads ----
 
-  /**
-   * Writes the row of the thread that writes the review, and starts it in T3 without waiting: the window shows
-   * "Starting in T3" until T3 answers. It is the one thread of the review the window starts.
-   */
-  #startWriter(review: ReviewSummary, live: Live, message: string, mode: ThreadMode): Result<ThreadN> {
-    if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+  /** Save the writer in the caller's transaction so startup recovery sees even an interrupted launch. */
+  #queueWriter(review: ReviewSummary, tipSha: string, message: string, mode: ThreadMode): ThreadN {
     const scope: ThreadScope = { kind: "review", purpose: "generate" };
-    const tipSha = live.git.tipSha;
-    const n = this.#store.transaction(() => {
-      const next = this.#store.nextThreadN(review.id);
-      this.#store.insertThread({
-        review: review.id,
-        n: next,
-        item: null,
-        purpose: scope.purpose,
-        threadId: null,
-        title: threadTitle(scope, null, review.title),
-        message: message.trim(),
-        mode,
-        branch: mode === "worktree" ? threadBranch(review.id, scope, next) : null,
-        startSha: tipSha,
-        state: "starting",
-        settles: false,
-        createdAt: this.#at(),
-      });
-      return next;
+    const next = this.#store.nextThreadN(review.id);
+    this.#store.insertThread({
+      review: review.id,
+      n: next,
+      item: null,
+      purpose: scope.purpose,
+      threadId: null,
+      title: threadTitle(scope, null, review.title),
+      message: message.trim(),
+      mode,
+      branch: mode === "worktree" ? threadBranch(review.id, scope, next) : null,
+      startSha: tipSha,
+      state: "starting",
+      settles: false,
+      createdAt: this.#at(),
     });
-    this.#launch(review.id, n);
-    return ok(n);
+    return next;
   }
 
   /**

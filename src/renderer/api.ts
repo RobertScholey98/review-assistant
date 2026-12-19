@@ -18,7 +18,6 @@ import type {
   RepoInfo,
   Result,
   ReviewId,
-  ReviewListing,
   ReviewView,
   UserAction,
   ThreadN,
@@ -31,7 +30,8 @@ import type {
  * two ends of them.
  */
 export type Api = {
-  reviews(): Promise<Result<ReviewListing[]>>;
+  settleV1(id: ReviewId): Promise<Result<null>>;
+  home(): Promise<Result<import("../core/home").HomeReviews>>;
   /** Makes an empty review and starts the T3 thread that writes it. */
   session(id: ReviewId, key: string): Promise<Result<SessionActivity>>;
   control(id: ReviewId, key: string | ThreadN, action: import("../core/bridge/session").SessionControl): Promise<Result<import("../core/bridge/session").ControlAck>>;
@@ -188,7 +188,7 @@ export function createApi(token: string): Api {
   }
 
   return {
-    reviews: () => call("GET", "/v1/ui/reviews"),
+    home: () => call("GET", "/v1/ui/home"),
     session: (id, key) => call("GET", `/v1/ui/reviews/${id}/session/${key}`),
     control: (id, key, action) => call("POST", `/v1/ui/reviews/${id}/session/${key}/control`, action),
     journal: (id, before) => call("GET", `/v1/ui/reviews/${id}/journal` + (before === undefined ? "" : "?before=" + before)),
@@ -249,6 +249,7 @@ export function createApi(token: string): Api {
     pickFolder: () => call("POST", "/v1/ui/pick-folder"),
     prefs: () => call("GET", "/v1/ui/prefs"),
     setPrefs: (patch) => call("POST", "/v1/ui/prefs", patch),
+    settleV1: id => call("POST", `/v1/ui/legacy/${id}/settle`, {}),
     about: () => call("GET", "/v1/ui/about"),
     installSkill: () => call("POST", "/v1/ui/skill/install"),
     update: () => call("GET", "/v1/ui/update"),

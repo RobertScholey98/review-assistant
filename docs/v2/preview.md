@@ -2,6 +2,15 @@
 
 Review Assistant runs its own review service and writer sessions by default. Leave T3 Code closed. The desktop and CLI share `~/Library/Application Support/review-assistant-v2` unless you set `REVIEW_HOME` or open a revision-specific build.
 
+## Upgrading from v1
+
+Close v1 and open the regular v2 app on the same machine. With `REVIEW_HOME` unset, Home lists the old reviews by title, project and revisions. The original database and attachments stay in the v1 folder. Custom profiles and revision-specific previews skip this step.
+
+- **Settle** moves a v1 entry to **Archived** in v2. You can still regenerate it there. Reviews already settled in v1 start there.
+- **Regenerate** opens a comparison. Check the folder, tip and base. Branches may have moved, so enter full commit IDs if you want a specific pair. Confirm the displayed commits and start the writer to create a fresh review with the current instructions, private feedback and **Ask first**. No v1 conversations, decisions or drafts carry over.
+
+The new review replaces the v1 entry on Home. If its writer fails, retry from that review. Deleting the replacement makes the original available in **Archived** again while the v1 profile is present.
+
 ## Open the separate Apple Silicon build
 
 Open the supplied `release/hc-<revision>/mac-arm64/Review Assistant.app`. Each build has its own application ID and data folder under `~/Library/Application Support/review-assistant-v2-hc-<revision>`. The bundled CLI finds that same folder. Leave `REVIEW_HOME` unset. An explicit value overrides the default.
@@ -262,7 +271,7 @@ For an isolated, unpacked build use `REVIEW_PREVIEW_ID=hc-$(git rev-parse --shor
 
 ### Offline checks
 
-After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary profiles and fixture processes. For the full offline run on macOS or Linux, install Chromium once with `npx playwright install chromium`, then run `npm run verify:v2`. It builds the app and tests startup, handoff, writer recovery, interruption after a commit, a 304-file comparison and workspace restoration. Neither command requires a runtime build or provider clients.
+After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary profiles and fixture processes. For the full offline run on macOS or Linux, install Chromium once with `npx playwright install chromium`, then run `npm run verify:v2`. It builds the app and tests startup, v1 settlement and regeneration, handoff, writer recovery, interruption after a commit, a 304-file comparison and workspace restoration. Neither command requires a runtime build or provider clients.
 
 ### Checks with the built runtime
 

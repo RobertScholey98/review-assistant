@@ -1333,6 +1333,7 @@ export type UserAction =
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type PlannedReview = {
+  readonly regeneratedFrom?: ReviewId;
   input: import("./planning/types").PlanInput;
   token: string;
   choice: import("./planning/types").PlanChoice;

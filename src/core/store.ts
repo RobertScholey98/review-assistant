@@ -285,6 +285,14 @@ const MIGRATIONS: readonly Migration[] = [
     PRIMARY KEY(review_id, namespace, name)
   );
   `,
+  // A settled source remains available in Archived, including after its replacement is deleted.
+  `
+  CREATE TABLE IF NOT EXISTS v1_resolution (
+    source_id TEXT PRIMARY KEY,
+    settled_at TEXT NOT NULL,
+    replacement TEXT REFERENCES review(id) ON DELETE SET NULL
+  );
+  `,
 ];
 
 type Row = Record<string, unknown>;
@@ -1394,6 +1402,19 @@ export class Store {
   }
   deleteBlob(hash: BlobHash): void {
     this.#run("DELETE FROM blob WHERE hash = ?", hash);
+  }
+
+  v1Resolutions() {
+    return new Map(this.#all("SELECT * FROM v1_resolution").map(row => [
+      str(row.source_id) as ReviewId,
+      { settledAt: str(row.settled_at), replacement: strOrNull(row.replacement) as ReviewId | null },
+    ]));
+  }
+
+  resolveV1(source: ReviewId, at: string, replacement: ReviewId | null): void {
+    this.#run(`INSERT INTO v1_resolution(source_id, settled_at, replacement) VALUES (?, ?, ?)
+      ON CONFLICT(source_id) DO UPDATE SET replacement = excluded.replacement
+      WHERE v1_resolution.replacement IS NULL`, source, at, replacement);
   }
 
   // ---- preferences ----

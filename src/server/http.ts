@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { readV1Archive } from "./v1";
 import type { AppAbout, SkillHost } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
 import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
@@ -330,6 +331,9 @@ export type HttpOptions = {
 
 export function createHttpHandler(options: HttpOptions, port: () => number) {
   const { service, updates } = options;
+  const archive = service.privateRuntime ? readV1Archive(options.home) : undefined;
+  const hasSource = (id: ReviewId) => archive?.reviews.some(review => review.id === id);
+  const missingSource = { ok: false, error: { code: "invalid_action", message: "That v1 review is unavailable." } } as const;
   const streams = new Set<ServerResponse>();
   let closing = false;
 
@@ -548,9 +552,12 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       handle: async ({ body }) => {
         const request = parseBody(z.strictObject({
           input: planInputSchema, token: z.string().min(1).max(300), title: z.string().trim().min(1),
+          regeneratedFrom: zBranded(z.string(), parseReviewId, "review id").optional(),
           choice: planChoiceSchema, ownership: z.enum(["mine", "peer"]), agent: agentOptionsShape.optional(),
         }), body);
-        return request.ok ? service.createPlan(request.data) : request;
+        if (!request.ok) return request;
+        if (request.data.regeneratedFrom && !hasSource(request.data.regeneratedFrom)) return missingSource;
+        return service.createPlan(request.data);
       },
     },
     { method: "GET", path: /^\/v1\/ui\/agent-defaults$/, auth: "ui", handle: async () => service.agentDefaults() },
@@ -609,6 +616,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.finish(id, parsed.data.token) : parsed;
       }),
     },
+    {
+      method: "POST", path: /^\/v1\/ui\/legacy\/([^/]+)\/settle$/, auth: "ui",
+      handle: withReview(async id => hasSource(id) ? service.settleV1(id) : missingSource),
+    },
+    { method: "GET", path: /^\/v1\/ui\/home$/, auth: "ui", handle: () => service.home(archive) },
     { method: "GET", path: /^\/v1\/ui\/reviews$/, auth: "ui", handle: () => service.list({ includeCheckout: true }) },
     {
       method: "POST",
