@@ -29,6 +29,14 @@ Register a handler under the same name in `src/server/http.ts`. TypeScript check
 
 Keep the agent wire format stable for existing writers. The compatibility test compares every method, access group, transport and path pattern against the pre-refactor server in `test/fixtures/httpRoutes.txt`. The reviews-only UI listing remains available to the verification harness while the window uses Home. Run `npx vitest run test/http test/renderer/httpClient.test.ts` to exercise the routes and clients.
 
+## Renderer
+
+The app keys each workspace by review ID. In `src/renderer/workspace`, `useReviewData` orders overlapping reads, checks and actions. A failed action can own a notice without supplying a view. Leaving the workspace retires both channels. `useReviewDecisions` checks the displayed item and decision token before approval. Pane layout, focus and movement live in `panes/useWorkspacePanes.ts` and `panes/usePaneMoves.ts`.
+
+`Chains.tsx` places conversations beside the document. Components under `feedback/` render cards, entries and whole-review comments. They use `WordsBox` and share delivery state by review and draft key in the renderer. A pending send follows the draft between placements. Only an accepted send clears the matching words. Cards and the rounds toolbar share one pending retry per round.
+
+Run `npm run verify:workspace` and `npm run verify:restore` for reading and draft continuity. The pane walkthroughs are `npm run verify:panes`, `npm run verify:pane-windows` and `npm run verify:pane-drags`.
+
 ## Review storage
 
 `Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4 and any missing verification tables or index are brought up to date in one transaction. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.

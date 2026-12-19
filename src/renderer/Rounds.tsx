@@ -1,3 +1,4 @@
+import { deliveryFor } from "./feedback/commentDelivery";
 import { batchQuestions, SharedQuestions, sharingLabel } from "./feedback/SharedQuestions";
 import { Prose } from "./page";
 import { BatchPlan } from "./document/BatchPlan";
@@ -291,7 +292,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                           name={`round ${round.n}`}
                           blocked={retryBlocked(round.kind, review.review.tip, review.tipCheckout) ?? (round.kind === "tighten" ? null : writeBlocked(review))}
                           retry={async () => {
-                            if (!(await act({ kind: "retry_round", round: round.n }))) return;
+                            if (!(await deliveryFor(review.review.id).retry({ kind: "retry_round", round: round.n }, act))) return;
                             say(`${underwayTitle(round)} was sent again.`);
                             // Retry goes once the round is at work again, so its row keeps the focus.
                             document.querySelector<HTMLElement>(`[data-underway-round="${round.n}"]`)?.focus();

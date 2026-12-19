@@ -1,11 +1,11 @@
-import { useContext, useId, useReducer, useRef, useState, type Ref } from "react";
+import { useContext, useId, useLayoutEffect, useReducer, useRef, useState, type Ref } from "react";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "cn";
 import { type ChainView } from "../../core/types";
 import { CommentActions, PendingComment, composerField, composerSurface, useAccess } from "./Composer";
 import { useComposerPosition } from "./position";
 import { clarificationPair, directFollowUp, seenIn } from "./conversation";
-import { chordOf, chainName, draftKey, type DraftFor, type Press } from "../chainPage";
+import { chordOf, chainName, draftKey, type DraftFor } from "../chainPage";
 import { Prose } from "../page";
 import { type Refusal, type Submission, ChainContext } from "./chainActions";
 
@@ -60,6 +60,8 @@ export function WordsBox({
 }) {
   const chains = useContext(ChainContext);
   const key = draftKey(draft);
+  const delivery = chains?.delivery;
+  useLayoutEffect(() => delivery?.draw(key), [delivery, key]);
   const line = useId();
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const words = useRef<HTMLTextAreaElement | null>(null);
@@ -82,15 +84,9 @@ export function WordsBox({
     (!existing || existing.entries.some(entry => entry.kind === "request"));
   const pending = existing ? clarificationPair(existing) : undefined;
   const said = !sending && text.trim() !== "";
-  const can: Record<Press, boolean> = { ask: said, request: said };
   const write = (next: string) => {
-    if (next === "") {
-      chains.drafts.delete(key);
-      if (access === "change") select("auto");
-    }
-    else chains.drafts.set(key, next);
-    // A refusal said why the words before these were not taken, so changing them takes it away. A send on its way stays.
-    if (chains.sent.get(key)?.kind === "refused") chains.setSent(key, null);
+    chains.delivery.write(key, next);
+    if (next === "" && access === "change") select("auto");
     redraw();
   };
   const hold = (el: HTMLTextAreaElement | null) => {
@@ -99,15 +95,12 @@ export function WordsBox({
     else if (boxRef != null) boxRef.current = el;
   };
   const send = async (as: Submission) => {
-    if (typeof as === "string" ? !can[as] : !said) return;
+    if (!said) return;
     // The button is about to switch off, so the caret goes to the box rather than fall to the page, where Esc would miss it.
     words.current?.focus({ preventScroll: true });
-    chains.setSent(key, { kind: "sending" });
-    const refusal = await confirm(text.trim(), typeof as === "string" ? as : { ...as, seen: "quote" in draft ? seen : seenIn(review) });
-    if (!refusal) select("auto");
-    // The words go from the drafts before the page draws again, so whichever box shows them by then is empty.
-    if (refusal === null) chains.drafts.delete(key);
-    chains.setSent(key, refusal === null ? null : { kind: "refused", refusal });
+    const accepted = await chains.delivery.submit(key, text, (words) =>
+      confirm(words, typeof as === "string" ? as : { ...as, seen: "quote" in draft ? seen : seenIn(review) }));
+    if (accepted) select("auto");
   };
   const shown = !reveal || inside || text !== "" || sent !== undefined;
   const described = [describedBy, pending?.reply ? line + "-clarification" : undefined, (shown ? line : undefined)].filter((id) => id !== undefined).join(" ") || undefined;
@@ -141,7 +134,6 @@ export function WordsBox({
           aria-busy={sending || undefined}
           aria-describedby={described}
           className={cn(composerField, "max-h-shot overflow-y-auto", sending && "text-fg-muted",
-            false,
             "min-h-8")}
           data-chain-words
         />

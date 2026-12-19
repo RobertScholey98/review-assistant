@@ -1,0 +1,89 @@
+import type { ReviewId, UserAction } from "../../core/types";
+import type { Act } from "../api";
+import { commentDraftsOf } from "../chainDrafts";
+
+export type Refusal = { readonly title: string; readonly why: string };
+type Sent = { readonly kind: "sending" } | { readonly kind: "refused"; readonly refusal: Refusal };
+
+/** A draft can move between surfaces while a send is pending. Always check the live
+ * draft and receipt together, even when a second event arrives before React redraws. */
+class CommentDelivery {
+  readonly drafts: Map<string, string>;
+  readonly #listeners = new Set<() => void>();
+  readonly #boxes = new Map<string, number>();
+  readonly #retries = new Set<string>();
+  #sent: ReadonlyMap<string, Sent> = new Map();
+
+  constructor(id: ReviewId) {
+    this.drafts = commentDraftsOf(id);
+  }
+
+  snapshot = () => this.#sent;
+  subscribe = (redraw: () => void) => {
+    this.#listeners.add(redraw);
+    return () => { this.#listeners.delete(redraw); };
+  };
+
+  draw(key: string) {
+    this.#boxes.set(key, (this.#boxes.get(key) ?? 0) + 1);
+    return () => {
+      const left = (this.#boxes.get(key) ?? 1) - 1;
+      if (left > 0) this.#boxes.set(key, left);
+      else this.#boxes.delete(key);
+    };
+  }
+
+  drawn(key: string) {
+    return this.#boxes.has(key);
+  }
+
+  #update(key: string, status: Sent | null) {
+    const next = new Map(this.#sent);
+    if (status === null) next.delete(key);
+    else next.set(key, status);
+    this.#sent = next;
+    for (const redraw of this.#listeners) redraw();
+  }
+
+  write(key: string, text: string) {
+    if (text) this.drafts.set(key, text);
+    else this.drafts.delete(key);
+    if (this.#sent.get(key)?.kind === "refused") this.#update(key, null);
+  }
+
+  async submit(key: string, text: string, confirm: (words: string) => Promise<Refusal | null>): Promise<boolean> {
+    if (this.#sent.get(key)?.kind === "sending" || this.drafts.get(key) !== text || !text.trim()) return false;
+    this.#update(key, { kind: "sending" });
+    let refusal: Refusal | null = null;
+    try {
+      refusal = await confirm(text.trim());
+      if (refusal || this.drafts.get(key) !== text) return false;
+      this.drafts.delete(key);
+      return true;
+    } finally {
+      this.#update(key, refusal && this.drafts.get(key) === text ? { kind: "refused", refusal } : null);
+    }
+  }
+
+  async retry(action: Extract<UserAction, { kind: "retry_round" | "retry_ask" }>, act: Act): Promise<boolean> {
+    const key = action.kind === "retry_round" ? "round/" + action.round : "ask/" + action.chain;
+    if (this.#retries.has(key)) return false;
+    this.#retries.add(key);
+    try {
+      return await act(action);
+    } finally {
+      this.#retries.delete(key);
+    }
+  }
+}
+
+const deliveries = new Map<ReviewId, CommentDelivery>();
+
+export function deliveryFor(review: ReviewId) {
+  let delivery = deliveries.get(review);
+  if (!delivery) {
+    delivery = new CommentDelivery(review);
+    deliveries.set(review, delivery);
+  }
+  return delivery;
+}

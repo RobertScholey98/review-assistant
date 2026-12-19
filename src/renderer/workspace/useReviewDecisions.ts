@@ -2,7 +2,6 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { type ItemId, type ItemView, type ReviewView, type UserAction } from "../../core/types";
 import { useDecisionCheck } from "../DecisionCheck";
 import { approvalLabel } from "../document/coverage";
-import { type Notice } from "../notice";
 import type { Act } from "../api";
 import type { useReviewData } from "./useReviewData";
 
@@ -20,9 +19,8 @@ function canDecide(display: Display | null, source: "document" | "annotation", i
 /** Confirmation belongs to the committed document, even if a new listing arrives while it is open. */
 export function useReviewDecisions(
   data: ReturnType<typeof useReviewData>, shown: ItemView | null, visible: boolean,
-  showNotice: (notice: Notice) => void,
 ) {
-  const { view, mounted, submit, refreshView, refreshItem } = data;
+  const { view, showNotice, responses, submit, refreshView, refreshItem } = data;
   // The key listener can outlive a render. Check against the committed
   // document, including when only the guide changed under the same words.
   const decisionReady = !!view && !!shown && visible &&
@@ -51,7 +49,7 @@ export function useReviewDecisions(
       }
       if (request.kind === "approve") {
         const confirmed = await checkItem(request.item);
-        if (confirmed === null || !mounted.current) return null;
+        if (confirmed === null || !responses.active) return null;
         if (confirmed) {
           // A question may have stayed open through another refresh.
           // Keep the original consent and recheck its scope before writing.
@@ -64,7 +62,7 @@ export function useReviewDecisions(
       }
       return submit(request);
     },
-    [showNotice, shown, mounted, submit, refreshView, refreshItem, checkItem],
+    [showNotice, shown, responses, submit, refreshView, refreshItem, checkItem],
   );
   const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
   return { decisionReady, displayed, decision, send, act };

@@ -41,8 +41,6 @@ export function QuestionThread({ item, prompt, chain, close }: { item: ItemView;
   const anchor = questionAnchor(item.id, prompt);
   const draft: DraftFor = chain ? { kind: "chain", n: chain.n } : anchor;
   const key = draftKey(draft);
-  const draw = chains?.settled === false ? chains.draw : null;
-  useEffect(() => draw?.(key), [draw, key]);
   useLayoutEffect(() => {
     const pane = log.current;
     if (!pane || !chain || !latest || !bottom.current) return;
@@ -92,7 +90,7 @@ export function QuestionThread({ item, prompt, chain, close }: { item: ItemView;
             confirm={async (text, as) => {
               bottom.current = true;
               const refusal = await (chain ? chains.add(chain.n, text, as) : chains.start(anchor, text, as));
-              if (refusal && !chains.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
+              if (refusal && !chains.delivery.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
               return refusal;
             }} />
         </div>}
@@ -532,15 +530,13 @@ export function QuestionBox({ item, question, describedBy, onLeave }: { item: It
   const chains = useContext(ChainContext);
   const about = questionAnchor(item, question);
   const key = draftKey(about);
-  const draw = chains?.settled === false ? chains.draw : null;
-  useEffect(() => draw?.(key), [draw, key]);
   if (chains === null || chains.settled) return null;
   return (
     <WordsBox
       draft={about}
       confirm={async (text, as) => {
         const refusal = await chains.start(about, text, as);
-        if (refusal !== null && !chains.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
+        if (refusal !== null && !chains.delivery.drawn(key)) chains.showNotice(refusedNotice(refusal, text));
         return refusal;
       }}
       label="Your answer"

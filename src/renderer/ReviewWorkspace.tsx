@@ -207,13 +207,8 @@ export function ReviewWorkspace({
   clearReceipt: (id: ReviewId) => void;
   toast: ReactNode;
 }) {
-  // Show, Reply and Undo all close over this review's navigation and actions.
-  // Leave them with their workspace when a dialog or another review opens.
-  const showNotice = useCallback((notice: Notice) => {
-    presentNotice(notice.action ? { ...notice, review: reviewId } : notice);
-  }, [presentNotice, reviewId]);
-  const data = useReviewData(api, reviewId, revision, showNotice, clearNotice);
-  const { view, loadError, itemTurn, refreshView, refreshItem, checkoutCheck, tell, mounted, retryLoad } = data;
+  const data = useReviewData(api, reviewId, revision, presentNotice, clearNotice);
+  const { view, loadError, itemTurn, refreshView, refreshItem, checkoutCheck, tell, responses, showNotice, retryLoad } = data;
   const { page } = route;
   const itemId = page.kind === "item" ? page.item : null;
   const listing = view?.items.find(row => row.id === itemId);
@@ -352,7 +347,7 @@ export function ReviewWorkspace({
   /** The chain asked to open, on its item or on the overview for one about the whole review, until that page meets the ask or drops it. */
   const [chainAsked, setChainAsked] = useState<{ readonly item: ItemId | null; readonly n: ChainN } | null>(null);
   const now = useNow();
-  const { decision, decisionReady, displayed, send, act } = useReviewDecisions(data, shown, !itemError && !settled && !checkpoint && !maximised, showNotice);
+  const { decision, decisionReady, displayed, send, act } = useReviewDecisions(data, shown, !itemError && !settled && !checkpoint && !maximised);
   // Skip removed items in history and fall back to Overview if the current item disappeared.
   useLayoutEffect(() => {
     if (view) onRoute((at) => reconcile(at, view));
@@ -523,13 +518,13 @@ export function ReviewWorkspace({
     const already = shown.approval.state === "approved";
     const after = already ? view : await send({ kind: "approve", item: shown.id, ...((view != null) && { advance: true }) });
     approving.current = false;
-    if (!mounted.current || after === null || turn !== pageTurn.current || displayed.current?.item?.id !== shown.id) return;
+    if (!responses.active || after === null || turn !== pageTurn.current || displayed.current?.item?.id !== shown.id) return;
     const receipt = after.justApproved;
     if (!already && receipt && receipt.item === shown.id) {
       const undo = async () => {
-        if (!mounted.current) return;
+        if (!responses.active) return;
         const restored = await send({ kind: "unapprove", ...receipt, restore: true });
-        if (mounted.current && restored) onPage({ kind: "item", item: receipt.item });
+        if (responses.active && restored) onPage({ kind: "item", item: receipt.item });
       };
       showNotice({
         review: reviewId, title: "Approved · " + plainProse(shown.content.title), tone: "success",
@@ -538,7 +533,7 @@ export function ReviewWorkspace({
     }
     const next = nextUnreviewed(walkOrder(after.items, after.path, prefs.inOrder), shown.id);
     onPage(next === null ? { kind: "overview" } : { kind: "item", item: next.id });
-  }, [shown, view, send, onPage, prefs.inOrder, showNotice, reviewId]);
+  }, [shown, view, send, onPage, prefs.inOrder, showNotice, reviewId, responses, displayed]);
   const setInOrder = useCallback((inOrder: boolean) => savePrefs({ inOrder }), [savePrefs]);
   const setFold = useCallback((fold: FoldId, open: boolean) => savePrefs({ folds: FOLD_SECTIONS.filter((id) => (id === fold ? open : prefs.folds.includes(id))) }), [savePrefs, prefs.folds]);
 
