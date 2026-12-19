@@ -9,6 +9,22 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
+/** Build a commit without a checkout. Valid Git paths may contain characters Windows can't put on disk. */
+export function commitFiles(repo: TestRepo, branch: string, parent: string | null, files: Record<string, string | Buffer | null>): void {
+  const chunks = [Buffer.from(`commit refs/heads/${branch}\ncommitter Test <test@example.invalid> 1700000000 +0000\ndata 7\nfixture\n`)];
+  if (parent !== null) chunks.push(Buffer.from(`from ${repo.sha(parent)}\n`));
+  for (const [path, content] of Object.entries(files)) {
+    const name = JSON.stringify(path);
+    if (content === null) chunks.push(Buffer.from(`D ${name}\n`));
+    else {
+      const bytes = Buffer.from(content);
+      chunks.push(Buffer.from(`M 100644 inline ${name}\ndata ${bytes.length}\n`), bytes, Buffer.from("\n"));
+    }
+  }
+  chunks.push(Buffer.from("\ndone\n"));
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: repo.root, input: Buffer.concat(chunks) });
+}
+
 export type TestRepo = {
   readonly root: string;
   write(path: string, text: string, cwd?: string): void;

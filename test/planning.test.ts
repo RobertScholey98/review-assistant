@@ -7,7 +7,7 @@ import { azureDevOps, github } from "../src/core/planning/adapters";
 import { Resolver } from "../src/core/planning/analysis";
 import { fileSummary } from "../src/core/planning/generation";
 import type { Result } from "../src/core/types";
-import { disposeTemps, git, makeRepo, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
+import { commitFiles, disposeTemps, git, makeRepo, makeReviewedRepo, png, tempDir, type TestRepo } from "./helpers";
 
 afterAll(disposeTemps);
 const env = { ...process.env };
@@ -52,9 +52,8 @@ describe("inspecting local refs", () => {
 
   it("reads a binary, an odd name and a changed base as the review does", async () => {
     const repo = makeReviewedRepo();
-    writeFileSync(join(repo.root, "src", "a b\tc.png"), png(2, 2, [1, 2, 3]));
-    repo.commit("a picture");
     git(repo.root, "checkout", "-q", "main");
+    commitFiles(repo, "feature", "feature", { "src/a b\tc.png": png(2, 2, [1, 2, 3]) });
     repo.write("later.md", "on main\n");
     repo.commit("main moved");
     const plan = data(await inspectPlan({ path: repo.root, base: "main", tip: "feature" }));

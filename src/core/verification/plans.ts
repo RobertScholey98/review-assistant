@@ -163,6 +163,8 @@ const INHERITED = new Set(
   [
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TEMP", "TMP",
     "VOLTA_HOME", "NVM_DIR", "FNM_DIR", "ASDF_DIR", "ASDF_DATA_DIR", "PNPM_HOME", "JAVA_HOME",
+    // Windows supplies these to child processes even with an explicit environment.
+    ...(process.platform === "win32" ? ["LOGONSERVER", "USERDOMAIN", "USERNAME"] : []),
     "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
   ],
 );

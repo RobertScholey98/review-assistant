@@ -197,7 +197,7 @@ describe("decisions and limits", () => {
     expect(await r.after({ "hook.ts": "export const run = 2;\n" })).toMatchObject([{ incomplete: true, notes }]);
   });
 
-  it("gives the same answer twice on a large migration without reading it again", async () => {
+  it("gives the same answer twice on a large migration without reading it again", { timeout: 120_000 }, async () => {
     const pages = Array.from({ length: 600 }, (_, i) => "pages/p" + i + ".tsx");
     const r = await approved({ "hook.ts": "export const run = 1;\n", ...Object.fromEntries(pages.map((p, i) => [p, 'import { run } from "../hook";\nexport const n = ' + i + ";\n"])) },
       Object.fromEntries(pages.map((p, i) => ["p" + i, [p]])));

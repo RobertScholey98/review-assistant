@@ -175,6 +175,14 @@ describe("private runtime", () => {
     expect(calls().some((c) => c.args[0] === "thread")).toBe(false);
   });
 
+  it("does not start a second server when a live child's state is replaced", async () => {
+    const { runtime, state, calls } = fixture();
+    await runtime.ready();
+    writeFileSync(state, JSON.stringify({ pid: process.pid, origin: "http://127.0.0.1:4321" }));
+    await expect(runtime.ready()).rejects.toThrow("identity changed");
+    expect(calls()).toHaveLength(1);
+  });
+
   it("accepts an explicit retry after a failed launch and restarts after a crash", async () => {
     const flag = join(tempDir("allow-"), "ok");
     const { runtime, calls } = fixture({ FAIL: flag });
