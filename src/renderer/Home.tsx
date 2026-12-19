@@ -1,11 +1,12 @@
-import { Archive, ChevronRight, CircleCheck, CloudOff, GitCompareArrows, GitMerge, Plus, Trash2, Undo2 } from "lucide-react";
-import { useMemo } from "react";
+import { Archive, FolderGit2, ChevronRight, CircleCheck, CloudOff, GitCompareArrows, GitMerge, Plus, Search, Trash2, Undo2, X } from "lucide-react";
+import { useMemo, useRef } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Count } from "@/components/ui/count";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Code } from "@/components/ui/kbd";
+import { Input } from "@/components/ui/input";
+import { Code, Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/ui/page-header";
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -15,9 +16,10 @@ import type { ReviewId, ReviewListing } from "../core/types";
 import type { Target } from "./navigation/notifications";
 import { plainLabel } from "./navigation/copy";
 import { Meter, tallyCounts } from "./Meter";
-import { groupByProject } from "./Sidebar";
+import { matchingReviews } from "./navigation/reviewList";
+import { arrowFocus } from "./arrowFocus";
 import { StatusMark, TONE_TEXT } from "./status";
-import { age, useNow } from "./time";
+import { age, localTimestamp, useNow } from "./time";
 
 /** The title opens the whole row. Nested actions sit above that target and keep their space on hover. */
 function ReviewRow({
@@ -45,34 +47,39 @@ function ReviewRow({
   const waiting = !settled && r.activity?.waiting;
   const title = plainLabel(r.title);
   const archive = privateReview ? "Archive" : "Settle";
+  const timestamp = r.settledAt ?? r.activeAt;
+  const timeLabel = settled ? privateReview ? "Archived" : "Settled" : "Updated";
   const counts = tallyCounts(t, "changed");
   return (
     <div
-      className="group/card relative flex min-w-0 items-center gap-3 rounded-md px-2 py-3 text-xs text-fg-muted transition-colors hover:bg-hover has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-ring"
+      className="relative flex min-w-0 items-center gap-4 rounded-lg p-4 text-sm text-fg-muted transition-colors hover:bg-hover"
       data-review-card={r.id}
+      data-review-row={r.id}
       data-settled={settled || undefined}
     >
-      <GitCompareArrows aria-hidden className="size-4 shrink-0" />
+      {settled ? <Archive aria-hidden className="size-4 shrink-0" />
+        : t.total > 0 && t.approved === t.total ? <CircleCheck aria-hidden className="size-4 shrink-0 text-success" />
+        : <GitCompareArrows aria-hidden className="size-4 shrink-0" />}
       <div className="grid min-w-0 flex-1 gap-1">
-        <button type="button" onClick={onOpen} className={cn("flex min-w-0 text-left text-base font-medium outline-none after:absolute after:inset-0 after:rounded-md", !settled && "text-fg")} data-card-open>
+        <button type="button" onClick={onOpen} className={cn("flex min-w-0 text-left text-base font-medium outline-none after:absolute after:inset-0 after:rounded-lg", !settled && "text-fg")} data-card-open>
           <span className="line-clamp-2 min-w-0 text-pretty wrap-anywhere">{title}</span>
         </button>
         <span className="flex min-w-0 items-center gap-1.5">
           <Truncate className="max-w-1/2 font-medium">{r.projectName}</Truncate>
           <span aria-hidden>·</span>
-          <Truncate className="font-mono">{r.base + " ← " + r.tip}</Truncate>
+          <Truncate className="font-mono text-xs">{r.base + " ← " + r.tip}</Truncate>
         </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 empty:hidden" data-card-foot>
           {!r.generating && counts.length > 1 && <span>{counts.slice(1).join(" · ")}</span>}
           {!settled && r.threads.failed > 0 && (
             <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.danger)} data-card-failed>
               <StatusMark status="failed" />
-              {r.threads.failed} couldn't start
+              {r.threads.failed} {privateReview ? "session" : "thread"}{r.threads.failed === 1 ? "" : "s"} couldn't start
             </span>
           )}
           {waiting ? (
             <button type="button" className="relative rounded-sm font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" data-card-sessions onClick={onStatus}>
-              {waiting} {waiting === 1 ? "needs" : "need"} attention · Open Status
+              {waiting} {waiting === 1 ? "needs" : "need"} attention · Open Activity
             </button>
           ) : !settled && !r.generating && r.activity && r.activity.active > 0 && (
             <span data-card-sessions>{r.activity.active} {r.activity.active === 1 ? "session" : "sessions"} running</span>
@@ -95,7 +102,7 @@ function ReviewRow({
           </span>
         )}
       </div>
-      <span className="grid max-w-1/3 justify-items-end gap-1.5 text-right tabular-nums">
+      <span className="grid w-meter max-w-1/3 shrink-0 justify-items-end gap-1.5 text-right text-xs tabular-nums">
         {r.generating ? (
           <span data-card-writing>
             {privateReview ? waiting ? "Waiting for input" : "Writing the review…" : "A thread was started to write it"}
@@ -107,12 +114,11 @@ function ReviewRow({
           </>
         )}
       </span>
-      <span className="min-w-10 shrink-0 text-right tabular-nums">
-        {settled && <span className="sr-only">{privateReview ? "Archived " : "Settled "}</span>}
-        {age(r.settledAt ?? r.activeAt, now)}
-      </span>
+      <time dateTime={timestamp} aria-label={timeLabel + " " + localTimestamp(timestamp)} className="min-w-12 shrink-0 text-right text-xs tabular-nums" data-card-age>
+        {age(timestamp, now)}
+      </time>
       {!r.merged && (
-        <span className="relative flex items-center gap-1 text-fg-muted opacity-0 pointer-coarse:opacity-100 transition-opacity group-focus-within/card:opacity-100 group-hover/card:opacity-100">
+        <span className="relative flex items-center gap-1 text-fg-muted">
           {settled ? (
             <>
               <Hint label={privateReview ? "Restore this review" : "Bring it back among the reviews. Its threads stay closed."} side="top" align="end">
@@ -139,18 +145,27 @@ function ReviewRow({
   );
 }
 
-/** The main panel with no review open: every review as a row, by project, and the way to start one. */
+/** One searchable list. Keep its filter and archive disclosure when a review opens. */
 export function HomeOverview({
+  query,
+  onQuery,
+  archiveOpen,
+  onArchiveOpen,
   privateRuntime = false,
   reviews,
   error,
   onRetry,
   onReview,
   onNew,
+  onProjects,
   onSettle,
   onBringBack,
   onDelete,
 }: {
+  query: string;
+  onQuery: (value: string) => void;
+  archiveOpen: boolean;
+  onArchiveOpen: (open: boolean) => void;
   privateRuntime?: boolean;
   /** Null while the first list is loading. */
   reviews: readonly ReviewListing[] | null;
@@ -158,42 +173,94 @@ export function HomeOverview({
   onRetry: () => void;
   onReview: (id: ReviewId, target?: Target) => void;
   onNew: () => void;
+  onProjects?: () => void;
   onSettle: (review: ReviewListing) => void;
   onBringBack: (review: ReviewListing) => void;
   onDelete: (review: ReviewListing) => void;
 }) {
   const now = useNow();
-  const groups = useMemo(() => groupByProject(reviews ?? []), [reviews]);
-  const settled = useMemo(() => (reviews ?? []).filter((r) => r.settledAt !== null), [reviews]);
+  const search = useRef<HTMLInputElement>(null);
+  const filtering = !!query.trim();
+  const matches = useMemo(() => matchingReviews(reviews ?? [], query), [reviews, query]);
+  const active = matches.filter(r => r.settledAt === null);
+  const settled = matches.filter(r => r.settledAt !== null);
+  const clear = () => {
+    onQuery("");
+    search.current?.focus();
+  };
   const privateMode = privateRuntime || reviews?.some(review => !!review.activity);
   const failed = reviews === null && error !== null;
   const empty = reviews !== null && reviews.length === 0;
   const row = (r: ReviewListing) => (
     <li key={r.id} className="grid min-w-0">
-      <ReviewRow review={r} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, status: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
+      <ReviewRow review={r} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
     </li>
   );
+  const projects = privateMode && onProjects && (
+    <Button variant="outline" size="body" onClick={onProjects} data-projects-open>
+      <FolderGit2 aria-hidden />Projects
+    </Button>
+  );
   const create = (
-    <Button variant="accent" onClick={onNew} disabled={failed} data-new-review>
+    <Button variant="accent" size="body" onClick={onNew} disabled={failed} data-home-row data-new-review>
       <Plus data-icon="inline-start" aria-hidden />
       New review
     </Button>
   );
+  const archiveLabel = privateMode ? "Archived" : "Settled";
+  const list = (rows: ReviewListing[]) => (
+    <ul className="grid divide-y divide-border rounded-xl border border-border bg-card p-1">{rows.map(row)}</ul>
+  );
   return (
-    <div className="flex size-full flex-col" data-home>
+    <div className="flex size-full flex-col" data-home onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.key === "Escape" && query) {
+        event.preventDefault();
+        clear();
+      } else {
+        arrowFocus(event, "[data-home-search], [data-card-open]");
+      }
+    }}>
       <ScrollPane
         inset={6}
         data-home-scroll
         head={!empty && (
-          <div className="px-6 pt-6 pb-3" data-home-head>
-            <div className="mx-auto flex max-w-page items-center justify-between gap-4">
-              <PageHeader heading="All reviews" />
+          <div className="px-6 pt-10 pb-4" data-home-head>
+            <div className="mx-auto flex max-w-page flex-wrap items-center gap-3">
+              <div className="mr-auto"><PageHeader heading="Reviews" /></div>
+              {reviews && (
+                <div className="relative flex w-inspector max-w-full items-center">
+                  <Search aria-hidden className="pointer-events-none absolute left-2 size-4 text-fg-muted" />
+                  <Input
+                    ref={search}
+                    type="search"
+                    data-home-search
+                    aria-label="Search reviews by title, project or branch"
+                    aria-keyshortcuts="/"
+                    placeholder="Title, project or branch"
+                    className="h-8 px-8 [&::-webkit-search-cancel-button]:hidden"
+                    value={query}
+                    onChange={event => onQuery(event.currentTarget.value)}
+                    onKeyDown={event => {
+                      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                      const first = active[0] ?? (filtering || archiveOpen ? settled[0] : undefined);
+                      if (first) onReview(first.id);
+                    }}
+                  />
+                  {query ? (
+                    <span className="absolute right-1">
+                      <Button variant="ghost" size="icon-xs" aria-label="Clear search" onClick={clear}><X aria-hidden /></Button>
+                    </span>
+                  ) : <span aria-hidden className="pointer-events-none absolute right-2 text-fg-muted"><Kbd>/</Kbd></span>}
+                </div>
+              )}
+              {projects}
               {create}
             </div>
           </div>
         )}
       >
-        <div className="mx-auto flex min-h-full max-w-page flex-col pt-3 pb-6">
+        <div className="mx-auto flex min-h-full max-w-page flex-col pt-1 pb-6">
           {failed ? (
             <Empty align="start" tone="danger" className="flex-none pt-0" data-home-error>
               <EmptyHeader>
@@ -219,7 +286,7 @@ export function HomeOverview({
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent className="gap-3">
-                {create}
+                <div className="flex flex-wrap gap-2">{projects}{create}</div>
                 <p className="text-xs text-fg-muted">{privateMode
                   ? <>Or run <Code>/start-review</Code> in your coding agent.</>
                   : <>Or run <Code>/use-review</Code> in a T3 thread.</>}</p>
@@ -236,26 +303,33 @@ export function HomeOverview({
             </ul>
           ) : (
             <>
-              {groups.length === 0 && (
-                <p className="text-sm text-fg-muted" data-all-settled>
+              <span role="status" className="sr-only">{filtering && `${matches.length} matching review${matches.length === 1 ? "" : "s"}`}</span>
+              {active.length > 0 && list(active)}
+              {filtering && !matches.length ? (
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>No matching reviews</EmptyTitle>
+                    <EmptyDescription>Try a review title, project or branch.</EmptyDescription>
+                  </EmptyHeader>
+                  <EmptyContent><Button onClick={clear}>Clear search</Button></EmptyContent>
+                </Empty>
+              ) : !active.length && !filtering && (
+                <p className="py-3 text-sm text-fg-muted" data-all-settled>
                   {privateMode ? "All reviews are archived." : "Every review is settled."}
                 </p>
               )}
-              {groups.map((group) => (
-                <section key={group.projectId} className="min-w-0 border-t border-border" aria-label={group.label} data-home-project={group.projectId}>
-                  <ul className="grid divide-y divide-border">{group.reviews.map(row)}</ul>
-                </section>
-              ))}
               {settled.length > 0 && (
-                <Collapsible>
-                  <CollapsibleTrigger className="group/fold mt-4 flex h-7 items-center gap-1 rounded-md pr-2 text-sm font-medium text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring" data-home-settled>
-                    <ChevronRight aria-hidden className="size-4 transition-transform group-data-[panel-open]/fold:rotate-90" />
-                    {privateMode ? "Archived" : "Settled"}
-                    <Count className="pl-1">{settled.length}</Count>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="pt-3">
-                    <ul className="grid divide-y divide-border">{settled.map(row)}</ul>
-                  </CollapsibleContent>
+                <Collapsible open={filtering || archiveOpen} onOpenChange={onArchiveOpen} data-settled-group>
+                  {filtering ? (
+                    <h2 className="mt-4 text-sm font-medium text-fg-muted">{archiveLabel}</h2>
+                  ) : (
+                    <CollapsibleTrigger className="group/fold mt-4 flex h-7 items-center gap-1 rounded-md pr-2 text-sm font-medium text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring" data-home-settled>
+                      <ChevronRight aria-hidden className="size-4 transition-transform group-data-[panel-open]/fold:rotate-90" />
+                      {archiveLabel}
+                      <Count className="pl-1">{settled.length}</Count>
+                    </CollapsibleTrigger>
+                  )}
+                  <CollapsibleContent className="pt-3">{list(settled)}</CollapsibleContent>
                 </Collapsible>
               )}
             </>

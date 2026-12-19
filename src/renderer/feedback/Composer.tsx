@@ -27,6 +27,21 @@ export function ComposerActions({ lead, children }: { lead?: ReactNode; children
   </div>;
 }
 
+/** A review comment always joins the pending batch. Private discussion lives in Chat. */
+export function PendingComment({ id, text, sending, add, conversation }: {
+  id: string; text: string; sending: boolean; add: () => void; conversation?: Pick<ChainView, "entries">;
+}) {
+  return <>
+    {conversation && <SharedQuestions entries={conversation.entries} before={Infinity} />}
+    <ComposerActions lead={<span id={id} className="text-xs text-fg-muted">For the writer · Send when ready</span>}>
+      <Hint label="Add to the next batch without starting work" side="top" shortcut={confirmShortcut}>
+        <Button variant="accent" size="xs" disabled={sending || !text.trim()} data-chain-confirm data-add-pending
+          aria-keyshortcuts="Control+Enter Meta+Enter" onClick={add}>{sending ? "Adding…" : "Add to pending"}</Button>
+      </Hint>
+    </ComposerActions>
+  </>;
+}
+
 const choices = [
   { value: "auto", label: "Auto", hint: "Ask for clarification before making uncertain changes" },
   { value: "read-only", label: "Read-only", hint: "Only investigate, even if the comment asks for a change" },
@@ -57,7 +72,7 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const audience = change ? provider + " writer · " + writer : provider + " · Private · Read-only";
   const scope = change
     ? [conversation && "Sending shares earlier messages and private answers.",
-        pending ? "Send together in Requests."
+        pending ? "Use Send to send them together."
           : direct ? "Start work sends only this request. Other requests wait."
           : "Save for later or start work now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
@@ -85,7 +100,7 @@ export function CommentActions({ review, access, select, text, conversation, sen
         <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
       </div>}>
         {addFirst && key && <Kbd disabled={disabled}>{key}</Kbd>}
-        {change && <Hint side="bottom" label="Save in Requests without starting work" shortcut={addFirst ? key : undefined}>
+        {change && <Hint side="bottom" label="Add to the next batch without starting work" shortcut={addFirst ? key : undefined}>
           <Button variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
             disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
         </Hint>}

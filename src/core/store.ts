@@ -1,4 +1,5 @@
 /** SQL only. The `Reviews` service is the one caller; nothing here knows a rule. */
+import { projectEnvironment } from "./verification/projects";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -635,7 +636,13 @@ export class Store {
   }
 
   openVerification(changed: (id: ReviewId) => void): Verification {
-    return new Verification(this.#db, changed, { claim: (folder) => this.coordination.claimTests(folder) });
+    return new Verification(this.#db, changed, {
+      claim: (folder) => this.coordination.claimTests(folder),
+      project: id => {
+        const review = this.review(id);
+        return review ? this.environment(review.projectId) ?? undefined : undefined;
+      },
+    });
   }
 
   close(): void {
@@ -683,6 +690,17 @@ export class Store {
       at,
     );
   }
+  projects(): ProjectRow[] {
+    return this.#all("SELECT * FROM project ORDER BY name COLLATE NOCASE, repo_path").map(projectOf);
+  }
+
+  environment(id: ProjectId) {
+    const row = this.#get("SELECT value_json FROM ui_pref WHERE key = ?", "environment:" + id);
+    if (!row) return null;
+    const parsed = projectEnvironment.safeParse(JSON.parse(str(row.value_json)));
+    return parsed.success ? parsed.data : null;
+  }
+
   project(id: ProjectId): ProjectRow | null {
     const r = this.#get("SELECT * FROM project WHERE id = ?", id);
     return r === undefined ? null : projectOf(r);
@@ -1423,7 +1441,7 @@ export class Store {
   }
 
   prefRows(): { key: string; json: string }[] {
-    return this.#all("SELECT key, value_json FROM ui_pref WHERE key NOT GLOB 'workspace:*'").map((r) => ({ key: str(r.key), json: str(r.value_json) }));
+    return this.#all("SELECT key, value_json FROM ui_pref WHERE key NOT GLOB 'workspace:*' AND key NOT GLOB 'environment:*'").map((r) => ({ key: str(r.key), json: str(r.value_json) }));
   }
   setPref(key: string, value: unknown): void {
     this.#run("INSERT INTO ui_pref(key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json", key, JSON.stringify(value));

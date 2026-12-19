@@ -165,6 +165,8 @@ When files in one chapter repeat a change, check how the edit affects each calle
 
 **`route`.** Give the path where the behaviour shows in the running app, such as `/orders/new`, when there is one. Take it from the app's own routes. Write `:id` for a value the reader has to choose, and say in `steps` which to use.
 
+Review Assistant uses each item’s route with the server started in **Verify → Application**. When asked to set up a project, preserve existing entries in the root `t3.json` and add a named preview under `scripts`. For example, `{"name":"Web","command":"npm run dev -- --port 5173","previewUrl":"http://localhost:5173/"}` suits a dev script that accepts that flag. Use the project’s actual command and port. For an app that reads `PORT`, a path such as `/dashboard` lets Review Assistant choose the port. Leave starting it to the reviewer.
+
 **`steps`.** Write steps a person can follow from a clean checkout, and end them with what they will see. `setup` is one line to run first, or null. `do` lists the steps in order. `see` says what the person should then see. A visible item with no `steps` draws a `no_steps` warning. Leave `steps` null when the change can't be seen running. When a user would see the change but it can't be run from a checkout, leave `steps` null and the warning standing, and keep `visible` true.
 
 **`visible`.** True when a user of the reviewed app would see the change.

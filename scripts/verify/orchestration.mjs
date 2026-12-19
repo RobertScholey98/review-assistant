@@ -1,3 +1,4 @@
+import { scriptPlanner } from "../lib/scriptPlanner.mjs";
 /** Rehearse the failure between a writer's commit and its reply. Only the provider is simulated.
  * Uses the real private service, SQLite file, Git checkout, IPC actions and built renderer. */
 import { join, resolve } from "node:path";
@@ -64,6 +65,8 @@ function configure(bridge) {
 }
 let fixture = await privateFixture(join(temp, "review"), configure);
 const { bridge } = fixture;
+const plans = scriptPlanner(bridge);
+const writerCount = () => bridge.started.length - plans.size;
 const browser = await chromium.launch();
 const page = await browser.newPage({ colorScheme: "light", reducedMotion: "reduce", viewport: { width: 1440, height: 920 } });
 page.setDefaultTimeout(9000);
@@ -114,11 +117,10 @@ async function until(predicate, title) {
 const open = async () => {
   await page.goto(fixture.server.url);
   await click('[data-review-card="' + id + '"] [data-card-open]');
-  await wait("[data-status-open]");
+  await wait("[data-activity-open]");
 };
 const activity = async () => {
-  await click("[data-status-open]");
-  await click('[data-progress-tab="activity"]');
+  await click("[data-activity-open]");
   await wait("[data-review-activity]");
 };
 const close = async () => {
@@ -175,26 +177,51 @@ try {
   const remove = await request("limit", "Remove the constant");
   const one = await request("frequency", "Report every 60 seconds");
   const duplicate = await request("frequency", "report every 60 seconds.");
+  const allowedWriters = [
+    { provider: "codex", model: "gpt-6.3-astra", effort: "high" },
+    { provider: "claudeAgent", model: "claude-fable-5-2", effort: "max" },
+  ];
+  check("The orchestrator can use two specific writer configurations", fixture.server.service.setPrefs({ settings: { allowedWriters } }).ok);
   const batch = (await view()).batchToken;
-  await send();
+  const final = bridge.final;
+  bridge.final = async thread => plans.has(thread) ? { kind: "text", text: '{"groups":[],"conflicts":[]}' } : final(thread);
+  await open();
+  await click("[data-send-changes]");
+  await wait("[data-send-changes]:has-text('Retry')");
+  await click("[data-rounds-menu]");
+  await wait("[data-planning-error]");
+  await wait("[data-batch-writers]:has-text('Codex or Claude')");
+  check("Invalid planning leaves the full batch pending, with no writer started",
+    plans.size === 1 && writerCount() === 1 && (await view()).rounds.open.length === 4 && !(await assignments()).length);
+  await shot("planning-failed", "Planning failed safely and the exact batch can be retried");
+  await page.keyboard.press("Escape");
+  bridge.final = final;
+  await click("[data-send-changes]");
+  await until(async () => (await assignments()).some(a => a.state === "working"), "Planning retry did not dispatch");
+  await tick();
+  check("Every Send first plans the exact batch without write access", plans.size === 2 &&
+    bridge.started[1]?.agent?.access === "read-only" && JSON.parse(bridge.started[1].message.split("\n").at(-1)).outgoing.length === 4);
   const first = current();
   const groups = await assignments();
   const blocked = groups.find(a => a.hold?.kind === "conflict");
   const running = groups.find(a => a.state === "working");
-  check("Independent work starts while two conflicting requests wait", groups.length === 2 && blocked?.requests.length === 2 && running && bridge.started.length === 2,
+  check("Independent work starts while two conflicting requests wait", groups.length === 2 && blocked?.requests.length === 2 && running && writerCount() === 2,
     groups.map(a => [a.state, a.hold?.kind, a.problem]));
+  check("The active and held assignments keep their separate model and level",
+    running.writerModel.model === allowedWriters[1].model && blocked.writerModel.model === allowedWriters[0].model
+    && bridge.started.at(-1).agent.provider === "claudeAgent" && bridge.started.at(-1).agent.effort === "max");
   check("Repeated requests use one writer and retain both origins", running.requests.length === 2 &&
     running.requests.find(r => r.chain === duplicate)?.duplicateOf?.chain === one && bridge.started.at(-1).message.includes("It repeats chain " + one));
   check("Held requests remain out of the writer's prompt", !bridge.started.at(-1).message.includes("Remove the constant"));
   let replay;
   try { await act({ kind: "send_round", batchToken: batch }); } catch (e) { replay = e.message; }
-  check("A stale send is rejected without another writer", replay?.includes("invalid_action") && bridge.started.length === 2, replay);
+  check("A stale send is rejected without another writer", replay?.includes("invalid_action") && writerCount() === 2, replay);
   await record("After dispatch");
   await ask(first, "check-install", "command", "npm install");
-  await open();
   await activity();
   await assignment(blocked.id);
   await wait("[data-conflict]");
+  await wait("[data-assigned-writer]:has-text('Astra 6.3'):has-text('high')");
   await shot("01", "The conflict is held while an independent correction runs");
   const writer = (await view()).sessions.find(s => s.role === "fix");
   check("Activity names the blocked writer and the requested access", writer?.pending === 1 && writer.agent.access === "ask" && writer.status === "blocked", writer);
@@ -248,8 +275,8 @@ try {
   await tick();
   await record("After reply recovery");
   const done = (await assignments()).find(a => a.id === running.id);
-  check("Recovery sends no session anything", bridge.sent.length === 0 && bridge.started.length === 2 && done.attempts.length === 1,
-    [bridge.sent.length, bridge.started.length, done.attempts.length]);
+  check("Recovery sends no session anything", bridge.sent.length === 0 && writerCount() === 2 && done.attempts.length === 1,
+    [bridge.sent.length, writerCount(), done.attempts.length]);
   check("One commit, two linked replies and no duplicate implementation", head() === firstSha &&
     done.requests.every(r => r.outcome === "changed" && r.recovered && r.replySeq === 2), done.requests);
   const answered = (await view()).itemChains.filter(c => [one, duplicate].includes(c.n));
@@ -261,8 +288,10 @@ try {
   await assignment(blocked.id);
   await click('[data-conflict] [data-conflict-keep="' + keep + '.1"]');
   await click("[data-resolve-conflict]");
-  await until(() => bridge.started.length === 3, "Resolving the conflict did not resume independent writing");
+  await until(() => writerCount() === 3, "Resolving the conflict did not resume independent writing");
   const second = current();
+  check("Resolving a conflict starts its assigned model", bridge.started.at(-1).agent.model === allowedWriters[0].model &&
+    bridge.started.at(-1).agent.effort === "high");
   const prompt = bridge.started.at(-1).message;
   check("Only the selected instruction reaches the next session", second !== first && prompt.includes("The user chose chain " + keep) && !prompt.includes("Remove the constant"));
   const context = await invokeWriter(second, "context", id);
@@ -400,7 +429,7 @@ try {
   check("The dependent edit prevents a destructive revert", reason.trim() && !await page.locator("[data-history-revert]").count() &&
     head() === nextSha && git(repo, "rev-list", "--count", initial + "..HEAD") === "2" && git(repo, "status", "--porcelain") === "", reason);
   await shot("08", "The original fix cannot safely be reversed over the later edit");
-  const startsBeforeFollowUp = bridge.started.length;
+  const startsBeforeFollowUp = writerCount();
   const sentBeforeFollowUp = bridge.sent.length;
   await click("[data-history-subsequent] > summary");
   const later = await find("[data-history-subsequent]").innerText();
@@ -412,7 +441,7 @@ try {
   const threadText = await find(conversation).innerText();
   check("A follow-up on a blocked revert opens the original request without sending work",
     threadText.includes("Report every 60 seconds") && !await page.locator("[data-history]").count() &&
-      bridge.started.length === startsBeforeFollowUp && bridge.sent.length === sentBeforeFollowUp && head() === nextSha, threadText);
+      writerCount() === startsBeforeFollowUp && bridge.sent.length === sentBeforeFollowUp && head() === nextSha, threadText);
   await shot("08b", "Further changes can be discussed at the original request without a new assignment");
   // A reply and a clean tree are insufficient proof of a stopped writer. Keep another
   // review of the same checkout queued until this precise attempt is accounted for.
@@ -427,11 +456,11 @@ try {
   await send();
   const missing = current();
   const active = (await assignments()).find(a => a.state === "working");
-  const started = bridge.started.length;
+  const started = writerCount();
   id = other.id;
   const queued = await request("ceiling", "Set the maximum delay to 500 seconds.");
   await send();
-  check("A second review queues its change on the same checkout", (await assignments())[0]?.state === "queued" && bridge.started.length === started);
+  check("A second review queues its change on the same checkout", (await assignments())[0]?.state === "queued" && writerCount() === started);
   id = original;
   save(30);
   const missingSha = commitFor("Set the new interval", shorter);
@@ -443,7 +472,7 @@ try {
     const b = (await fixture.ui.view(other.id)).coordination.assignments[0];
     const leases = (await view()).coordination.leases;
     check(message, a.state === "unknown" && b.state === "queued" && leases.length === 1 && leases[0].state === "unknown"
-      && leases[0].holder.id === a.id && bridge.started.length === started && head() === missingSha, [a.state, b.state, leases.length]);
+      && leases[0].holder.id === a.id && writerCount() === started && head() === missingSha, [a.state, b.state, leases.length]);
   };
   await held("A lost writer stays exclusive even after committing and replying");
   await record("After lost writer");
@@ -467,7 +496,7 @@ try {
   await call("assignments", { ...retry, confirmedStopped: true });
   await tick();
   const otherWriter = current();
-  check("Only the second review starts after confirmation", bridge.started.length === started + 1 && otherWriter !== missing
+  check("Only the second review starts after confirmation", writerCount() === started + 1 && otherWriter !== missing
     && (await assignments()).find(a => a.id === active.id).state === "done" && (await fixture.ui.view(other.id)).coordination.assignments[0].state === "working");
   id = other.id;
   write(repo, limit, "export const limit = 500;\n");

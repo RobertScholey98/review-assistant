@@ -10,6 +10,7 @@ import type { ReviewView } from "../../core/types";
 import type { Blocker, Completion, VerificationAction } from "../../core/verification/types";
 import type { Api } from "../api";
 import { Commit } from "./Revision";
+import { ProjectSetup } from "../Projects";
 import { ServiceCommands, TestCommands } from "./Commands";
 import { Finish } from "./Finish";
 import { ReadingContext } from "../readingState";
@@ -286,7 +287,9 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
                 {tab === "tests" ? <TestCommands held={!!held} selected={plan} select={select} fromBlocker={fromBlocker}
                     refresh={refresh} finish={() => dialog.current?.querySelector<HTMLButtonElement>('[data-verify-tab="finish"]')?.focus()}
                     decision={!!current?.completedAt} blockers={state.readiness.blockers} data={data} execute={execute} busy={checking} />
-                  : <ServiceCommands data={data} route={route} execute={execute} busy={busy} />}
+                  : <ServiceCommands data={data} route={route} execute={execute} busy={busy}
+                      items={review.items} setup={review.privateRuntime && <ProjectSetup api={api} onSaved={refresh}
+                        project={{ id: review.project.id, name: review.project.name, path: review.project.repoPath, environment: data.environment ?? null }} />} />}
               </>
             )}
         </DialogBody>

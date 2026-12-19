@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { ChevronRight } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
@@ -30,12 +31,13 @@ function alignRows(list: HTMLElement, focused: HTMLElement) {
 
 /** Adjacent marks of the same state form one continuous fill. The whole
  * strip opens the list, so jumping never requires hitting a tiny cell. */
-export function GuideTrack({ groups, progress, position, summary, ready, onItem }: {
+export function GuideTrack({ groups, progress, position, summary, ready, onItem, onProgress }: {
   groups: readonly ContentsGroup[];
   progress: Progress;
   position: string;
   summary: string;
   ready: boolean;
+  onProgress?: () => void;
   onItem: (id: ItemId) => void;
 }) {
   const heading = useId();
@@ -130,6 +132,8 @@ export function GuideTrack({ groups, progress, position, summary, ready, onItem 
             </section>
           ))}
         </div>
+        {onProgress && <Button data-guide-details variant="ghost"
+          onClick={() => { setStart(undefined); onProgress(); }}>Review progress <ChevronRight className="ml-auto" aria-hidden /></Button>}
       </PopoverContent>
     </Popover>
   );

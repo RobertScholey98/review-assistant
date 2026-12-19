@@ -433,8 +433,11 @@ export type SendResult =
 export type AgentChange = { token: string; agent: AgentChoice; retry: boolean };
 export type AgentSetup = { token: string; blocked?: string; retry?: { thread: ThreadN; reason: string; blocked?: string } };
 
+export type PlanningState = { agent: AgentChoice; batch: Extract<UserAction, { kind: "send_round" }> } &
+  ({ state: "planning" } | { state: "failed"; problem: string });
 export type AgentChoice = { provider: "codex" | "claudeAgent"; model: string; effort: string; access?: "read-only" | "ask" | "write" };
 export type StartInput = {
+  readonly attachments?: readonly import("./learning/chat").ChatUpload[];
   readonly source?: Pick<ReviewSession, "role" | "chain" | "learn">;
   readonly agent?: AgentChoice;
   /** A folder inside the T3 project. The CLI runs there and names the project as `.`, so no path reaches a command line. */
@@ -487,7 +490,7 @@ export type ReviewSession = {
   /** Opaque handle, scoped to this review. */
   key: string;
   title: string;
-  role: "writer" | "fix" | "question" | "learn" | "suggest" | "summary" | "other";
+  role: "writer" | "planner" | "fix" | "question" | "learn" | "suggest" | "summary" | "other";
   thread?: ThreadN;
   chain?: ChainN;
   learn?: number;
@@ -508,6 +511,7 @@ export type SessionActivity = {
 export interface AgentBridge {
   models?(options?: { start?: boolean }): Promise<import("./bridge/models").ModelCatalog>;
   defaultAgent?(): AgentChoice;
+  providerChoice?(provider: AgentChoice["provider"], model?: string, effort?: string): AgentChoice;
   /** The last assistant response for precisely the idle run read from this thread. */
   final?: import("./learning/types").PrivateSessions["final"];
   answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
@@ -1086,6 +1090,7 @@ export type ItemCheck = {
 };
 
 export type ItemListing = {
+  readonly route?: string;
   readonly readingLength?: number;
   readonly decisionToken?: string;
   /** Accepting a changed implementation or open design choice needs a separate, revision-bound decision. */
@@ -1178,6 +1183,9 @@ export type ReviewView = {
   readonly sessions?: readonly ReviewSession[];
   /** Snapshot of the pending requests and comparison the reviewer can send. */
   readonly batchToken?: string;
+  readonly orchestrator?: AgentChoice;
+  readonly batchPlanning?: PlanningState;
+  readonly chats?: readonly import("./learning/chat").ChatThread[];
   readonly learning?: readonly import("./learning/types").LearnView[];
   /** Suggested wording for unread items, private runtime only. Show one only where `withSuggestion` still fits it. */
   readonly adaptation?: { readonly stand: import("./adaptation/types").AdaptStand; readonly suggestions: readonly import("./adaptation/types").Adaptation[] };

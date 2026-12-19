@@ -45,7 +45,8 @@ function BranchSelect({ label, value, onChange, branches, disabled, data }: { la
   );
 }
 
-export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus, privateRuntime, reviews = [] }: {
+export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus, privateRuntime, reviews = [], initialPath = "" }: {
+  initialPath?: string;
   finalFocus?: () => HTMLElement | boolean;
   reviews?: readonly ReviewListing[];
   api: Api;
@@ -54,7 +55,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   onOpenChange: (open: boolean) => void;
   onStarted: (review: ReviewId) => void;
 }) {
-  const [path, setPath] = useState("");
+  const [path, setPath] = useState(initialPath);
   const pathInput = useRef<HTMLInputElement>(null);
   const pickedPath = useRef("");
   const [repo, setRepo] = useState<Repo>({ kind: "none" });
@@ -142,6 +143,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
       if (!result.ok) return setError(result.error.message);
       close();
       setDraft(null);
+      choose(undefined);
       setTitle("");
       setInstructions("");
       setUrl("");

@@ -264,7 +264,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
             <div className="grid min-w-0 gap-3 wrap-anywhere">
               <h3 className="text-lg font-semibold tracking-tight">Check the session holding the checkout</h3>
               {release ? <CheckoutStatus key={release.since} lease={release} progress={p} />
-                : <p role="status">This session no longer needs confirmation. Check Status for current work.</p>}
+                : <p role="status">This session no longer needs confirmation. Choose another session to see current work.</p>}
             </div>
           ) : assignment ?
             <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :

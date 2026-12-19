@@ -178,11 +178,11 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
     return report("Checking the code", "Read-only. The answer will appear in this conversation.");
   }
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
-  if (!intent.now) return report("Added to Requests", "Pending until you choose Send changes.");
+  if (!intent.now) return report("Added to pending", "Choose Send when you’re ready.");
   // Once converse succeeded, never invite a second submission even if delivery fails.
   const previous = [...review.chains, ...review.itemChains].find(c=>c.n===chain);
   const follow = typeof target === "number" && directFollowUp(previous);
-  if (!follow && review.rounds.open.length) return report("Added to Requests", "Other requests are pending. Nothing was sent.", true);
+  if (!follow && review.rounds.open.length) return report("Added to pending", "Other requests are pending. Nothing was sent.", true);
   const fresh = await api.view(id);
   if (!fresh.ok) return report("Couldn't check pending requests", fresh.error.message, true);
   const updated = [...fresh.data.chains, ...fresh.data.itemChains].find(c=>c.n===chain);

@@ -127,7 +127,6 @@ async function run(provider: Provider) {
       if (request.method() === "POST" && request.url().endsWith("/control")) controls.push(request);
     });
     await window.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-    await window.goto(server.url);
     const find = (selector: string) => window.locator(selector);
 
     step = "Choose a writer without starting a model turn";
@@ -135,16 +134,15 @@ async function run(provider: Provider) {
       response => response.url().endsWith("/v1/ui/models") && response.request().method() === method,
       { timeout: 30_000 },
     );
-    const [saved] = await Promise.all([modelRequest("GET"), find("[data-new-review]").first().click()]);
-    verify("Reading saved choices leaves the private runtime closed", {
-      status: saved.status(), runtime: existsSync(join(home, "runtime", "userdata", "server-runtime.json")), turns: requests.length,
-    }, { status: 200, runtime: false, turns: 0 });
-    const catalog = modelRequest("POST");
+    const [saved, response] = await Promise.all([modelRequest("GET"), modelRequest("POST"), window.goto(server.url)]);
+    verify("The window reads saved models and checks installed clients before opening a picker", {
+      status: saved.status(), refreshed: response.status(), turns: requests.length,
+    }, { status: 200, refreshed: 200, turns: 0 });
+    await find("[data-new-review]").first().click();
     await find("[data-plan-writer]").click();
     await find('[data-plan-provider="' + provider + '"]').click();
     await find("[data-model-custom]").click();
     await find("[data-model-search]").fill(agent.model + "x");
-    const response = await catalog;
     await find("[data-model-status]").filter({ hasText: "Did you mean " + agent.model + "?" }).waitFor();
     verify("Checking installed models preserves the typo and offers the intended ID without a turn", {
       status: response.status(), typed: await find("[data-model-search]").inputValue(), turns: requests.length,
@@ -203,8 +201,7 @@ async function run(provider: Provider) {
     await service.pollAsks();
     await window.goto(server.url);
     await find(`[data-review-card="${review}"] [data-card-open]`).click();
-    await find("[data-status-open]").click();
-    await find('[data-progress-tab="activity"]').click();
+    await find("[data-activity-open]").click();
     const row = find(`[data-activity-session="${key}"]`);
     await row.click();
     const panel = find(`[data-review-activity] [data-session-panel="${thread}"]`);
@@ -313,7 +310,12 @@ async function run(provider: Provider) {
     await panel.locator("[data-session-interrupt]").waitFor({ state: "hidden" });
     await panel.locator("[data-session-state]").filter({ hasText: /· interrupted$/ }).waitFor();
     await refresh();
-    await row.getByText("Writer · interrupted", { exact: true }).waitFor();
+    // The selected row leaves status to the active writer panel.
+    await panel.locator("[data-session-state]").filter({ hasText: /· interrupted$/ }).waitFor();
+    verify("The selected writer still shows the interruption after refresh", {
+      selected: await row.getAttribute("aria-pressed"),
+      writer: (await panel.locator("[data-session-agent]").innerText()).includes("Writer"),
+    }, { selected: "true", writer: true });
     await shot(window, label.toLowerCase() + "-stopped", label + " confirms interruption of the selected run");
     const responses = panel.locator("[data-session-responses]");
     await responses.locator(":scope > summary").click();

@@ -1,3 +1,4 @@
+import { scriptPlanner } from "../lib/scriptPlanner.mjs";
 // From the built app root: node scripts/verify/learning.mjs [output-directory]
 import { capturePrivate } from "../lib/privateCapture.mjs";
 import assert from "node:assert/strict";
@@ -116,8 +117,9 @@ async function noDelivery(label) {
 async function observeStart(purpose, required, writer) {
   await server.service.idle();
   const { started, sent } = server.bridge;
-  check(purpose + " starts one new session", [started.length, sent.length], [observations.length + 1, followUps.length]);
-  const run = started.at(-1);
+  if (purpose === "Assignment planning") check("Planning precedes dispatch", started[observations.length].title, "Plan change requests");
+  else check(purpose + " starts one new session", [started.length, sent.length], [observations.length + 1, followUps.length]);
+  const run = started[observations.length];
   const has = (value) => run.message.includes(value);
   const observed = {
     purpose, access: run.agent?.access, worktreeRequested: run.worktree !== null,
@@ -498,7 +500,8 @@ async function learn() {
     await find("[data-row-reminder]").innerText(), (await find("[data-guide-revisit]").innerText()).includes("2 notes"),
     (await find("[data-guide-progress]").innerText()).includes(codeNote),
   ], ["Ask someone", true, false]);
-  await click("[data-status-open]");
+  await click("[data-activity-open]");
+  await click('[data-progress-tab="status"]');
   const parked = find("[data-revisit-item]").filter({ hasText: note });
   await parked.waitFor();
   check("Review status keeps the item parked with its personal note", await parked.getByText(/Parked\s*2 private notes/).isVisible(), true);
@@ -530,7 +533,8 @@ async function learn() {
     await page.evaluate(() => [String([...CSS.highlights.get("note")][0]), String(document.getSelection())]), [selection, ""]);
   await shot("returned-note", "The original passage highlighted after following a private note from the guide");
   await noDelivery("Visiting the private notebook, the selection and code starts no session");
-  await click("[data-status-open]");
+  await click("[data-activity-open]");
+  await click('[data-progress-tab="status"]');
   await parked.locator("[data-revisit-open]").click();
   await hidden("[data-review-status]");
   await click("[data-learn-library]");
@@ -1003,15 +1007,11 @@ async function checkSendPreviews(sharedWords) {
     check(label + " previews exactly the messages shown in Requests", await find(target + " li p").allTextContents(), sharedWords);
   };
   check("Send identifies the private context before opening Requests", await find("[data-send-private]").innerText(), "+ " + sharedWords.length + " private");
-  await click("[data-status-open]");
-  await wait("[data-status-send]");
-  await preview("[data-pending-review]", "Status");
-  await shot("status-sharing", "Writer context beside Send changes in Status");
-  await page.keyboard.press("Escape");
-  await hidden("[data-review-status]");
-  await noDelivery("Inspecting the batch in Status starts nothing");
-
   await click("[data-rounds-menu]");
+  await wait("[data-rounds-popup]");
+  await preview("[data-rounds-popup]", "Send menu");
+  await shot("send-sharing", "Writer context beside Send in the pending batch");
+  await noDelivery("Inspecting the batch in Send starts nothing");
   await mutate("/advice", () => click("[data-plan-first]"));
   const planner = await observeStart("Plan the pending request", [change], false);
   check("The planner receives neither the private messages nor the draft",
@@ -1050,7 +1050,11 @@ async function rounds(text, diff, promoted) {
   await hidden("[data-rounds-popup]");
   await noDelivery("The new draft and pending batch have not been dispatched");
   await checkSendPreviews(sharedWords);
+  scriptPlanner(server.bridge);
   await mutate("/actions", () => click("[data-send-changes]"));
+  const routing = await observeStart("Assignment planning", [change, file], false);
+  check("The planner receives only the request, without private questions or drafts",
+    [text.question, text.answer, diff.question, diff.answer, promoted, later].some(s => routing.message.includes(s)), false);
   const writer = await delivery("Sent round", [change, file]);
   const firstRound = (await details(diff.n)).entries.at(-1).round;
   check("Sending takes only the single pending change", [firstRound, await pending()], [1, []]);

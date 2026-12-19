@@ -1,3 +1,5 @@
+import type { AppSettings } from "../prefs";
+import { writerKey, type WriterModel } from "./models";
 import { ControlHistory } from "./controls";
 import { checkoutOf, checkoutWith } from "../coordination/checkout";
 import { neverSent, type SessionLease } from "../coordination/types";
@@ -28,11 +30,12 @@ const records = "session_records";
  */
 type Saved = { thread: ThreadId; run: string | null; view: ReviewSession; watching: boolean; checkout?: string | null; unnamed?: { known: string | null }; unsure?: true };
 /** The assignment a fix is sent for, whose lease covers it. */
-type Covered = { readonly checkout: string };
+type Covered = { readonly checkout: string; readonly writerModel?: WriterModel };
 type Host = {
   bridge: AgentBridge;
   store: Store;
   agent(id: ReviewId): Result<AgentChoice>;
+  writerSettings?(): Pick<AppSettings, "allowedWriters" | "modelGuidance">;
   closed(): boolean;
   changed(id: ReviewId): void;
   at(): string;
@@ -47,7 +50,7 @@ const CONFIRM_MS = 15_000;
 /** What the runtime says of a run whose session has stopped: it came out, it is still under way, or nothing can be told. */
 type Outcome = "over" | "open" | "lost";
 const LOST = "The session stopped, but the runtime can't say how its last run ended.";
-const CHECK = "Check that nothing is still writing in its checkout, then release it in Status.";
+const CHECK = "Check that nothing is still writing in its checkout, then release it in Activity.";
 
 /**
  * A review's private sessions. One that may write holds its checkout's lease from before its message leaves the app
@@ -155,17 +158,26 @@ export class ReviewSessions {
     return { status: "unreachable", error: `${view.error ?? (lease.run === null ? "The app can't tell whether this session took its last message." : LOST)} ${CHECK}` };
   }
 
-  /** Whether the review's sessions that may write now run as something else than this one does. */
-  #outdated(id: ReviewId, agent: AgentChoice | undefined): boolean {
-    const now = this.#host.agent(id);
-    if (!now.ok) return false;
-    const chosen: AgentChoice = { access: "ask", ...now.data };
-    return agent === undefined || (["provider", "model", "effort", "access"] as const).some((part) => agent[part] !== chosen[part]);
+  writerSettings() {
+    return this.#host.writerSettings?.() ?? {};
+  }
+
+  // Recheck when the checkout becomes available, even after a restart. The
+  // assigned model can never grant itself different access or switch providers.
+  #writer(id: ReviewId, fix?: Covered): Result<AgentChoice> {
+    const review = this.#host.agent(id);
+    if (!fix || !review.ok) return review;
+    const allowed = this.writerSettings().allowedWriters ?? [];
+    const model = fix.writerModel ?? review.data;
+    const choices = allowed.length ? allowed : [review.data];
+    if (!choices.some(choice => writerKey(choice) === writerKey(model)))
+      return fail("invalid_action", "This agent cannot be started. The assigned model or reasoning level is no longer allowed. Restore it in Settings → Agents or cancel this assignment.");
+    return ok({ provider: model.provider, model: model.model, effort: model.effort, access: review.data.access ?? "ask" });
   }
 
   /** `fix` is the assignment this is sent for. Any other session that may write is refused while its checkout has a writer. */
   async start(id: ReviewId, input: StartInput, fix?: Covered): Promise<StartResult> {
-    const chosen = input.agent ? { ok: true as const, data: input.agent } : this.#host.agent(id);
+    const chosen = !fix && input.agent ? { ok: true as const, data: input.agent } : this.#writer(id, fix);
     if (!chosen.ok) return { kind: "failed", error: chosen.error.message };
     const { source, ...command } = input;
     const agent: AgentChoice = { access: "ask", ...chosen.data };
@@ -211,8 +223,13 @@ export class ReviewSessions {
     // The caller starts a fresh session with the same contextual request in this case.
     if (!before) return { kind: "gone", error: "Start a session owned by this review." };
     // A read-only session keeps the agent it was asked with. Its owner decides when to start another.
-    if (this.#writes(before.view.agent) && this.#outdated(id, before.view.agent)) {
-      return { kind: "gone", error: "The review's provider, model, effort or access changed since this session started. Start a new session to use them." };
+    if (fix || this.#writes(before.view.agent)) {
+      const chosen = this.#writer(id, fix);
+      if (!chosen.ok && fix) return { kind: "failed", error: chosen.error.message };
+      const prior = before.view.agent;
+      if (chosen.ok && (!prior || writerKey(prior) !== writerKey(chosen.data) || prior.access !== (chosen.data.access ?? "ask"))) {
+        return { kind: "gone", error: "The review's provider, model, effort or access changed since this session started. Start a new session to use them." };
+      }
     }
     const sent = (run: string | null) => this.#begin(id, {
       ...before, run, watching: true, unnamed: run === null ? { known: before.unnamed?.known ?? before.run } : undefined, unsure: undefined,

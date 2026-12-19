@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import type { WriterModel } from "../src/core/bridge/models";
 import { ReviewSessions } from "../src/core/bridge/registry";
 import { createTables } from "../src/core/coordination/schema";
 import { Reviews } from "../src/core/reviews";
@@ -32,6 +33,7 @@ class PrivateBridge extends FakeBridge {
   override async start(input: StartInput): Promise<StartResult> {
     if (this.refusal !== null) return { kind: "failed", error: this.refusal };
     const done = await super.start(input);
+    if (done.kind === "started" && input.title === "Plan change requests") this.finish(done.thread);
     return done.kind === "started" && this.namesRuns ? { ...done, run: this.latest(done.thread)! } : done;
   }
   override async send(thread: ThreadId, message: string): Promise<SendResult> {
@@ -46,6 +48,8 @@ class PrivateBridge extends FakeBridge {
   /** What the runtime says of any run, in place of how it really came out. */
   told: Result<RunAnswer | null> | null = null;
   async answer(_thread: ThreadId, run: string): Promise<Result<RunAnswer | null>> {
+    if (this.started.some(s => s.thread === _thread && s.title === "Plan change requests") && this.over.has(run))
+      return ok({ kind: "text", text: JSON.stringify({ groups: [["1.1"]], conflicts: [] }) });
     if (this.told !== null) return this.told;
     return ok(this.over.has(run) ? { kind: "text", text: "Done" } : null);
   }
@@ -59,6 +63,7 @@ class App {
   readonly sessions: ReviewSessions;
   #closed = false;
   agent: AgentChoice = ask;
+  allowed: WriterModel[] = [];
 
   constructor(from?: App) {
     this.repo = from?.repo ?? makeRepo();
@@ -77,6 +82,7 @@ class App {
       this.store.insertReview({ id: R, projectId: project.id, title: "Review", base: "main", tip: "feature", createdAt: at, settledAt: null });
     }
     this.sessions = new ReviewSessions({
+      writerSettings: () => ({ allowedWriters: this.allowed }),
       bridge: this.bridge, store: this.store, closed: () => this.#closed, changed: () => undefined, agent: () => ok(this.agent), at: () => new Date().toISOString(),
     });
     open.push(this);
@@ -409,7 +415,7 @@ describe("a session that stopped without a result", () => {
     await app.poll(1);
     const stuck = () => {
       expect(app.lease).toMatchObject({ state: "unknown", session: R });
-      expect(app.row(thread)).toMatchObject({ status: "unreachable", error: expect.stringContaining("release it in Status") });
+      expect(app.row(thread)).toMatchObject({ status: "unreachable", error: expect.stringContaining("release it in Activity") });
     };
     stuck();
     expect(failure(await app.start())).toContain("may still have a writer");
@@ -545,6 +551,26 @@ describe("controlling a session", () => {
 });
 
 describe("a review whose agent changed", () => {
+  it("resumes only the assigned model, level and access and rejects removed options before delivery", async () => {
+    const app = new App();
+    const model = { provider: "claudeAgent", model: "other", effort: "high" } as const;
+    const fix = { checkout: app.root, writerModel: model };
+    const input = { cwd: app.root, title: "Fix", message: "Update", worktree: null, agent: { ...ask, access: "write" as const } };
+    expect((await app.sessions.start(R, input, fix)).kind).toBe("failed");
+    expect(app.bridge.started).toHaveLength(0);
+    app.allowed = [model, { ...model, effort: "low" }];
+    const started = await app.sessions.start(R, input, fix);
+    if (started.kind !== "started") throw new Error(started.error);
+    expect(app.bridge.started[0]?.agent).toEqual({ ...model, access: "ask" });
+    const send = (writerModel: WriterModel) => app.sessions.send(R, started.thread, "More", { ...fix, writerModel });
+    expect((await send({ ...model, effort: "low" })).kind).toBe("gone");
+    app.allowed = [{ ...model, effort: "low" }];
+    expect((await send(model)).kind).toBe("failed");
+    expect(app.bridge.sent).toHaveLength(0);
+    app.allowed = [model];
+    expect((await send(model)).kind).toBe("sent");
+  });
+
   it.each([
     ["provider", { provider: "claudeAgent" }], ["model", { model: "other" }], ["effort", { effort: "high" }], ["access", { access: "write" }],
   ] as const)("sends nothing more to a session that may write with the old %s, and asks for a new one", async (_, change) => {
@@ -613,7 +639,7 @@ it("adds sessions to a journal an earlier version wrote, and keeps its leases", 
 });
 
 describe("the whole service", () => {
-  it("lets the writer publish while it holds the checkout, and sends the fix once it is done", async () => {
+  it.each([false, true])("lets the writer publish, then checks queued fixes when it releases the checkout (revoked: %s)", async revoked => {
     const { repo } = new App();
     repo.write("a.ts", "export const a = 2;\n");
     repo.commit("feature work");
@@ -636,17 +662,34 @@ describe("the whole service", () => {
       expect(published.created).toEqual(["a-item"]);
       const { chain } = good(await service.startChain(review, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
       expect(chain).toBe(1);
+      const model = { provider: "claudeAgent", model: "other", effort: "max" } as const;
+      if (revoked) good(service.setPrefs({ settings: { allowedWriters: [model] } }));
       good(await service.act(review, { kind: "send_round" }));
       await service.idle();
       const before = good(await service.view(review));
-      expect(bridge.started).toHaveLength(1);
+      expect(bridge.started).toHaveLength(2);
+      expect(bridge.started[1]).toMatchObject({ title: "Plan change requests", agent: { access: "read-only" } });
       expect(before.coordination?.leases).toMatchObject([{ session: review, state: "active" }]);
       expect(before.coordination?.assignments.map((a) => a.state)).toEqual(["queued"]);
+      if (revoked) {
+        expect(before.coordination?.assignments[0]?.writerModel).toEqual(model);
+        good(service.setPrefs({ settings: { allowedWriters: [{ ...model, effort: "high" }] } }));
+      }
       bridge.finish(writer);
       await service.pollAsks();
       await service.pollRounds();
       await service.idle();
-      expect(bridge.started).toHaveLength(2);
+      if (revoked) {
+        expect(bridge.started).toHaveLength(2);
+        const blocked = good(await service.view(review)).coordination!;
+        expect(blocked.assignments[0]).toMatchObject({ state: "unsent", problem: expect.stringContaining("no longer allowed") });
+        expect(blocked.leases).toHaveLength(0);
+        good(service.setPrefs({ settings: { allowedWriters: [model] } }));
+        good(await service.act(review, { kind: "retry_round", round: blocked.assignments[0]!.round }));
+        await service.idle();
+        expect(bridge.started[2]?.agent).toMatchObject(model);
+      }
+      expect(bridge.started).toHaveLength(3);
       expect(good(await service.view(review)).coordination?.leases).toMatchObject([{ holder: { kind: "assignment" } }]);
     } finally {
       await service.close();
@@ -669,7 +712,7 @@ describe("the whole service", () => {
       const held = stuck.coordination!.leases[0]!;
       expect(held).toMatchObject({ session: review, state: "unknown" });
       expect(stuck.attention).toContainEqual(expect.objectContaining({
-        id: "release/" + held.holder.id, title: "Check this session", detail: expect.stringContaining("release it in Status"),
+        id: "release/" + held.holder.id, title: "Check this session", detail: expect.stringContaining("release it in Activity"),
       }));
       expect(stuck.attention?.filter(a => a.id.startsWith("session/"))).toEqual([]);
       const action = { kind: "release_session", operation: held.holder.id, confirmedStopped: true } as const;
@@ -683,7 +726,7 @@ describe("the whole service", () => {
       await service.pollRounds();
       await service.idle();
       expect(good(await service.view(review)).coordination?.leases).toMatchObject([{ holder: { kind: "assignment" } }]);
-      expect(bridge.started.length + bridge.sent.length).toBe(2);
+      expect(bridge.started.length + bridge.sent.length).toBe(3);
     } finally {
       await service.close();
     }

@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
+import { projectEnvironment, type ProjectEnvironment } from "./projects";
 import type { Checkout } from "./checkout";
 import type { PlanSource, PlanStep, Purpose } from "./types";
 
@@ -35,7 +36,8 @@ export type Plan = {
 
 export const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 /** Tells one version of a command from another, hooks and all. */
-export const commandDigest = (plan: Pick<Plan, "id" | "steps">): string => digest([plan.id, plan.steps.map((s) => [s.role, s.name, s.command])]);
+export const commandDigest = (plan: Pick<Plan, "id" | "steps"> & Partial<Pick<Plan, "source">>): string =>
+  digest([plan.id, plan.steps.map((s) => [s.role, s.name, s.command]), ...(plan.source && "previewUrl" in plan.source ? [plan.source.previewUrl] : [])]);
 
 function purposeOf(name: string): Purpose | null {
   const [first = "", ...rest] = name.toLowerCase().split(/[:._-]/);
@@ -79,7 +81,7 @@ function manifestPlans(text: string, source: PlanSource): Plan[] {
 }
 
 /** Every command the checkout offers, the preferred ones first, or why its manifest can't be used. */
-export function plansOf(checkout: Checkout): { readonly plans: readonly Plan[]; readonly problem: string | null } {
+function manifestOf(checkout: Checkout): { readonly plans: readonly Plan[]; readonly problem: string | null } {
   const path = join(checkout.revision.folder, MANIFEST);
   let text: string;
   try {
@@ -103,6 +105,52 @@ export function plansOf(checkout: Checkout): { readonly plans: readonly Plan[]; 
   } catch {
     return { plans: [], problem: "package.json isn't valid JSON." };
   }
+}
+
+/** t3.json is shared with the agents working on the checkout. Only scripts with
+ * a local preview are launchers. Never run T3 lifecycle hooks on discovery. */
+function sharedScripts(checkout: Checkout, add: (name: string, env: ProjectEnvironment, source: PlanSource) => void) {
+  const file = join(checkout.revision.folder, "t3.json");
+  const state = !checkout.tracked.has("t3.json") ? "untracked" : checkout.changed.has("t3.json") ? "modified" : "committed";
+  try {
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > MANIFEST_MAX_BYTES) return "Expected a regular t3.json file up to 1 MB.";
+    const config = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    if (config?.scripts === undefined) return;
+    if (!Array.isArray(config.scripts) || config.scripts.length > 100) return "Expected up to 100 scripts in t3.json.";
+    let skipped = false;
+    for (const script of config.scripts) {
+      if (!script?.previewUrl || script.runOnSettle || script.runOnWorktreeCreate) continue;
+      const parsed = projectEnvironment.safeParse({ command: script.command, previewUrl: script.previewUrl });
+      const name = typeof script.name === "string" ? script.name.trim() : "";
+      if (!name || name.length > 100 || CONTROL.test(name) || !parsed.success) { skipped = true; continue; }
+      add("T3 · " + name, parsed.data, { kind: "t3", state, previewUrl: parsed.data.previewUrl });
+    }
+    if (skipped) return "Some t3.json previews were skipped. Check the script names, commands and localhost URLs.";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "Could not read t3.json. Check its JSON and permissions.";
+  }
+}
+
+export function plansOf(checkout: Checkout, environment?: ProjectEnvironment): {
+  plans: readonly Plan[]; problem: string | null; projectProblem?: string;
+} {
+  const manifest = manifestOf(checkout);
+  const ids = new Set(manifest.plans.map(p => p.id));
+  const custom: Plan[] = [];
+  const add = (name: string, env: ProjectEnvironment, source: PlanSource) => {
+    let id = name;
+    for (let i = 2; ids.has(id); i++) id = name + " (" + i + ")";
+    ids.add(id);
+    const steps: PlanStep[] = [];
+    if (env.setup) steps.push({ name: "Setup", role: "pre", command: env.setup });
+    steps.push({ name: "Start", role: "main", command: env.command });
+    custom.push({ id, purpose: "service", primary: !custom.length, steps, source, package: {} });
+  };
+  if (environment) add("Project default", environment, { kind: "project", previewUrl: environment.previewUrl });
+  const issue = sharedScripts(checkout, add);
+  const plans = custom.length ? [...custom, ...manifest.plans.map(p => p.purpose === "service" ? { ...p, primary: false } : p)] : manifest.plans;
+  return { plans, problem: manifest.problem, ...(issue && { projectProblem: issue }) };
 }
 
 // ---- environment ----

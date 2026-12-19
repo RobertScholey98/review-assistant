@@ -35,8 +35,81 @@ async function open() {
   await click('[data-item-row="colour-tokens"]');
   await find('[data-item-page="colour-tokens"] h1').waitFor();
 }
+// Exercise the title-bar actions without an update feed, download or real restart.
+async function checkUpdateButton() {
+  const version = "2.0.0";
+  const responses = {
+    update: { kind: "idle", checkedAt: null },
+    check: { kind: "available", version },
+    download: { kind: "ready", version },
+    install: { kind: "installing", version },
+  };
+  const actions = [];
+  const home = await browser.newPage();
+  home.setDefaultTimeout(5000);
+  await home.route("**/v1/ui/update**", (route) => {
+    const request = route.request();
+    const step = new URL(request.url()).pathname.split("/").at(-1);
+    if (request.method() === "POST") actions.push(step);
+    return route.fulfill({ json: { ok: true, data: responses[step] } });
+  });
+  await home.goto(server.url);
+  const update = home.locator("[data-global-actions] [data-title-settings] + [data-update-button]");
+  for (const name of ["Check for updates", "Download update", "Restart to update"]) {
+    await update.and(home.getByRole("button", { name, exact: true })).click();
+  }
+  await update.locator("[data-slot=spinner]").waitFor();
+  assert.equal(await update.isDisabled(), true);
+  assert.deepEqual(actions, ["check", "download", "install"]);
+  await home.close();
+}
+async function checkSidebar() {
+  const mode = async (value) => {
+    await click("[data-settings-open]");
+    await click("[data-settings-page=appearance]");
+    await click(`[data-settings] [data-sidebar-mode=${value}]`);
+    await page.keyboard.press("Escape");
+    await find("[data-settings]").waitFor({ state: "hidden" });
+  };
+  const pull = find("[data-sidebar-pull]");
+  const drawer = find("[data-sidebar-drawer]");
+  const pane = find("[data-slot=sidebar-inset]");
+  const dismissed = () => drawer.waitFor({ state: "detached" });
+  await mode("overlay");
+  await pull.waitFor();
+  const before = await pane.boundingBox();
+  await pull.press("Enter");
+  await drawer.waitFor();
+  await click("[data-sidebar-tab=files]");
+  await click("[data-sidebar-tab=items]");
+  assert.deepEqual(await pane.boundingBox(), before);
+  await page.keyboard.press("Escape");
+  await dismissed();
+  assert.ok(await pull.evaluate(node => node === document.activeElement));
+  await pane.dispatchEvent("wheel", { deltaX: -90 });
+  await drawer.waitFor();
+  await drawer.dispatchEvent("wheel", { deltaX: 120, deltaY: 130 });
+  assert.ok(await drawer.isVisible());
+  await click("[data-overview-entry]");
+  await dismissed();
+  await find("[data-review-page=overview]").waitFor();
+  await page.keyboard.press("Control+b");
+  await drawer.waitFor();
+  await click('[data-item-row="colour-tokens"]');
+  await dismissed();
+  await find('[data-item-page="colour-tokens"] h1').waitFor();
+  await mode("docked");
+  await find('[data-sidebar-state=expanded]').waitFor();
+  assert.equal(await pull.count(), 0);
+}
 try {
+  await checkUpdateButton();
   await open();
+  await click("[data-update-button=off]");
+  await find('[data-settings-page=updates][aria-current=page]').waitFor();
+  await page.keyboard.press("Escape");
+  await find("[data-settings]").waitFor({ state: "hidden" });
+  await checkSidebar();
   await shot("reading");
   await click('[aria-label="Park for later"]');
   await find('[aria-label="Unpark"]').waitFor();
@@ -71,10 +144,10 @@ try {
   await find('[data-item-page="colour-tokens"]').waitFor();
   await page.keyboard.press("Escape");
   await find('[data-sidebar-state="expanded"]').waitFor();
-  await click("[data-guide-pin]");
+  await page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });
   await click("[data-diff-open]");
   await find('[data-approve-block][aria-pressed="true"]').waitFor();
-  await find('[data-guide-pin][aria-pressed="true"]').waitFor();
+  await find('[data-guide-pinned=true]').waitFor();
   await find('[data-sidebar-state="expanded"]').waitFor();
   await shot("pinned");
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -84,7 +157,7 @@ try {
   await find('[data-diff="unified"]').waitFor();
   await click('[data-viewer-layout="file"]');
   await find('[data-full-file]').waitFor();
-  await click("[data-guide-pin]");
+  await page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });
   await find('[data-sidebar-state="collapsed"]').waitFor();
   const toggle = find("[data-topbar] [data-sidebar=trigger]");
   assert.ok(await toggle.evaluate((node) => document.activeElement === node));

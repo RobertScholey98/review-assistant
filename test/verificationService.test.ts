@@ -14,6 +14,32 @@ function read<T>(result: Result<T>): T {
   return result.data;
 }
 
+it("keeps project setup local to a Git repository across worktrees and restarts", async () => {
+  const home = tempDir("project-settings-");
+  const repo = makeRepo();
+  repo.write("README.md", "demo");
+  repo.commit("initialise");
+  const other = join(home, "feature");
+  git(repo.root, "worktree", "add", "-q", "-b", "feature", other);
+  const open = () => Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge: new FakeBridge(), log: () => undefined });
+  const environment = { command: "npm run demo", previewUrl: "/demo" };
+  let service = open();
+  try {
+    expect(read(service.projects())).toEqual([]);
+    const project = read(await service.saveProject({ path: repo.root, environment }));
+    expect((await service.saveProject({ path: other, environment: null })).ok).toBe(false);
+    expect(JSON.stringify(read(service.prefs()))).not.toContain(environment.command);
+    await service.close();
+    service = open();
+    expect(read(service.projects())).toEqual([project]);
+    expect((await service.saveProject({ id: "different", path: repo.root, environment: null })).ok).toBe(false);
+    read(await service.saveProject({ id: project.id, path: project.path, environment: null }));
+    expect(read(service.projects())).toEqual([{ ...project, environment: null }]);
+  } finally {
+    await service.close();
+  }
+});
+
 it("finishes a review only with the suites it requires now, and ties the receipt to their results", async () => {
   const repo = makeRepo();
   repo.write("package.json", JSON.stringify({ scripts: { test: "node -e 'process.exit(0)'", "test:unit": "node -e 'process.exit(0)'" } }));

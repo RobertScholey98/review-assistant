@@ -1,3 +1,4 @@
+import { scriptPlanner } from "../lib/scriptPlanner.mjs";
 /** Run a real per-review application and tests. The writer and clipboard are local stand-ins. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ const { server, create, publish, ui, bridge } = await privateFixture(join(temp, 
     data: bridge.statuses.get(thread)?.status.latestRunId === run ? answers.get(thread) ?? null : null,
   });
 });
+scriptPlanner(bridge);
 const browser = await chromium.launch();
 const page = await browser.newPage({ colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 1440, height: 920 } });
 page.setDefaultTimeout(14000);
@@ -226,6 +228,11 @@ try {
   const initial = (await state(id)).verification.service;
   check("Real service binds a loopback port at the repaired commit", initial.revision.head === repaired && /^http:\/\/127\.0\.0\.1:\d+/.test(initial.state.origin), initial.state);
   check("A healthy service clears the old startup warning", initial.earlierFailure === null && !(await find("[data-earlier-failure]").count()));
+  await click("[data-project-routes] summary");
+  const pageLink = find("[data-project-routes] a");
+  check("The review page list opens the item's route on this checkout's server",
+    (await pageLink.getAttribute("href")) === initial.state.origin + route && (await pageLink.innerText()).includes("Set the reporting interval"));
+  await click("[data-project-routes] summary");
   const probe = async (path, outcome, value) => {
     await find("[data-verify] [data-route-path]").fill(path);
     if (value) await find('[data-verify] [data-route-param="id"]').fill(value);
@@ -403,7 +410,7 @@ try {
   check("Private note neither blocks nor leaks into the owner draft", !draft.includes("Private reminder") && draft.includes(latest.slice(0, 8)));
   check("The outdated PR description is flagged and excluded", !draft.includes("every 0 seconds") && await find("[data-outdated-description]").isVisible());
   await find("[data-pr-body]").fill("my editing buffer");
-  await suggest(id, { title: "Change the tracking interval", body: "Report the vehicle location every 90 seconds." }, "gpt-6.1-terra");
+  await suggest(id, { title: "Change the tracking interval", body: "Report the vehicle location every 90 seconds." }, "gpt-6.3-astra");
   await copy("Adjusted to 90 seconds. Verified locally.");
   await shot("09", "The edited owner description, ready to copy");
   await click("[data-finish-review]");
@@ -429,9 +436,9 @@ try {
   check("The peer sees a short reply instead of a PR title", !(await find("[data-pr-title]").count()) && (await find("[data-pr-body]").inputValue()).includes("LGTM"));
   await ui.call("POST", "/v1/ui/prefs", { settings: { textProvider: "claudeAgent" } });
   await click("[data-refresh-checks]");
-  await find("[data-suggestion]").getByText(/claude-sonnet-5-5/).waitFor();
-  await suggest(peer, { title: "", body: "LGTM 🦉 Looks like we’re right on time." }, "claude-sonnet-5-5");
-  await suggest(peer, { title: "", body: "LGTM 🦉 The update interval checks out." }, "claude-sonnet-5-5");
+  await find("[data-suggestion]").getByText(/claude-opus-5-5/).waitFor();
+  await suggest(peer, { title: "", body: "LGTM 🦉 Looks like we’re right on time." }, "claude-opus-5-5");
+  await suggest(peer, { title: "", body: "LGTM 🦉 The update interval checks out." }, "claude-opus-5-5");
   await copy("LGTM 🦉 The tracking interval checks out.");
   await shot("10", "The peer can edit and copy a reply");
   check("Copying a reply leaves the repository alone", head() === latest && !git(repo, "status", "--porcelain"));

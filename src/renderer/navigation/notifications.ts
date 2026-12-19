@@ -16,6 +16,7 @@ export type Target = {
   chain?: ChainN;
   seq?: number;
   status?: boolean;
+  activity?: boolean;
   learn?: LearnN;
   work?: WorkTarget;
   file?: string;

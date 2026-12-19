@@ -42,7 +42,11 @@ const make = async (team, seconds, loseWriter = false) => {
     timing: { chapter: 1, title: team + " reporting interval", summary: caption,
       files: [file, "service.ts"], excerpts: [{ file, before: line(60), after: line(seconds), caption },
         { file: "service.ts", before: "export const timeout = 120;", after: "export const timeout = " + seconds * 2 + ";", caption: "Use two periods for the timeout." }],
-      why: "The service can tolerate one missed report before requesting an update." },
+      // Exercise real document scrolling even with the compact comment composer.
+      why: "The service can tolerate one missed report before requesting an update. " +
+        "If the next vehicle report arrives on time, the existing route estimate stays visible. " +
+        "After two missed intervals the service asks the vehicle for a fresh position. " +
+        "Changing only the vehicle interval would leave the service waiting on the old schedule." },
   }, { guide: { purpose: "Improve route estimates.", explainers: [{ id: "reports", title: "How late reports are detected",
     summary: explanation, body: Array.from({ length: 22 }, (_, i) => "Reading " + (i + 1) + ". " + explanation + "It waits two reporting periods before marking the data stale.").join("\n\n"),
     items: ["timing"], files: [file] }] } });
@@ -57,11 +61,9 @@ const panel = "[data-viewer-body]";
 const draft = "[data-comments-new] textarea";
 const notifications = "[data-notification-list]";
 const go = async id => {
-  await click("[data-review-switcher]");
-  const choice = find('[data-switch-review="' + id + '"]');
-  const title = (await choice.innerText()).split("\n")[0];
-  await choice.click();
-  await page.locator("[data-review-title]").getByText(title, { exact: true }).waitFor();
+  await click("[data-title-home]:visible");
+  await visit(id);
+  await page.locator("[data-review-page]").waitFor({ state: "attached" });
 };
 const visit = async id => click('[data-review-card="' + id + '"] [data-card-open]');
 const start = async name => {
@@ -147,8 +149,8 @@ try {
   check("An identically named item in another review is independent", !await find(draft).inputValue() && !await find("[data-viewer]").count());
   await find(draft).fill(secondDraft);
   await go(north);
-  await expectWorkspace("After a direct switch");
-  await shot("02", "The pinned file, two tabs and item restored by the switcher");
+  await expectWorkspace("After switching through Home");
+  await shot("02", "The pinned file, two tabs and item restored after switching through Home");
   await click("[data-explainer-open]");
   const details = "[data-explainer-scroll]";
   await wait(details);
@@ -192,7 +194,7 @@ try {
   check("The destination is readable even though its file was maximised",
     await find("[data-review-page]").isVisible() && await find("[data-viewer]").isVisible());
   await shot("05", "Following the group opens the two waiting conversations beside the pinned file");
-  await click("[data-page-back]");
+  await page.keyboard.press("Alt+ArrowLeft");
   await wait(draft);
   check("Back after a notification detour restores the second draft", await find(draft).inputValue() === secondDraft);
   await click("[data-notifications]");
@@ -222,7 +224,8 @@ try {
     !caught.includes("3 replies") && (await facts()).length === 3, caught);
   await shot("06", "While you were away filters dismissed replies and offers the new one");
   await esc();
-  await click("[data-status-open]");
+  await click("[data-activity-open]");
+  await click('[data-progress-tab="status"]');
   await wait("[data-review-status]");
   await shot("07", "Status still accounts for every unresolved conversation");
   const waiting = await page.locator("[data-status-chain]").count();
@@ -259,7 +262,8 @@ try {
   await esc();
   const status = await app.ui.view(east);
   check("Losing contact with a writer keeps its checkout occupied", status.coordination.leases.some(l => l.state === "unknown" && l.session === east));
-  await click("[data-status-open]");
+  await click("[data-activity-open]");
+  await click('[data-progress-tab="status"]');
   const release = "[data-release-checkout]";
   await wait(release);
   check("A lost writer cannot be released inadvertently", await find(release + " button").isDisabled());

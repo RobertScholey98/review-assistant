@@ -105,8 +105,7 @@ export async function exerciseFixes({ server, page, id, repo, tip, script, mock,
       queued: number === 1 ? [2] : [], own: [number === 1 ? colour : contrast], batch: 2, othersStarted: number });
     if (await find("[data-review-status]").isVisible()) await page.keyboard.press("Escape");
     await find("[data-review-status]").waitFor({ state: "hidden" });
-    await find("[data-status-open]").click();
-    await find('[data-progress-tab="activity"]').click();
+    await find("[data-activity-open]").click();
     await find('[data-review-status] [aria-label="Refresh review"]').click();
     await find('[data-activity-session="' + writer.key + '"]').click();
     const panel = find('[data-session-panel="' + writer.thread + '"]');

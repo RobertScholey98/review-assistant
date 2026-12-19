@@ -67,9 +67,9 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent ref={dialog} initialFocus={activeTab} className="@container" size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
-        <DialogHeader heading={<span className={api ? "@max-md:sr-only" : undefined}>{compact ? "Reading checkpoint" : tab === "activity" ? "Review activity" : "Review status"}</span>}>
+        <DialogHeader heading={<span className={api ? "@max-md:sr-only" : undefined}>{compact ? "Reading checkpoint" : tab === "activity" ? "Review activity" : review.privateRuntime ? "Review progress" : "Review status"}</span>}>
           {api && <Tabs value={tab} onValueChange={setTab} itemData="progress-tab" aria-label="Review progress"
-            tabs={[{ value: "status", label: "Status" }, { value: "activity", label: "Activity" }]} />}
+            tabs={[{ value: "status", label: review.privateRuntime ? "Progress" : "Status" }, { value: "activity", label: "Activity" }]} />}
           {api && <Hint side="left" hoverOnly label={tab === "activity" ? "Refresh review and activity" : "Refresh review"}>
             <Button size="icon" variant="ghost" aria-label="Refresh review" aria-description={tab === "activity" ? "Refresh review and activity" : undefined} onClick={p.refresh}><RefreshCw aria-hidden /></Button>
           </Hint>}
@@ -89,7 +89,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
             </div>
             {!compact && <Attention progress={p} verify={verify} />}
             {!compact && releasePending && <ReviewWork progress={p} />}
-            <Pending progress={p} compact={compact} />
+            {(compact || !review.privateRuntime) && <Pending progress={p} compact={compact} />}
             {compact && next && <section className="grid gap-2 border-t border-border pt-4">
               <p className="text-xs font-medium text-accent">Up next · {next.items.length} {next.items.length === 1 ? "item" : "items"}</p>
               <h2 className="text-lg font-semibold">{progressLabel(review, next.title)}</h2>
@@ -102,7 +102,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
             </>}
             <ReadingList progress={p} items={items} noteHost={noteHost} revisit={revisit}
               onOrigin={onOrigin && (note => visit(() => onOrigin(note)))} />
-            {!compact && verify && <section className="grid gap-1 border-t border-border pt-3">
+            {!compact && !review.privateRuntime && verify && <section className="grid gap-1 border-t border-border pt-3">
               <h3 className="font-semibold">Verification</h3>
               <Button variant="ghost" size="choice" onClick={() => verify("application")}>
                 Application · {review.service?.state.kind ?? "Not started"}{!!review.service?.stale.length && " · Different revision"} <ArrowRight aria-hidden />
