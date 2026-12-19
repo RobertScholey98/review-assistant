@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,10 +14,13 @@ const summary = z.object({
   base: z.string(), tip: z.string(), settledAt: z.string().nullable(), activeAt: z.string(),
 });
 
-function inventory(db: DatabaseSync): V1Archive {
+function inventory(db: DatabaseSync, external: boolean): V1Archive {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
-  if (version < 1 || version > 14 || tables.has("review_private") ||
+  // The last release used schema 14. An external development build could mark
+  // that folder before upgrading it through 15 and adding review_private at 16.
+  if (version < 1 || version > (external ? 16 : 14) || tables.has("review_private") !== (version === 16) ||
+      tables.has("v1_resolution") ||
       !["project", "review", "thread", "item_revision", "verdict"].every(name => tables.has(name))) {
     throw new Error("Unrecognised v1 schema");
   }
@@ -39,8 +42,11 @@ export function readV1Archive(home: string, env: NodeJS.ProcessEnv = process.env
   if (env.REVIEW_HOME || resolve(home) !== resolve(reviewHome(env))) return;
   const folder = join(dirname(home), "review-assistant");
   const source = dbFile(folder);
-  if (!existsSync(source) || existsSync(join(folder, "runtime-mode"))) return;
+  if (!existsSync(source)) return;
   try {
+    const marker = join(folder, "runtime-mode");
+    const marked = existsSync(marker);
+    if (marked && readFileSync(marker, "utf8") !== "external") return;
     const temp = mkdtempSync(join(tmpdir(), "review-v1-"));
     try {
       const wal = source + "-wal";
@@ -51,7 +57,7 @@ export function readV1Archive(home: string, env: NodeJS.ProcessEnv = process.env
       if (before !== stamp(source) || log !== stamp(wal)) throw new Error("Profile changed during copy");
       const db = new DatabaseSync(dbFile(temp), { readOnly: true });
       try {
-        const archive = inventory(db);
+        const archive = inventory(db, marked);
         return archive.reviews.length ? archive : undefined;
       } finally {
         db.close();

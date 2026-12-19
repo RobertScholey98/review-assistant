@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { Reviews } from "../src/core/reviews";
+import { reviewMigrations } from "../src/core/storage/reviewSchema";
 import type { ItemId, ReviewId, ThreadN } from "../src/core/types";
 import { checkReviewHome, dbFile, reviewHome } from "../src/server/appData";
 import { readV1Archive } from "../src/server/v1";
@@ -377,10 +378,46 @@ describe("v1 summaries on the v2 home screen", () => {
     }
   });
 
-  it("ignores marked profiles and reports an unreadable or unrelated database without blocking startup", () => {
+  it.each([14, 15, 16])("lists only summaries after an external build marked the old profile at schema %i", version => {
+    const { home, legacy, env } = profiles();
+    const db = new DatabaseSync(dbFile(legacy));
+    try {
+      for (const step of reviewMigrations.slice(0, version)) db.exec(step);
+      db.exec(`PRAGMA user_version = ${version}`);
+      db.prepare("INSERT INTO project VALUES ('p', 'git', 'gone', 'Shop', ?)").run(AT);
+      db.prepare("INSERT INTO review(id, project_id, title, base, tip, created_at) VALUES (?, 'p', 'Feature', 'main', 'feature', ?)").run(REVIEW, AT);
+      if (version === 16) db.prepare("INSERT INTO review_private VALUES (?, 'test', 'name', 'private')").run(REVIEW);
+    } finally {
+      db.close();
+    }
+    const marker = join(legacy, "runtime-mode");
+    const before = readFileSync(dbFile(legacy));
+    if (version > 14) expect(readV1Archive(home, env)?.problem).toBeTruthy();
+    writeFileSync(marker, "external");
+    expect(readV1Archive(home, env)).toEqual({ reviews: [{
+      id: REVIEW, title: "Feature", path: "gone", projectName: "Shop", base: "main", tip: "feature", activeAt: AT, settledAt: null,
+    }] });
+    expect(readFileSync(dbFile(legacy))).toEqual(before);
+    expect(readFileSync(marker, "utf8")).toBe("external");
+    for (const other of ["private", "fixture", "unknown"]) {
+      writeFileSync(marker, other);
+      expect(readV1Archive(home, env)).toBeUndefined();
+    }
+  });
+
+  it("does not inventory a v2 database even with an external marker", async () => {
+    const { home, legacy, env } = profiles();
+    await open(legacy).close();
+    writeFileSync(join(legacy, "runtime-mode"), "external");
+    expect(readV1Archive(home, env)).toMatchObject({ problem: expect.any(String), reviews: [] });
+  });
+
+  it("ignores private profiles and reports an unreadable or unrelated database without blocking startup", () => {
     const { home, legacy, env } = profiles();
     expect(readV1Archive(home, env)).toBeUndefined();
     writeFileSync(dbFile(legacy), "damaged");
+    expect(readV1Archive(home, env)).toMatchObject({ problem: expect.any(String), reviews: [] });
+    writeFileSync(join(legacy, "runtime-mode"), "external");
     expect(readV1Archive(home, env)).toMatchObject({ problem: expect.any(String), reviews: [] });
     writeFileSync(join(legacy, "runtime-mode"), "private");
     expect(readV1Archive(home, env)).toBeUndefined();

@@ -6,6 +6,8 @@ Review Assistant runs its own review service and writer sessions by default. Lea
 
 Close v1 and open the regular v2 app on the same machine. With `REVIEW_HOME` unset, Home lists the old reviews by title, project and revisions. The original database and attachments stay in the v1 folder. Custom profiles and revision-specific previews skip this step.
 
+Home also lists summaries if a development build opened that folder in external mode and upgraded its database through schema 16. Profiles marked private or using an unknown runtime stay separate.
+
 - **Settle** moves a v1 entry to **Archived** in v2. You can still regenerate it there. Reviews already settled in v1 start there.
 - **Regenerate** opens a comparison. Check the folder, tip and base. Branches may have moved, so enter full commit IDs if you want a specific pair. Confirm the displayed commits and start the writer to create a fresh review with the current instructions, private feedback and **Ask first**. No v1 conversations, decisions or drafts carry over.
 
