@@ -25,11 +25,16 @@ const lock = parse(readFileSync(path.join(root, "pnpm-lock.yaml"), "utf8"));
 lock.importers = { ".": lock.importers["."] };
 writeFileSync(path.join(target, "pnpm-lock.yaml"), stringify(lock));
 
+// pnpm normally chooses a store on the project's volume. On Windows runners
+// the checkout is on D: but the installer stages in a temporary folder on C:.
+const { storeDir } = parse(readFileSync(path.join(root, "node_modules/.modules.yaml"), "utf8"));
+if (!storeDir || !path.isAbsolute(storeDir)) throw new Error("Missing pnpm store path. Reinstall the runtime dependencies.");
+
 // pnpm rejects some valid npm user configs, and every package here is public.
 execFileSync("pnpm", ["install", "--prod", "--offline", "--frozen-lockfile", "--config.node-linker=hoisted"], {
   cwd: target,
   shell: process.platform === "win32",
-  env: { ...process.env, NPM_CONFIG_USERCONFIG: devNull },
+  env: { ...process.env, NPM_CONFIG_USERCONFIG: devNull, npm_config_store_dir: storeDir },
   stdio: "inherit",
 });
 
