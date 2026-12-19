@@ -57,9 +57,11 @@
 [data-reference-results][data-long-list] { scrollbar-gutter: stable; }
 [data-explainer-scroll] [data-reference-results][data-long-list] { max-height: min(40vh, 20rem); }
 @container (max-width: 28rem) {
-  [data-item-head] > div { flex-wrap: wrap; }
-  [data-item-head] > div > div:first-child { flex-basis: 100%; }
-  [data-item-head] > div > div:last-child { margin-inline-start: auto; }
+  [data-item-head]:not([data-reading-head]) > div {
+    flex-wrap: wrap;
+    & > div:first-child { flex-basis: 100%; }
+    & > div:last-child { margin-inline-start: auto; }
+  }
   [data-item-head] [data-item-tools] { gap: var(--spacing-1); }
 }
 

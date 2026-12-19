@@ -1,5 +1,5 @@
 import { insightSchema, type Insight } from "./reading";
-import { EFFORT, MODEL } from "./bridge/models";
+import { EFFORT, MODEL, providerChoice, writerKey, type WriterModel, type ProviderModels } from "./bridge/models";
 import { z } from "zod";
 import { themeColorToHex } from "../renderer/appearance/t3/themeColors";
 import { MOBILE_THEME_IDS, THEME_COLOR_ROLES, type ThemeDefinition } from "../renderer/appearance/t3/themePalettes";
@@ -32,9 +32,25 @@ export type PaletteChoice = (typeof PALETTES)[number];
 /** System alerts for a thread that couldn't start, raised while the window is in the background. */
 export type NotifyChoice = "off" | "silent" | "sound";
 
-const savedModel = z.strictObject({ provider: z.enum(["codex", "claudeAgent"]), model: z.string().regex(MODEL) });
-const writingModel = savedModel.extend({ effort: z.string().regex(EFFORT).optional() });
+const provider = z.enum(["codex", "claudeAgent"]);
+const modelDefault = z.strictObject({ model: z.string().regex(MODEL), effort: z.string().regex(EFFORT) });
+const modelChoice = modelDefault.extend({ provider });
+export const MODEL_GUIDANCE_LIMIT = 4000;
+export const writerSettings = {
+  allowedWriters: z.array(modelChoice).min(1).max(100)
+    .refine(rows => new Set(rows.map(writerKey)).size === rows.length, "Choose each model and reasoning level once.").nullable(),
+  modelGuidance: z.string().max(MODEL_GUIDANCE_LIMIT),
+};
+const savedModel = z.strictObject({ provider, model: modelDefault.shape.model });
+const writingModel = savedModel.extend({ effort: modelDefault.shape.effort.optional() });
 type SavedModel = z.infer<typeof savedModel>;
+export const modelDefaultKey = { codex: "codexDefault", claudeAgent: "claudeDefault" } as const;
+
+/** Pinned choices survive catalogue changes, including a model or level being retired. */
+export function preferredModel(settings: AppSettings | undefined, id: SavedModel["provider"], list?: ProviderModels) {
+  const pinned = settings?.[modelDefaultKey[id]];
+  return pinned ? { provider: id, ...pinned } : providerChoice(id, list);
+}
 
 /**
  * The choices Settings holds. The main process acts on `theme`, `palette`, `customTheme`, `autoUpdate` and
@@ -42,12 +58,21 @@ type SavedModel = z.infer<typeof savedModel>;
  * palette too, and acts on the rest.
  */
 export type AppSettings = {
+  readonly sidebarMode?: "docked" | "overlay";
   readonly coverageSection?: boolean;
   readonly furtherLearning?: boolean;
   readonly insights?: readonly Insight[];
   readonly theme: ThemeChoice;
   readonly textSize?: "standard" | "medium" | "large";
   readonly favoriteModels?: readonly SavedModel[];
+  readonly defaultProvider?: "auto" | SavedModel["provider"];
+  readonly codexDefault?: z.infer<typeof modelDefault> | null;
+  /** Unconfigured means only the review writer. Otherwise each entry is an exact model and reasoning level. */
+  readonly allowedWriters?: readonly WriterModel[] | null;
+  /** Optional selection preferences, shared only with the review orchestrator. */
+  readonly modelGuidance?: string;
+  readonly orchestratorModel?: WriterModel | null;
+  readonly claudeDefault?: z.infer<typeof modelDefault> | null;
   /** A pinned model or the review provider's default. Older builds stored just the provider. */
   readonly textProvider?: "review" | z.infer<typeof writingModel> | SavedModel["provider"];
   readonly palette: PaletteChoice;
@@ -99,12 +124,18 @@ const customTheme: z.ZodType<ThemeDefinition> = z.strictObject({
 
 /** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
 const SETTING = {
+  sidebarMode: z.enum(["docked", "overlay"]),
   coverageSection: z.boolean(),
   furtherLearning: z.boolean(),
   insights: z.array(insightSchema).max(200),
   theme: z.enum(["system", "light", "dark"]),
   textSize: z.enum(["standard", "medium", "large"]),
   favoriteModels: z.array(savedModel).max(100),
+  defaultProvider: z.union([z.literal("auto"), provider]),
+  codexDefault: modelDefault.nullable(),
+  claudeDefault: modelDefault.nullable(),
+  orchestratorModel: modelChoice.nullable(),
+  ...writerSettings,
   textProvider: z.union([z.enum(["review", "codex", "claudeAgent"]), writingModel]),
   palette: z.enum(PALETTES),
   customTheme: customTheme.nullable(),

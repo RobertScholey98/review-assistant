@@ -415,9 +415,10 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 [data-review-page="item"] {
   container-type: inline-size;
   & [data-item-head] h1 {
-    font-size: clamp(1.5rem, calc(1.125rem + 1.45cqi), 2.125rem);
-    line-height: 1.18;
-    letter-spacing: -.038em;
+    font-size: clamp(1.3125rem, calc(1rem + 1.25cqi), 1.5625rem);
+    line-height: 1.22;
+    letter-spacing: -.03em;
+    text-wrap: balance;
     overflow-wrap: anywhere;
   }
   & [data-item-head] { margin-bottom: -8px; }
@@ -486,7 +487,6 @@ body:is([data-resizing], [data-window-resizing]) [data-slot="sidebar-container"]
 [data-approve-block][aria-pressed=true], [data-approve-file][aria-pressed=true] { color: var(--success); }
 @container (max-width: 520px) {
   [data-item-head] > div { gap: 6px; }
-  [data-item-head] h1 { font-size: 1.4375rem; }
   [data-item-blocks] { gap: 18px; }
   [data-item-summary], [data-item-why] { font-size: 0.9375rem; line-height: 1.58; }
   [data-full-file] [data-diff="unified"] { font-size: 0.75rem; }
@@ -685,7 +685,7 @@ button[data-variant="accent"]:focus-visible { outline-offset: 1px; }
    current row has a hairline. Keyboard focus has its own two-pixel ring. */
 :is([data-sidebar="menu-button"][data-active], [data-sidebar="menu-sub-button"][data-active],
     [data-tree-file][aria-pressed="true"], [data-settings-page][aria-current="page"],
-    [data-progress-item][aria-current], [data-switch-review][aria-current]) {
+    [data-progress-item][aria-current]) {
   --selected: light-dark(var(--card), color-mix(in oklab, var(--fg) 21%, var(--app)));
   background-color: var(--selected);
   --fg-muted: var(--secondary-ink);

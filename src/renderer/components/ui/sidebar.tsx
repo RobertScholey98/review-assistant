@@ -5,7 +5,9 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 import { sidebarShortcut } from "@/navigation/keys"
+import { sidebarBlocked } from "@/navigation/sidebarSwipe"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { listen } from "@/panes/windows"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollPane } from "@/components/ui/scroll-pane"
@@ -40,6 +42,7 @@ type SidebarContextProps = {
   openMobile: boolean
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
+  temporary: boolean
   toggleSidebar: () => void
 }
 
@@ -56,6 +59,7 @@ function useSidebar() {
 
 function SidebarProvider({
   defaultOpen = true,
+  temporary = false,
   open: openProp,
   onOpenChange: setOpenProp,
   className,
@@ -64,6 +68,7 @@ function SidebarProvider({
   ...props
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean
+  temporary?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
@@ -103,12 +108,11 @@ function SidebarProvider({
         (event.metaKey || event.ctrlKey)
       ) {
         event.preventDefault()
-        if (!document.querySelector("[data-sheet-context]")) toggleSidebar()
+        if (!sidebarBlocked(event.target as Node | null)) toggleSidebar()
       }
     }
 
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
+    return listen("window", "keydown", handleKeyDown)
   }, [toggleSidebar])
 
   // We add a state so that we can do data-state="expanded" or "collapsed".
@@ -121,11 +125,12 @@ function SidebarProvider({
       open,
       setOpen,
       isMobile,
+      temporary,
       openMobile,
       setOpenMobile,
       toggleSidebar,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+    [state, open, setOpen, isMobile, temporary, openMobile, setOpenMobile, toggleSidebar]
   )
 
   return (
@@ -155,6 +160,7 @@ function Sidebar({
   side = "left",
   variant = "sidebar",
   collapsible = "offcanvas",
+  overlayWidth,
   className,
   children,
   dir,
@@ -163,8 +169,9 @@ function Sidebar({
   side?: "left" | "right"
   variant?: "sidebar" | "floating" | "inset"
   collapsible?: "offcanvas" | "icon" | "none"
+  overlayWidth?: number
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const { isMobile, state, openMobile, setOpenMobile, temporary, open, setOpen } = useSidebar()
 
   if (collapsible === "none") {
     return (
@@ -181,27 +188,30 @@ function Sidebar({
     )
   }
 
-  if (isMobile) {
+  if (isMobile || temporary) {
     return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
+      <Sheet open={isMobile ? openMobile : open} onOpenChange={isMobile ? setOpenMobile : setOpen}>
         <SheetContent
           dir={dir}
           data-sidebar="sidebar"
           data-slot="sidebar"
-          data-mobile="true"
-          className="w-(--sidebar-width) bg-app p-0 text-fg [&>button]:hidden"
+          data-mobile={isMobile || undefined}
+          data-temporary-guide={temporary || undefined}
+          data-sidebar-drawer=""
+          className="w-(--sidebar-width) bg-app p-0 text-fg"
+          showCloseButton={false}
           style={
             {
-              "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
+              "--sidebar-width": !isMobile && overlayWidth ? String(overlayWidth) + "px" : SIDEBAR_WIDTH_MOBILE,
             } as React.CSSProperties
           }
           side={side}
         >
           <SheetHeader className="sr-only">
             <SheetTitle>Sidebar</SheetTitle>
-            <SheetDescription>Displays the mobile sidebar.</SheetDescription>
+            <SheetDescription>Navigate review items and files.</SheetDescription>
           </SheetHeader>
-          <div className="flex h-full w-full flex-col">{children}</div>
+          <div className="flex min-h-0 w-full flex-1 flex-col p-2">{children}</div>
         </SheetContent>
       </Sheet>
     )
@@ -216,13 +226,11 @@ function Sidebar({
       data-side={side}
       data-slot="sidebar"
     >
-      {/* Commit the gap and the offscreen guide together. Animating this width
-          rewraps the document and resizes its inspector on every frame. */}
       <div
         data-slot="sidebar-gap"
         className={cn(
           "relative w-(--sidebar-width) bg-transparent",
-          "group-data-[collapsible=offcanvas]:w-0",
+          "group-data-[collapsible=offcanvas]:w-2",
           "group-data-[side=right]:rotate-180",
           variant === "floating" || variant === "inset"
             ? "group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(16px))]"
@@ -233,7 +241,7 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          "fixed inset-y-0 z-raised hidden h-svh w-(--sidebar-width) data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
+          "fixed inset-y-0 z-raised hidden h-svh w-(--sidebar-width) data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:-translate-x-full data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:translate-x-full md:flex",
           // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"
             ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(16px)+2px)]"
@@ -259,21 +267,23 @@ function SidebarTrigger({
   onClick,
   ...props
 }: React.ComponentProps<typeof Button>) {
-  const { toggleSidebar, state } = useSidebar()
+  const { toggleSidebar, open, isMobile, openMobile } = useSidebar()
+  const expanded = isMobile ? openMobile : open
+  const action = expanded ? "Hide the sidebar" : "Show the sidebar"
 
   return (
-    <Hint label={state === "expanded" ? "Hide the sidebar" : "Show the sidebar"} shortcut={sidebarShortcut} side="right">
+    <Hint label={props["aria-description"] ? action + " · " + props["aria-description"] : action} shortcut={sidebarShortcut} side="right">
       <Button
         data-sidebar="trigger"
         data-slot="sidebar-trigger"
         variant="ghost"
         size="icon"
         // A pane toggle is pressed while its pane shows, as the history and Inspector toggles are.
-        aria-pressed={state === "expanded"}
+        aria-pressed={expanded}
         className={cn("text-fg-muted", className)}
         onClick={(event) => {
           onClick?.(event)
-          toggleSidebar()
+          if (!event.defaultPrevented) toggleSidebar()
         }}
         {...props}
       >
@@ -317,7 +327,7 @@ function SidebarInset({ className, header, children, ...props }: React.Component
   return (
     <main
       data-slot="sidebar-inset"
-      className="relative flex min-w-0 w-full flex-1 flex-col md:peer-data-[variant=inset]:mr-2 md:peer-data-[variant=inset]:mb-2 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2"
+      className="relative flex min-w-0 w-full flex-1 flex-col md:peer-data-[variant=inset]:mr-2 md:peer-data-[variant=inset]:mb-2"
     >
       {header}
       <div

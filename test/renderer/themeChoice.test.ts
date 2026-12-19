@@ -11,6 +11,14 @@ const file = (text: string) => new Blob([text]);
 /** What the next launch reads of a patch, through the route's schema and the stored rows. */
 const stored = (patch: unknown): UiPrefs => readPrefs(prefRows(uiPrefsPatch.parse(patch)).map(([key, value]) => ({ key, json: JSON.stringify(value) })));
 
+it("stores the review sidebar mode independently of the review's docked state", () => {
+  for (const sidebarMode of ["overlay", "docked"]) {
+    const prefs = stored({ settings: { sidebarMode } });
+    expect(prefs.settings.sidebarMode).toBe(sidebarMode);
+  }
+  expect(uiPrefsPatch.safeParse({ settings: { sidebarMode: "other" } }).success).toBe(false);
+});
+
 describe("the colours Settings holds", () => {
   it("are Review Assistant's own until the user picks others, whatever light or dark they chose before", () => {
     const before = readPrefs([{ key: "setting.theme", json: '"dark"' }]).settings;
