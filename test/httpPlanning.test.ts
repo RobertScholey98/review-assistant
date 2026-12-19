@@ -79,7 +79,11 @@ describe("private planning, session ownership and review guides", () => {
     expect(ctx.bridge.started[0]?.message).toContain("Look at the fourth constant.");
     const after = await restarted(ctx);
     expect(await view(after, id)).toMatchObject({ ownership: "peer", agent: chosen, sessions: [{ role: "writer", agent: chosen, thread: 1 }] });
-    expect((await refused(after, id, { kind: "send_round" })).code).toBe("invalid_action");
+    for (const action of [{ kind: "send_round" }, { kind: "retry_round", round: 1 }]) {
+      expect(await refused(after, id, action)).toMatchObject({
+        code: "invalid_action", message: "This review is read-only. Copy your proposed feedback for the author.",
+      });
+    }
     for (const endpoint of ["chains"]) {
       const attempt = ui(after, "POST", "/v1/ui/reviews/" + id + "/" + endpoint, { about: { kind: "review" }, text: "Edit the branch" });
       expect((await bad(attempt)).code).toBe("invalid_action");

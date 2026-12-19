@@ -3,6 +3,16 @@ import { SETTLED_REFUSAL } from "../src/core/conversation";
 import { seeded, setup, TestGit } from "./httpHarness";
 
 describe("review dispatch and view consistency", () => {
+  it("refuses inherited property names passed directly to the service", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    for (const kind of ["constructor", "toString", "__proto__"]) {
+      // @ts-expect-error Exercise an untyped in-process caller outside the HTTP parser.
+      const result = await ctx.server.service.act(id, { kind });
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    }
+  });
+
   it("allows a check past a blocked write while a later rename waits its turn", async () => {
     const git = new TestGit();
     const ctx = await setup(git);
@@ -24,7 +34,7 @@ describe("review dispatch and view consistency", () => {
     expect(await service.view(id)).toMatchObject({ data: { review: { title: "After the comparison" } } });
   });
 
-  it("rechecks the settlement guard when Finish overlaps an archive", async () => {
+  it("rechecks the settlement guard when a readiness check overlaps an archive", async () => {
     const git = new TestGit();
     const ctx = await setup(git);
     const id = await seeded(ctx);

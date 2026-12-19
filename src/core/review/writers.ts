@@ -40,7 +40,7 @@ type Host = {
   readonly command: Pick<ReviewsOptions, "cli" | "agentHome">;
 };
 
-/** Creates reviews and owns writer starts, retries and model changes. */
+/** Creates reviews, manages writer starts and model changes, and closes or reopens review threads. */
 export class ReviewWriters {
   readonly #ctx: ReviewContext;
   readonly #reads: ReviewReadings;

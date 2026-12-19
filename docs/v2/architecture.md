@@ -23,7 +23,7 @@ Run `npx vitest run test/providerControl.test.ts` for the contract shared by the
 
 ## Review service
 
-`Reviews.open` creates one set of services for a store. HTTP and CLI callers continue to use `Reviews`. It wires the feature services and owns startup and shutdown. The review page types and user actions live in `src/core/review/contracts.ts` and remain available from `src/core/types.ts`.
+`Reviews.open` creates one set of services for a store. HTTP and CLI callers continue to use `Reviews`. It wires the feature services, owns startup and shutdown, and collects the item facts used for writing suggestions. The review page types and user actions live in `src/core/review/contracts.ts` and remain available from `src/core/types.ts`.
 
 - `ReviewActions` applies settlement and ownership rules before selecting a handler. Its handler map must cover every `UserAction` kind. Only `check` bypasses the write queue. The response view is read after the action releases its turn. Approval and fix receipts belong only to that response.
 - `ReviewIndex` builds Home and project listings. `ReviewViews` builds overview and item responses. Use `view` for a consistent overview. Only call `readView` inside a larger consistent read, such as Finish. The overview and Finish use the same decision calculation, but only Finish rechecks readiness against the current checkout.

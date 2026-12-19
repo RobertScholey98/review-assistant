@@ -1,58 +1,29 @@
+import { decisionState, verificationTarget, type SavedDecision } from "./readiness";
 import type { ReviewViews } from "./views";
 import type { ReviewSessions } from "../bridge/registry";
 import { digest } from "../decisions/ranges";
 import { draftMessage, localDraft, parseDraft } from "../verification/drafts";
-import { checkoutHold, outstandingWork } from "../verification/work";
 import {
-  readiness,
   type DraftSuggestion,
   type Completion,
   type Verification,
   type VerificationAction,
-  type VerificationTarget,
   type VerificationView,
 } from "../verification";
 import { SETTLED_REFUSAL } from "../conversation";
-import type { ProjectRow } from "../store";
 import {
   fail,
   ok,
   type FileView,
-  type GitState,
   type Result,
   type ReviewId,
-  type ReviewSummary,
-  type ReviewView,
   type ThreadId,
 } from "../types";
-import type { Live, ReviewReadings } from "./readings";
+import type { ReviewReadings } from "./readings";
 import type { ReviewContext } from "./context";
 import type { ReviewSettings } from "./settings";
 
 type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
-export type SavedDecision = { at: string; token: string; head?: string; ownership?: Completion["ownership"] };
-
-export function verificationTarget(review: ReviewSummary, live: Live, project: ProjectRow): VerificationTarget {
-  // A missing tip checkout cannot start a command. Its saved process may still need stopping.
-  return {
-    id: review.id,
-    folder: live.tipCheckout ?? live.pinnedCheckout?.path ?? project.repoPath,
-    branch: live.pinnedCheckout?.branch ?? review.tip,
-    head: live.git.kind === "ok" ? live.git.tipSha : "",
-  };
-}
-
-export function decisionState(ctx: ReviewContext, sessions: Pick<ReviewSessions, "key">, view: ReviewView, verification: VerificationView | null, git: GitState) {
-  const id = view.review.id;
-  const work = outstandingWork(view);
-  const testHold = checkoutHold(verification, work, ctx.store.coordination, (owner, thread) => sessions.key(owner, thread));
-  if (testHold && !work.some(w => w.id === testHold.id)) work.push(testHold);
-  const check = readiness({ review: view, marks: ctx.store.workspace(id), verification, work });
-  const ownership = view.ownership ?? "mine";
-  const token = check.ready ? digest([id, git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
-    view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
-  return { check, testHold, ownership, token };
-}
 
 type Host = {
   readonly settings: Pick<ReviewSettings, "textAgent">;

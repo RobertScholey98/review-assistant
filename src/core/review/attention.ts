@@ -7,14 +7,14 @@ import type { ChainRow } from "../store";
 import type { VerificationView } from "../verification";
 
 type Snapshot = {
-  review: ReviewSummary;
-  chains: readonly ChainRow[];
-  sessions: readonly ReviewSession[];
-  coordination: CoordinationView | null;
-  setup: ReviewView["agentSetup"];
-  runState: VerificationView | null;
-  files: readonly FileView[];
-  listings: readonly ItemListing[];
+  readonly review: ReviewSummary;
+  readonly chains: readonly ChainRow[];
+  readonly sessions: readonly ReviewSession[];
+  readonly coordination: CoordinationView | null;
+  readonly setup: ReviewView["agentSetup"];
+  readonly runState: VerificationView | null;
+  readonly files: readonly FileView[];
+  readonly listings: readonly ItemListing[];
 };
 
 /** Derive attention in display order from the same readings as the overview. */

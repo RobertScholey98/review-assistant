@@ -32,7 +32,7 @@ import type { Rounds } from "../rounds";
 import { voiceIssues } from "../voice";
 import type { ReviewContext } from "./context";
 import { syncOf, standOf, titlesOf, contentsOf, type ReviewReadings, type Live, type Loaded } from "./readings";
-import { type SavedDecision, verificationTarget, decisionState } from "./completion";
+import { type SavedDecision, verificationTarget, decisionState } from "./readiness";
 import type { ReviewSettings } from "./settings";
 import type { ChangePlanning } from "./planning";
 import { reviewAttention } from "./attention";
