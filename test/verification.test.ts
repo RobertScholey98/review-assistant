@@ -174,6 +174,29 @@ describe("what a project offers", () => {
 });
 
 describe("consent", () => {
+  it("invalidates consent for a same-size rewrite even when Git's stat cache reports clean", async () => {
+    const path = "settings ü.txt";
+    const write = (text: string) => {
+      repo.write(path, text + "\r\n");
+      // Keep the mtime older than the index so Git won't recheck a racy entry.
+      utimesSync(join(repo.root, path), 1_600_000_000, 1_600_000_000);
+    };
+    repo.write(".gitattributes", "*.txt text eol=crlf\n");
+    write("old");
+    repo.commit("settings");
+    const v = service();
+    const shown = await consent(v, "run_tests", "test");
+    expect((await v.view(target())).checkout).toMatchObject({ revision: { uncommitted: 0 } });
+
+    write("new");
+    expect(git(repo.root, "-c", "core.trustctime=false", "-c", "core.checkStat=minimal", "status", "--porcelain")).toBe("");
+    expect(await refusal(v, shown)).toMatch(/changed since it was shown/);
+    expect((await v.view(target())).checkout).toMatchObject({ revision: { uncommitted: 1 } });
+
+    write("old");
+    expect(await consent(v, "run_tests", "test")).toEqual(shown);
+  });
+
   it("runs nothing without the token of exactly what was shown", async () => {
     manifest({ test: "node --test", dev: "node server.mjs", "test:unit": `node -e "require('fs').writeFileSync(process.env.TMPDIR + '/ran', '')"` });
     repo.commit("scripts");
