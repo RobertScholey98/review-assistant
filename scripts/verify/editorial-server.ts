@@ -4,9 +4,8 @@
 import { startServer } from "../../src/server/index";
 import { FakeBridge } from "../../test/fakeBridge";
 
-/** The private runtime's bridge registers checkouts. The fake does too, so the review reads as private and editable. */
 class PrivateFakeBridge extends FakeBridge {
-  readonly registersCheckout = true;
+  override readonly runtimeKind = "private";
 }
 
 export async function serve(home: string) {

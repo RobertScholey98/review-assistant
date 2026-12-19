@@ -158,7 +158,7 @@ export class Rounds {
     this.#store = host.store;
     this.#watch = new T3Watch<RoundStatus>({ bridge: host.bridge, closed: host.closed, track: host.track, log: host.log, rests: roundAtRest, shown: host.shown, restPolls: 1 });
     this.#lanes = new Lanes(host.track);
-    this.#coordination = host.bridge.registersCheckout === true ? host.store.coordination : null;
+    this.#coordination = host.bridge.runtimeKind === "private" ? host.store.coordination : null;
     this.#delivery =
       this.#coordination === null
         ? null
@@ -398,7 +398,7 @@ export class Rounds {
     if (action.kind === "send_sync" || action.kind === "send_tighten") return this.#sendChore(review, project, action.kind === "send_sync" ? "sync" : "tighten");
     const id = review.id;
     if (action.kind === "send_round" && this.#store.openRequests(id) === 0) return fail("invalid_action", EMPTY);
-    if (action.kind === "send_round" && this.#host.bridge.registersCheckout === true) {
+    if (action.kind === "send_round" && this.#host.bridge.runtimeKind === "private") {
       // Send now takes its one request alone, which `enrol` checks may go alone before anything is written.
       if (this.#host.managed && !routing) return fail("invalid_action", "Plan the requests before assigning them.");
       const { only, batchToken } = action;
@@ -414,7 +414,7 @@ export class Rounds {
       if (round.kind !== "changes" && !latestOfKind(round, all)) return fail("invalid_action", REPLACED[round.kind]);
       if (!roundRetries(status)) return fail("invalid_action", NOT_AT_REST);
       // A round from before the coordinator is queued now, rather than sent whole to a session that may be in another folder.
-      if (round.kind === "changes" && this.#host.bridge.registersCheckout === true) {
+      if (round.kind === "changes" && this.#host.bridge.runtimeKind === "private") {
         return this.#delivery === null ? fail("unavailable", NO_COORDINATOR) : this.#delivery.enrol(review, project, action.round, () => action.round);
       }
       // A tighten round reads no code, so it needs no checkout of the tip. A sync reads the tip's code, as a changes round changes it.
@@ -570,7 +570,7 @@ export class Rounds {
     const id = review.id;
     const title = threadTitle({ kind: "review", purpose: "rounds" }, null, review.title);
     // A private session starts where it is told, so it is told the tip's own checkout when there is one.
-    const cwd = this.#host.bridge.registersCheckout === true ? (await this.#host.tip(review, project)).tipCheckout : null;
+    const cwd = this.#host.bridge.runtimeKind === "private" ? (await this.#host.tip(review, project)).tipCheckout : null;
     if (this.#host.closed()) return;
     const input = { title, message, worktree: null, source: { role: "writer" as const } };
     const started = await (cwd === null ? this.#host.start(review, project, input)

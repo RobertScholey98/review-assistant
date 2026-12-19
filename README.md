@@ -2,7 +2,9 @@
 
 # Review Assistant
 
-This branch includes a [private runtime preview](docs/v2/preview.md). See the [v2 design](docs/v2/README.md) and [delivery checklist](docs/v2/delivery.md) for what works and what remains. The private app uses its own Codex and Claude sessions. Try the Apple Silicon build with the [example walkthrough](docs/v2/preview.md#try-the-example). Build from source with `REVIEW_RUNTIME=private npm start` after [installing the runtime](docs/v2/preview.md#build-and-check-from-source).
+Review Assistant opens its own Codex or Claude session to review a branch. [Install the runtime](docs/v2/preview.md#build-and-check-from-source), then run `npm start`. You can close T3 Code. From a linked checkout, `review handoff --title "Review the change" --base main --tip feature` starts an independent writer. Replace the branch names with your local refs.
+
+See the [v2 walkthrough](docs/v2/preview.md#try-the-example), [design](docs/v2/README.md) and [delivery checklist](docs/v2/delivery.md).
 
 ## Running a project in a review
 
@@ -43,6 +45,8 @@ With focus inside the page, Cmd/Ctrl+B, F6 and Shift+F6 still go to the app. Cmd
 Every page in the pane is treated as hostile. It has no Node, no preload and no access to the app's IPC, and it can't reach Review Assistant's own server. Each project's pages share one set of cookies and storage, apart from the app's and from every other project's, which lasts between launches. Only `http` and `https` addresses load. A page may write to the clipboard and is denied every other permission. Downloads and printing are off, and certificate errors are never bypassed. A page that floods its console is stopped with a notice and loaded again once. The [preview guide](docs/v2/preview.md#test-pages-in-the-browser-pane) has the full list, with the one gap in printing.
 
 ## Original external workflow
+
+The following sections through **After an update** describe v1. For current setup, skip to [Develop](#develop).
 
 A local Electron app that keeps a code review current. A review is a guide to everything on one branch (the tip) that is not yet on another (the base): chapters of items, each one behaviour or decision you can say yes or no to. An agent in a T3 Code thread writes the items through the `review` CLI, and that thread is the review's author. You approve an item, or comment on it, and the changes you ask for go back to the author, as you'd hand a pull request's review back to the one who wrote it. You can also select words on an item's page and dive deeper. A T3 thread of its own answers that one question, and the answer lands under the section you selected in.
 
@@ -139,7 +143,7 @@ A dive's agent reads code and runs `review` commands with nobody watching its th
 
 ## Develop
 
-Node 22.18 or later, and git on PATH.
+Use Node 24.10 or later, Git and pnpm 10.33. Follow the [source setup](docs/v2/preview.md#build-and-check-from-source) before starting or packaging the app.
 
 ```
 npm install          # installs, then builds dist/
@@ -147,7 +151,9 @@ npm run build        # esbuild and Vite build dist/
 npm test             # vitest
 npm run typecheck
 npm start            # builds, then opens the app
-npm run seed         # opens the app on a temp home with a demo review
+npm run test:v2      # fast checks without a provider, runtime build or browser
+npm run verify:v2    # offline regression checks including Chromium
+npm run seed         # legacy demo on a temporary profile with fake T3
 npm run verify:1     # the built CLI and the headless server against a temp repo and a fake T3
 npm run verify:2     # the Electron app: a reading order, an item's sections and rows, a dive, comments and their rounds, Asks, Sync and Tighten, the Comments page, then settle and delete
 npm run verify:reading  # the reading walk in Chromium: each screen of the demo review against the reading rules, the keys and the outline, and the time from J to the next item
@@ -162,29 +168,25 @@ npm run dist         # builds, then packages this platform's installer into rele
 
 Before a commit, run the checks in this order: `npm run typecheck`, `npm test`, `npm run build`, `npm run lint:skill`, `npm run lint:design`, `npm run verify:1`, `npm run verify:2`, then `npm run verify:reading`, which fails on a reading rule that does not hold. Run `verify:2` on its own, since it drives a window and reads it on a clock.
 
-The app keeps its data in `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS and `~/.config/review-assistant` on Linux. `REVIEW_HOME` names another folder, which is how the tests and `npm run seed` stay away from your reviews.
+The desktop, CLI and headless server share `review-assistant-v2` under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS or `$XDG_CONFIG_HOME` (default `~/.config`) on Linux. Set `REVIEW_HOME` for a separate profile. Existing v1 data and revision-specific preview profiles stay separate.
 
 ## Release
 
 In the Actions tab, open **Release**, choose **Run workflow** on `master`, and pick a bump: patch, minor or major. The run takes the highest release tag (`0.0.1` and `v0.0.1` both count) and bumps it, so patch after `0.0.1` gives `0.0.2`.
 
-The run typechecks and tests on Windows. Then it builds the Windows installer (x64) and the macOS `.dmg` and `.zip` (Apple silicon and Intel) at the new version. It publishes them as a GitHub release tagged with that version, with generated notes. Nothing is committed back: the version lives in the tag, and `version` in `package.json` only labels a checkout.
+The workflow tests on Windows, then builds a Windows installer and a macOS disk image and zip. Each runner packages the private runtime for its own CPU. The workflow publishes the installers and update feeds under the selected version tag. It leaves the checkout version unchanged in Git.
 
-The release also carries `latest.yml` and `latest-mac.yml`, the feed an installed app updates from. It checks soon after it starts and every 30 minutes after, downloads a newer release in the background, and installs it when you press Restart to update at the foot of the sidebar or quit. Open Settings beside the notification bell and choose Updates to check manually or turn off background downloads. An app installed from a release older than this one has no updater, so install the next release by hand once.
+Automatic updates are off in v2. Install a new build manually to update.
 
 ## The `review` command
 
-`npm link` puts `review` on PATH, and `review --help` lists its commands. Agents in T3 threads run it to read what a thread is for, pull a working copy, commit items back and reply to your comments. A dive's agent runs it to ask you a question and to land its answer. The first command that finds no app running starts it.
+`npm link` puts `review` on PATH. Use `review --help` to list commands. A handoff starts the app if necessary. The writer uses the bundled CLI to read context, pull a working copy, commit items and reply to comments.
 
 A thread the app starts also carries the command's own path in its first message, so an agent without `review` on PATH can still run it.
 
 ## The skill
 
-`skills/use-review` teaches an agent the CLI, how to write a review and answer a round, an Ask and a dive. Its `references/voice.md` gives the length and the voice an item's words are held to, and `review validate` and `review commit` warn about an item that breaks them without refusing it. A reading order that breaks one of its own rules is refused. The app copies it to `~/.claude/skills/use-review` each time it starts, so the skill always matches the app. Settings can turn that off, and an app running on a `REVIEW_HOME` leaves your skills alone. A copy you changed is moved to `~/.claude/skill-backups` first.
-
-From a checkout, `npm run install-skill` does the same copy. `npm run install-skill -- --dry-run` says what it would do and writes nothing.
-
-An agent with an older skill runs commands this version has changed. So after the app updates, make sure the installed skill matches `skills/use-review`. With Keep the skill up to date on in Settings, the next start does it. With it off, press Reinstall in Settings, or run `npm run install-skill` in your checkout.
+The writer reads the bundled `skills/use-review/SKILL.md` for the installed version. Launching the desktop leaves your global Claude skills alone. An outside agent can use `skills/start-review/SKILL.md` to hand off work.
 
 ## Import a published guide
 

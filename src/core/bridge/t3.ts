@@ -146,6 +146,7 @@ export function createThreadBridge(
   const usable = !unusable;
 
   return {
+    runtimeKind: "external",
     async start({ cwd, title, message, worktree }): Promise<StartResult> {
       if (!usable) return { kind: "failed", error: unusable };
       if (worktree !== null && !(REF_PATTERN.test(worktree.base) && REF_PATTERN.test(worktree.branch))) {

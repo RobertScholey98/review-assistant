@@ -1,6 +1,6 @@
 # Trying Review Assistant v2 on a Mac
 
-The private preview runs its own review service, Codex and Claude sessions. You can leave T3 Code closed. Launching from source without `REVIEW_RUNTIME=private` still uses the external bridge.
+Review Assistant runs its own review service and writer sessions by default. Leave T3 Code closed. The desktop and CLI share `~/Library/Application Support/review-assistant-v2` unless you set `REVIEW_HOME` or open a revision-specific build.
 
 ## Open the separate Apple Silicon build
 
@@ -60,7 +60,7 @@ Changing the provider, model or effort starts a new read-only session the next t
 An external agent can hand off a comparison and optional context from a source checkout with a built CLI.
 
 ```sh
-REVIEW_RUNTIME=private node bin/review.mjs handoff \
+node bin/review.mjs handoff \
   --project /path/to/checkout --base main --tip feature \
   --title "Keep the search term when clearing filters" \
   --context-file - <<'CONTEXT'
@@ -255,7 +255,7 @@ Use Node 24.10 or newer, pnpm 10.33 and npm. Install and sign in to the provider
 ```sh
 npm ci
 (cd runtime && NPM_CONFIG_USERCONFIG=/dev/null pnpm install --frozen-lockfile && pnpm build)
-REVIEW_RUNTIME=private npm start
+npm start
 ```
 
 For an isolated, unpacked build use `REVIEW_PREVIEW_ID=hc-$(git rev-parse --short=12 HEAD) npm run package:private` on a clean checkout. The package includes the runtime and its native dependencies. Running without the ID produces the original developer preview in `release/preview` using the general `review-assistant-v2` profile.
@@ -266,7 +266,7 @@ After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary prof
 
 ### Checks with the built runtime
 
-Use `npm run verify:private` for the runtime lifecycle. `npm run verify:handoff` and `npm run verify:package:mac` also require the installed Codex and Claude clients. Both clients use local model fixtures. Build the preview before the packaged check.
+`npm run verify:private` checks the runtime lifecycle. For `npm run verify:handoff`, also install the Codex and Claude clients. Both clients use a local model fixture. On macOS, run `npm run dist -- --dir --publish never` followed by `npm run verify:package:mac` to check the unpacked app and its CLI. For `npm run package:private`, pass `-- --preview` to the check or set the same `REVIEW_PREVIEW_ID` you used for the build.
 
 ### Individual checks
 
@@ -293,4 +293,4 @@ Run `npm run build` after source edits and rebuild the runtime after runtime edi
 
 ## Return to the regular app
 
-Quit the preview and launch the regular app with the preview variables unset. Leave the private and external data folders separate. The runtime marker prevents opening a home bound to the other backend. Keep the original database and skills intact. This preview does not migrate existing external sessions. Keep older builds on their own profiles because they may reject a newer database.
+Quit the revision-specific preview and open the regular app with `REVIEW_HOME` unset. It will reopen the stable v2 profile. Older builds may reject newer databases. Keep each older preview on its own profile. V2 refuses to open a v1 profile and leaves its reviews in place.

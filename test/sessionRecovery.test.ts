@@ -16,7 +16,7 @@ const LOST = "t3 did not answer within 30 s";
 
 /** A runtime of which one connection can be cut, or one reply lost after the runtime did what it was asked. */
 class Runtime extends FakeBridge {
-  readonly registersCheckout = true;
+  override readonly runtimeKind = "private";
   cut = false;
   /** Loses the reply to the next send or control. */
   loses = false;

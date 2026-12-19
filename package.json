@@ -19,7 +19,7 @@
     "design:tokens": "node scripts/design/tokens.mjs",
     "install-skill": "node scripts/install-skill.mjs",
     "seed": "node scripts/seed-demo.mjs",
-    "test:v2": "vitest run test/privateRuntime.test.ts test/handoff.test.ts test/pinnedCheckout.test.ts test/sessionRecovery.test.ts test/sessionLeases.test.ts test/coordination.test.ts test/orchestrator.test.ts test/preview.test.ts",
+    "test:v2": "vitest run test/privateRuntime.test.ts test/handoff.test.ts test/pinnedCheckout.test.ts test/sessionRecovery.test.ts test/sessionLeases.test.ts test/coordination.test.ts test/orchestrator.test.ts test/preview.test.ts test/renderer/homeRuntime.test.ts",
     "verify:v2": "npm run build && npm run test:v2 && npm run verify:writer-recovery && npm run verify:orchestration && npm run verify:migration && npm run verify:restore",
     "verify:package:mac": "node runtime/scripts/smoke.mjs --review --desktop",
     "verify:handoff": "node runtime/scripts/smoke.mjs --review",
@@ -47,7 +47,7 @@
     "verify:pane-drags": "node scripts/verify/pane-drags.mjs",
     "verify:reading": "node scripts/verify/reading.mjs",
     "package:private": "node runtime/build.mjs && node scripts/build.mjs && node scripts/package-private.mjs",
-    "dist": "node scripts/build.mjs && electron-builder"
+    "dist": "node runtime/build.mjs && node scripts/build.mjs && electron-builder"
   },
   "dependencies": {
     "@babel/parser": "7.29.13",

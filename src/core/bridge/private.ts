@@ -108,7 +108,7 @@ export function createPrivateRuntime(options: Options) {
   let closing: Promise<void> | undefined;
 
   async function launch() {
-    if (!existsSync(entry)) throw new Error("Private runtime missing. Run pnpm --dir runtime install and pnpm --dir runtime build.");
+    if (!existsSync(entry)) throw new Error("Private runtime missing. Reinstall Review Assistant, or run pnpm --dir runtime install --frozen-lockfile and pnpm --dir runtime build from source. Then retry.");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     openedAt = Date.now();
     const child = spawn(node, [entry, "serve", "--host", "127.0.0.1", "--base-dir", dir], {
@@ -294,7 +294,7 @@ export function createPrivateRuntime(options: Options) {
     const instructions = access === "read-only"
       ? "You can read files here and nothing else. Give your whole answer in your last message."
       : `Read the bundled use-review instructions at ${JSON.stringify(skill)} before starting.` +
-        `\nUse REVIEW_RUNTIME=private and node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
+        `\nUse node ${JSON.stringify(cli)} for every review command, even if another version is on PATH.`;
     return createThreadBridge(
       ([command = "start", ...args], message, timeoutMs, cwd) => command === "start" && attachments?.length
         ? invoke([command, ...flags, "--review-files", ...args], JSON.stringify({ message, attachments }), timeoutMs, cwd)
@@ -303,7 +303,7 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: [input.message, instructions, ...grants].join("\n") });
   }
 
-  const bridge: PrivateBridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models, registersCheckout: true };
+  const bridge: PrivateBridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models, runtimeKind: "private" };
 
   return {
     bridge, ready, register,

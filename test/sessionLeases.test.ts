@@ -18,7 +18,7 @@ const ask: AgentChoice = { provider: "codex", model: "example", effort: "low", a
 
 /** A private runtime that names the run of each start and send, and answers for one run at a time, as the real one does. */
 class PrivateBridge extends FakeBridge {
-  readonly registersCheckout = true;
+  override readonly runtimeKind = "private";
   readonly over = new Set<string>();
   namesRuns = true;
   refusal: string | null = null;

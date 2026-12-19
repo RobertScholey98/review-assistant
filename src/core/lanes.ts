@@ -53,7 +53,7 @@ export class Tells {
   /** The step that tells `thread` the news. `still` looks again just before the send, and news it turns down is dropped unlogged. */
   step(tell: Tell, thread: ThreadId, message: string, still: () => boolean): () => Promise<void> {
     // Archive and drop only change local state in the managed runtime.
-    if (this.#host.bridge.registersCheckout) return async () => {};
+    if (this.#host.bridge.runtimeKind === "private") return async () => {};
     this.#untold.add(tell);
     return async () => {
       await new Promise<void>((answered) => setImmediate(answered));

@@ -24,6 +24,7 @@ import { age, localTimestamp, useNow } from "./time";
 /** The title opens the whole row. Nested actions sit above that target and keep their space on hover. */
 function ReviewRow({
   review: r,
+  privateRuntime,
   now,
   onOpen,
   onStatus,
@@ -32,6 +33,7 @@ function ReviewRow({
   onDelete,
 }: {
   review: ReviewListing;
+  privateRuntime: boolean;
   now: number;
   onOpen: () => void;
   onStatus: () => void;
@@ -43,12 +45,12 @@ function ReviewRow({
 }) {
   const settled = r.settledAt !== null;
   const t = r.tally;
-  const privateReview = r.activity !== undefined;
-  const waiting = !settled && r.activity?.waiting;
+  const activity = privateRuntime ? r.activity : undefined;
+  const waiting = !settled && activity?.waiting;
   const title = plainLabel(r.title);
-  const archive = privateReview ? "Archive" : "Settle";
+  const archive = privateRuntime ? "Archive" : "Settle";
   const timestamp = r.settledAt ?? r.activeAt;
-  const timeLabel = settled ? privateReview ? "Archived" : "Settled" : "Updated";
+  const timeLabel = settled ? privateRuntime ? "Archived" : "Settled" : "Updated";
   const counts = tallyCounts(t, "changed");
   return (
     <div
@@ -74,17 +76,17 @@ function ReviewRow({
           {!settled && r.threads.failed > 0 && (
             <span className={cn("flex items-center gap-1 font-medium", TONE_TEXT.danger)} data-card-failed>
               <StatusMark status="failed" />
-              {r.threads.failed} {privateReview ? "session" : "thread"}{r.threads.failed === 1 ? "" : "s"} couldn't start
+              {r.threads.failed} {privateRuntime ? "session" : "thread"}{r.threads.failed === 1 ? "" : "s"} couldn't start
             </span>
           )}
           {waiting ? (
             <button type="button" className="relative rounded-sm font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" data-card-sessions onClick={onStatus}>
               {waiting} {waiting === 1 ? "needs" : "need"} attention · Open Activity
             </button>
-          ) : !settled && !r.generating && r.activity && r.activity.active > 0 && (
-            <span data-card-sessions>{r.activity.active} {r.activity.active === 1 ? "session" : "sessions"} running</span>
+          ) : !settled && !r.generating && activity && activity.active > 0 && (
+            <span data-card-sessions>{activity.active} {activity.active === 1 ? "session" : "sessions"} running</span>
           )}
-          {!settled && !privateReview && r.threads.open > 0 && (
+          {!settled && !privateRuntime && r.threads.open > 0 && (
             <span data-card-threads>
               {r.threads.open} thread{r.threads.open === 1 ? "" : "s"} open
             </span>
@@ -105,7 +107,7 @@ function ReviewRow({
       <span className="grid w-meter max-w-1/3 shrink-0 justify-items-end gap-1.5 text-right text-xs tabular-nums">
         {r.generating ? (
           <span data-card-writing>
-            {privateReview ? waiting ? "Waiting for input" : "Writing the review…" : "A thread was started to write it"}
+            {privateRuntime ? waiting ? "Waiting for input" : "Writing the review…" : "A thread was started to write it"}
           </span>
         ) : t.total === 0 ? "No items yet" : (
           <>
@@ -121,7 +123,7 @@ function ReviewRow({
         <span className="relative flex items-center gap-1 text-fg-muted">
           {settled ? (
             <>
-              <Hint label={privateReview ? "Restore this review" : "Bring it back among the reviews. Its threads stay closed."} side="top" align="end">
+              <Hint label={privateRuntime ? "Restore this review" : "Bring it back among the reviews. Its threads stay closed."} side="top" align="end">
                 <Button variant="ghost" size="icon" onClick={onBringBack} aria-label={`Bring back ${title}`} data-bring-back={r.id}>
                   <Undo2 aria-hidden />
                 </Button>
@@ -133,9 +135,9 @@ function ReviewRow({
               </Hint>
             </>
           ) : (
-            <Hint label={privateReview ? "Archive without finishing. Keep all decisions." : "Settle and close threads. Keep all approvals."} side="top" align="end">
+            <Hint label={privateRuntime ? "Archive without finishing. Keep all decisions." : "Settle and close threads. Keep all approvals."} side="top" align="end">
               <Button variant="ghost" size="icon" onClick={onSettle} aria-label={archive + " " + title} data-settle={r.id}>
-                {privateReview ? <Archive aria-hidden /> : <CircleCheck aria-hidden />}
+                {privateRuntime ? <Archive aria-hidden /> : <CircleCheck aria-hidden />}
               </Button>
             </Hint>
           )}
@@ -151,7 +153,7 @@ export function HomeOverview({
   onQuery,
   archiveOpen,
   onArchiveOpen,
-  privateRuntime = false,
+  privateRuntime,
   reviews,
   error,
   onRetry,
@@ -166,7 +168,7 @@ export function HomeOverview({
   onQuery: (value: string) => void;
   archiveOpen: boolean;
   onArchiveOpen: (open: boolean) => void;
-  privateRuntime?: boolean;
+  privateRuntime: boolean;
   /** Null while the first list is loading. */
   reviews: readonly ReviewListing[] | null;
   error: string | null;
@@ -188,15 +190,14 @@ export function HomeOverview({
     onQuery("");
     search.current?.focus();
   };
-  const privateMode = privateRuntime || reviews?.some(review => !!review.activity);
   const failed = reviews === null && error !== null;
   const empty = reviews !== null && reviews.length === 0;
   const row = (r: ReviewListing) => (
     <li key={r.id} className="grid min-w-0">
-      <ReviewRow review={r} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
+      <ReviewRow review={r} privateRuntime={privateRuntime} now={now} onOpen={() => onReview(r.id)} onStatus={() => onReview(r.id, { page: { kind: "overview" }, activity: true })} onSettle={() => onSettle(r)} onBringBack={() => onBringBack(r)} onDelete={() => onDelete(r)} />
     </li>
   );
-  const projects = privateMode && onProjects && (
+  const projects = privateRuntime && onProjects && (
     <Button variant="outline" size="body" onClick={onProjects} data-projects-open>
       <FolderGit2 aria-hidden />Projects
     </Button>
@@ -207,7 +208,7 @@ export function HomeOverview({
       New review
     </Button>
   );
-  const archiveLabel = privateMode ? "Archived" : "Settled";
+  const archiveLabel = privateRuntime ? "Archived" : "Settled";
   const list = (rows: ReviewListing[]) => (
     <ul className="grid divide-y divide-border rounded-xl border border-border bg-card p-1">{rows.map(row)}</ul>
   );
@@ -281,13 +282,13 @@ export function HomeOverview({
               <EmptyHeader data-home-head>
                 <PageHeader heading="Start your first review" />
                 <EmptyDescription>
-                  {privateMode ? "Compare local branches or review a pull request from GitHub or Azure DevOps." :
+                  {privateRuntime ? "Compare local branches or review a pull request from GitHub or Azure DevOps." :
                     "Choose a repository and two branches. An agent will guide you through the changes."}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent className="gap-3">
                 <div className="flex flex-wrap gap-2">{projects}{create}</div>
-                <p className="text-xs text-fg-muted">{privateMode
+                <p className="text-xs text-fg-muted">{privateRuntime
                   ? <>Or run <Code>/start-review</Code> in your coding agent.</>
                   : <>Or run <Code>/use-review</Code> in a T3 thread.</>}</p>
               </EmptyContent>
@@ -315,7 +316,7 @@ export function HomeOverview({
                 </Empty>
               ) : !active.length && !filtering && (
                 <p className="py-3 text-sm text-fg-muted" data-all-settled>
-                  {privateMode ? "All reviews are archived." : "Every review is settled."}
+                  {privateRuntime ? "All reviews are archived." : "Every review is settled."}
                 </p>
               )}
               {settled.length > 0 && (

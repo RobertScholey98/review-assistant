@@ -19,7 +19,7 @@ export async function privateFixture(home, configure = () => {}) {
       bundle: true, platform: "node", format: "esm", packages: "external", outfile: path,
     });
     const { startServer, FakeBridge } = await import(pathToFileURL(path).href);
-    const bridge = Object.assign(new FakeBridge(), { registersCheckout: true });
+    const bridge = Object.assign(new FakeBridge(), { runtimeKind: "private" });
     configure(bridge);
     const start = async () => {
       const server = await startServer({ home, bridge, trackerMs: 0 });

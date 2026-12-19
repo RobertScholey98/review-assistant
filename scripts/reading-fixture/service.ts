@@ -7,9 +7,8 @@ import type { AgentBridge } from "../../src/core/types";
 
 const refuse = "The reading seed starts no agents.";
 
-/** Registers checkouts like the private runtime, so the review is stored as a private one, but never starts a thread. */
 const inert: AgentBridge = {
-  registersCheckout: true,
+  runtimeKind: "private",
   start: async () => ({ kind: "failed", error: refuse }),
   show: async () => null,
   send: async () => ({ kind: "failed", error: refuse }),

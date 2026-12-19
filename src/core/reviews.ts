@@ -856,7 +856,7 @@ export class Reviews {
   // ---- what the window reads ----
 
   get privateRuntime(): boolean {
-    return this.#bridge.registersCheckout === true;
+    return this.#bridge.runtimeKind === "private";
   }
 
   session(id: ReviewId, key: string) { return this.#sessions.activity(id, key); }
@@ -2173,7 +2173,7 @@ export class Reviews {
     // Writing a review changes no code, so it runs in the project folder when that already has the tip out, where the
     // app's dependencies are installed for screenshots; otherwise it gets a worktree of the tip.
     const checkout = live.tipCheckout ?? live.pinnedCheckout?.path;
-    const mode: ThreadMode = checkout && (this.#bridge.registersCheckout || samePath(checkout, project.repoPath)) ? "tip" : "worktree";
+    const mode: ThreadMode = checkout && (this.privateRuntime || samePath(checkout, project.repoPath)) ? "tip" : "worktree";
     const started = this.#startWriter(review, live, input.instructions, mode);
     if (!started.ok) return started;
     this.#changed(review.id);
@@ -2258,7 +2258,7 @@ export class Reviews {
       worktree: row.mode === "worktree" && row.branch !== null ? { base: review.tip, branch: row.branch } : null,
     };
     let result: StartResult;
-    if (this.#bridge.registersCheckout) {
+    if (this.privateRuntime) {
       // A linked checkout can have its dependencies and dev server ready. Re-check the branch at dispatch.
       const pinned = row.purpose === "generate" && row.mode === "tip" ? await this.#pinnedCheckout(review, project) : undefined;
       const cwd = row.mode === "tip" ? pinned?.path ?? await this.#git.checkoutOf(project.repoPath, review.tip) : project.repoPath;

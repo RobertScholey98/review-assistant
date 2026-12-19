@@ -34,10 +34,9 @@ afterEach(async () => {
 });
 afterAll(disposeTemps);
 
-async function setup(): Promise<Ctx> {
+async function setup(bridge = new FakeBridge()): Promise<Ctx> {
   const repo = makeReviewedRepo();
   const home = tempDir("review-home-");
-  const bridge = new FakeBridge();
   const server = await startServer({ home, bridge, trackerMs: 0, log: () => {} });
   open.push(server);
   const api = readApi(home);
@@ -49,7 +48,10 @@ type Run = { code: number | null; stdout: string; stderr: string };
 /** The real command, run as an agent in a T3 thread would run it. It is async since the server it calls is in this process. */
 function review(ctx: Ctx, args: readonly string[], options: { cwd?: string; stdin?: string } = {}): Promise<Run> {
   return new Promise((done, reject) => {
-    const child = spawn(process.execPath, [cli, ...args], { cwd: options.cwd ?? ctx.repo.root, env: { ...process.env, REVIEW_HOME: ctx.home, T3CODE_THREAD_ID: CALLER } });
+    const child = spawn(process.execPath, [cli, ...args], {
+      cwd: options.cwd ?? ctx.repo.root,
+      env: { ...process.env, REVIEW_HOME: ctx.home, REVIEW_RUNTIME: ctx.bridge.runtimeKind === "private" ? undefined : "fixture", T3CODE_THREAD_ID: CALLER },
+    });
     const run: Run = { code: null, stdout: "", stderr: "" };
     child.stdout.on("data", (d) => (run.stdout += String(d)));
     child.stderr.on("data", (d) => (run.stderr += String(d)));
@@ -85,6 +87,22 @@ async function made(ctx: Ctx): Promise<{ reviews: number; starts: number }> {
 }
 
 describe("review handoff", () => {
+  it("uses the private writer in the linked checkout after the calling CLI exits", async () => {
+    const ctx = await setup(Object.assign(new FakeBridge(), { runtimeKind: "private" as const }));
+    git(ctx.repo.root, "branch", "side", "feature");
+    const cwd = ctx.repo.worktree("side");
+    const run = await review(ctx, ["handoff", "--title", "Side", "--base", "main", "--tip", "side", "--json"], { cwd });
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    await ctx.server.service.idle();
+    const id = JSON.parse(run.stdout).data.review;
+    expect(ctx.bridge.started).toHaveLength(1);
+    const writer = ctx.bridge.started[0]!;
+    expect(writer).toMatchObject({ cwd, worktree: null });
+    expect(writer.thread).not.toBe(CALLER);
+    expect((await view(ctx, id)).threads[0]?.thread).toBe(writer.thread);
+    expect(writer.message).not.toContain(CALLER);
+  });
+
   it("makes a review whose author is a new thread, and never the caller's", async () => {
     const ctx = await setup();
     const run = await review(ctx, ["handoff", ...REFS, "--context-file", "-", "--json"], { stdin: "Goal: b is 20.\n" });

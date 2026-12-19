@@ -127,6 +127,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [settling, setSettling] = useState<ReviewSummary | null>(null);
   const [deleting, setDeleting] = useState<ReviewSummary | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
+  const privateMode = about === null || about.privateRuntime === true;
   const sidebarLimits = useWiderThan(1280) ? SIDEBAR_WIDE : SIDEBAR_NARROW;
   const [homeQuery, setHomeQuery] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -303,7 +304,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     if (list.ok) {
       loaded.current = true;
       if (lastList.current !== null) {
-        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: list.data.some(r => r.id === id && r.activity !== undefined) }));
+        raise(alertsBetween(lastList.current, list.data), notify.current, (id) => openReview(id, { page: { kind: "overview" }, status: privateMode }));
         const remaining = new Set(list.data.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
@@ -318,7 +319,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       setNotice((n) => (n?.title === failedTitle("list") ? null : n));
     } else if (loaded.current) setNotice({ title: failedTitle("list"), detail: list.error.message });
     else setListError(list.error.message);
-  }, [api, openReview, store, home]);
+  }, [api, openReview, store, home, privateMode]);
 
   useEffect(() => void refreshList(), [refreshList]);
 
@@ -373,8 +374,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   };
 
   useEffect(() => {
-    if (about === null && (reviews?.length === 0 || settingsOpen || newOpen)) void api.about().then((r) => r.ok && setAbout(r.data));
-  }, [api, settingsOpen, newOpen, about, reviews?.length]);
+    if (about === null) void api.about().then((r) => r.ok && setAbout(r.data));
+  }, [api, settingsOpen, newOpen, about]);
   // Ctrl+, opens Settings, as it does in T3 Code and most desktop apps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -454,11 +455,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       {panel}
     </AppSidebar>
   );
-  // A notice's action is taken once, and the notice goes with it.
-  const privateMode = about?.privateRuntime ?? reviews?.some((r) => r.activity !== undefined);
   useEffect(() => {
-    if (privateMode && api.models) return providerCache(api.models).start();
-  }, [privateMode, api.models]);
+    if (about?.privateRuntime && api.models) return providerCache(api.models).start();
+  }, [about?.privateRuntime, api.models]);
   const localNotice = rawNotice?.review && rawNotice.review !== reviewId ? null : rawNotice;
   const notice = localNotice && privateMode ? privateNotice(localNotice) : localNotice;
   const action = notice?.action;
@@ -566,7 +565,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           onSkill={reinstallSkill}
           updates={updateActions}
         />
-        <SettleDialog privateRuntime={about?.privateRuntime === true} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
+        <SettleDialog privateRuntime={privateMode} api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
         <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
         {projectsOpen && <Projects api={api} reviews={reviews ?? []} close={() => setProjectsOpen(false)}
           create={path => { setProjectsOpen(false); setProjectPath(path); setNewOpen(true); }}
@@ -574,7 +573,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         />}
         <NewReviewDialog key={projectPath} initialPath={projectPath}
           reviews={reviews ?? []}
-          privateRuntime={about?.privateRuntime === true}
+          privateRuntime={privateMode}
           api={api}
           open={newOpen}
           finalFocus={startDestination}

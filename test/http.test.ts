@@ -206,10 +206,9 @@ class TestGit extends Git {
   trailed = 0;
 }
 
-async function setup(reader?: Git): Promise<Ctx> {
+async function setup(reader?: Git, bridge = new FakeBridge()): Promise<Ctx> {
   const repo = makeReviewedRepo();
   const home = tempDir("review-home-");
-  const bridge = new FakeBridge();
   // T3 makes a worktree's branch when it starts the thread; the fake does the same so git has something to read.
   bridge.onStart = (input) => {
     if (input.worktree !== null) git(input.cwd, "branch", input.worktree.branch, input.worktree.base);
@@ -7456,11 +7455,15 @@ describe("history and dependency decisions", () => {
   });
 });
 
+class PrivateBridge extends FakeBridge {
+  override readonly runtimeKind = "private";
+}
+
 describe("private learning and completion through the window", () => {
   it("reads a saved model list without starting a provider and requires an explicit UI request for discovery", async () => {
-    const ctx = await setup();
+    const ctx = await setup(undefined, new PrivateBridge());
     const models = vi.fn(async ({ start }: { start: boolean }) => ({ providers: [], problem: start ? null : "No saved list" }));
-    Object.assign(ctx.bridge, { registersCheckout: true, models });
+    Object.assign(ctx.bridge, { models });
     const app = await restarted(ctx);
     const url = "/v1/ui/models";
     expect(models).not.toHaveBeenCalled();
@@ -7474,11 +7477,10 @@ describe("private learning and completion through the window", () => {
     expect(app.bridge.started).toHaveLength(0);
   });
   async function privateExample() {
-    const ctx = await setup();
+    const ctx = await setup(undefined, new PrivateBridge());
     const id = await seeded(ctx);
     const answers = new Map<ThreadId, string>();
     Object.assign(ctx.bridge, {
-      registersCheckout: true,
       final: async (thread: ThreadId) => answers.has(thread) ? { kind: "text", text: answers.get(thread)! } : null,
     });
     const isolated = await restarted(ctx);
@@ -7722,13 +7724,12 @@ describe("private learning and completion through the window", () => {
 
 describe("private planning, session ownership and review guides", () => {
   async function isolated() {
-    const ctx = await setup();
+    const ctx = await setup(undefined, new PrivateBridge());
     const original = ctx.bridge.start.bind(ctx.bridge);
     const send = ctx.bridge.send.bind(ctx.bridge);
     const controls: unknown[] = [];
     const answers: string[] = [];
     Object.assign(ctx.bridge, {
-      registersCheckout: true,
       start: async (input: import("../src/core/types").StartInput) => {
         const start = await original(input);
         return start.kind === "started" ? { ...start, run: "acknowledged-one" } : start;

@@ -48,7 +48,7 @@ it("finishes a review only with the suites it requires now, and ties the receipt
   repo.write("index.ts", "export const value = 12;\n");
   const tip = repo.commit("feature");
   const home = tempDir("verification-service-");
-  const bridge = Object.assign(new FakeBridge(), { registersCheckout: true });
+  const bridge = Object.assign(new FakeBridge(), { runtimeKind: "private" });
   const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
   try {
     const input = { path: repo.root, base: "main", tip };

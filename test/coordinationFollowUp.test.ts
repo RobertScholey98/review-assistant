@@ -10,7 +10,7 @@ import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, type TestRepo } from "./helpers";
 
 class PrivateBridge extends FakeBridge {
-  readonly registersCheckout = true;
+  override readonly runtimeKind = "private";
 }
 
 const FILES = { a: ["src/a.ts"], b: ["src/b.ts"], c: ["src/c.ts"] } as const;

@@ -14,7 +14,7 @@ const home = join(temp, "review");
 const state = join(temp, "bridge.json");
 mkdirSync(home);
 initFakeT3(state);
-const env = runEnv(home, state, { REVIEW_RUNTIME: "external" });
+const env = runEnv(home, state);
 const server = await startHeadless(env);
 const browser = await chromium.launch();
 const page = await browser.newPage({ colorScheme: "light", viewport: { width: 1480, height: 920 }, reducedMotion: "reduce" });

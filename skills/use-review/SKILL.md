@@ -44,7 +44,7 @@ Every other branch runs `review` commands. Read [the review loop](references/rev
 
 ## Work a thread
 
-1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. T3 started this thread with its own environment.
+1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command.
 2. Run `review context <id>`. Read the user's message, the mode, the branch, and the item with its files as the diff has them now. When the message is a question, answer it in the reply, rewrite the item only if its words caused the question, and go to step 7.
 3. When the user asks for a change to the code, make it where the mode allows, run the project's checks for what you touched, and commit with git.
 4. Run `review pull <id> --item <item>` into a fresh copy. Rewrite `item.json` to describe the code as it now is, following [Write each field](references/writing-a-review.md#write-each-field) and [the length and voice rules](references/voice.md). Rewrite every other item whose files you changed, as the loop reference's **Freshness** says.
@@ -144,7 +144,7 @@ The user selected words on an item's page, or in a file's diff beside it, and as
 
 The user asked a question in a comment chain, and the app sent it to this thread, which answers that chain alone. An Ask reads code and changes none. The answer is a reply in the chain, and the user reads it in the app.
 
-1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. T3 started this thread with its own environment. This step is done when you have the command you will run.
+1. If the message gives a `node "<path>"` form of the command or names `REVIEW_HOME`, use them on every `review` command. This step is done when you have the command you will run.
 2. Run `review context <id>`. It prints the chain: what it is about, where to read the code, the words the user selected, the chain's entries oldest first, and every question still to answer, oldest first. When it says the review is settled, that the chain's item was removed, or that every Ask in the chain has an answer, there is nothing to answer. Settle this T3 thread as step 5 does, reply in one line, "Nothing to answer on chain `<n>`:" and the reason `context` gave, and stop. This step is done when you have the questions `context` prints.
 3. Read the code where `context` says. When it names a checkout, cd there and read. When no checkout has the tip out, read the tip's files with the `git show <sha>:<path>` and `git grep <pattern> <sha>` commands it prints. Leave every file as it is and commit nothing.
 4. Run the `next` line of `context`: `review reply <id> <chain> -- "<answer>"`. One reply answers every question `context` printed. Answer each outright, in a few sentences, with Markdown where it helps, and write it to [the voice rules](references/voice.md#voice). This step is done when `review reply` prints "Every Ask in this chain is answered". A `style` warning leaves the reply saved, so send no second reply.
@@ -183,7 +183,7 @@ The user asked this thread to carry on work a review thread began.
 
 ## Boundaries
 
-- Reach Review Assistant only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant` on Windows, `~/Library/Application Support/review-assistant` on macOS or `~/.config/review-assistant` on Linux) belongs to the app, so leave it unread and unwritten.
+- Reach Review Assistant only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant-v2` on Windows, `~/Library/Application Support/review-assistant-v2` on macOS or `~/.config/review-assistant-v2` on Linux) belongs to the app, so leave it unread and unwritten.
 - In `review.json`, edit only `chapters`, `items`, `path`, `pr` and `guide`. The other fields belong to the app.
 - Merge, rebase or push a thread's branch only when the user asks.
 - Run `review remove` only when the user asks, or on an item you wrote earlier in the same thread.

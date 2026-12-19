@@ -13,7 +13,7 @@ import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, git, makeRepo, tempDir, until, type TestRepo } from "./helpers";
 
 class PrivateBridge extends FakeBridge {
-  readonly registersCheckout = true;
+  override readonly runtimeKind = "private";
   /** Whether a start and a send name the run they made, as the private runtime does. */
   namesRuns = false;
   latest(thread: ThreadId): string {

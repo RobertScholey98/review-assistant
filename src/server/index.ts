@@ -3,6 +3,8 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { packageRoot } from "../core/packageRoot";
 import type { SkillHost } from "../core/about";
 import { createPrivateRuntime } from "../core/bridge/private";
 import { createT3Bridge } from "../core/bridge/t3";
@@ -11,14 +13,14 @@ import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import type { AgentBridge } from "../core/types";
-import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
+import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, reviewRuntime, writeApi } from "./appData";
 import { openInVsCode, type OpenEditor } from "./editor";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
 
 export type ServerOptions = {
-  /** Defaults to REVIEW_HOME, then %APPDATA%\review-assistant. */
+  /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
   readonly home?: string;
   readonly bridge?: AgentBridge;
   /** How the service reads git, for tests that hold a reading back or fail one. */
@@ -78,17 +80,22 @@ function logTo(home: string): (line: string) => void {
 
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const home = options.home ?? reviewHome();
+  const kind = options.bridge?.runtimeKind ?? reviewRuntime();
+  checkReviewHome(home, kind, true);
   mkdirSync(blobsDir(home), { recursive: true });
-  checkReviewHome(home, process.env.REVIEW_RUNTIME, true);
   const cli = cliPath();
-  const runtime = !options.bridge && process.env.REVIEW_RUNTIME === "private" ? createPrivateRuntime({ home }) : null;
+  const runtime = !options.bridge && kind === "private" ? createPrivateRuntime({ home }) : null;
+  // The fixture executable lives only in a source checkout. Never search PATH for an external writer.
+  const bridge = options.bridge ?? runtime?.bridge ?? createT3Bridge({
+    cli: fileURLToPath(new URL(process.platform === "win32" ? "test/fake-t3/t3.cmd" : "test/fake-t3/t3", packageRoot())),
+  });
   const service = Reviews.open({
     dbPath: dbFile(home),
     blobsDir: blobsDir(home),
-    bridge: options.bridge ?? runtime?.bridge ?? createT3Bridge(),
+    bridge,
     git: options.git,
     cli,
-    agentHome: runtime ? resolve(home) : agentHomeOf(home),
+    agentHome: kind === "private" ? resolve(home) : agentHomeOf(home),
     log: options.log ?? logTo(home),
   });
   const agentToken = token();

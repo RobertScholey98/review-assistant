@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import type { AgentBridge } from "../core/types";
 import { packageRoot } from "../core/packageRoot";
 
 /** What the CLI needs to reach a running server. The UI token is never written to disk. */
@@ -24,7 +25,7 @@ const apiShape = z.object({
 
 /** REVIEW_HOME, else the per-user app data folder Electron itself would pick on this platform. */
 export function reviewHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  const folder = env.REVIEW_RUNTIME === "private" ? "review-assistant-v2" : "review-assistant";
+  const folder = "review-assistant-v2";
   if (env.REVIEW_HOME) return env.REVIEW_HOME;
   if (platform === "win32") return win32.join(env.APPDATA ?? win32.join(homedir(), "AppData", "Roaming"), folder);
   const home = env.HOME ?? homedir();
@@ -34,37 +35,43 @@ export function reviewHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
 
 export const apiFile = (home: string): string => join(home, "api.json");
 
-/** A side-by-side build must choose the same isolated profile in its CLI and its window, even when
- * opened from Finder without a shell. Keep the original preview's data where it already lives. */
-export function usePrivatePreview(env: NodeJS.ProcessEnv = process.env, marker = new URL("runtime/preview", packageRoot())): void {
+/** Apply the same launch environment in the CLI, desktop and headless server. */
+export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = new URL("runtime/preview", packageRoot())): void {
+  // Let Apple's Git shim use standalone tools on a Mac where Xcode isn't configured.
+  // Keep the launchd PATH so gh and az still go through the trusted installer checks.
+  if (process.platform === "darwin" && existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) {
+    env.DEVELOPER_DIR ??= "/Library/Developer/CommandLineTools";
+  }
   if (!existsSync(marker)) return;
   const id = readFileSync(marker, "utf8").trim();
   env.REVIEW_RUNTIME = "private";
   if (id === "private") return;
   if (!/^hc-[0-9a-f]{12}$/.test(id)) throw new Error("Unrecognised Review Assistant preview. Check the installed package.");
   if (!env.REVIEW_HOME) env.REVIEW_HOME = reviewHome(env) + "-" + id;
-  // Let Apple's Git shim use standalone tools on a Mac where Xcode isn't configured.
-  // Keep the launchd PATH so gh and az still go through the trusted installer checks.
-  if (process.platform === "darwin" && existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) {
-    env.DEVELOPER_DIR ??= "/Library/Developer/CommandLineTools";
-  }
 }
 
-/** An explicit REVIEW_HOME must never replay a review's thread ids through the other runtime.
- * Existing unmarked databases belong to the external bridge. Check before connecting as well as before opening SQLite. */
-export function checkReviewHome(home: string, mode: string | undefined, initialise = false): void {
-  if (mode && mode !== "private" && mode !== "external") throw new Error("REVIEW_RUNTIME must be private or external.");
+/** Only the legacy walkthroughs use the fake T3 CLI. Never discover a user's T3 installation. */
+export function reviewRuntime(env: NodeJS.ProcessEnv = process.env): AgentBridge["runtimeKind"] {
+  if (!env.REVIEW_RUNTIME || env.REVIEW_RUNTIME === "private") return "private";
+  if (env.REVIEW_RUNTIME === "fixture" && env.REVIEW_HOME) return "external";
+  throw new Error("Review Assistant uses its own runtime. Unset REVIEW_RUNTIME and try again.");
+}
+
+/** Unmarked databases and live servers predate private profiles. Never claim one on startup. */
+export function checkReviewHome(home: string, expected: AgentBridge["runtimeKind"], initialise = false): void {
   const marker = join(home, "runtime-mode");
-  const expected = mode || "external";
-  if (initialise && !existsSync(marker)) {
+  const profile = expected === "private" ? "private" : "fixture";
+  if (!existsSync(marker) && !existsSync(dbFile(home)) && !existsSync(apiFile(home))) {
+    if (!initialise) return;
+    mkdirSync(home, { recursive: true });
     try {
-      writeFileSync(marker, existsSync(dbFile(home)) ? "external" : expected, { flag: "wx" });
+      writeFileSync(marker, profile, { flag: "wx" });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
-  const stored = existsSync(marker) ? readFileSync(marker, "utf8") : existsSync(dbFile(home)) || existsSync(apiFile(home)) ? "external" : null;
-  if (stored !== null && stored !== expected) throw new Error("This Review Assistant home belongs to a different runtime. Use a separate REVIEW_HOME.");
+  const stored = existsSync(marker) ? readFileSync(marker, "utf8") : "external";
+  if (stored !== profile) throw new Error("This Review Assistant home belongs to a different runtime. Use a separate REVIEW_HOME.");
 }
 
 /** Where screenshots and diagrams are kept, one file per image, named by its hash. */

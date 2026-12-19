@@ -517,8 +517,7 @@ export interface AgentBridge {
   answer?(thread: ThreadId, run: string): Promise<Result<import("./bridge/session").RunAnswer | null>>;
   control?(thread: ThreadId, input: import("./bridge/session").SessionControl): Promise<Result<import("./bridge/session").ControlAck>>;
   activity?(thread: ThreadId): Promise<Result<SessionActivity>>;
-  /** The private service registers the exact checkout. External T3 needs an existing project folder. */
-  readonly registersCheckout?: boolean;
+  readonly runtimeKind: "private" | "external";
   start(input: StartInput): Promise<StartResult>;
   /** Where the thread is: its page in T3 and its worktree. Null when T3 doesn't say. */
   show(thread: ThreadId): Promise<Shown | null>;

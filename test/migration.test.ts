@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { Reviews } from "../src/core/reviews";
 import type { ItemId, ReviewId, ThreadN } from "../src/core/types";
-import { dbFile } from "../src/server/appData";
+import { checkReviewHome, dbFile } from "../src/server/appData";
 import { startServer } from "../src/server/index";
 import { FakeBridge } from "./fakeBridge";
 import { disposeTemps, makeReviewedRepo, tempDir } from "./helpers";
@@ -1431,12 +1431,13 @@ describe("a database from before disposable threads", () => {
 describe("a database a newer build wrote", () => {
   it("is refused at startup in plain words, and left as it was", async () => {
     const home = tempDir("review-newer-");
+    checkReviewHome(home, "private", true);
     const dbPath = dbFile(home);
     const newer = new DatabaseSync(dbPath);
     newer.exec("CREATE TABLE thread(n INTEGER PRIMARY KEY, shape TEXT); PRAGMA user_version = 99;");
     newer.close();
 
-    const refused = await startServer({ home, bridge: new FakeBridge(), trackerMs: 0 }).then(
+    const refused = await startServer({ home, trackerMs: 0 }).then(
       () => "started",
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );

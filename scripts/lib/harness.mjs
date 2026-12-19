@@ -12,7 +12,6 @@ import { deflateSync } from "node:zlib";
 // resolve() drops the trailing separator, which would otherwise escape the closing quote on a Windows command line.
 export const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 export const cliPath = join(root, "bin", "review.mjs");
-export const fakeT3Cli = join(root, "test", "fake-t3", process.platform === "win32" ? "t3.cmd" : "t3");
 
 export function requireBuilt(...paths) {
   requireBuiltIn(root, ...paths);
@@ -42,7 +41,7 @@ export function removeQuietly(dir) {
 /** The environment every process of a run shares: its own home, the fake T3, and no thread of the caller's. */
 export function runEnv(home, statePath, extra = {}) {
   const { T3CODE_THREAD_ID: _thread, T3CODE_CLI_PATH: _cli, ELECTRON_RUN_AS_NODE: _node, ...env } = process.env;
-  return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_T3_CLI: fakeT3Cli, REVIEW_FAKE_T3_STATE: statePath, ...extra };
+  return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_RUNTIME: "fixture", REVIEW_FAKE_T3_STATE: statePath, ...extra };
 }
 
 /** Runs the built `review` CLI, of this checkout or of the checkout `options.app`. */

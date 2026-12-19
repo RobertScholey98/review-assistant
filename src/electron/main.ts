@@ -1,15 +1,13 @@
 import { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell, type BrowserWindowConstructorOptions, type WebContents } from "electron";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packageRoot } from "../core/packageRoot";
-import { installSkill, SKILL_NAME } from "../core/skillInstall";
-import { OPENABLE, type Openable, type SkillHost } from "../core/about";
+import { OPENABLE, type Openable } from "../core/about";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { windowColours } from "../renderer/appearance/reviewTheme";
 import { chosenTheme, nativeThemeSource, type AppearanceSettings } from "../renderer/appearance/themeChoice";
-import { reviewHome, usePrivatePreview } from "../server/appData";
+import { checkReviewHome, reviewHome, reviewRuntime, configureLaunch } from "../server/appData";
 import { startServer, type RunningServer } from "../server/index";
 import { createUpdater } from "./updater";
 import { registerDictation } from "./dictation";
@@ -18,8 +16,20 @@ import { registerPaneWindows, type PaneWindows } from "./paneWindows";
 import { registerPaneLabel } from "./paneLabel";
 import { PREPARE_CLOSE } from "../core/types";
 
-if (app.isPackaged) usePrivatePreview();
-const home = reviewHome();
+function launchProfile() {
+  try {
+    configureLaunch();
+    const home = reviewHome();
+    const runtimeKind = reviewRuntime();
+    checkReviewHome(home, runtimeKind);
+    return { home, runtimeKind };
+  } catch (error) {
+    dialog.showErrorBox("Review Assistant couldn't start", error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+const { home, runtimeKind } = launchProfile();
 const icon = fileURLToPath(new URL("assets/owl.png", packageRoot()));
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
 // scopes the single-instance lock to one home, so a test app on a temp home never focuses the user's window.
@@ -50,33 +60,11 @@ const frame = (height: number, buttons: number): BrowserWindowConstructorOptions
     : { titleBarStyle: "hidden", titleBarOverlay: overlay(buttons) }),
 });
 
-/**
- * The app keeps ~/.claude/skills/use-review on the version it ships, so the agents it starts can drive it. A
- * REVIEW_HOME marks a test or otherwise isolated app, which leaves the user's skills alone.
- */
-const claudeDir = join(homedir(), ".claude");
-const skill: SkillHost | null = !process.env.REVIEW_HOME && process.env.REVIEW_RUNTIME !== "private"
-  ? {
-      target: join(claudeDir, "skills", SKILL_NAME),
-      backups: join(claudeDir, "skill-backups"),
-      install: () => installSkill(fileURLToPath(new URL(`skills/${SKILL_NAME}`, packageRoot())), claudeDir),
-    }
-  : null;
-
-function installBundledSkill(host: SkillHost): void {
-  try {
-    const result = host.install();
-    if (result.kind === "installed") console.error(`installed the ${SKILL_NAME} skill to ${result.target}${result.backup ? `; the old copy is in ${result.backup}` : ""}`);
-  } catch (e) {
-    console.error(`couldn't install the ${SKILL_NAME} skill: ${e instanceof Error ? e.message : String(e)}`);
-  }
-}
-
 /** The folders Settings opens, by the name its link carries, so a link can't open any other. */
 const FOLDERS: Record<Openable, string | null> = {
   home,
-  skill: skill?.target ?? null,
-  "skill-backups": skill?.backups ?? null,
+  skill: null,
+  "skill-backups": null,
 };
 const folderOf = (pathname: string): string | null => {
   const name = /^\/open-folder\/([a-z-]+)$/.exec(pathname)?.[1];
@@ -140,7 +128,7 @@ async function run(): Promise<void> {
       const picked = window === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(window, options);
       return picked.canceled ? null : (picked.filePaths[0] ?? null);
     };
-    const updates = createUpdater();
+    const updates = createUpdater(runtimeKind === "private");
     // The theme the user picks is the native one, so the page's prefers-color-scheme and the title bar overlay follow it,
     // the same way they follow the OS. A palette can change with no change of native theme, so the frame is painted here too.
     const onSettings = (next: AppSettings) => {
@@ -150,15 +138,14 @@ async function run(): Promise<void> {
       paintFrame();
       updates.setAutoDownload(next.autoUpdate);
     };
-    server = await startServer({ home, updates, pickFolder, skill: skill ?? undefined, onSettings });
+    server = await startServer({ home, updates, pickFolder, onSettings });
   } catch (e) {
     dialog.showErrorBox("Review Assistant couldn't start", e instanceof Error ? e.message : String(e));
     app.exit(1);
     return;
   }
-  if (skill !== null && (settings as AppSettings | null)?.skillUpdate !== false) installBundledSkill(skill);
   const origin = new URL(server.url).origin;
-  const privateChat = process.env.REVIEW_RUNTIME === "private";
+  const privateChat = runtimeKind === "private";
   let recording = (): boolean => false;
   const ALLOWED = new Set(["clipboard-sanitized-write", "notifications"]);
   session.defaultSession.setPermissionRequestHandler((sender, permission, callback, details) => {
