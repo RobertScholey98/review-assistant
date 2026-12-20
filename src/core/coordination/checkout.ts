@@ -4,7 +4,8 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { lstat, readFile, readlink } from "node:fs/promises";
 import { join } from "node:path";
 import { COMMENT_TRAILER } from "../types";
 import type { FileEffect, Versions } from "./types";
@@ -42,21 +43,26 @@ export async function checkoutWith(repo: string, branch: string): Promise<string
 }
 
 /** A version of what is on disk now: a hash of the content, or null when the file is gone. */
-function versionOnDisk(root: string, path: string): string | null {
+async function versionOnDisk(root: string, path: string): Promise<string | null> {
   const file = join(root, path);
-  const stat = lstatSync(file, { throwIfNoEntry: false });
+  const stat = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
   if (stat === undefined) return null;
-  if (stat.isSymbolicLink()) return `link:${readlinkSync(file)}`;
+  if (stat.isSymbolicLink()) return `link:${await readlink(file)}`;
   if (stat.isDirectory()) return "folder";
   if (stat.size > HASH_MAX_BYTES) return `${stat.size}:${stat.mtimeMs}`;
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
+  return createHash("sha256").update(await readFile(file)).digest("hex");
 }
 
 export type CheckoutState = {
   readonly head: string;
   /** Null on a detached head. */
   readonly branch: string | null;
-  /** Each uncommitted file, untracked ones included, and its content on disk. */
+  readonly staged: readonly string[];
+  /** Pre-existing untracked paths outside the assignment. Git ends a whole untracked directory with a slash. */
+  readonly protectedPaths: readonly string[];
+  /** Paths whose contents need version checks. App operations check every file. */
   readonly dirty: Versions;
   /** The merge, rebase, cherry-pick or revert git is in the middle of. */
   readonly unfinished: string | null;
@@ -64,21 +70,88 @@ export type CheckoutState = {
 
 const UNFINISHED = { MERGE_HEAD: "a merge", "rebase-merge": "a rebase", "rebase-apply": "a rebase", CHERRY_PICK_HEAD: "a cherry-pick", REVERT_HEAD: "a revert" };
 
-export async function readCheckout(root: string): Promise<CheckoutState> {
+/** A protected directory includes every descendant, never a sibling with a similar name. */
+export function protectedPath(paths: ReadonlySet<string>, path: string): boolean {
+  if (paths.has(path) || paths.has(path + "/")) return true;
+  for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+    if (paths.has(path.slice(0, i + 1))) return true;
+  }
+  return false;
+}
+
+type WriterScan =
+  | { readonly watch: ReadonlySet<string> }
+  | { readonly protected: ReadonlySet<string> };
+
+/** Only expand directories that can hide requested or unfinished work, or first appeared during the run. */
+async function statusEntries(root: string, writer?: WriterScan): Promise<string[]> {
+  const mode = writer ? "normal" : "all";
+  const status = await must(root, ["status", "--porcelain=v1", "-z", "--untracked-files=" + mode, "--no-renames"]);
+  const entries = status.split("\0").filter(Boolean);
+  if (!writer) return entries;
+  const parents = new Set<string>();
+  if ("watch" in writer) {
+    for (const path of writer.watch) {
+      for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) parents.add(path.slice(0, i + 1));
+    }
+  }
+  const folders: string[] = [];
+  const visible = entries.filter(entry => {
+    if (!entry.startsWith("?? ") || !entry.endsWith("/")) return true;
+    const path = entry.slice(3);
+    if ("watch" in writer ? !parents.has(path) : protectedPath(writer.protected, path)) return true;
+    folders.push(path);
+    return false;
+  });
+  // Literal pathspecs, NUL-delimited output and small batches keep spaces, newlines and long paths safe.
+  for (let i = 0; i < folders.length; i += 16) {
+    const files = await must(root, ["ls-files", "-z", "--others", "--exclude-standard", "--", ...folders.slice(i, i + 16)]);
+    for (const path of files.split("\0")) if (path) visible.push("?? " + path);
+  }
+  return visible;
+}
+
+/**
+ * A writer checks tracked edits, its scope and previous unfinished work. Other untracked files belong to
+ * the user. Keep a local record of their paths without opening them. At the end, inspect newly created
+ * files individually so a retry can resume a particular file but never claim a directory.
+ */
+export async function readCheckout(root: string, writer?: WriterScan): Promise<CheckoutState> {
   const names = Object.keys(UNFINISHED) as (keyof typeof UNFINISHED)[];
-  const [head, branch, status, paths] = await Promise.all([
+  const watch = writer && "watch" in writer ? writer.watch : null;
+  const [head, branch, entries, paths] = await Promise.all([
     must(root, ["rev-parse", "--verify", "HEAD^{commit}"]),
     git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
-    must(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]),
+    statusEntries(root, writer),
     must(root, ["rev-parse", "--path-format=absolute", ...names.flatMap((name) => ["--git-path", name])]),
   ]);
   const found = paths.split("\n").findIndex((path) => path !== "" && existsSync(path));
-  const dirty = status.split("\0").filter((entry) => entry !== "").map((entry) => entry.slice(3));
+  const staged: string[] = [];
+  const protectedPaths: string[] = [];
+  const dirty: string[] = [];
+  for (const entry of entries) {
+    let path = entry.slice(3);
+    if (entry.startsWith("?? ")) {
+      // A local directory can occupy the exact path of a deleted file in the comparison.
+      if (path.endsWith("/") && watch?.has(path.slice(0, -1))) path = path.slice(0, -1);
+      if (watch && !watch.has(path)) {
+        protectedPaths.push(path);
+        continue;
+      }
+      if (writer && "protected" in writer && protectedPath(writer.protected, path)) continue;
+    } else if (entry[0] !== " ") staged.push(path);
+    dirty.push(path);
+  }
+  const versions = new Map<string, string | null>();
+  for (let i = 0; i < dirty.length; i += 8) {
+    const batch = dirty.slice(i, i + 8);
+    const values = await Promise.all(batch.map(path => versionOnDisk(root, path)));
+    batch.forEach((path, index) => versions.set(path, values[index]!));
+  }
   const name = names[found];
   return {
-    head: head.trim(),
-    branch: branch.code === 0 ? branch.out.trim() : null,
-    dirty: Object.fromEntries(dirty.map((path) => [path, versionOnDisk(root, path)])),
+    head: head.trim(), branch: branch.code === 0 ? branch.out.trim() : null,
+    dirty: Object.fromEntries(versions), staged, protectedPaths,
     unfinished: name === undefined ? null : UNFINISHED[name],
   };
 }

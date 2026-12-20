@@ -26,6 +26,7 @@ function Resolve({ progress: p, assignment, hold, busy, submit, cancel }: WorkPr
   const touches = files.some((file) => file.touches);
   if (hold.kind === "edits") return (
     <div className="grid min-w-0 gap-2">
+      {hold.detail.fileCount && <p>Showing {files.length} of {hold.detail.fileCount} paths, with overlaps first. Check <code>git status</code> for the full checkout. This decision covers all {hold.detail.fileCount} paths.</p>}
       <FileList rows={files} name="uncommitted files">{(file) => <p key={file.path} className="text-xs"><code>{file.path}</code>
         {file.touches && " · Overlaps a request"}{file.reason && " · " + progressLabel(file.reason)}
       </p>}</FileList>

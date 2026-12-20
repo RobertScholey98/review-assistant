@@ -96,9 +96,13 @@ Give each review a consistent point of contact. A new session reconstructs relev
 
 1. Snapshot pending requests transactionally. Later comments stay pending. Detect duplicates, conflicting requests and overlap with work already in flight. Keep every request identifiable even when combined.
 2. Group by behaviour and shared implementation. Investigations can run in parallel. Initially allow one writer per checkout, including editor writes. Enforce this in the app. Isolated worktrees are an exception for a deliberate reason.
-3. Record the head and file versions at assignment. Before writing, compare against current content. Supply intervening changes with who, why and which request. Reassess obsolete or conflicting work. Stop for unaccounted edits. Never overwrite a user's work.
+3. Record the head and file versions at assignment. Before writing, compare against current content. Supply intervening changes with who, why and which request. Reassess obsolete or conflicting work. Stop for staged changes, overlapping edits, unexplained tracked edits and another writer’s unfinished work. A whole-review request covers the comparison, including both sides of renames.
 4. Verify combined changes, preserve the commit and per-file delta and respond in the original discussions. Show failures honestly. If a commit succeeded but a response was interrupted, reconcile from the journal before attempting another write.
 5. Reconcile changes from agents, user edits and the remote author. Provide the cumulative delta from the approved version and links to individual changes. Support safe reverts that account for later dependent edits.
+
+Unrelated untracked files belong to the user. Keep their paths local to the active attempt, grouping untracked directories as Git does. Leave their contents alone. Refresh the list before dispatch and keep it across restarts so a retry cannot claim pre-existing files. Flag commits that include protected paths. Never overwrite a user's work.
+
+The writer needs the request, relevant changes and its own unfinished work. Keep checkout inventories out of prompts and activity history. If the full request cannot fit, pause before dispatch and retain the original text. On retry, look for a commit answering the request before asking about local edits.
 
 ## Approval rules
 

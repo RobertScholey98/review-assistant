@@ -43,7 +43,7 @@ const oldReview = "DROP TABLE v1_resolution; PRAGMA user_version = 16;";
 const oldJournal = "ALTER TABLE coordination_request DROP COLUMN passed_over; UPDATE coordination_version SET version = 3;";
 const noIndex = "DROP INDEX verification_run_by_review;";
 const copies = (path: string) => readdirSync(dirname(path)).filter(file => file.startsWith("review.v"));
-const current = { review: 17, journal: 4, resolutions: true, passedOver: true, verification: true };
+const current = { review: 17, journal: 5, resolutions: true, passedOver: true, verification: true };
 
 // Commit from a second connection at the exact boundary between preflight and BEGIN.
 function writeBeforeLock(path: string, change: string): void {
@@ -70,6 +70,7 @@ function writeBeforeLock(path: string, change: string): void {
 
 describe("one migration transaction for the review database", () => {
   it.each([
+    ["writer protection", "ALTER TABLE coordination_attempt DROP COLUMN protected_json; ALTER TABLE coordination_attempt DROP COLUMN checkout_problem; UPDATE coordination_version SET version = 4;"],
     ["coordination only", oldJournal],
     ["incomplete verification", noIndex],
     ["all three", oldReview + oldJournal + noIndex],
@@ -78,6 +79,9 @@ describe("one migration transaction for the review database", () => {
     const before = state(path);
     new Store(path).close();
     expect(state(path)).toEqual(current);
+    const upgraded = new DatabaseSync(path, { readOnly: true });
+    expect(upgraded.prepare("SELECT 1 FROM pragma_table_info('coordination_attempt') WHERE name = 'protected_json'").get()).toBeDefined();
+    upgraded.close();
     new Store(path).close();
     const copy = `review.v${before.review}.db`;
     expect(copies(path)).toEqual([copy]);

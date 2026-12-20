@@ -147,7 +147,13 @@ export type HeldRequest = RequestRef & { readonly text?: string; readonly assign
 /** Two requests that can't both be done, and why. */
 export type Conflict = { readonly a: RequestRef; readonly b: RequestRef; readonly why: string };
 /** \`pairs\` says which of a conflict's requests contradict each other. A hold from an earlier version has none. */
-export type HoldDetail = { readonly requests?: readonly HeldRequest[]; readonly pairs?: readonly Conflict[]; readonly files?: readonly DirtyFile[] };
+export type HoldDetail = {
+  readonly requests?: readonly HeldRequest[];
+  readonly pairs?: readonly Conflict[];
+  readonly files?: readonly DirtyFile[];
+  /** Total when the review shows a sample, with overlaps first. Decisions always use the full local snapshot. */
+  readonly fileCount?: number;
+};
 
 export type Hold = {
   readonly id: number;
