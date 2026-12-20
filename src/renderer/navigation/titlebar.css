@@ -213,12 +213,6 @@
   font-weight: var(--font-weight-normal);
   & svg { color: var(--warning); }
 }
-[data-sidebar-panel=review] [data-group-title]:not([data-item-row-title]) {
-  font: var(--text-xs)/1.5 var(--font-code);
-  text-transform: uppercase;
-  letter-spacing: .055em;
-  color: var(--navigation);
-}
 [data-sidebar-panel=review] :is([data-chapter-label], [data-path-group-label]) {
   height: auto;
   min-height: var(--spacing-8);
