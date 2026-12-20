@@ -12,7 +12,7 @@ import type { Delivered, FinalAnswer, Origin, PrivateRole, PrivateSessions, Priv
 /** How a host starts a session. `cwd` is the host's to choose only where none is given, as a writer's is. */
 export type Starter = (review: ReviewSummary, project: ProjectRow, input: Omit<StartInput, "cwd"> & { readonly cwd?: string }) => Promise<StartResult>;
 
-const NO_SOURCE = "The app can't give a session the committed files, so nothing was asked. Restart Review Assistant and try again.";
+const NO_SOURCE = "The app can't give a session the committed files, so nothing was asked. Restart revdoc and try again.";
 
 /** What a question is about, for the files it must be given. */
 export type Concern = {

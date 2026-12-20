@@ -4,7 +4,7 @@ import { parseThemeFileText, REVIEW_THEMES, ThemeFileError, type ThemeDefinition
 /** The palettes Settings offers, by name. The imported one is there only once there is one. */
 export function paletteNames(imported: ThemeDefinition | null): Partial<Record<PaletteChoice, string>> {
   return {
-    review: "Review Assistant",
+    review: "revdoc",
     ...Object.fromEntries(REVIEW_THEMES.map((theme) => [theme.id, theme.label])),
     ...(imported === null ? {} : { custom: `${imported.label} (imported)` }),
   };

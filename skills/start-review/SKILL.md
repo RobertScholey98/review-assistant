@@ -1,15 +1,15 @@
 ---
 name: start-review
-description: Hand finished work to Review Assistant, where an independent agent writes the review the user reads. Use when the user asks to start, request or hand off a review of work you just did, or to send a branch to Review Assistant. Never use it in a thread whose turn starts with `[review]`, or to write or update a review yourself; that is use-review.
+description: Hand finished work to revdoc, where an independent agent writes the review the user reads. Use when the user asks to start, request or hand off a review of work you just did, or to send a branch to revdoc. Never use it in a thread whose turn starts with `[review]`, or to write or update a review yourself; that is use-review.
 ---
 
 # Start a review
 
-You made the change, so you don't write its review. Run `review handoff` from your current tool. Review Assistant starts its own writer with the bundled instructions. Leave the caller’s thread ID out of the command. Each run starts another paid thread, so run it only when the user asked for a review, and once.
+You made the change, so you don't write its review. Run `review handoff` from your current tool. revdoc starts its own writer with the bundled instructions. Leave the caller’s thread ID out of the command. Each run starts another paid thread, so run it only when the user asked for a review, and once.
 
-1. Check that the intended work is committed. The review excludes uncommitted changes. Leave unrelated changes alone. Review Assistant fetches nothing, so both branches must be local and up to date.
+1. Check that the intended work is committed. The review excludes uncommitted changes. Leave unrelated changes alone. revdoc fetches nothing, so both branches must be local and up to date.
 2. Pick the two branches by name: the **base** the work merges into and the **tip** that holds it. `HEAD` is refused, since it names a different commit in each worktree.
-3. Run the command from the repo or worktree, or pass `--project <path>`. Review Assistant starts its own writer.
+3. Run the command from the repo or worktree, or pass `--project <path>`. revdoc starts its own writer.
 
    ```sh
    review handoff --title "Retry failed uploads" --base main --tip upload-retry --context-file - <<'CONTEXT'

@@ -269,7 +269,7 @@ try {
     done.requests.every(r => r.outcome === "changed" && r.recovered && r.replySeq === 2), done.requests);
   const answered = (await view()).itemChains.filter(c => [one, duplicate].includes(c.n));
   check("Each recovered reply is labelled, names the commit and approves nothing", answered.length === 2 && answered.every(c => c.state === "waiting" &&
-    c.entries.at(-1).text.startsWith("Recovered by Review Assistant") && c.entries.at(-1).text.includes(firstSha)), answered);
+    c.entries.at(-1).text.startsWith("Recovered by revdoc") && c.entries.at(-1).text.includes(firstSha)), answered);
   const late = await fixture.server.service.reply(id, { thread: first, chain: one, text: "Unrequested late reply." });
   check("The interrupted writer cannot replace a recovered reply", !late.ok && late.error.code === "invalid_action");
   check("Both recovered replies identify their commit's actual file", done.requests.every(r => r.commitFiles?.[firstSha]?.includes(file)));
@@ -329,7 +329,7 @@ try {
     await row(remove).locator('[data-request-outcome="superseded"]').count() === 1 &&
     await row(remove).locator("[data-journal-commit],[data-journal-reply]").count() === 0);
   check("Only the original requests show the recovered reply",
-    (await row(one).innerText()).includes("Reply recovered by Review Assistant") &&
+    (await row(one).innerText()).includes("Reply recovered by revdoc") &&
     (await row(duplicate).innerText()).includes("Repeated request") &&
     (await row(follow).innerText()).includes("The reporting interval is now 45 seconds.") &&
     !(await row(follow).innerText()).includes("Recovered"));
@@ -369,7 +369,7 @@ try {
   await wait('[data-chain-seq="' + duplicate + '-2"]:focus');
   const recoveredEntry = find("[data-chain-seq]:focus");
   check("A recovered reply opens at the exact entry in the right conversation",
-    (await recoveredEntry.locator("[data-chain-head]").innerText()).includes("Recovered by Review Assistant") &&
+    (await recoveredEntry.locator("[data-chain-head]").innerText()).includes("Recovered by revdoc") &&
     (await recoveredEntry.locator("[data-reply-impact]").innerText()).includes("Recovered commit") &&
     await recoveredEntry.locator('[data-changed-in="' + firstSha + '"]').count() === 1);
   await shot("05b", "Revisit the exact recovered reply, even for a repeated request");

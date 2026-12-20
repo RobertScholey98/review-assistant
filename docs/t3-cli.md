@@ -1,4 +1,4 @@
-# T3 CLI facts Review Assistant relies on
+# T3 CLI facts revdoc relies on
 
 Observed on 2026-11-20 against `t3 v0.1.11-nightly.20261119.4928` (`%USERPROFILE%\.t3\bin\t3.cmd`), and on 2026-11-21 against `t3 v0.1.12-nightly.20261120.5009`. `src/core/bridge/t3.ts` is the only code that depends on these. Re-check them with `t3 thread <command> --help` when T3 updates.
 
@@ -33,7 +33,7 @@ Observed from `--help`: it starts a thread in a project and prints its id. `<pro
 - `--json` prints JSON. Carried over: the shape is `{ "threadId": "…", "projectId": "…", "runId": "…" | null }`. Observed on 2026-11-21: the JSON came back in 0.6 to 0.8 s, and the thread id in it has the form `mcp:<uuid>`, with a colon in it.
 - `--base-dir <dir>` picks another T3 data directory, like `T3CODE_HOME`.
 
-Review Assistant runs this, with a folder of the repo as the working directory and the first message on stdin:
+revdoc runs this, with a folder of the repo as the working directory and the first message on stdin:
 
 ```
 t3 thread start --title "<safe title>" [--worktree <tip> --branch review/<review>/<item>-<n>] --json . -
@@ -125,7 +125,7 @@ Observed on 2026-11-21: `t3 thread send <id> -` with the message on stdin printe
 - M5: to a busy thread, `send` prints `Queued.`, and with `--json` `"status": "queued", "delivery": "queued"` with the `runId` the message will run as. `show` then read `activeRunId` naming the run in progress and `latestRunId` naming the queued one. When the run in progress ended, the status read `waiting` with `activeRunId` still naming it, and within about 0.9 s `running` with `activeRunId` naming the queued run. No reading between the two had `activeRunId: null`.
 - M7: `send` to an id T3 does not have exits 1 with `Thread <id> was not found.` The bridge reads a failed send as gone when its output has that sentence for the thread it sent to, and keeps T3's words as the error. Other words that say "not found" read as a failure. A round that finds its author gone starts a new author with the round as its first message. A dive's send and the settled message treat gone as any failure.
 
-Review Assistant runs this with the message on stdin:
+revdoc runs this with the message on stdin:
 
 ```
 t3 thread send <thread id> -

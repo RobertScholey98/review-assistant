@@ -93,7 +93,7 @@ export function readAddress(text: string, appOrigin: string): Address {
   const url = parse(candidate);
   if (url === null || !WEB.has(url.protocol) || url.hostname === "") return refused("Enter an http or https address.");
   if (url.username !== "" || url.password !== "") return refused("Leave the user name and password out of the address.");
-  if (!guestMayLoad(url.href, appOrigin)) return refused("That address is Review Assistant itself.");
+  if (!guestMayLoad(url.href, appOrigin)) return refused("That address is revdoc itself.");
   return { kind: "ok", url: url.href };
 }
 
@@ -143,7 +143,7 @@ const FAILURES: Record<string, string> = {
   ERR_ADDRESS_UNREACHABLE: "The address can't be reached from this computer.",
   ERR_CONNECTION_TIMED_OUT: "The server took too long to answer.",
   ERR_TIMED_OUT: "The server took too long to answer.",
-  ERR_BLOCKED_BY_CLIENT: "Review Assistant doesn't open this address in the browser pane.",
+  ERR_BLOCKED_BY_CLIENT: "revdoc doesn't open this address in the browser pane.",
   ERR_TOO_MANY_REDIRECTS: "The page redirected too many times.",
 };
 

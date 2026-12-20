@@ -1,5 +1,5 @@
 /**
- * The contract every part of Review Assistant builds against: the ids, what an agent writes, what the window reads, and
+ * The contract every part of revdoc builds against: the ids, what an agent writes, what the window reads, and
  * what the user can do. See docs/v2/architecture.md for ownership. Keep code and contract docs in sync in the same commit.
  */
 
@@ -12,7 +12,7 @@ export type Brand<T, B extends string> = T & { readonly [brand]: B };
 export type ReviewId = Brand<string, "ReviewId">;
 /** Desktop close request. The renderer can register local writes to finish before closing. */
 export const PREPARE_CLOSE = "review:prepare-close";
-/** Review Assistant's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
+/** revdoc's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
 export type ProjectId = Brand<string, "ProjectId">;
 export type ThreadId = Brand<string, "ThreadId">;
 /** A review item's slug, such as `search-back-position`. It is the item's folder name in a working copy. */

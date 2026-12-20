@@ -4,7 +4,7 @@ import { onlyAppearance, REVIEW_THEMES, type ThemeDefinition } from "./reviewThe
 
 export type AppearanceSettings = Pick<AppSettings, "theme" | "palette" | "customTheme">;
 
-/** The theme to draw in, or null for Review Assistant's own colours, which also stand in for an imported theme that is gone. */
+/** The theme to draw in, or null for revdoc's own colours, which also stand in for an imported theme that is gone. */
 export function chosenTheme({ palette, customTheme }: AppearanceSettings): ThemeDefinition | null {
   if (palette === "custom") return customTheme;
   return REVIEW_THEMES.find((theme) => theme.id === palette) ?? null;

@@ -121,7 +121,7 @@ export class SourceCache {
 
   /** The copy of these commits, made now if there is none. It fails rather than answer with anything else. */
   async prepare(request: SourceRequest): Promise<Result<Source>> {
-    if (this.#stop.signal.aborted) return fail("unavailable", "Review Assistant is closing.");
+    if (this.#stop.signal.aborted) return fail("unavailable", "revdoc is closing.");
     if (![request.base, request.tip].every((commit) => SHA.test(commit))) return fail("usage", "a source is made for two full commit ids");
     const key = sourceKey(request.repo, request.base, request.tip);
     try {
@@ -129,7 +129,7 @@ export class SourceCache {
     } catch (e) {
       this.#known.delete(key);
       this.#log(`the committed files of ${short(request.tip)} couldn't be prepared: ${reason(e)}`);
-      return fail("unavailable", `The committed files at ${short(request.tip)} couldn't be prepared, so nothing was asked. ${this.#stop.signal.aborted ? "Review Assistant is closing." : e instanceof SourceError ? e.message : "Check the disk and try again."}`);
+      return fail("unavailable", `The committed files at ${short(request.tip)} couldn't be prepared, so nothing was asked. ${this.#stop.signal.aborted ? "revdoc is closing." : e instanceof SourceError ? e.message : "Check the disk and try again."}`);
     }
   }
 
@@ -302,7 +302,7 @@ export class SourceCache {
         setAside: setAside.sort(), leftOut, older: { [base]: older },
       };
       await this.#write(staging, manifest);
-      if (this.#stop.signal.aborted) throw new SourceError("Review Assistant is closing.");
+      if (this.#stop.signal.aborted) throw new SourceError("revdoc is closing.");
       const at = join(this.#dir, key);
       try {
         await rename(staging, at);

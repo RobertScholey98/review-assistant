@@ -101,7 +101,7 @@ try {
   await app.server.service.idle();
   assert.equal(app.bridge.started.length, 1);
   const writer = app.bridge.started[0];
-  assert.match(writer.message, /The user asked for this review in Review Assistant/);
+  assert.match(writer.message, /The user asked for this review in revdoc/);
   assert.doesNotMatch(JSON.stringify(writer), /old-author|private-v1-draft|old-approval/);
   assert.equal((await app.ui.view(id)).items.length, 0);
   await app.publish({ id, thread: writer.thread }, [{ n: 1, title: "Reporting", blurb: "Timing settings." }], {

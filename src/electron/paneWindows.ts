@@ -48,7 +48,7 @@ export function registerPaneWindows(main: BrowserWindow, origin: string, { frame
         ...placeWindow(readBounds(details.features), areas()),
         minWidth: PANE_WINDOW_MIN.width,
         minHeight: PANE_WINDOW_MIN.height,
-        title: "Review Assistant",
+        title: "revdoc",
         // It is shown once its panes are in it.
         show: false,
         // Nothing is inherited from the main window, so each of these is said here. With no preload the window has no

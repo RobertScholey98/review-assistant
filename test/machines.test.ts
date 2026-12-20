@@ -1526,7 +1526,7 @@ describe("a sync or a tighten round", () => {
 
     it("tells an author no round owes anything that nothing is waiting, with no command, once a round was ever sent to it", () => {
       expect(contextTurn(review, "author", at())).toEqual({ todo: [NOTHING_WAITING], next: [] });
-      expect(NOTHING_WAITING).toBe("No round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.");
+      expect(NOTHING_WAITING).toBe("No round is waiting on this thread. The user sends the next one from revdoc, and it arrives as a message in this thread.");
       const generate = { scope: { kind: "review", purpose: "generate" } as const, settles: false };
       expect(contextTurn(review, "author", at({ thread: { ...generate, roundsSent: true } }))).toEqual({ todo: [NOTHING_WAITING], next: [] });
       // Still writing the review: no round was ever sent to it, whether or not it has items yet.
@@ -1934,7 +1934,7 @@ describe("a disposable thread", () => {
     ]);
     expect(discussRules(review)).toEqual([
       "This thread is for talk. Change no code, and write nothing to the review.",
-      "What the user decides reaches the code through a request they write in Review Assistant.",
+      "What the user decides reaches the code through a request they write in revdoc.",
       "The user settles this thread themselves, so leave it open.",
       "`review context r_8f2k3a` reads the chain again.",
     ]);
@@ -1977,7 +1977,7 @@ describe("CALLS", () => {
     const dive = `after settled: ${DIVE_WRITES_NO_ITEM}`;
     const ask = `after settled: ${ASK_WRITES_NO_ITEM}`;
     expect([talk, dive, ask]).toEqual([
-      "first: This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant.",
+      "first: This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in revdoc.",
       "after settled: A dive's thread answers a question. It writes no item.",
       "after settled: An Ask's thread answers a question in its chain with review reply. It changes no code and writes no item.",
     ]);

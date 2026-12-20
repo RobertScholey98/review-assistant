@@ -20,14 +20,17 @@ const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 const UNSEEN = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
 
 /** The first line of a message `planning/generation.ts` writes for a review the user planned, or chose not to plan, in the app. */
-export const PLAN_INTRO = "The user asked for this review in Review Assistant. The app wrote this message from git and the user's choices, and quotes everyone else.";
+export const PLAN_INTRO = "The user asked for this review in revdoc. The app wrote this message from git and the user's choices, and quotes everyone else.";
+// Existing threads keep their original first message across upgrades.
+const LEGACY_PLAN_INTRO = "The user asked for this review in Review Assistant. The app wrote this message from git and the user's choices, and quotes everyone else.";
 
 /**
  * Who a thread's first message speaks for, as `review context` labels it. Only an agent's handoff is nobody's request:
  * a plan carries the user's own choices, in a message the app wrote around them.
  */
 export const messageLabel = (message: string): "agent handoff" | "review plan" | "user" =>
-  message.startsWith(HANDOFF_INTRO) ? "agent handoff" : message.startsWith(PLAN_INTRO) ? "review plan" : "user";
+  message.startsWith(HANDOFF_INTRO) ? "agent handoff"
+    : message.startsWith(PLAN_INTRO) || message.startsWith(LEGACY_PLAN_INTRO) ? "review plan" : "user";
 
 /** Someone else's words on lines of their own, less what shows nothing or reorders what is shown. Blank at neither end. */
 export const plainLines = (text: string): string[] => {

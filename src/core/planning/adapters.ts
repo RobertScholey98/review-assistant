@@ -28,7 +28,7 @@ async function ask(run: RunHostTool, tool: HostTool, args: readonly string[]): P
 
 function explain(asked: Unanswered, pr: PullRequestLocator, help: Help) {
   const local = "or check out the branch and compare it with its base instead";
-  if (asked.kind === "missing") return fail("unavailable", `Reading this pull request needs ${help.name}, which isn't installed, or isn't on the PATH Review Assistant was started with. ${help.install}, ${local}.`);
+  if (asked.kind === "missing") return fail("unavailable", `Reading this pull request needs ${help.name}, which isn't installed, or isn't on the PATH revdoc was started with. ${help.install}, ${local}.`);
   if (asked.kind === "timeout") return fail("unavailable", `${help.name} didn't answer in time. Try again, ${local}.`);
   if (asked.kind === "not-json") return fail("unavailable", `${help.name} gave an answer that isn't JSON for pull request ${pr.number}. Update it and try again, ${local}.`);
   const known = asked.code === null ? undefined : help.codes[asked.code];

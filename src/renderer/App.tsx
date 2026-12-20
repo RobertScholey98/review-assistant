@@ -508,7 +508,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           <div className="flex h-svh flex-col overflow-hidden bg-canvas px-2">
             <WindowBar>
               <div className="flex items-center gap-2 pl-2 text-sm font-semibold" data-window-start>
-                <Mark size={20} /> Review Assistant
+                <Mark size={20} /> revdoc
               </div>
             </WindowBar>
             <main className="relative flex min-h-0 flex-1 flex-col">

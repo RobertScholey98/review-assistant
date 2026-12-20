@@ -88,7 +88,7 @@ export const make = Effect.gen(function* () {
     if (appManaged) {
       return yield* new TextGenerationError({
         operation,
-        detail: "Review Assistant names and describes its own work, so nothing is generated here.",
+        detail: "revdoc names and describes its own work, so nothing is generated here.",
       });
     }
     const textGenerator = yield* textGenerators.runner(selection.instanceId);

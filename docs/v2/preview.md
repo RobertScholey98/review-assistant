@@ -1,6 +1,6 @@
-# Trying Review Assistant v2 on a Mac
+# Trying revdoc v2 on a Mac
 
-Review Assistant runs its own review service and writer sessions by default. Leave T3 Code closed. The desktop and CLI share `~/Library/Application Support/review-assistant-v2` unless you set `REVIEW_HOME` or open a revision-specific build.
+revdoc runs its own review service and writer sessions by default. Leave T3 Code closed. The desktop and CLI share `~/Library/Application Support/review-assistant-v2` unless you set `REVIEW_HOME` or open a revision-specific build.
 
 ## Upgrading from v1
 
@@ -15,7 +15,7 @@ The new review replaces the v1 entry on Home. If its writer fails, retry from th
 
 ## Open the separate Apple Silicon build
 
-Open the supplied `release/hc-<revision>/mac-arm64/Review Assistant.app`. Each build has its own application ID and data folder under `~/Library/Application Support/review-assistant-v2-hc-<revision>`. The bundled CLI finds that same folder. Leave `REVIEW_HOME` unset. An explicit value overrides the default.
+Open the supplied `release/hc-<revision>/mac-arm64/revdoc.app`. Each build has its own application ID and data folder under `~/Library/Application Support/review-assistant-v2-hc-<revision>`. The bundled CLI finds that same folder. Leave `REVIEW_HOME` unset. An explicit value overrides the default.
 
 This is an ad hoc signed developer preview with automatic updates off. It has no installer or notarization. Keep it separate from the installed app. Neither opening the example nor inspecting its code needs a provider turn.
 
@@ -243,12 +243,12 @@ A page that crashes reloads once by itself. If it crashes again within 30 second
 
 ### What the page can and can't do
 
-Review Assistant treats every page in the pane as hostile, the application under review included.
+revdoc treats every page in the pane as hostile, the application under review included.
 
 - Each project's pages keep their own cookies and storage, apart from the app's and from every other project's. All reviews of the project share them. They last between launches, so a login usually survives a restart and carries over to the project's next review. A cookie the application sets without an expiry date ends when you quit.
 - **More → Clear cookies and site data** clears the current project's cookies, storage, service workers and caches, then loads the open tabs again. Anything you typed in them is lost.
 - It gets no Node, no preload script and no access to the app's internals.
-- It can't reach Review Assistant's own server under any host name, by page, request or WebSocket. The app's token stays out of its reach.
+- It can't reach revdoc's own server under any host name, by page, request or WebSocket. The app's token stays out of its reach.
 - Only `http` and `https` addresses open. Local files, `data:` and `javascript:` addresses and custom schemes are refused. So is an address with a user name and password in it.
 - It can write to the clipboard, so a page's own Copy button works. Every other permission is denied, including reading the clipboard, camera, microphone, location and notifications.
 - Downloads are cancelled with a notice. Open the page in your own browser to save a file.

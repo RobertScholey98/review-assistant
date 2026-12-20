@@ -5,7 +5,7 @@ import type { Commit } from "./checkout";
 import { accountedFor, type AssignmentView, type Recovery, type RequestRef } from "./types";
 
 /** What a recovered reply opens with, so that nobody takes it for the writer's own words. */
-export const RECOVERED = "Recovered by Review Assistant";
+export const RECOVERED = "Recovered by revdoc";
 /** How many of a commit's files a recovered reply names. */
 const FILES_SHOWN = 8;
 

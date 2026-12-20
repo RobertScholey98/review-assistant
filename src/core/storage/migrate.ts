@@ -34,7 +34,7 @@ function saveCopy(path: string, version: number): void {
     for (let n = 1; existsSync(copy); n += 1) copy = `${stem}-${n}${ext}`;
     renameSync(unfinished, copy);
   } catch (e) {
-    throw new Error(`Review Assistant couldn't save a copy of ${path} before bringing it up to date, so it left it as it was: ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(`revdoc couldn't save a copy of ${path} before bringing it up to date, so it left it as it was: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -56,15 +56,15 @@ function pendingUpgrade(db: DatabaseSync, path: string) {
   const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
   if (version > latest) {
     throw new Error(
-      `${path} was written by a newer Review Assistant. Its data is at version ${version}, and this build reads up to version ${latest}. Update Review Assistant to open it.`,
+      `${path} was written by a newer revdoc. Its data is at version ${version}, and this build reads up to version ${latest}. Update revdoc to open it.`,
     );
   }
   const hasJournal = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'coordination_version'").get();
   const journal = hasJournal ? Number(db.prepare("SELECT version FROM coordination_version").get()?.version ?? 0) : 0;
   if (journal > coordinationMigrations.length) {
-    throw new Error(`The coordination journal is at version ${journal}, and this build reads up to version ${coordinationMigrations.length}. Update Review Assistant to open it.`);
+    throw new Error(`The coordination journal is at version ${journal}, and this build reads up to version ${coordinationMigrations.length}. Update revdoc to open it.`);
   }
-  if (version < 0 || !Number.isInteger(journal) || journal < 0) throw new Error("Invalid Review Assistant database version.");
+  if (version < 0 || !Number.isInteger(journal) || journal < 0) throw new Error("Invalid revdoc database version.");
 
   const needsVerification = version <= reviewMigrations.length && !hasVerification(db);
   if (version === latest && journal === coordinationMigrations.length && !needsVerification) return null;

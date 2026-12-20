@@ -67,7 +67,7 @@ export function commitLines(r: CommitResult, wrote: boolean): string[] {
 export function askLines(r: AskResult, options: number): string[] {
   return [
     r.repeated ? `question ${r.question} is already waiting on the user` : `asked question ${r.question} with ${options === 0 ? "no options" : plural(options, "option")}`,
-    "The user sees it in Review Assistant. End your turn now. Their answer is your next message.",
+    "The user sees it in revdoc. End your turn now. Their answer is your next message.",
   ];
 }
 

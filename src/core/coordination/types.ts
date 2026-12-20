@@ -263,7 +263,7 @@ export type ReviewCoordination = { readonly assignments: readonly AssignmentView
  * writer at work, so its checkout stays taken.
  */
 const NEVER_SENT =
-  /^(Private runtime (missing|failed to start|is unavailable)|Private server identity changed|Review Assistant is closing|Choose codex or claudeAgent|Check REVIEW_MODEL|This agent cannot be started|Unable to register this checkout|No running T3 Code server uses|The server refused the arguments: |Model \S+ (is not advertised by|needs) provider |Provider instance \S+ is not registered)|No T3 Code project matches|is not a T3 thread id|is not a ref name/i;
+  /^(Private runtime (missing|failed to start|is unavailable)|Private server identity changed|(?:revdoc|Review Assistant) is closing|Choose codex or claudeAgent|Check REVIEW_MODEL|This agent cannot be started|Unable to register this checkout|No running T3 Code server uses|The server refused the arguments: |Model \S+ (is not advertised by|needs) provider |Provider instance \S+ is not registered)|No T3 Code project matches|is not a T3 thread id|is not a ref name/i;
 export const neverSent = (error: string): boolean => NEVER_SENT.test(error);
 
 /** The checkout has a writer, or may have one. Nothing was run. */

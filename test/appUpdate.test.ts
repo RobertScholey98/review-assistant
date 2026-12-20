@@ -96,7 +96,7 @@ describe("updateOffReason", () => {
 });
 
 describe("macZipFor", () => {
-  const files = ["review-assistant-0.2.0-mac-arm64.zip", "review-assistant-0.2.0-mac-x64.zip", "review-assistant-0.2.0-mac-arm64.dmg"].map((name) => ({
+  const files = ["revdoc-0.2.0-mac-arm64.zip", "revdoc-0.2.0-mac-x64.zip", "revdoc-0.2.0-mac-arm64.dmg"].map((name) => ({
     url: new URL(`https://github.com/RobertScholey98/review-assistant/releases/download/0.2.0/${name}`),
   }));
 

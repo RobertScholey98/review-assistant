@@ -60,7 +60,7 @@ const shots = join(tmp, "shots");
 mkdirSync(join(app, "dist"), { recursive: true });
 mkdirSync(shots);
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
-writeFileSync(join(app, "package.json"), JSON.stringify({ name: "review-assistant", version, private: true, type: "module" }));
+writeFileSync(join(app, "package.json"), JSON.stringify({ name: "revdoc", version, private: true, type: "module" }));
 symlinkSync(join(root, "node_modules"), join(app, "node_modules"), "dir");
 
 // ---- the renderer, the server and the review, all under tmp ----

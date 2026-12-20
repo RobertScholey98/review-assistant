@@ -440,7 +440,7 @@ try {
   assert.deepEqual(await inGuest("[isSecureContext, typeof showOpenFilePicker, typeof showSaveFilePicker, typeof showDirectoryPicker]"), [true, "undefined", "undefined", "undefined"]);
   const type = async (text) => { const address = web.locator("[data-browser-address]"); await address.focus(); await sleep(80); await address.fill(text); await address.press("Enter"); };
   await type(appOrigin + "/pane");
-  await until(async () => /Review Assistant itself/.test(await web.locator("[data-browser-notice][role=alert]").innerText()), "the address bar to refuse the app");
+  await until(async () => /revdoc itself/.test(await web.locator("[data-browser-notice][role=alert]").innerText()), "the address bar to refuse the app");
   await web.locator("[data-browser-address]").press("Escape");
   // A tag the pane did not make, put in this window's document, gets no more than it would in the main one.
   const partition = await web.locator("[data-browser-guest][data-active] webview").getAttribute("partition");

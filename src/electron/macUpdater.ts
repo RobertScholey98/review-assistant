@@ -10,14 +10,14 @@ import { macZipFor } from "../core/appUpdate";
 type DownloadOptions = Parameters<DownloadExecutorTask["task"]>[1];
 
 /**
- * Runs after the app quits: unpacks the downloaded zip and swaps the new Review Assistant.app in for the running one. An
+ * Runs after the app quits: unpacks the downloaded zip and swaps the new revdoc.app in for the running one. An
  * app dragged from the .dmg belongs to the user who dragged it, so the swap needs no password; one root owns goes through
  * sudo when it needs none (CI) and macOS's administrator prompt otherwise. Either way it reopens the app when asked, the
- * old one if the swap failed. ~/Library/Logs/Review Assistant/update.log says what happened.
+ * old one if the swap failed. ~/Library/Logs/revdoc/update.log says what happened.
  */
 const INSTALL_SCRIPT = `#!/bin/sh
 pid=$1 zip=$2 app=$3 reopen=$4
-log="$HOME/Library/Logs/Review Assistant/update.log"
+log="$HOME/Library/Logs/revdoc/update.log"
 mkdir -p "$(dirname "$log")"
 exec >>"$log" 2>&1
 echo "$(date '+%Y-%m-%d %H:%M:%S') updating $app from $zip"
@@ -62,7 +62,7 @@ export class MacZipUpdater extends BaseUpdater {
   protected doDownloadUpdate(options: DownloadUpdateOptions): Promise<DownloadExecutorResult> {
     const { provider, info } = options.updateInfoAndProvider;
     const fileInfo = macZipFor(provider.resolveFiles(info), process.arch);
-    if (fileInfo === null) return Promise.reject(new Error(`Review Assistant ${info.version} has no zip for this Mac (${process.arch}).`));
+    if (fileInfo === null) return Promise.reject(new Error(`revdoc ${info.version} has no zip for this Mac (${process.arch}).`));
     // A private field in electron-updater's typings, which its own updaters download with.
     const http = (this as unknown as { httpExecutor: { download(url: URL, to: string, options: DownloadOptions): Promise<string> } }).httpExecutor;
     return this.executeDownload({
@@ -85,10 +85,10 @@ export class MacZipUpdater extends BaseUpdater {
     // <bundle>/Contents/MacOS/<executable>
     const bundle = dirname(dirname(dirname(process.execPath)));
     if (!bundle.endsWith(".app")) {
-      this.dispatchError(new Error(`Review Assistant isn't running from an app bundle (${bundle}).`));
+      this.dispatchError(new Error(`revdoc isn't running from an app bundle (${bundle}).`));
       return false;
     }
-    const stage = mkdtempSync(join(tmpdir(), "review-assistant-update-"));
+    const stage = mkdtempSync(join(tmpdir(), "revdoc-update-"));
     const script = join(stage, "install.sh");
     writeFileSync(script, INSTALL_SCRIPT, { mode: 0o755 });
     spawn("/bin/sh", [script, String(process.pid), zip, bundle, options.isForceRunAfter ? "1" : "0"], { detached: true, stdio: "ignore" }).unref();

@@ -269,7 +269,7 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
         {stopped && <p className="text-fg-muted" data-attempt-interruption>{stopped} · Attempt {latest?.n}</p>}
         {reason && !(inPlan?.retry === "reply" && reason === "Committed with no reply for the request.") && <p className="font-medium text-warning">{reason}</p>}
         {a.state === "queued" && <p>The next attempt will start automatically when the checkout is free.</p>}
-        {a.state === "working" && writer !== "blocked" && <p>The checkout stays reserved until Review Assistant confirms the writer stopped and checks commits, replies and uncommitted edits.</p>}
+        {a.state === "working" && writer !== "blocked" && <p>The checkout stays reserved until revdoc confirms the writer stopped and checks commits, replies and uncommitted edits.</p>}
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
           <details className="min-w-0 text-xs text-fg-muted open:w-full">
             <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">

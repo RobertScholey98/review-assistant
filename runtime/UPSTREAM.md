@@ -17,7 +17,7 @@ Every source file reachable from `apps/server/src/bin.ts` and `claude-history-wo
 | --- | --- |
 | `apps/server/src/provider/builtInDrivers.ts` | Registers Codex and Claude only |
 | `apps/server/src/provider/ProviderOrchestrationAdapterInfrastructure.ts` | Drops the Cursor SDK layers |
-| `apps/server/src/cli/server.ts` | Stop when the private Review Assistant parent IPC channel closes |
+| `apps/server/src/cli/server.ts` | Stop when the private revdoc parent IPC channel closes |
 | `apps/server/src/server.ts` | Accept provider refresh requests over that private parent channel |
 | `apps/server/src/binMain.ts` | Drops the Cursor SDK worker command |
 | `apps/server/src/telemetry/AnalyticsService.ts` | Telemetry is off unless `T3CODE_TELEMETRY_ENABLED=true`; upstream defaults to on |
@@ -38,7 +38,7 @@ Every source file reachable from `apps/server/src/bin.ts` and `claude-history-wo
 
 ## App-managed sessions
 
-Review Assistant gives each piece of work to one agent on one model and shows what it costs. It starts this server with `REVIEW_RUNTIME=private`, and then a Codex or Claude session at any access level makes only the model calls of its own turns. With the variable unset, nothing in this section applies.
+revdoc gives each piece of work to one agent on one model and shows what it costs. It starts this server with `REVIEW_RUNTIME=private`, and then a Codex or Claude session at any access level makes only the model calls of its own turns. With the variable unset, nothing in this section applies.
 
 | | Codex | Claude |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ The server still imports small parts of the other provider packages for settings
 
 ## Not included
 
-- The Review Assistant desktop package ships `transcribe-cpp` and builds the isolated speech worker from this tree. The standalone server does not install speech or spoken maths dependencies.
+- The revdoc desktop package ships `transcribe-cpp` and builds the isolated speech worker from this tree. The standalone server does not install speech or spoken maths dependencies.
 - The Rust `resource-monitor` binary. `T3CODE_RESOURCE_MONITOR_PATH` can point at one.
 
 ## Commands
@@ -102,7 +102,7 @@ It checks the native modules before packaging so a missing optional binary fails
 
 ## Browser pane
 
-Review Assistant's Browser pane is outside `runtime/`, in `src/core/browser/`, `src/electron/browser.ts`, `browserMenu.ts` and `browserPrint.ts` beside it, and `src/renderer/browser/`. Nothing was copied from T3 Code's preview browser. Its interaction design and its hardening were adapted, with the T3 source as reference only. T3 Code is MIT.
+revdoc's Browser pane is outside `runtime/`, in `src/core/browser/`, `src/electron/browser.ts`, `browserMenu.ts` and `browserPrint.ts` beside it, and `src/renderer/browser/`. Nothing was copied from T3 Code's preview browser. Its interaction design and its hardening were adapted, with the T3 source as reference only. T3 Code is MIT.
 
 What was adapted, and from where:
 

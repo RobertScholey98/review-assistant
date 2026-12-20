@@ -746,7 +746,7 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
     const codex = yield* CodexInstallation.CodexInstallation;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const providers = yield* ProviderRegistry.ProviderRegistry;
-    // Review Assistant has no T3 web client to lease provider-status work.
+    // revdoc has no T3 web client to lease provider-status work.
     // The owning window requests checks over the existing private parent pipe.
     if ((yield* HostProcess.Environment).REVIEW_PARENT_IPC === "1" && process.connected) {
       const requests = yield* Queue.sliding<void>(1);

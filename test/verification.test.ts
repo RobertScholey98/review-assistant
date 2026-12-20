@@ -579,10 +579,19 @@ describe("the suites a review requires", () => {
 
 describe("the application", () => {
   it("starts on a port of its own, is ready once it answers, opens its routes, and stops", async () => {
+    // act() reads the checkout again before returning. Hold the server until we observe the starting state.
+    repo.write("server.mjs", `
+import { existsSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+while (!existsSync(process.env.TMPDIR + "/allow-listen")) await delay(20);
+${SERVER}`);
+    repo.commit("wait for the test before listening");
     const v = service();
     const started = await accepted(v, await consent(v, "start_service", "dev"));
     expect(started.service?.state.kind).toBe("starting");
+    writeFileSync(sign("allow-listen"), "");
     const ready = await serviceIn(v, "ready");
+    expect(ready.run).toBe(started.service?.run);
     if (ready.state.kind !== "ready") throw new Error();
     const { origin, port, printed, exposure } = ready.state;
     expect(origin).toBe(`http://127.0.0.1:${port}`);
@@ -1058,8 +1067,8 @@ describe("closing", () => {
     const count = told.length;
     await closed;
     expect(pids.map(running)).toEqual([false, false]);
-    expect(await view).toBe("Review Assistant is closing.");
-    expect(await refusal(v, { kind: "run_tests", plan: "test", token: "" })).toBe("Review Assistant is closing.");
+    expect(await view).toBe("revdoc is closing.");
+    expect(await refusal(v, { kind: "run_tests", plan: "test", token: "" })).toBe("revdoc is closing.");
     expect(told.length).toBe(count);
     expect(v.close()).toBe(closed);
 
@@ -1072,7 +1081,7 @@ describe("closing", () => {
     const actions = [await consent(v, "start_service", "dev"), await consent(v, "run_tests", "test")];
     const answers = actions.map((action) => refusal(v, action));
     await v.close();
-    expect(await Promise.all(answers)).toEqual(["Review Assistant is closing.", "Review Assistant is closing."]);
+    expect(await Promise.all(answers)).toEqual(["revdoc is closing.", "revdoc is closing."]);
     expect(db.prepare("SELECT count(*) AS n FROM verification_run").get()?.n).toBe(0);
     expect(existsSync(sign("server.pid"))).toBe(false);
   });

@@ -100,7 +100,7 @@ async function localRef(scope: Scope, name: string): Promise<Result<PlanRef>> {
     return (await read.commit(path, name)) === name ? ok({ ref: name, sha: name, kind: "commit" }) : fail("not_found", `This clone doesn't have the commit ${short(name)}. Fetch the branch that holds it, then try again.`);
   }
   const sha = branches.get(name);
-  if (sha !== undefined) return (await branchRef(scope, name, sha)) ?? fail("usage", `The branch name ${named(name)} also names a tag or holds characters Review Assistant can't follow. Use the commit's full id, ${sha}, or rename the branch.`);
+  if (sha !== undefined) return (await branchRef(scope, name, sha)) ?? fail("usage", `The branch name ${named(name)} also names a tag or holds characters revdoc can't follow. Use the commit's full id, ${sha}, or rename the branch.`);
 
   if (/^(?:[A-Z]+_)?HEAD$/i.test(name)) return fail("usage", `${named(name)} names a different commit in each checkout. Choose the branch by its name.`);
   const tracked = await read.commit(path, `refs/remotes/${name}`);
@@ -116,7 +116,7 @@ async function localRef(scope: Scope, name: string): Promise<Result<PlanRef>> {
     if ((await read.commit(path, `refs/remotes/${r.name}/${name}`)) !== null && pasteable(name) && pasteable(r.name)) return fail("not_found", `There is no local branch ${named(name)}. Your last fetch of ${r.name} has one: run \`git branch ${name} ${r.name}/${name}\`, then try again.`);
   }
   const from = remotes[0]?.name;
-  return fail("not_found", `There is no local branch ${named(name)}.${from !== undefined && pasteable(from) && pasteable(name) ? ` If it is on ${from}, run \`git fetch ${from} ${name}:${name}\`, then try again.` : ""} Review Assistant fetches nothing by itself.`);
+  return fail("not_found", `There is no local branch ${named(name)}.${from !== undefined && pasteable(from) && pasteable(name) ? ` If it is on ${from}, run \`git fetch ${from} ${name}:${name}\`, then try again.` : ""} revdoc fetches nothing by itself.`);
 }
 
 /** A local branch the app can follow by name, or null when the name would reach git as something else. */
@@ -233,7 +233,7 @@ async function missingCommits(scope: Scope, adapter: SourceAdapter, pr: PullRequ
   const known = scope.branches.get(d.tip.branch);
   return fail(
     "not_found",
-    `This clone doesn't have ${lacking.join(" or ")}.${!tip && known !== undefined ? ` Your local ${named(d.tip.branch)} is at ${short(known)}.` : ""} ${runnable ? `Run \`git fetch ${remote} ${specs.join(" ")}\` in ${named(scope.path)}` : !tip && source === null && d.fork ? `The tip is in a fork, so fetch ${named(d.tip.branch)} from the fork itself` : "Fetch the pull request's branches"}, then try again. Review Assistant fetches nothing by itself.`,
+    `This clone doesn't have ${lacking.join(" or ")}.${!tip && known !== undefined ? ` Your local ${named(d.tip.branch)} is at ${short(known)}.` : ""} ${runnable ? `Run \`git fetch ${remote} ${specs.join(" ")}\` in ${named(scope.path)}` : !tip && source === null && d.fork ? `The tip is in a fork, so fetch ${named(d.tip.branch)} from the fork itself` : "Fetch the pull request's branches"}, then try again. revdoc fetches nothing by itself.`,
   );
 }
 

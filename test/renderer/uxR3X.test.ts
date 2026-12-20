@@ -54,7 +54,7 @@ it("distinguishes recovery and a new send in one conversation, keeping prior att
     [{ n: 9, entries: [{ kind: "reply", seq: 2, text: "Recovered from the original commit" }] }]);
   expect(html).toContain("Comment 4 · Rebuild reply from commit");
   expect(html).toContain("Comment 4 · entry 3 · Send to writer");
-  expect(html).toContain("Reply recovered by Review Assistant");
+  expect(html).toContain("Reply recovered by revdoc");
   expect(html).toContain("Open recovered reply");
   expect(html).toContain("Recovered from the original commit");
 });

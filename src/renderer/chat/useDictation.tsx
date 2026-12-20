@@ -109,7 +109,7 @@ export function useDictation(enabled: boolean, insert: (words: string) => void) 
       setStatus("Listening…");
     } catch (e) {
       fail(take, e instanceof DOMException && e.name === "NotAllowedError"
-        ? "Allow microphone access for Review Assistant in System Settings, then retry."
+        ? "Allow microphone access for revdoc in System Settings, then retry."
         : "Couldn’t open the microphone. Check your audio input and retry.");
     }
   }

@@ -2,7 +2,7 @@
  * profile when a launcher still asks for a retired mode. */
 export function reviewRuntime(env: NodeJS.ProcessEnv = process.env): "private" {
   if (env.REVIEW_RUNTIME && env.REVIEW_RUNTIME !== "private")
-    throw new Error("Review Assistant uses its own runtime. Unset REVIEW_RUNTIME and try again.");
+    throw new Error("revdoc uses its own runtime. Unset REVIEW_RUNTIME and try again.");
   return "private";
 }
 

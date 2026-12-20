@@ -67,7 +67,7 @@ export class ReviewProjects {
       return null;
     });
     if (!folder) return fail("not_found", "This repository has no checkout to read.");
-    if (this.#ctx.closed) return fail("unavailable", "Review Assistant is closing.");
+    if (this.#ctx.closed) return fail("unavailable", "revdoc is closing.");
     return ok(this.#setups.start(folder, agent.data, () => readSetupFacts(folder)));
   }
 

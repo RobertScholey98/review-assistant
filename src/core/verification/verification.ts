@@ -33,7 +33,7 @@ import type {
   VerificationView,
 } from "./types";
 
-const CLOSING = "Review Assistant is closing.";
+const CLOSING = "revdoc is closing.";
 /** How much of a test run's log is stored, and how long output waits before the window is told of it. */
 const STORED_LOG_CHARS = 32 * 1024;
 const LOG_TELL_MS = 500;
@@ -546,7 +546,7 @@ export class Verification {
     const group = new Group({ steps: plan.steps, cwd: revision.folder, env: environment(this.#env, plan, revision.folder, String(port)) }, log, this.#graceMs, settled);
     const service: Service = { run: randomUUID(), review, plan, revision, startedAt: now(), log, group, port, usual, blocked: false, printed, over: new AbortController(), earlier: this.#firstFailure(current), checks: [], lost: null, state: { kind: "starting" }, done: Promise.resolve() };
     this.#services.set(review, service);
-    if (usual?.taken) log.say(`[Review Assistant] Port ${usual.port} is in use by another program, so PORT is ${port} for this run.`);
+    if (usual?.taken) log.say(`[revdoc] Port ${usual.port} is in use by another program, so PORT is ${port} for this run.`);
     service.done = group.ended.then((end) => {
       service.over.abort();
       release();
@@ -594,7 +594,7 @@ export class Verification {
       service.lost = `The application stopped listening on port ${port}.`;
       service.checks = [];
       service.state = { kind: "starting" };
-      log.say(`[Review Assistant] ${service.lost}`);
+      log.say(`[revdoc] ${service.lost}`);
       this.#tellNow(service.review);
     }
   }
@@ -793,7 +793,7 @@ export class Verification {
     const ended = Promise.all([...tests, ...services].map(({ group }) => group.stop()));
     for (const { id, plan, log } of tests) {
       try {
-        this.#history.finish(id, { outcome: "interrupted", exitCode: null, detail: `Review Assistant closed before "${plan}" finished.`, changedDuringRun: false, log: log.text(STORED_LOG_CHARS) });
+        this.#history.finish(id, { outcome: "interrupted", exitCode: null, detail: `revdoc closed before "${plan}" finished.`, changedDuringRun: false, log: log.text(STORED_LOG_CHARS) });
       } catch (e) {
         // The next start of the app marks the run interrupted.
         console.error("An interrupted test run couldn't be stored.", e);

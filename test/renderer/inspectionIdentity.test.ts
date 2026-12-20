@@ -45,7 +45,7 @@ describe("file identity", () => {
 describe("local commit subject", () => {
   it("keeps a single line within the limit, preserving the useful filename", () => {
     expect(defaultSubject("src/settings.ts")).toBe("Update settings.ts");
-    const subject = defaultSubject("lib/" + "🦉".repeat(50) + "\n\u2028settings.ts");
+    const subject = defaultSubject("lib/" + "📄".repeat(50) + "\n\u2028settings.ts");
     expect(subject.length).toBeLessThanOrEqual(SUBJECT_LIMIT);
     expect(subject).toMatch(/settings\.ts$/);
     expect(subject).not.toMatch(/[\n\u2028]/);

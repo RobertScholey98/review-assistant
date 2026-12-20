@@ -334,7 +334,7 @@ describe("rounds", () => {
   const AUTHOR = "f0000000-0000-4000-8000-000000000001" as ThreadId;
   /** The first thread the fake T3 starts. */
   const STARTED = "f0000000-0000-4000-8000-000000000001" as ThreadId;
-  const CLOSED_MID_SEND = "Review Assistant closed while sending this. The message may have arrived. Check Activity before retrying.";
+  const CLOSED_MID_SEND = "revdoc closed while sending this. The message may have arrived. Check Activity before retrying.";
   const T3_ERROR = "t3 did not answer within 15 s";
 
   /** `seeded` with the author attached, which T3 has, idle. */

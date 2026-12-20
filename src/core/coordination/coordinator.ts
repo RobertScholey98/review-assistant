@@ -290,7 +290,7 @@ export class Coordinator {
   recoverSessions(): void {
     for (const { id, state } of this.sessions()) {
       if (state === "preparing") this.endSession(id, "The app closed before anything was sent.");
-      else if (state === "sending") this.moveSession(id, { state: "unknown" }, "Review Assistant closed while sending this. A session may have it.");
+      else if (state === "sending") this.moveSession(id, { state: "unknown" }, "revdoc closed while sending this. A session may have it.");
     }
   }
 
@@ -601,7 +601,7 @@ export class Coordinator {
         if (state === "preparing") {
           this.#move(id, "queued");
           this.#release(id);
-        } else this.uncertain(id, "Review Assistant closed while sending this. A writer may have it.");
+        } else this.uncertain(id, "revdoc closed while sending this. A writer may have it.");
       }
     });
   }

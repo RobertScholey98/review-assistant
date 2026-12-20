@@ -40,7 +40,7 @@ export function registerPaneLabel(main: BrowserWindow, origin: string, look: () 
     const { textSize, ...colours } = look();
     const window = new BrowserWindow({
       ...ROOMY, show: false, frame: false, transparent: true, hasShadow: false, roundedCorners: false, focusable: false, resizable: false, movable: false,
-      minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, hiddenInMissionControl: true, title: "Review Assistant",
+      minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, hiddenInMissionControl: true, title: "revdoc",
       webPreferences: { javascript: false, contextIsolation: true, nodeIntegration: false, sandbox: true, preload: undefined, devTools: false, enablePreferredSizeMode: true },
     });
     const made: Label = { window, shows, size: ROOMY, ready: false };

@@ -55,7 +55,7 @@ const USAGE = `usage:
 Use review handoff to start an independent writer. --context-file - reads stdin.
 review new creates an empty review outside an agent session. It cannot attach an external author.
 Every command takes --json. --project defaults to this folder. --out and --from default to .review/<review>.
-Writer commands use the session ID supplied by Review Assistant in $T3CODE_THREAD_ID.`;
+Writer commands use the session ID supplied by revdoc in $T3CODE_THREAD_ID.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
@@ -151,7 +151,7 @@ async function connect(): Promise<ApiInfo | Failure> {
   } finally {
     if (owner) rmQuietly(lock);
   }
-  return { code: "unavailable", message: `Review Assistant didn't start within ${START_TIMEOUT_MS / 1000} s; see ${logFile(home)}` };
+  return { code: "unavailable", message: `revdoc didn't start within ${START_TIMEOUT_MS / 1000} s; see ${logFile(home)}` };
 }
 
 async function call<T>({ method, path, body }: RequestFor<"agent", T>): Promise<Result<T>> {
@@ -165,7 +165,7 @@ async function call<T>({ method, path, body }: RequestFor<"agent", T>): Promise<
     });
     return (await res.json()) as Result<T>;
   } catch (e) {
-    return { ok: false, error: { code: "unavailable", message: `couldn't reach Review Assistant: ${(e as Error).message}` } };
+    return { ok: false, error: { code: "unavailable", message: `couldn't reach revdoc: ${(e as Error).message}` } };
   }
 }
 
@@ -430,7 +430,7 @@ const COMMANDS: Record<string, Command> = {
       return {
         result,
         lines: result.ok
-          ? [result.data.review, `handed off "${title.trim()}": ${tip} against ${base}`, "An independent writer is starting. Follow its progress in Review Assistant."]
+          ? [result.data.review, `handed off "${title.trim()}": ${tip} against ${base}`, "An independent writer is starting. Follow its progress in revdoc."]
           : [],
       };
     },

@@ -41,7 +41,7 @@ async function start(asked: NonNullable<ReturnType<typeof takeHash>>): Promise<v
   // out of git, so a copy built without it says so.
   try {
     const load = import.meta.glob<{ createFixtureApi: (variant: string) => Api }>("./fixture.ts")["./fixture.ts"];
-    if (load === undefined) throw new Error("This copy of Review Assistant was built without the window fixture.");
+    if (load === undefined) throw new Error("This copy of revdoc was built without the window fixture.");
     const { createFixtureApi } = await load();
     render(createFixtureApi(asked.variant));
   } catch (e) {
@@ -54,7 +54,7 @@ if (asked !== null) void start(asked);
 else {
   root.render(
     <div className="grid h-full place-items-center px-8 text-center text-sm text-fg-muted">
-      This page needs Review Assistant's window. Open the app, or run a review command to start it.
+      This page needs revdoc's window. Open the app, or run a review command to start it.
     </div>,
   );
   // A page that loaded again without the token (a reload) gets it back from the window as a change of hash alone.

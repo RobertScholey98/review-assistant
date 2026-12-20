@@ -107,7 +107,7 @@ export function createPrivateRuntime(options: Options) {
   let closing: Promise<void> | undefined;
 
   async function launch() {
-    if (!existsSync(entry)) throw new Error("Private runtime missing. Reinstall Review Assistant, or run pnpm --dir runtime install --frozen-lockfile and pnpm --dir runtime build from source. Then retry.");
+    if (!existsSync(entry)) throw new Error("Private runtime missing. Reinstall revdoc, or run pnpm --dir runtime install --frozen-lockfile and pnpm --dir runtime build from source. Then retry.");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     openedAt = Date.now();
     const child = spawn(node, [entry, "serve", "--host", "127.0.0.1", "--base-dir", dir], {
@@ -124,16 +124,16 @@ export function createPrivateRuntime(options: Options) {
       await delay(50);
     }
     if (!shutdown.signal.aborted) await stop(child);
-    throw new Error(shutdown.signal.aborted ? "Review Assistant is closing." :
+    throw new Error(shutdown.signal.aborted ? "revdoc is closing." :
       "Private runtime failed to start. " + (failure.trim() || "No matching local server became ready."));
   }
 
   async function ready() {
-    if (shutdown.signal.aborted) throw new Error("Review Assistant is closing.");
+    if (shutdown.signal.aborted) throw new Error("revdoc is closing.");
     if (starting) return starting;
     if (active && !exited(active)) {
       if (ownsState(state, active)) return;
-      throw new Error("Private server identity changed. Restart Review Assistant.");
+      throw new Error("Private server identity changed. Restart revdoc.");
     }
     starting = launch().finally(() => { starting = undefined; });
     return starting;
@@ -241,7 +241,7 @@ export function createPrivateRuntime(options: Options) {
       }
       return { providers, problem: fresh() ? null : "The runtime hasn't finished checking every provider. Try again in a moment." };
     } catch (error) {
-      return { providers: readModels(), problem: shutdown.signal.aborted ? "Review Assistant is closing." : safeText(errorText(error), 300) };
+      return { providers: readModels(), problem: shutdown.signal.aborted ? "revdoc is closing." : safeText(errorText(error), 300) };
     }
   }
 

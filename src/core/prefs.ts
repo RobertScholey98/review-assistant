@@ -26,7 +26,7 @@ export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: true };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";
-/** The colours the app is drawn in: Review Assistant's own, one of T3's, or the theme the user imported. */
+/** The colours the app is drawn in: revdoc's own, one of T3's, or the theme the user imported. */
 export const PALETTES = ["review", ...MOBILE_THEME_IDS, "custom"] as const;
 export type PaletteChoice = (typeof PALETTES)[number];
 /** System alerts for a thread that couldn't start, raised while the window is in the background. */

@@ -1,8 +1,8 @@
-<img src="assets/owl.png" width="64" height="64" alt="">
+<img src="assets/icon.png" width="64" height="64" alt="">
 
-# Review Assistant
+# revdoc
 
-Review Assistant opens its own Codex or Claude session to review a branch. [Install the runtime](docs/v2/preview.md#build-and-check-from-source), then run `npm start`. You can close T3 Code. From a linked checkout, `review handoff --title "Review the change" --base main --tip feature` starts an independent writer. Replace the branch names with your local refs.
+revdoc opens its own Codex or Claude session to review a branch. [Install the runtime](docs/v2/preview.md#build-and-check-from-source), then run `npm start`. You can close T3 Code. From a linked checkout, `review handoff --title "Review the change" --base main --tip feature` starts an independent writer. Replace the branch names with your local refs.
 
 See the [v2 walkthrough](docs/v2/preview.md#try-the-example), [design](docs/v2/README.md) and [delivery checklist](docs/v2/delivery.md).
 
@@ -26,9 +26,9 @@ You or an agent can also share a named launch command in the repository’s root
 }
 ```
 
-Open **Verify → Application** in the review to inspect the command and choose **Run application**. Review Assistant prefers your local setup, then eligible preview scripts in `t3.json`, then start scripts in `package.json`. It skips lifecycle hooks. Commands run in the reviewed checkout with your user permissions. Check them before running and keep secrets out of project settings.
+Open **Verify → Application** in the review to inspect the command and choose **Run application**. revdoc prefers your local setup, then eligible preview scripts in `t3.json`, then start scripts in `package.json`. It skips lifecycle hooks. Commands run in the reviewed checkout with your user permissions. Check them before running and keep secrets out of project settings.
 
-If the start command reads `PORT`, a preview path such as `/dashboard` lets Review Assistant choose the port. A full localhost URL names the port the project usually uses. If another program has that port, for example a second copy of the project, the review's copy is followed to the port it gets. The command has to be able to move: it can read `PORT`, which then holds a free port, or try the next port as Vite does. A command that insists on the busy port, such as one with `--strictPort`, fails and the reason says so. The [preview guide](docs/v2/preview.md#when-the-usual-port-is-busy) has the details. Once the server is ready, items with a `route` open that page on the running app. **Pages in this review** lists all those links.
+If the start command reads `PORT`, a preview path such as `/dashboard` lets revdoc choose the port. A full localhost URL names the port the project usually uses. If another program has that port, for example a second copy of the project, the review's copy is followed to the port it gets. The command has to be able to move: it can read `PORT`, which then holds a free port, or try the next port as Vite does. A command that insists on the busy port, such as one with `--strictPort`, fails and the reason says so. The [preview guide](docs/v2/preview.md#when-the-usual-port-is-busy) has the details. Once the server is ready, items with a `route` open that page on the running app. **Pages in this review** lists all those links.
 
 In the desktop app, a review on the private runtime opens these links in the **Browser** pane, a fourth pane beside Review, Diff and Chat. That covers the service link in **Verify → Application**, the **Pages in this review** list and the page link on an item. The query string and fragment are kept. Toggle the pane from **Browser** in the footer's pane controls. Each review remembers its width, whether it was open and its tabs. **F6** and **Shift+F6** move between the panes of the window you are in, this one included.
 
@@ -42,7 +42,7 @@ A link brings forward the tab already showing that page, or opens a new one. Wit
 
 With focus inside the page, Cmd/Ctrl+B, F6 and Shift+F6 still go to the app. Cmd/Ctrl+L focuses the address bar, Cmd/Ctrl+R reloads the page (with Shift, without the cache), Cmd/Ctrl+T opens a tab and Cmd/Ctrl+W closes the one in front. Every other key stays with the page.
 
-Every page in the pane is treated as hostile. It has no Node, no preload and no access to the app's IPC, and it can't reach Review Assistant's own server. Each project's pages share one set of cookies and storage, apart from the app's and from every other project's, which lasts between launches. Only `http` and `https` addresses load. A page may write to the clipboard and is denied every other permission. Downloads and printing are off, and certificate errors are never bypassed. A page that floods its console is stopped with a notice and loaded again once. The [preview guide](docs/v2/preview.md#test-pages-in-the-browser-pane) has the full list, with the one gap in printing.
+Every page in the pane is treated as hostile. It has no Node, no preload and no access to the app's IPC, and it can't reach revdoc's own server. Each project's pages share one set of cookies and storage, apart from the app's and from every other project's, which lasts between launches. Only `http` and `https` addresses load. A page may write to the clipboard and is denied every other permission. Downloads and printing are off, and certificate errors are never bypassed. A page that floods its console is stopped with a notice and loaded again once. The [preview guide](docs/v2/preview.md#test-pages-in-the-browser-pane) has the full list, with the one gap in printing.
 
 ## Start a review
 

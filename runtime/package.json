@@ -1,9 +1,9 @@
 {
-  "name": "review-assistant-runtime",
+  "name": "revdoc-runtime",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Review Assistant's private agent runtime, copied once from T3 Code. See UPSTREAM.md.",
+  "description": "revdoc's private agent runtime, copied once from T3 Code. See UPSTREAM.md.",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
   "engines": {

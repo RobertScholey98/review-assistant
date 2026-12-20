@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 
 /** The name electron-builder.yml gives the packaged app. It names the executable on Windows, and the bundle's binary on macOS. */
-export const PRODUCT_NAME = "Review Assistant";
+export const PRODUCT_NAME = "revdoc";
 
 /**
  * The installed app's executable, when root is the folder an installer unpacked the app into: `<install>\resources\app`

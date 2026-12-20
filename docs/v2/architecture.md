@@ -86,7 +86,7 @@ Use `npx vitest run test/reviewContext.test.ts test/reviewDispatch.test.ts test/
 
 ## Runtime boundary
 
-A private process serves one Review Assistant home on loopback. Give it a dedicated data directory, project registry, state file and logs. Ignore inherited T3 connection settings. Ensure readiness refers to the child actually launched. Avoid duplicate starts on simultaneous requests. If startup fails, show an actionable failure and allow a new attempt. Never fall back to the author's live T3. Stop only owned processes. No automatic updates of the upstream client or unsolicited publication.
+A private process serves one revdoc home on loopback. Give it a dedicated data directory, project registry, state file and logs. Ignore inherited T3 connection settings. Ensure readiness refers to the child actually launched. Avoid duplicate starts on simultaneous requests. If startup fails, show an actionable failure and allow a new attempt. Never fall back to the author's live T3. Stop only owned processes. No automatic updates of the upstream client or unsolicited publication.
 
 Keep arbitrary commands out of renderer input. Use typed operations, bounded output and explicit permission handling. Untrusted evidence, repository content, PR descriptions and author handoff text cannot authorise code changes or override scope. Any read-only interaction must remain read-only through tool calls and delegation.
 

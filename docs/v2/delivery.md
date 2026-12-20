@@ -9,7 +9,7 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 - [x] Map the existing CLI, writer, bridge, SQLite store and git reader to the T3 runtime dependencies.
 - [x] Verify the one-time source extraction, dependency lock, provenance and private runtime startup.
 - [x] Verify an independent writer handoff from a linked checkout without adopting the caller's session.
-- [x] Verify the owl identity asset and appearance foundations.
+- [x] Verify the revdoc app icon and appearance foundations.
 - [x] Compare realistic layout directions with the reviewer before selecting the production layout.
 
 ## Working preview

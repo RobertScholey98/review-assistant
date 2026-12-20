@@ -3,14 +3,14 @@ import { installedExecutable } from "../src/core/installedApp";
 
 describe("installedExecutable", () => {
   it("finds the exe beside the resources folder on Windows", () => {
-    expect(installedExecutable("C:\\Users\\user\\AppData\\Local\\Programs\\review-assistant\\resources\\app", "win32")).toBe(
-      "C:\\Users\\user\\AppData\\Local\\Programs\\review-assistant\\Review Assistant.exe",
+    expect(installedExecutable("C:\\Users\\user\\AppData\\Local\\Programs\\revdoc\\resources\\app", "win32")).toBe(
+      "C:\\Users\\user\\AppData\\Local\\Programs\\revdoc\\revdoc.exe",
     );
   });
 
   it("finds the binary inside the bundle on macOS", () => {
-    expect(installedExecutable("/Applications/Review Assistant.app/Contents/Resources/app", "darwin")).toBe(
-      "/Applications/Review Assistant.app/Contents/MacOS/Review Assistant",
+    expect(installedExecutable("/Applications/revdoc.app/Contents/Resources/app", "darwin")).toBe(
+      "/Applications/revdoc.app/Contents/MacOS/revdoc",
     );
   });
 

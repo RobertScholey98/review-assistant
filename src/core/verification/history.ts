@@ -37,7 +37,7 @@ export class RunHistory {
   /** Runs a closed app left unfinished have no result. Their processes are not looked for: an old pid may be anyone's now. */
   recoverInterrupted(): void {
     this.#db.prepare("UPDATE verification_run SET outcome = 'interrupted', detail = ?, finished_at = ? WHERE outcome = 'running'").run(
-      "Review Assistant closed before the tests finished.",
+      "revdoc closed before the tests finished.",
       new Date().toISOString(),
     );
   }

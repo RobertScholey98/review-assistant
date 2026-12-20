@@ -35,10 +35,10 @@ it("shares only matching outcomes and retains both entry links when one file cha
     at: "2026-12-01", requests: [first, followUp] }] as unknown as FileEffect[];
   const render = (same: boolean) => renderToStaticMarkup(createElement(Effects, { progress: fixture(same), effects }));
   const shared = render(true);
-  expect(shared.match(/Reply recovered by Review Assistant/g)).toHaveLength(1);
+  expect(shared.match(/Reply recovered by revdoc/g)).toHaveLength(1);
   expect(shared).toContain('data-request-ref="7.1"');
   expect(shared).toContain('data-request-ref="7.3"');
   const mixed = render(false);
-  expect(mixed).toContain("Comment 7 · Committed locally · Reply recovered by Review Assistant");
+  expect(mixed).toContain("Comment 7 · Committed locally · Reply recovered by revdoc");
   expect(mixed).toContain("Comment 7 · entry 3 · Committed locally");
 });
