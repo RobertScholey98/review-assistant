@@ -579,10 +579,19 @@ describe("the suites a review requires", () => {
 
 describe("the application", () => {
   it("starts on a port of its own, is ready once it answers, opens its routes, and stops", async () => {
+    // act() reads the checkout again before returning. Hold the server until we observe the starting state.
+    repo.write("server.mjs", `
+import { existsSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+while (!existsSync(process.env.TMPDIR + "/allow-listen")) await delay(20);
+${SERVER}`);
+    repo.commit("wait for the test before listening");
     const v = service();
     const started = await accepted(v, await consent(v, "start_service", "dev"));
     expect(started.service?.state.kind).toBe("starting");
+    writeFileSync(sign("allow-listen"), "");
     const ready = await serviceIn(v, "ready");
+    expect(ready.run).toBe(started.service?.run);
     if (ready.state.kind !== "ready") throw new Error();
     const { origin, port, printed, exposure } = ready.state;
     expect(origin).toBe(`http://127.0.0.1:${port}`);
