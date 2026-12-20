@@ -125,10 +125,10 @@ function requestScope(requests: readonly PlannedRequest[], tip: TipReading): Set
   return paths;
 }
 
-/** New unrelated untracked files are protected by the final scan. They cannot invalidate the request. */
-const sameState = (a: CheckoutState, b: CheckoutState): boolean =>
+/** The final scan records unrelated local work. Only the watched paths can invalidate the request. */
+const sameState = (a: CheckoutState, b: CheckoutState, watch: ReadonlySet<string>): boolean =>
   a.head === b.head && a.branch === b.branch && a.unfinished === b.unfinished &&
-  JSON.stringify(a.staged) === JSON.stringify(b.staged) && JSON.stringify(a.dirty) === JSON.stringify(b.dirty);
+  JSON.stringify(a.staged) === JSON.stringify(b.staged) && [...watch].every(path => a.dirty[path] === b.dirty[path]);
 
 export class Delivery {
   readonly #host: DeliveryHost;
@@ -319,7 +319,7 @@ export class Delivery {
       if (blocking.length > 0) {
         const names = blocking.slice(0, 8).map((f) => (f.reason === null ? f.path : `${f.path} (${f.reason})`)).join(", ");
         const touched = blocking.some((f) => f.touches);
-        const message = touched ? "These uncommitted edits are in files the request covers. Commit them or put them away" : "Nothing accounts for these uncommitted edits. Commit them, put them away, or say they are yours";
+        const message = touched ? "These uncommitted edits are in files the request covers. Commit them or put them away" : "Another writer left unfinished changes. Finish that work or keep the edits before continuing";
         return this.#book.hold(a.id, "edits", `${message}: ${names}${blocking.length > 8 ? ` and ${blocking.length - 8} more` : ""}.`, { files: blocking });
       }
       const versions = await versionsAt(a.checkout, state.head, files);
@@ -329,7 +329,7 @@ export class Delivery {
       const session = prior === null ? null : await this.#usable(a.review, prior);
       const last = await readCheckout(a.checkout, { watch });
       if (this.#host.closed()) return;
-      if (!sameState(state, last)) {
+      if (!sameState(state, last, watch)) {
         if (tries + 1 < DISPATCH_TRIES) continue;
         return this.#book.hold(a.id, "checkout", `${a.checkout} kept changing while the request was being prepared. Retry once it is still.`);
       }
@@ -337,6 +337,7 @@ export class Delivery {
       const due = this.#reconcile(a, done);
       if (due.map(requestKey).join() !== requests.map(requestKey).join()) continue;
       const accounted = this.#book.accounted(a.id, last.dirty);
+      const own = new Set(accounted.filter(f => f.own).map(f => f.path));
       const prompt = [
         this.#host.opening(a.review, a.round, new Set(requests.map((r) => r.chain)).size),
         "",
@@ -353,7 +354,10 @@ export class Delivery {
       if (this.#store.review(a.review)?.settledAt !== null) return this.#book.hold(a.id, "settled", "The review was settled before this was sent.");
       this.#book.dispatching(a.id, {
         thread: session?.thread ?? null, threadId: session?.threadId ?? null, head: state.head, versions, sinceRequest, sinceAssignment: differs(files, a.versions, versions), prompt,
-        protectedPaths: [...last.protectedPaths, ...accounted.filter(f => !f.own).map(f => f.path)],
+        protectedWork: {
+          untracked: last.protectedPaths,
+          edits: Object.fromEntries(Object.entries(last.dirty).filter(([path]) => !own.has(path))),
+        },
         // A session about to start has had no run.
         knownRun: session === null ? null : session.run,
       });
@@ -528,12 +532,12 @@ export class Delivery {
 
   async #finish(a: Assignment, result: Ending["result"], stopped: boolean): Promise<void> {
     try {
-      const protectedPaths = this.#book.protectedPaths(a.id);
-      const state = await readCheckout(a.checkout, { protected: protectedPaths });
+      const protectedWork = this.#book.protectedWork(a.id);
+      const state = await readCheckout(a.checkout, { protected: protectedWork.paths });
       const head = (await branchHead(a.checkout, a.branch)) ?? state.head;
       const commits = a.sentHead === null ? [] : await commitsBetween(a.checkout, a.sentHead, head);
       if (this.#host.closed()) return;
-      this.#book.finish(a.id, { result, stopped, state, commits, protectedPaths, approved: this.#approved(a.review) });
+      this.#book.finish(a.id, { result, stopped, state, commits, protectedWork, approved: this.#approved(a.review) });
     } catch (e) {
       if (this.#host.closed()) return;
       // One that stopped before has given its checkout back, so it has no writer to be unsure of.

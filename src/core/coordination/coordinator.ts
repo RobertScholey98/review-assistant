@@ -109,7 +109,7 @@ export type Enrolment = {
 };
 
 export type Dispatch = Pick<Attempt, "thread" | "threadId" | "head" | "versions" | "sinceRequest" | "sinceAssignment" | "prompt" | "knownRun"> & {
-  readonly protectedPaths: readonly string[];
+  readonly protectedWork: { untracked: readonly string[]; edits: Versions };
 };
 
 /** What was read once a writer stopped. `commits` is everything on the branch since the assignment was first sent. */
@@ -118,7 +118,7 @@ export type Ending = {
   /** Whether the writer's own run is known to have ended, so that the checkout can go to another. No reply, commit or clean checkout says so. */
   readonly stopped: boolean;
   readonly state: CheckoutState;
-  readonly protectedPaths: ReadonlySet<string>;
+  readonly protectedWork: { paths: ReadonlySet<string>; edits: Versions };
   readonly commits: readonly Commit[];
   readonly approved: ReadonlySet<ChainN>;
 };
@@ -406,7 +406,7 @@ export class Coordinator {
         `INSERT INTO coordination_attempt(assignment_id, n, thread_n, thread_id, head, versions_json, since_request_json, since_assignment_json, prompt, run_known, known_run, started_at, protected_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, n, dispatch.thread, dispatch.threadId, dispatch.head, JSON.stringify(dispatch.versions), JSON.stringify(dispatch.sinceRequest), JSON.stringify(dispatch.sinceAssignment),
-        dispatch.prompt, known === undefined ? 0 : 1, known ?? null, this.#at(), JSON.stringify(dispatch.protectedPaths),
+        dispatch.prompt, known === undefined ? 0 : 1, known ?? null, this.#at(), JSON.stringify(dispatch.protectedWork),
       );
       this.#run("UPDATE coordination_assignment SET sent_head = COALESCE(sent_head, ?) WHERE id = ?", dispatch.head, id);
       this.#move(id, "dispatching", null, { attempt: n, head: dispatch.head, sinceRequest: dispatch.sinceRequest, sinceAssignment: dispatch.sinceAssignment });
@@ -474,7 +474,7 @@ export class Coordinator {
    * Checks an assignment against what git and its replies show. The checkout is released only when its writer is known to
    * have stopped. Until then it stays taken and the assignment reads unknown, though every request may be accounted for.
    */
-  finish(id: number, { result, stopped, state, commits, approved, protectedPaths }: Ending): void {
+  finish(id: number, { result, stopped, state, commits, approved, protectedWork }: Ending): void {
     this.#tx(() => {
       const found = this.assignment(id);
       if (found === null) return;
@@ -491,14 +491,19 @@ export class Coordinator {
       // One that stopped before can only lose what it left. A file changed since is someone else's.
       const before = found.state === "attention" ? (attempt?.leftovers ?? {}) : null;
       // Never turn a user's file into a retry's own work, even if it was staged or modified during this run.
+      const { paths: protectedPaths, edits } = protectedWork;
       const affected = new Set<string>();
+      // A missing entry matters too. Restoring a file to HEAD would discard its pre-existing edits.
+      for (const [path, version] of Object.entries(edits)) {
+        if (!Object.hasOwn(state.dirty, path) || state.dirty[path] !== version) affected.add(path);
+      }
       const start = commits.findIndex(c => c.sha === attempt?.head);
       for (const commit of commits.slice(start + 1)) {
         for (const file of commit.files) if (protectedPath(protectedPaths, file.path)) affected.add(file.path);
       }
       const leftovers: Versions = Object.fromEntries(Object.entries(state.dirty).filter(([path, version]) => {
         if (protectedPath(protectedPaths, path)) {
-          if (state.staged.includes(path) || this.#accountOf(found.checkout, path, version) === null) affected.add(path);
+          if (state.staged.includes(path) || (!Object.hasOwn(edits, path) && this.#accountOf(found.checkout, path, version) === null)) affected.add(path);
           return false;
         }
         return (before === null || (Object.hasOwn(before, path) && before[path] === version)) && this.#accountOf(found.checkout, path, version) === null;
@@ -958,9 +963,11 @@ export class Coordinator {
     return this.#all("SELECT DISTINCT path FROM coordination_effect WHERE checkout = ? AND commit_sha IS NULL AND assignment_id IS NOT NULL", checkout).map(row => str(row.path));
   }
 
-  protectedPaths(id: number): Set<string> {
+  protectedWork(id: number): Ending["protectedWork"] {
     const row = this.#get("SELECT protected_json FROM coordination_attempt WHERE assignment_id = ? ORDER BY n DESC LIMIT 1", id);
-    return new Set(row ? json<string[]>(row.protected_json) : []);
+    const saved = row ? json<Dispatch["protectedWork"] | string[]>(row.protected_json) : [];
+    if (Array.isArray(saved)) return { paths: new Set(saved), edits: {} };
+    return { paths: new Set([...saved.untracked, ...Object.keys(saved.edits)]), edits: saved.edits };
   }
 
   /** The uncommitted files that keep an assignment from starting. What its own last attempt left is its to finish. */
@@ -969,19 +976,21 @@ export class Coordinator {
     if (found === null) return [];
     const own = this.attempts(id).at(-1)?.leftovers ?? {};
     return Object.entries(dirty).flatMap(([path, version]): DirtyFile[] => {
-      if (path in own && own[path] === version) return [];
-      const reason = this.#accountOf(found.checkout, path, version);
+      if (Object.hasOwn(own, path) && own[path] === version) return [];
       const touches = scope.has(path);
-      return reason !== null && !touches ? [] : [{ path, version, touches, reason: reason ?? this.#leftBy(found.checkout, path, version) }];
+      const leftBy = this.#leftBy(found.checkout, path, version);
+      if (!touches && !leftBy) return [];
+      const reason = this.#accountOf(found.checkout, path, version);
+      return !touches && reason !== null ? [] : [{ path, version, touches, reason: reason ?? leftBy }];
     });
   }
 
-  /** Why each uncommitted file that blocks nothing is there, for the writer to leave alone or finish. */
+  /** Only explain known edits. The rest stay in the local baseline, outside the prompt. */
   accounted(id: number, dirty: Versions): { readonly path: string; readonly reason: string; readonly own: boolean }[] {
     const checkout = this.assignment(id)?.checkout ?? "";
     const own = this.attempts(id).at(-1)?.leftovers ?? {};
     return Object.entries(dirty).flatMap(([path, version]): { path: string; reason: string; own: boolean }[] => {
-      if (path in own && own[path] === version) return [{ path, reason: "left by your assignment's last attempt", own: true }];
+      if (Object.hasOwn(own, path) && own[path] === version) return [{ path, reason: "left by your assignment's last attempt", own: true }];
       const reason = this.#accountOf(checkout, path, version);
       return reason === null ? [] : [{ path, reason, own: false }];
     });
