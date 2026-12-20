@@ -1,5 +1,5 @@
 /**
- * The coordinator's own tables, with their original four journal versions. None refers to the store's tables, so
+ * The coordinator's own tables. None refers to the store's tables, so
  * a review can be deleted while a writer it started is still in its checkout.
  */
 import type { DatabaseSync } from "node:sqlite";
@@ -63,6 +63,11 @@ export const coordinationMigrations: readonly (string | ((db: DatabaseSync) => v
   },
   // A request the user passed over while a writer had it, which nobody is to take up again once that writer stops.
   (db) => addColumn(db, "coordination_request", "passed_over", "INTEGER NOT NULL DEFAULT 0"),
+  // Local ownership at dispatch. Never part of the review, activity log or writer message.
+  (db) => {
+    addColumn(db, "coordination_attempt", "protected_json", "TEXT NOT NULL DEFAULT '[]'");
+    addColumn(db, "coordination_attempt", "checkout_problem", "TEXT");
+  },
 ];
 
 function addColumn(db: DatabaseSync, table: string, column: string, type: string): void {

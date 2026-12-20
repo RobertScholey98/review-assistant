@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChainN, ReviewId, RoundN, ThreadId, ThreadN } from "../types";
-import { checkoutOf, commitsBetween, readCheckout, type CheckoutState, type Commit } from "./checkout";
+import { checkoutOf, commitsBetween, protectedPath, readCheckout, type CheckoutState, type Commit } from "./checkout";
 import { claimOf } from "./claim";
 import { routingId, type Routing } from "./orchestrator";
 import { plan } from "./plan";
@@ -52,6 +52,18 @@ const str = (v: unknown): string => String(v);
 const strOrNull = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const json = <T>(v: unknown): T => JSON.parse(str(v)) as T;
+
+const HOLD_SAMPLE = 20;
+function holdSummary(detail: HoldDetail): HoldDetail {
+  const files = detail.files;
+  if (!files || files.length <= HOLD_SAMPLE) return detail;
+  const sample = files.filter(f => f.touches).slice(0, HOLD_SAMPLE);
+  for (const file of files) {
+    if (sample.length === HOLD_SAMPLE) break;
+    if (!file.touches) sample.push(file);
+  }
+  return { ...detail, files: sample, fileCount: files.length };
+}
 
 /** The states of an assignment whose requests are still in hand. */
 const OPEN = "('queued','held','preparing','dispatching','working','unknown','unsent','attention')";
@@ -96,7 +108,9 @@ export type Enrolment = {
   readonly plan?: string | null;
 };
 
-export type Dispatch = Pick<Attempt, "thread" | "threadId" | "head" | "versions" | "sinceRequest" | "sinceAssignment" | "prompt" | "knownRun">;
+export type Dispatch = Pick<Attempt, "thread" | "threadId" | "head" | "versions" | "sinceRequest" | "sinceAssignment" | "prompt" | "knownRun"> & {
+  readonly protectedWork: { untracked: readonly string[]; edits: Versions };
+};
 
 /** What was read once a writer stopped. `commits` is everything on the branch since the assignment was first sent. */
 export type Ending = {
@@ -104,6 +118,7 @@ export type Ending = {
   /** Whether the writer's own run is known to have ended, so that the checkout can go to another. No reply, commit or clean checkout says so. */
   readonly stopped: boolean;
   readonly state: CheckoutState;
+  readonly protectedWork: { paths: ReadonlySet<string>; edits: Versions };
   readonly commits: readonly Commit[];
   readonly approved: ReadonlySet<ChainN>;
 };
@@ -388,10 +403,10 @@ export class Coordinator {
       const n = (this.attempts(id).at(-1)?.n ?? 0) + 1;
       const { knownRun: known } = dispatch;
       this.#run(
-        `INSERT INTO coordination_attempt(assignment_id, n, thread_n, thread_id, head, versions_json, since_request_json, since_assignment_json, prompt, run_known, known_run, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO coordination_attempt(assignment_id, n, thread_n, thread_id, head, versions_json, since_request_json, since_assignment_json, prompt, run_known, known_run, started_at, protected_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, n, dispatch.thread, dispatch.threadId, dispatch.head, JSON.stringify(dispatch.versions), JSON.stringify(dispatch.sinceRequest), JSON.stringify(dispatch.sinceAssignment),
-        dispatch.prompt, known === undefined ? 0 : 1, known ?? null, this.#at(),
+        dispatch.prompt, known === undefined ? 0 : 1, known ?? null, this.#at(), JSON.stringify(dispatch.protectedWork),
       );
       this.#run("UPDATE coordination_assignment SET sent_head = COALESCE(sent_head, ?) WHERE id = ?", dispatch.head, id);
       this.#move(id, "dispatching", null, { attempt: n, head: dispatch.head, sinceRequest: dispatch.sinceRequest, sinceAssignment: dispatch.sinceAssignment });
@@ -459,7 +474,7 @@ export class Coordinator {
    * Checks an assignment against what git and its replies show. The checkout is released only when its writer is known to
    * have stopped. Until then it stays taken and the assignment reads unknown, though every request may be accounted for.
    */
-  finish(id: number, { result, stopped, state, commits, approved }: Ending): void {
+  finish(id: number, { result, stopped, state, commits, approved, protectedWork }: Ending): void {
     this.#tx(() => {
       const found = this.assignment(id);
       if (found === null) return;
@@ -475,17 +490,36 @@ export class Coordinator {
       if (stopped) this.#dropPassedOver(id);
       // One that stopped before can only lose what it left. A file changed since is someone else's.
       const before = found.state === "attention" ? (attempt?.leftovers ?? {}) : null;
-      const leftovers: Versions = Object.fromEntries(
-        Object.entries(state.dirty).filter(([path, version]) => (before === null || (path in before && before[path] === version)) && this.#accountOf(found.checkout, path, version) === null),
-      );
-      const problem = problemOf(this.requestsIn(id), Object.keys(leftovers), state.branch === found.branch ? null : `The writer left ${state.branch ?? "a detached commit"} checked out, not ${found.branch}.`);
+      // Never turn a user's file into a retry's own work, even if it was staged or modified during this run.
+      const { paths: protectedPaths, edits } = protectedWork;
+      const affected = new Set<string>();
+      // A missing entry matters too. Restoring a file to HEAD would discard its pre-existing edits.
+      for (const [path, version] of Object.entries(edits)) {
+        if (!Object.hasOwn(state.dirty, path) || state.dirty[path] !== version) affected.add(path);
+      }
+      const start = commits.findIndex(c => c.sha === attempt?.head);
+      for (const commit of commits.slice(start + 1)) {
+        for (const file of commit.files) if (protectedPath(protectedPaths, file.path)) affected.add(file.path);
+      }
+      const leftovers: Versions = Object.fromEntries(Object.entries(state.dirty).filter(([path, version]) => {
+        if (protectedPath(protectedPaths, path)) {
+          if (state.staged.includes(path) || (!Object.hasOwn(edits, path) && this.#accountOf(found.checkout, path, version) === null)) affected.add(path);
+          return false;
+        }
+        return (before === null || (Object.hasOwn(before, path) && before[path] === version)) && this.#accountOf(found.checkout, path, version) === null;
+      }));
+      const warning = [
+        ...(affected.size ? [`Check changes to protected files: ${[...affected].slice(0, 8).join(", ")}.`] : []),
+        ...(state.branch !== found.branch ? [`The writer left ${state.branch ?? "a detached commit"} checked out, not ${found.branch}.`] : []),
+      ].join(" ") || null;
+      const problem = problemOf(this.requestsIn(id), Object.keys(leftovers), warning);
       if (!stopped) return this.uncertain(id, `${NO_ENDING[result] ?? "The writer may still be running."} ${problem ?? "Every request is accounted for, which doesn't show that the writer stopped."}`);
       if (before === null) {
         for (const [path, version] of Object.entries(leftovers)) {
           this.#effect({ checkout: found.checkout, operation: null, assignment: id, attempt: attempt?.n ?? null, review: found.review, commit: null, path, change: version === null ? "deleted" : "modified", before: null, after: version, requests: [], at });
         }
       }
-      this.#endAttempt(id, result, leftovers);
+      this.#endAttempt(id, result, leftovers, warning);
       this.#move(id, problem === null ? "done" : "attention", problem, { result, run: attempt?.run ?? null, commits: commits.map((c) => c.sha), leftovers: Object.keys(leftovers) });
       this.#release(id);
     });
@@ -552,7 +586,7 @@ export class Coordinator {
         }
       }
       if (found.state === "attention") {
-        const problem = problemOf(this.requestsIn(id), Object.keys(this.attempts(id).at(-1)?.leftovers ?? {}), null);
+        const problem = this.#remainingProblem(id, this.requestsIn(id));
         if (problem !== found.problem) this.#move(id, problem === null ? "done" : "attention", problem);
       } else this.#run("UPDATE coordination_request SET outcome = NULL WHERE assignment_id = ? AND outcome = 'unanswered'", id);
       return this.requestsIn(id).filter((r) => !accountedFor(r.outcome));
@@ -657,7 +691,7 @@ export class Coordinator {
     if (found === null || found.state === "preparing") return;
     const requests = this.requestsIn(id);
     if (found.state === "attention") {
-      const problem = problemOf(requests, Object.keys(this.attempts(id).at(-1)?.leftovers ?? {}), null);
+      const problem = this.#remainingProblem(id, requests);
       if (problem !== found.problem) this.#move(id, problem === null ? "done" : "attention", problem, { resolution });
       return;
     }
@@ -698,7 +732,7 @@ export class Coordinator {
       const touching = files.filter((file) => file.touches).map((file) => file.path);
       if (touching.length > 0) return touching;
       for (const file of files) this.#account(hold.checkout, file.path, file.version, note, this.#at());
-      this.#event("edits_accounted", { checkout: hold.checkout, review: hold.review, assignment: hold.assignment }, { files: files.map((f) => f.path), note });
+      this.#event("edits_accounted", { checkout: hold.checkout, review: hold.review, assignment: hold.assignment }, { fileCount: files.length, note });
       this.requeue(hold.assignment, this.assignment(hold.assignment)?.fresh ?? false);
       return [];
     });
@@ -760,7 +794,10 @@ export class Coordinator {
 
   assignments(review: ReviewId, round: RoundN | null = null): AssignmentView[] {
     const found = round === null ? this.#assignments("review_id = ? ORDER BY id", review) : this.#assignments("review_id = ? AND round_n = ? ORDER BY id", review, round);
-    return found.map((a) => ({ ...a, requests: this.requestsIn(a.id), attempts: this.attempts(a.id), hold: this.#holds("assignment_id = ? AND resolved_at IS NULL", a.id)[0] ?? null }));
+    return found.map((a) => {
+      const hold = this.#holds("assignment_id = ? AND resolved_at IS NULL", a.id)[0];
+      return { ...a, requests: this.requestsIn(a.id), attempts: this.attempts(a.id), hold: hold ? { ...hold, detail: holdSummary(hold.detail) } : null };
+    });
   }
 
   assignment(id: number): Assignment | null {
@@ -768,7 +805,11 @@ export class Coordinator {
   }
 
   attempts(assignment: number): Attempt[] {
-    return this.#all("SELECT * FROM coordination_attempt WHERE assignment_id = ? ORDER BY n", assignment).map((r) => ({
+    // Old attempts can hold multi-megabyte messages. Leave the original on disk and never load the private baseline here.
+    return this.#all(`SELECT n, thread_n, thread_id, head, versions_json, since_request_json, since_assignment_json,
+      CASE WHEN length(prompt) > 16000 THEN substr(prompt, 1, 16000) || char(10) || '… (message preview)' ELSE prompt END AS prompt,
+      run_known, known_run, ran, run_id, result, leftovers_json, started_at, ended_at
+      FROM coordination_attempt WHERE assignment_id = ? ORDER BY n`, assignment).map((r) => ({
       assignment, n: Number(r.n), thread: numOrNull(r.thread_n) as ThreadN | null, threadId: strOrNull(r.thread_id) as ThreadId | null, head: str(r.head), versions: json(r.versions_json),
       sinceRequest: json(r.since_request_json), sinceAssignment: json(r.since_assignment_json), prompt: str(r.prompt), knownRun: Number(r.run_known) === 1 ? strOrNull(r.known_run) : undefined,
       ran: Number(r.ran) === 1, run: strOrNull(r.run_id), result: strOrNull(r.result), leftovers: json(r.leftovers_json), startedAt: str(r.started_at), endedAt: strOrNull(r.ended_at),
@@ -893,7 +934,12 @@ export class Coordinator {
     const filter = { review_id: where.review, checkout: where.checkout, assignment_id: where.assignment };
     const before = where.before === undefined ? "" : " AND seq < " + Math.trunc(where.before);
     const order = where.newest ? "DESC" : "ASC";
-    return this.#filtered("coordination_event", filter, `AND seq > ${Math.trunc(where.after ?? 0)}${before} ORDER BY seq ${order} LIMIT ${Math.trunc(where.limit ?? 500)}`).map((r) => ({
+    // Earlier journals duplicated the complete hold in each event. Only project its count for Activity.
+    const fields = `seq, at, kind, checkout, review_id, assignment_id, attempt, operation_id,
+      CASE WHEN kind IN ('hold_opened', 'edits_accounted') AND json_array_length(detail_json, '$.files') > ${HOLD_SAMPLE}
+        THEN json_set(json_remove(detail_json, '$.files'), '$.fileCount', json_array_length(detail_json, '$.files'))
+        ELSE detail_json END AS detail_json`;
+    return this.#filtered("coordination_event", filter, `AND seq > ${Math.trunc(where.after ?? 0)}${before} ORDER BY seq ${order} LIMIT ${Math.trunc(where.limit ?? 500)}`, fields).map((r) => ({
       seq: Number(r.seq), at: str(r.at), kind: str(r.kind), checkout: strOrNull(r.checkout), review: strOrNull(r.review_id) as ReviewId | null, assignment: numOrNull(r.assignment_id),
       attempt: numOrNull(r.attempt), operation: numOrNull(r.operation_id), detail: json(r.detail_json),
     }));
@@ -912,26 +958,39 @@ export class Coordinator {
     return { who: `thread ${thread ?? "unknown"} of review ${str(row.review_id)}`, why: asked.map((r) => `chain ${r.chain}: ${r.text}`).join("; ") };
   }
 
+  /** Keep unfinished work visible even when Git would group it in an untracked directory. */
+  unfinishedPaths(checkout: string): string[] {
+    return this.#all("SELECT DISTINCT path FROM coordination_effect WHERE checkout = ? AND commit_sha IS NULL AND assignment_id IS NOT NULL", checkout).map(row => str(row.path));
+  }
+
+  protectedWork(id: number): Ending["protectedWork"] {
+    const row = this.#get("SELECT protected_json FROM coordination_attempt WHERE assignment_id = ? ORDER BY n DESC LIMIT 1", id);
+    const saved = row ? json<Dispatch["protectedWork"] | string[]>(row.protected_json) : [];
+    if (Array.isArray(saved)) return { paths: new Set(saved), edits: {} };
+    return { paths: new Set([...saved.untracked, ...Object.keys(saved.edits)]), edits: saved.edits };
+  }
+
   /** The uncommitted files that keep an assignment from starting. What its own last attempt left is its to finish. */
-  blocking(id: number, dirty: Versions): DirtyFile[] {
+  blocking(id: number, dirty: Versions, scope: ReadonlySet<string>): DirtyFile[] {
     const found = this.assignment(id);
     if (found === null) return [];
     const own = this.attempts(id).at(-1)?.leftovers ?? {};
-    const scope = new Set(this.requestsIn(id).filter((r) => !accountedFor(r.outcome)).flatMap((r) => r.files ?? []));
     return Object.entries(dirty).flatMap(([path, version]): DirtyFile[] => {
-      if (path in own && own[path] === version) return [];
-      const reason = this.#accountOf(found.checkout, path, version);
+      if (Object.hasOwn(own, path) && own[path] === version) return [];
       const touches = scope.has(path);
-      return reason !== null && !touches ? [] : [{ path, version, touches, reason: reason ?? this.#leftBy(found.checkout, path, version) }];
+      const leftBy = this.#leftBy(found.checkout, path, version);
+      if (!touches && !leftBy) return [];
+      const reason = this.#accountOf(found.checkout, path, version);
+      return !touches && reason !== null ? [] : [{ path, version, touches, reason: reason ?? leftBy }];
     });
   }
 
-  /** Why each uncommitted file that blocks nothing is there, for the writer to leave alone or finish. */
+  /** Only explain known edits. The rest stay in the local baseline, outside the prompt. */
   accounted(id: number, dirty: Versions): { readonly path: string; readonly reason: string; readonly own: boolean }[] {
     const checkout = this.assignment(id)?.checkout ?? "";
     const own = this.attempts(id).at(-1)?.leftovers ?? {};
     return Object.entries(dirty).flatMap(([path, version]): { path: string; reason: string; own: boolean }[] => {
-      if (path in own && own[path] === version) return [{ path, reason: "left by your assignment's last attempt", own: true }];
+      if (Object.hasOwn(own, path) && own[path] === version) return [{ path, reason: "left by your assignment's last attempt", own: true }];
       const reason = this.#accountOf(checkout, path, version);
       return reason === null ? [] : [{ path, reason, own: false }];
     });
@@ -954,6 +1013,10 @@ export class Coordinator {
 
   #move(id: number, state: AssignmentState, problem: string | null = null, detail: Readonly<Record<string, unknown>> = {}): void {
     const ended = state === "done" || state === "cancelled" ? this.#at() : null;
+    // A baseline only guards a live attempt and checks on its outcome. It isn't review history.
+    if (ended || state === "unsent" || state === "queued") {
+      this.#run("UPDATE coordination_attempt SET protected_json = '[]' WHERE assignment_id = ? AND protected_json <> '[]'", id);
+    }
     this.#run("UPDATE coordination_assignment SET state = ?, problem = ?, ended_at = ? WHERE id = ?", state, problem, ended, id);
     const found = this.assignment(id);
     if (found !== null) this.#event(state, { checkout: found.checkout, review: found.review, assignment: id, attempt: this.attempts(id).at(-1)?.n ?? null }, problem === null ? detail : { ...detail, problem });
@@ -964,14 +1027,20 @@ export class Coordinator {
     if (this.#get("SELECT 1 FROM coordination_assignment WHERE id = ? AND purge = 1", id) !== undefined) this.#forget(id);
   }
 
-  #endAttempt(id: number, result: string, leftovers: Versions): void {
-    this.#run(`UPDATE coordination_attempt SET result = ?, leftovers_json = ?, ended_at = COALESCE(ended_at, ?) WHERE assignment_id = ? AND n = ${LAST_ATTEMPT}`, result, JSON.stringify(leftovers), this.#at(), id, id);
+  /** A recovered reply can settle a request but cannot clear a warning about the checkout. */
+  #remainingProblem(id: number, requests: readonly CoordinatedRequest[]): string | null {
+    const last = this.#get("SELECT checkout_problem, leftovers_json FROM coordination_attempt WHERE assignment_id = ? ORDER BY n DESC LIMIT 1", id);
+    return problemOf(requests, last ? Object.keys(json<Versions>(last.leftovers_json)) : [], strOrNull(last?.checkout_problem));
+  }
+
+  #endAttempt(id: number, result: string, leftovers: Versions, warning: string | null = null): void {
+    this.#run(`UPDATE coordination_attempt SET result = ?, leftovers_json = ?, checkout_problem = ?, ended_at = COALESCE(ended_at, ?) WHERE assignment_id = ? AND n = ${LAST_ATTEMPT}`, result, JSON.stringify(leftovers), warning, this.#at(), id, id);
   }
 
   #hold(assignment: number, kind: HoldKind, message: string, detail: HoldDetail): void {
     this.#run("INSERT INTO coordination_hold(assignment_id, kind, message, detail_json, created_at) VALUES (?, ?, ?, ?, ?)", assignment, kind, message, JSON.stringify(detail), this.#at());
     const found = this.assignment(assignment);
-    this.#event("hold_opened", { checkout: found?.checkout ?? null, review: found?.review ?? null, assignment }, { kind, message, ...detail });
+    this.#event("hold_opened", { checkout: found?.checkout ?? null, review: found?.review ?? null, assignment }, { kind, message, ...holdSummary(detail) });
   }
 
   #settleHold(assignment: number, resolution: string): void {
@@ -1051,9 +1120,9 @@ export class Coordinator {
     }));
   }
 
-  #filtered(table: string, filter: Readonly<Record<string, Value | undefined>>, tail: string): Row[] {
+  #filtered(table: string, filter: Readonly<Record<string, Value | undefined>>, tail: string, fields = "*"): Row[] {
     const set = Object.entries(filter).filter((entry): entry is [string, Value] => entry[1] !== undefined);
-    return this.#all(`SELECT * FROM ${table} WHERE 1 = 1 ${set.map(([column]) => `AND ${column} = ?`).join(" ")} ${tail}`, ...set.map(([, value]) => value));
+    return this.#all(`SELECT ${fields} FROM ${table} WHERE 1 = 1 ${set.map(([column]) => `AND ${column} = ?`).join(" ")} ${tail}`, ...set.map(([, value]) => value));
   }
 
   #at(): string {

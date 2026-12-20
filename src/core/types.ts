@@ -624,6 +624,8 @@ export type FileDiff = {
 
 /** What the New review dialog needs to know about a folder. */
 export type RepoInfo = {
+  /** Local default for new reviews of the user's own work. */
+  readonly writerAccess?: "ask" | "write";
   /** The main checkout, which a worktree's path resolves to. */
   readonly root: string;
   readonly name: string;

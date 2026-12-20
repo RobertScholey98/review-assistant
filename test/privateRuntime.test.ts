@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parseThreadId } from "../src/core/types";
 import { createPrivateRuntime } from "../src/core/bridge/private";
+import { neverSent } from "../src/core/coordination/types";
 import { apiFile, checkReviewHome, dbFile, readApi, reviewHome } from "../src/server/appData";
 import { startServer } from "../src/server/index";
 import { disposeTemps, git, makeReviewedRepo, tempDir, until } from "./helpers";
@@ -132,6 +133,15 @@ describe("private runtime", () => {
     expect(actions[5]?.message).toBe("reply");
     await runtime.close();
     await expect(runtime.ready()).rejects.toThrow("closing");
+  });
+
+  it("checks the complete launch message including private instructions before starting a writer", async () => {
+    const { runtime, calls, home } = fixture();
+    const result = await runtime.bridge.start({ cwd: home, worktree: null, title: "Large request", message: "a".repeat(119_999) });
+    if (result.kind !== "failed") throw new Error("The oversized launch reached T3");
+    expect(neverSent(result.error)).toBe(true);
+    expect(result.error).toContain("too long");
+    expect(calls().some(c => c.args[0] === "thread")).toBe(false);
   });
 
   it("uses the checked out tip of a linked worktree without asking for another tree", async () => {

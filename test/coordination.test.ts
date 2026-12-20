@@ -69,7 +69,11 @@ class App {
       },
       changed: () => undefined,
       shown: () => undefined,
-      tip: async (review, project) => ({ git: await reader.state(project.repoPath, review.base, review.tip), files: [], tipBlobs: null, tipCheckout: await reader.checkoutOf(project.repoPath, review.tip) }),
+      tip: async (review, project) => {
+        const git = await reader.state(project.repoPath, review.base, review.tip);
+        const files = git.kind === "ok" ? await reader.changes(project.repoPath, git.mergeBase, git.tipSha) : [];
+        return { git, files, tipBlobs: null, tipCheckout: await reader.checkoutOf(project.repoPath, review.tip) };
+      },
       sync: () => Promise.reject(new Error("unused")),
       tighten: () => null,
       start: () => Promise.reject(new Error("a private writer starts in the checkout it was given")),
@@ -1407,26 +1411,199 @@ describe("a commit with no reply", () => {
 });
 
 describe("edits in the checkout", () => {
-  it("hold a request until the user accounts for them, and only as they were", async () => {
+  it("keeps legacy inventories and oversized prompts out of review responses without rewriting history", async () => {
     const app = new App();
     const r = app.review("r1");
     app.ask(r, item("a"), "Rename the constant");
-    app.repo.write("notes.txt", "mine\n");
+    app.bridge.start = async () => ({ kind: "failed", error: "The server refused the arguments: message too long" });
     await app.send(r);
-    const [held] = app.assignments(r);
-    expect(held).toMatchObject({ state: "held", hold: { kind: "edits", detail: { files: [{ path: "notes.txt", reason: null, touches: false }] } } });
-    expect(app.book.leases()).toEqual([]);
-    expect(app.bridge.started).toEqual([]);
-    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
-    expect(app.states(r)).toEqual(["held"]);
+    app.repo.write("src/a.ts", "mine");
+    await app.coordinate(r, { kind: "retry", assignment: 1 });
+    const hold = app.assignments(r)[0]!.hold!;
+    const db = new DatabaseSync(app.dbPath);
+    onTestFinished(() => db.close());
+    const files = Array.from({ length: 2000 }, (_, i) => ({ path: `reports/${i}.txt`, version: "hash", reason: null, touches: false }));
+    const detail = JSON.stringify({ files: [...files, ...hold.detail.files!] });
+    db.prepare("UPDATE coordination_attempt SET prompt = ?").run("a".repeat(2_900_000));
+    db.prepare("UPDATE coordination_hold SET detail_json = ? WHERE id = ?").run(detail, hold.id);
+    db.prepare("UPDATE coordination_event SET detail_json = ? WHERE kind = 'hold_opened'").run(detail);
+    expect(JSON.stringify(app.assignments(r)).length).toBeLessThan(40_000);
+    expect(JSON.stringify(app.book.journal({ review: r })).length).toBeLessThan(10_000);
+    const shown = app.assignments(r)[0]!.hold!.detail;
+    expect(shown.fileCount).toBe(2001);
+    expect(shown.files?.some(f => f.path === "src/a.ts" && f.touches)).toBe(true);
+    expect(await app.coordinate(r, { kind: "account_for_edits", hold: hold.id, note: "Mine" })).toContain("src/a.ts");
+    expect(db.prepare("SELECT length(prompt) AS n FROM coordination_attempt").get()?.n).toBe(2_900_000);
+  });
 
-    app.repo.write("notes.txt", "changed since\n");
-    const hold = app.assignments(r)[0]!.hold!.id;
-    expect(await app.coordinate(r, { kind: "account_for_edits", hold, note: "My notes" })).toBe("ok");
-    expect(app.states(r)).toEqual(["held"]);
-    expect(await app.coordinate(r, { kind: "account_for_edits", hold: app.assignments(r)[0]!.hold!.id, note: "My notes" })).toBe("ok");
+  it("protects unrelated untracked paths without asking for ownership, sending them or claiming them on restart", async () => {
+    let app = new App();
+    const r = app.review("r1");
+    const chain = app.ask(r, item("a"), "Keep the original chapter headings");
+    for (let i = 0; i < 800; i++) app.repo.write(`captures/private/screen ${i}.txt`, "mine");
+    app.repo.write("personal.txt", "private");
+    await app.send(r);
     expect(app.states(r)).toEqual(["working"]);
-    expect(app.bridge.started[0]?.message).toContain("- notes.txt (My notes)");
+    const message = app.bridge.started[0]!.message;
+    expect(message.length).toBeLessThan(8_000);
+    expect(message).toContain("Keep the original chapter headings");
+    expect(message).toContain("Review-Comment: r1/1");
+    expect(message).toContain("untracked");
+    expect(message).not.toMatch(/personal.txt|captures|screen 799/);
+    expect(JSON.stringify(app.assignments(r))).not.toContain("personal.txt");
+    expect(JSON.stringify(app.book.journal({ review: r }))).not.toContain("captures");
+    app = app.restart();
+    expect(app.book.protectedWork(1).paths).toEqual(new Set(["captures/", "personal.txt"]));
+    app.repo.write("captures/private/new.txt", "another process");
+    app.repo.write("personal.txt", "changed by me");
+    app.reply(r, chain, "Not changed. Already matches.");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    expect(app.states(r)).toEqual(["done"]);
+    expect(app.book.effects({ assignment: 1 })).toHaveLength(0);
+    expect(app.book.protectedWork(1).paths.size).toBe(0);
+    expect(app.book.leases()).toEqual([]);
+  });
+
+  it("stops for staged work, even outside the request, until it is unstaged", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    app.ask(r, item("a"), "Rename the constant");
+    app.repo.write("other.txt", "mine");
+    git(app.repo.root, "add", "other.txt");
+    await app.send(r);
+    expect(app.assignments(r)[0]?.hold?.message).toContain("staged");
+    expect(app.bridge.started).toHaveLength(0);
+    git(app.repo.root, "restore", "--staged", "other.txt");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["working"]);
+  });
+
+  it("protects a requested file restored as untracked, even inside a collapsed directory", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    app.ask(r, item("a"), "Rename the constant");
+    git(app.repo.root, "rm", "-qr", "src");
+    app.repo.commit("Remove sources");
+    app.repo.write("src/a.ts", "my copy");
+    await app.send(r);
+    const hold = app.assignments(r)[0]!.hold!;
+    expect(hold.detail.files).toMatchObject([{ path: "src/a.ts", touches: true }]);
+    expect(await app.coordinate(r, { kind: "account_for_edits", hold: hold.id, note: "Mine" })).toContain("src/a.ts");
+    expect(app.bridge.started).toHaveLength(0);
+  });
+
+  it("checks the comparison for a request about the whole review", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    app.ask(r, { kind: "review" }, "Use a consistent name");
+    app.repo.write("src/a.ts", "my edits");
+    app.repo.write("report.html", "unrelated");
+    await app.send(r);
+    expect(app.assignments(r)[0]?.hold?.detail.files).toMatchObject([{ path: "src/a.ts", touches: true }]);
+    expect(app.bridge.started).toHaveLength(0);
+  });
+
+  it.each([true, false])("flags a commit that swept in a protected path, even after reply recovery (replied: %s)", async replied => {
+    const app = new App();
+    const r = app.review("r1");
+    const one = app.ask(r, item("a"), "Rename the constant");
+    app.repo.write("personal/notes.txt", "mine");
+    await app.send(r);
+    app.commit(r, [one], "src/a.ts", "changed");
+    if (replied) app.reply(r, one, "Changed");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    if (!replied) expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: expect.stringContaining("personal/notes.txt") });
+    expect(app.book.leases()).toEqual([]);
+  });
+
+  it("keeps a new untracked file left by a writer distinct from pre-existing work", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    app.ask(r, item("a"), "Rename the constant");
+    app.ask(r, item("b"), "Log the value");
+    app.repo.write("personal/archive/notes.txt", "mine");
+    await app.send(r);
+    app.repo.write("new/helper.ts", "half done");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    expect(app.states(r)).toEqual(["attention", "held"]);
+    expect(app.assignments(r)[1]?.hold?.message).toContain("new/helper.ts");
+    expect(await app.coordinate(r, { kind: "restart", assignment: 1 })).toBe("ok");
+    expect(app.bridge.started[1]?.message).toContain("finish them or undo your own part:\n- new/helper.ts");
+    expect(app.book.protectedWork(1).paths).toEqual(new Set(["personal/"]));
+  });
+
+  it("recovers an unsent request from its commit without requiring unrelated edits to be acknowledged", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const chain = app.ask(r, item("a"), "Keep the original chapter headings");
+    app.bridge.start = async () => ({ kind: "failed", error: "The server refused the arguments: message too long" });
+    await app.send(r);
+    expect(app.states(r)).toEqual(["unsent"]);
+    const sha = app.commit(r, [chain], "src/a.ts", "fixed");
+    app.repo.write("src/b.ts", "unrelated work");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
+    expect(app.states(r)).toEqual(["done"]);
+    expect(app.entries(r, chain).at(-1)).toMatchObject({ kind: "reply", text: expect.stringContaining(sha) });
+    expect(app.book.attempts(1)).toHaveLength(1);
+    expect(app.book.leases()).toEqual([]);
+  });
+
+  it("keeps an oversized request intact and on hold instead of launching a partial request", async () => {
+    const app = new App();
+    const r = app.review("r1");
+    const text = "a".repeat(120_000);
+    app.ask(r, item("a"), text);
+    await app.send(r);
+    expect(app.bridge.started).toHaveLength(0);
+    expect(app.states(r)).toEqual(["held"]);
+    expect(app.assignments(r)[0]?.hold?.message).toContain("too long");
+    expect(app.book.requestsIn(1)[0]?.text.length).toBe(text.length);
+    expect(app.book.leases()).toEqual([]);
+  });
+
+  it("leaves unrelated tracked edits and deletions alone across restarts and later requests", async () => {
+    let app = new App();
+    const r = app.review("r1");
+    app.repo.write("src/b.ts", "mine\n");
+    git(app.repo.root, "rm", "-q", "src/c.ts");
+    git(app.repo.root, "restore", "--staged", "src/c.ts");
+    for (const text of ["Rename the constant", "Use a shorter name"]) {
+      const chain = app.ask(r, item("a"), text);
+      await app.send(r);
+      expect(app.states(r).at(-1)).toBe("working");
+      expect(app.bridge.started.at(-1)?.message).not.toContain("src/b.ts");
+      app = app.restart();
+      app.reply(r, chain, "Not changed. Already matches.");
+      app.bridge.finish(app.writer());
+      await app.poll();
+      expect(app.states(r).at(-1)).toBe("done");
+      expect(app.book.leases()).toEqual([]);
+      expect(existsSync(join(app.repo.root, "src/c.ts"))).toBe(false);
+      app.repo.write("src/b.ts", "changed between requests\n");
+    }
+    expect(app.book.journal({ review: r }).some(e => e.kind === "edits_accounted")).toBe(false);
+    expect(app.book.effects({ path: "src/b.ts" })).toHaveLength(0);
+  });
+
+  it.each(["commit", "stage", "edit", "restore"])("flags a %s of existing tracked work without claiming it on retry", async action => {
+    const app = new App();
+    const r = app.review("r1");
+    const chain = app.ask(r, item("a"), "Rename the constant");
+    app.repo.write("src/b.ts", "mine");
+    await app.send(r);
+    expect(app.states(r)).toEqual(["working"]);
+    if (action === "commit") app.commit(r, [chain], "src/a.ts", "changed");
+    if (action === "stage") git(app.repo.root, "add", "src/b.ts");
+    if (action === "edit") app.repo.write("src/b.ts", "overwritten");
+    if (action === "restore") git(app.repo.root, "restore", "src/b.ts");
+    app.bridge.finish(app.writer());
+    await app.poll();
+    expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: expect.stringContaining("src/b.ts") });
+    expect(app.book.attempts(1).at(-1)?.leftovers).toEqual({});
   });
 
   it("in a file the request covers must be put away first", async () => {
@@ -1561,7 +1738,8 @@ describe("the app's own writes", () => {
     app.repo.write("src/b.ts", "someone's\n");
     await app.book.withCheckout(app.repo.root, "Editing src/b.ts", async () => app.repo.write("src/b.ts", "someone's and mine\n"));
     await app.send(r);
-    expect(app.states(r)).toEqual(["held"]);
+    expect(app.states(r)).toEqual(["working"]);
+    expect(app.bridge.started[0]?.message).not.toContain("Editing src/b.ts");
   });
 
   it("that were cut off free the checkout only when they changed nothing", async () => {

@@ -3,12 +3,16 @@
  * under way near them, the user's plan for the batch, and what changed since the requests were made.
  */
 import { commentTrailer, quoted } from "../machines";
+import { LAUNCH_MESSAGE_LIMIT } from "../bridge/threads";
 import type { Assignment, CoordinatedRequest, Intervening, RelatedRequest } from "./types";
 
 /** How many commits a writer is told of. The rest are counted, and it can read them in git. */
 const COMMITS_SHOWN = 20;
 /** How many requests of other assignments a writer is told of. The rest are counted. */
 const RELATED_SHOWN = 8;
+/** Leave space for runtime instructions. The bridge checks the final message too. */
+export const WRITER_MESSAGE_LIMIT = LAUNCH_MESSAGE_LIMIT - 8_000;
+const PROTECTED_SHOWN = 12;
 const oneLine = (text: string, max: number): string => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
@@ -62,8 +66,8 @@ export function writerPrompt(input: {
   const related = input.related ?? [];
   const plan = assignment.plan?.trim() || null;
   const changed = new Set(input.sinceRequest);
-  const theirs = accounted.filter((file) => !file.own);
   const own = accounted.filter((file) => file.own);
+  const others = accounted.filter(file => !file.own);
   const chains = [...new Set(requests.map((r) => r.chain))].join(", ");
   return [
     `Assignment ${assignment.id}, attempt ${input.attempt}. You are the only writer in ${assignment.checkout}, on branch ${assignment.branch} at ${input.head}, until this turn ends.`,
@@ -71,7 +75,8 @@ export function writerPrompt(input: {
     "These rules come before the skill's steps:",
     "- Make every edit yourself, one after another. Start no subagent, delegate or background writer, even where the skill offers it.",
     `- Work on chain ${chains} alone. Other requests are queued and reach a writer later. Any listed below as related are there so you know what else is under way: don't make them or reply on them.`,
-    "- Before the first edit, check that `git rev-parse HEAD` is the commit above and that `git status` shows only the edits listed here. If not, change nothing and reply with what you found.",
+    "- Before editing, check `git rev-parse HEAD` and `git status --short --untracked-files=normal`. Stop and report a different commit or branch, staged changes, or local work in a file you need, except your own unfinished files explicitly named below.",
+    "- Leave all other local edits and untracked files alone, including whole untracked directories. Never clean, overwrite, delete, stage or commit them. Check each path before writing it and commit only your changes with `git commit --only -- <paths>`.",
     "- Check each request against the code before you act on it, even one that says exactly what to do. If it would break behaviour that works, contradict another request, or rests on something the code doesn't bear out, don't carry it out as written: reply on its chain with what you found, use --outcome question, and still do any part of it that stands on its own.",
     "- If two requests can't both be done, or one no longer applies, don't choose for the user. Reply on that chain with the question or the reason. Only where a later entry of a chain says itself that it corrects or narrows an earlier one, follow the later one.",
     "- Keep each change to what its request asks. Where doing it well would take behaviour the request doesn't ask for, such as another user-visible change, a new option, or a changed API, format or stored shape, don't make it: reply with --outcome question and the choice the user has to make.",
@@ -114,7 +119,11 @@ export function writerPrompt(input: {
           ...(intervening.length > COMMITS_SHOWN ? [`- ${intervening.length - COMMITS_SHOWN} earlier ones are left out. Read them with git log.`] : []),
         ]),
     ...(input.untraced ? ["", "The branch's history was rewritten after a request was written, so its changes since can't be listed. Read the code as it is now."] : []),
-    ...(theirs.length === 0 ? [] : ["", "Uncommitted edits that are not yours. Don't change, stage or commit them:", ...theirs.map((f) => `- ${f.path} (${oneLine(f.reason, 160)})`)]),
+    ...(others.length === 0 ? [] : [
+      "", "Protected local edits. Leave them alone.",
+      ...others.slice(0, PROTECTED_SHOWN).map(f => `- ${f.path} (${oneLine(f.reason, 160)})`),
+      ...(others.length > PROTECTED_SHOWN ? [`- ${others.length - PROTECTED_SHOWN} more. Check git status for the rest.`] : []),
+    ]),
     ...(own.length === 0 ? [] : ["", "Uncommitted edits the last attempt at this assignment left. Read them, then finish them or undo your own part:", ...own.map((f) => `- ${f.path}`)]),
   ].join("\n");
 }

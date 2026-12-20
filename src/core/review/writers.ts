@@ -34,7 +34,7 @@ const startKey = (review: ReviewId, n: ThreadN): string => `${review}\0${n}`;
 
 type Host = {
   readonly settings: Pick<ReviewSettings, "agent" | "agentDefaults" | "current">;
-  readonly projects: Pick<ReviewProjects, "prepare">;
+  readonly projects: Pick<ReviewProjects, "prepare" | "writerAccess">;
   readonly rounds: Pick<Rounds, "coordination">;
   readonly sessions: Pick<ReviewSessions, "list" | "start">;
   readonly command: Pick<ReviewsOptions, "cli" | "agentHome">;
@@ -130,6 +130,9 @@ export class ReviewWriters {
       return fail("invalid_action", "The comparison changed while starting. Refresh the preview and check it again.");
     const agent = settings?.agent ? ok(settings.agent) : this.#host.settings.agentDefaults();
     if (!agent.ok) return agent;
+    // Handoffs cannot supply access. Only the local project setting or the reviewer's own choice can.
+    const local = !settings || (settings.ownership === "mine" && settings.plan.source.kind === "local");
+    const access = settings?.agent?.access ?? (local ? this.#host.projects.writerAccess(project) : "ask");
     const checkout = live.tipCheckout ?? live.pinnedCheckout?.path;
     const mode: ThreadMode = checkout ? "tip" : "worktree";
     const tipSha = live.git.tipSha;
@@ -140,10 +143,8 @@ export class ReviewWriters {
       if (previous) return { review: previous, thread: null };
       this.#ctx.store.insertReview(review);
       if (source) this.#ctx.store.resolveV1(source, review.createdAt, review.id);
-      if (agent.ok) {
-        this.#ctx.store.records.set(review.id, "settings", "agent", { access: "ask", ...agent.data });
-        this.#ctx.store.records.set(review.id, "settings", "generationComparison", comparisonKey(live.git));
-      }
+      this.#ctx.store.records.set(review.id, "settings", "agent", { ...agent.data, access });
+      this.#ctx.store.records.set(review.id, "settings", "generationComparison", comparisonKey(live.git));
       if (settings) {
         this.#ctx.store.records.set(review.id, "settings", "ownership", settings.ownership);
         this.#ctx.store.records.set(review.id, "settings", "plan", {

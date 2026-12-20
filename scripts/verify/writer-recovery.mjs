@@ -131,6 +131,30 @@ try {
   await find('[data-phase="start_failed"]').waitFor({ state: "hidden" });
   check("Dismissing clears the Home count without replacing the writer or its items",
     await failures() === 0 && starts.length === attempts && (await app.ui.view(late)).items.length === 1);
+  await click("[data-title-home]:visible");
+  await click("[data-projects-open]");
+  await click(`[data-project-entry="${initial.project.id}"]`);
+  await click("[data-edit-project]");
+  const access = find("[data-project-writer-access]");
+  check("A project starts with command approvals", !(await access.isChecked()));
+  await access.click();
+  await click("[data-project-save]");
+  await wait("[data-project-new-review]");
+  await click("[data-project-new-review]");
+  await wait("[data-plan-preview]");
+  await wait('[data-plan-access="write"]');
+  await click('[data-plan-ownership="peer"]');
+  check("Peer reviews keep Ask first even when this project allows unattended work",
+    !(await page.locator("[data-plan-access]").count()) && (await find("[data-writer-controls]").innerText()).includes("Ask first"));
+  await click('[data-plan-ownership="mine"]');
+  await click('[data-plan-access="write"]');
+  await page.getByRole("option", { name: "Ask before commands and edits" }).click();
+  await wait('[data-plan-access="ask"]');
+  await click("[data-new-review-start]");
+  await find("[data-new-review-dialog]").waitFor({ state: "hidden" });
+  await app.server.service.idle();
+  check("A one-off Ask first choice overrides the project without changing its default",
+    starts.length === attempts + 1 && starts.at(-1).access === "ask" && app.server.service.projects().data[0].writerAccess === "write");
   check("No renderer exceptions", !errors.length, errors);
   report({ attempts: starts });
 } catch (error) {

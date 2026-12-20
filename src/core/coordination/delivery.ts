@@ -32,7 +32,7 @@ import { readingOf, type Since } from "../watch";
 import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, versionsAt, type CheckoutState, type Commit } from "./checkout";
 import type { Coordinator, Ending } from "./coordinator";
 import { planningInput, type Routing, type SendBatch } from "./orchestrator";
-import { writerPrompt } from "./prompt";
+import { WRITER_MESSAGE_LIMIT, writerPrompt } from "./prompt";
 import { recoveredReply, recoveryOf } from "./recovery";
 import { accountedFor, neverSent, requestKey, type Assignment, type AssignmentAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
 
@@ -108,7 +108,27 @@ const atRest = (status: ThreadStatus): boolean => runState(status) === "idle" &&
 
 const pick = (versions: Versions, files: readonly string[]): Versions => Object.fromEntries(files.map((file) => [file, versions[file] ?? null]));
 const differs = (files: readonly string[], a: Versions, b: Versions): string[] => files.filter((file) => (a[file] ?? null) !== (b[file] ?? null));
-const sameState = (a: CheckoutState, b: CheckoutState): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** A whole-review request covers both sides of renames. A file occupying a parent path blocks a write too. */
+function requestScope(requests: readonly PlannedRequest[], tip: TipReading): Set<string> {
+  const paths = new Set(requests.flatMap(r => r.files ?? []));
+  if (requests.some(r => !r.files?.length)) {
+    for (const file of tip.files) {
+      paths.add(file.path);
+      if (file.from) paths.add(file.from);
+    }
+  }
+  for (const path of paths) {
+    const slash = path.lastIndexOf("/");
+    if (slash > 0) paths.add(path.slice(0, slash));
+  }
+  return paths;
+}
+
+/** The final scan records unrelated local work. Only the watched paths can invalidate the request. */
+const sameState = (a: CheckoutState, b: CheckoutState, watch: ReadonlySet<string>): boolean =>
+  a.head === b.head && a.branch === b.branch && a.unfinished === b.unfinished &&
+  JSON.stringify(a.staged) === JSON.stringify(b.staged) && [...watch].every(path => a.dirty[path] === b.dirty[path]);
 
 export class Delivery {
   readonly #host: DeliveryHost;
@@ -281,48 +301,63 @@ export class Delivery {
       if (review.tip !== a.branch || tip.tipCheckout === null || (await checkoutOf(tip.tipCheckout)) !== a.checkout) {
         return this.#book.hold(a.id, "checkout", `${a.checkout} no longer has ${review.tip} out. Check it out there, or retry to use the checkout that has it.`);
       }
-      const state = await readCheckout(a.checkout);
-      if (state.unfinished !== null) return this.#book.hold(a.id, "checkout", `Git is in the middle of ${state.unfinished} in ${a.checkout}. Finish or abort it first.`);
-      const blocking = this.#book.blocking(a.id, state.dirty);
-      if (blocking.length > 0) {
-        const names = blocking.slice(0, 8).map((f) => (f.reason === null ? f.path : `${f.path} (${f.reason})`)).join(", ");
-        const touched = blocking.some((f) => f.touches);
-        const message = touched ? "These uncommitted edits are in files the request covers. Commit them or put them away" : "Nothing accounts for these uncommitted edits. Commit them, put them away, or say they are yours";
-        return this.#book.hold(a.id, "edits", `${message}: ${names}${blocking.length > 8 ? ` and ${blocking.length - 8} more` : ""}.`, { files: blocking });
-      }
-      const done = a.sentHead === null ? [] : await commitsBetween(a.checkout, a.sentHead, state.head);
-      // What a commit already did gets its reply here, so no writer is ever asked for it again.
+      // A retry can recover a reply from a commit without ever asking for access to local edits.
+      const done = a.sentHead === null ? [] : await commitsBetween(a.checkout, a.sentHead, tip.git.tipSha);
+      if (this.#host.closed()) return;
       const requests = this.#reconcile(a, done);
       if (requests.length === 0) return this.#book.close(a.id);
 
-      const files = [...new Set(requests.flatMap((r) => r.files ?? []))];
+      const files = [...new Set(requests.flatMap(r => r.files ?? []))];
+      const scope = requestScope(requests, tip);
+      const watch = new Set([...scope, ...this.#book.unfinishedPaths(a.checkout)]);
+      const state = await readCheckout(a.checkout, { watch });
+      if (this.#host.closed()) return;
+      if (state.unfinished !== null) return this.#book.hold(a.id, "checkout", `Git is in the middle of ${state.unfinished} in ${a.checkout}. Finish or abort it first.`);
+      if (state.branch !== a.branch || state.head !== tip.git.tipSha) return this.#book.hold(a.id, "checkout", "The branch changed while preparing the request. Check the checkout and retry.");
+      if (state.staged.length) return this.#book.hold(a.id, "checkout", "The checkout has staged changes. Commit or unstage them before retrying so the writer cannot include them in its commit.");
+      const blocking = this.#book.blocking(a.id, state.dirty, scope);
+      if (blocking.length > 0) {
+        const names = blocking.slice(0, 8).map((f) => (f.reason === null ? f.path : `${f.path} (${f.reason})`)).join(", ");
+        const touched = blocking.some((f) => f.touches);
+        const message = touched ? "These uncommitted edits are in files the request covers. Commit them or put them away" : "Another writer left unfinished changes. Finish that work or keep the edits before continuing";
+        return this.#book.hold(a.id, "edits", `${message}: ${names}${blocking.length > 8 ? ` and ${blocking.length - 8} more` : ""}.`, { files: blocking });
+      }
       const versions = await versionsAt(a.checkout, state.head, files);
       const sinceRequest = [...new Set(requests.flatMap((r) => (r.basis === null ? [] : differs(r.files ?? [], r.basis.versions, versions))))];
       const { intervening, untraced } = await this.#intervening(a, requests, state.head);
       const prior = a.fresh ? null : this.#book.lastThread(a.review, a.checkout, new Set(requests.map((r) => r.chain)));
       const session = prior === null ? null : await this.#usable(a.review, prior);
-      const last = await readCheckout(a.checkout);
+      const last = await readCheckout(a.checkout, { watch });
       if (this.#host.closed()) return;
-      if (!sameState(state, last)) {
+      if (!sameState(state, last, watch)) {
         if (tries + 1 < DISPATCH_TRIES) continue;
         return this.#book.hold(a.id, "checkout", `${a.checkout} kept changing while the request was being prepared. Retry once it is still.`);
       }
       // The user may have settled a conflict, or approved a chain, while git and T3 answered. Only what is still to do is sent.
       const due = this.#reconcile(a, done);
       if (due.map(requestKey).join() !== requests.map(requestKey).join()) continue;
+      const accounted = this.#book.accounted(a.id, last.dirty);
+      const own = new Set(accounted.filter(f => f.own).map(f => f.path));
       const prompt = [
         this.#host.opening(a.review, a.round, new Set(requests.map((r) => r.chain)).size),
         "",
         writerPrompt({
           assignment: a, attempt: this.#book.attempts(a.id).length + 1, head: state.head, requests, sinceRequest, intervening, untraced,
           recentFixes: this.#book.recentFixes(a.review, a.id),
-          accounted: this.#book.accounted(a.id, state.dirty), related: this.#book.related(a.id),
+          accounted, related: this.#book.related(a.id),
         }),
       ].join("\n");
+      if (prompt.length > WRITER_MESSAGE_LIMIT) {
+        return this.#book.hold(a.id, "checkout", "The writer message is too long to send. Nothing was sent. Reduce the batch or shorten the instructions before trying again.");
+      }
       // The user may have settled the review while git and T3 answered. Nothing waits from here to the send.
       if (this.#store.review(a.review)?.settledAt !== null) return this.#book.hold(a.id, "settled", "The review was settled before this was sent.");
       this.#book.dispatching(a.id, {
         thread: session?.thread ?? null, threadId: session?.threadId ?? null, head: state.head, versions, sinceRequest, sinceAssignment: differs(files, a.versions, versions), prompt,
+        protectedWork: {
+          untracked: last.protectedPaths,
+          edits: Object.fromEntries(Object.entries(last.dirty).filter(([path]) => !own.has(path))),
+        },
         // A session about to start has had no run.
         knownRun: session === null ? null : session.run,
       });
@@ -497,11 +532,12 @@ export class Delivery {
 
   async #finish(a: Assignment, result: Ending["result"], stopped: boolean): Promise<void> {
     try {
-      const state = await readCheckout(a.checkout);
+      const protectedWork = this.#book.protectedWork(a.id);
+      const state = await readCheckout(a.checkout, { protected: protectedWork.paths });
       const head = (await branchHead(a.checkout, a.branch)) ?? state.head;
       const commits = a.sentHead === null ? [] : await commitsBetween(a.checkout, a.sentHead, head);
       if (this.#host.closed()) return;
-      this.#book.finish(a.id, { result, stopped, state, commits, approved: this.#approved(a.review) });
+      this.#book.finish(a.id, { result, stopped, state, commits, protectedWork, approved: this.#approved(a.review) });
     } catch (e) {
       if (this.#host.closed()) return;
       // One that stopped before has given its checkout back, so it has no writer to be unsure of.

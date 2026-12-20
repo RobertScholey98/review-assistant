@@ -407,6 +407,17 @@ export class Store {
     return this.#all("SELECT * FROM project ORDER BY name COLLATE NOCASE, repo_path").map(projectOf);
   }
 
+  writerTrust(id: ProjectId): string | null {
+    const row = this.#get("SELECT value_json FROM ui_pref WHERE key = ?", "writerTrust:" + id);
+    if (!row) return null;
+    try {
+      const value: unknown = JSON.parse(str(row.value_json));
+      return typeof value === "string" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
   environment(id: ProjectId) {
     const row = this.#get("SELECT value_json FROM ui_pref WHERE key = ?", "environment:" + id);
     if (!row) return null;

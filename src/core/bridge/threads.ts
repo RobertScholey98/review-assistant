@@ -8,6 +8,8 @@ const TIMEOUT_MS = 15_000;
 const STATUS_TIMEOUT_MS = 5000;
 /** A start that makes a worktree checks the repo out first, which a large repo takes a while over. */
 const START_TIMEOUT_MS = 120_000;
+/** t3_thread_launch validates the entire message, including the private runtime's instructions. */
+export const LAUNCH_MESSAGE_LIMIT = 120_000;
 
 export type Run = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 
@@ -90,6 +92,9 @@ export function createThreadBridge(
   return {
     async start({ cwd, title, message, worktree }): Promise<StartResult> {
       if (!usable) return { kind: "failed", error: unusable };
+      if (message.length > LAUNCH_MESSAGE_LIMIT) {
+        return { kind: "failed", error: "This agent cannot be started. The message is too long for T3. Shorten the request or split the work." };
+      }
       if (worktree !== null && !(REF_PATTERN.test(worktree.base) && REF_PATTERN.test(worktree.branch))) {
         return { kind: "failed", error: `"${worktree.base}" or "${worktree.branch}" is not a ref name that can go on a command line` };
       }

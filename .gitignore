@@ -1,8 +1,17 @@
 node_modules/
+# Linked checkouts can share dependencies through a symlink at the root.
+/node_modules
 dist/
 .review/
 test-results/
 release/
+/.scratch/
+/.vitest/
+.DS_Store
+
+# Temporary service bundles created by the reading seed and browser verification.
+/scripts/reading-fixture/.build-??????/
+
 # The window's screenshot fixture is built on a real published guide, so it and its tools stay on this machine.
 src/renderer/fixture.ts
 src/renderer/fixture-data.ts
