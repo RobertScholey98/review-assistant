@@ -33,9 +33,19 @@ describe("the colours Settings holds", () => {
 
   it("name a theme for every palette offered, and the imported one only once there is one", () => {
     const ids = library(DEFAULT_SETTINGS).map(p => p.id);
-    expect(ids).toEqual(["review", "t3-code", "t3-chat", "grove", "ocean", "ember", "iris"]);
+    expect(ids).toEqual(["review", "blueprint", "t3-code", "t3-chat", "grove", "ocean", "ember", "iris"]);
     for (const palette of ids.slice(1)) expect(chosenTheme(stored({ settings: { palette } }).settings)?.id).toBe(palette);
     expect(library(settings({ customTheme: night })).at(-1)).toMatchObject({ id: "saved:night", label: "Night", saved: true });
+  });
+
+  it("pairs Blueprint with the neutral default without displacing a saved theme of the same id", () => {
+    const custom = { ...night, id: "blueprint" };
+    const pair = { light: "review", dark: "blueprint" };
+    const { settings } = stored({ settings: { themePair: pair, savedThemes: [custom] } });
+    expect(selectedPair(settings)).toEqual(pair);
+    expect(windowColours(chosenTheme(settings, "light"), "light")).toMatchObject({ app: "#f3f4f5", accent: "#212326" });
+    expect(windowColours(chosenTheme(settings, "dark"), "dark")).toMatchObject({ app: "#101927", card: "#152133", accent: "#80bbff" });
+    expect(chosenTheme({ ...settings, themePair: { ...pair, dark: "saved:blueprint" } }, "dark")).toEqual(custom);
   });
 
   it("come back after a restart, and a reset drops them and keeps light or dark", async () => {

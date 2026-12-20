@@ -52,7 +52,7 @@ Ask questions about a selection in **Learn**, leave feedback in the review and c
 
 ## Themes
 
-Open **Settings → Appearance**. Pick the light and dark previews independently, or click a theme name to use both. **System** follows the device. **Reset colours** restores revdoc’s defaults and keeps your saved themes.
+Open **Settings → Appearance**. **Redline** is the neutral default. Choose **Blueprint** for blue surfaces and controls. Pick the light and dark previews independently, or click a theme name to use both. **System** follows the device. **Reset colours** restores Redline and keeps your saved themes.
 
 Use **Create theme** or duplicate a palette from its **…** menu. Choose colours with the swatches or enter hex values. **Custom CSS** accepts rules for the whole app, including detached panes. Target `.dark` or `:root:not(.dark)` for one appearance. External resources are blocked.
 
