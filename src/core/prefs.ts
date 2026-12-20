@@ -1,6 +1,7 @@
 import { insightSchema, type Insight } from "./reading";
 import { EFFORT, MODEL, providerChoice, writerKey, type WriterModel, type ProviderModels } from "./bridge/models";
 import { z } from "zod";
+import type { ThemePair } from "./appearance/themeChoice";
 import { themeColorToHex } from "./appearance/t3/themeColors";
 import { MOBILE_THEME_IDS, THEME_COLOR_ROLES, type ThemeDefinition } from "./appearance/t3/themePalettes";
 import { FOLD_SECTIONS, type FoldId } from "./types";
@@ -26,7 +27,7 @@ export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: true };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";
-/** The colours the app is drawn in: revdoc's own, one of T3's, or the theme the user imported. */
+/** The original single-palette preference, read until a light/dark pair is chosen. */
 export const PALETTES = ["review", ...MOBILE_THEME_IDS, "custom"] as const;
 export type PaletteChoice = (typeof PALETTES)[number];
 /** System alerts for a thread that couldn't start, raised while the window is in the background. */
@@ -71,8 +72,10 @@ export type AppSettings = {
   /** A pinned model or the review provider's default. Older builds stored just the provider. */
   readonly textProvider?: "review" | z.infer<typeof writingModel> | SavedModel["provider"];
   readonly palette: PaletteChoice;
-  /** The imported theme, kept while another palette is chosen. Only its name and colours are stored. */
+  /** The original single import, migrated on the first library edit. */
   readonly customTheme: ThemeDefinition | null;
+  readonly savedThemes?: readonly ThemeDefinition[];
+  readonly themePair?: ThemePair;
   readonly notifications: NotifyChoice;
   /** Download a newer release as soon as a check finds one. Off, a check only says there is one. */
   readonly autoUpdate: boolean;
@@ -106,14 +109,29 @@ const knownFolds = (ids: readonly unknown[]): FoldId[] => FOLD_SECTIONS.filter((
 
 const themeColour = z.string().max(96).refine((v) => themeColorToHex(v) !== null, "must be a literal CSS color");
 const themeColours = z.record(z.enum(THEME_COLOR_ROLES), themeColour);
-/** An imported theme as it is stored: every colour role and nothing else a theme file can carry, such as its css. */
-const customTheme: z.ZodType<ThemeDefinition> = z.strictObject({
+/** Legacy imports contain colours alone. Library entries can also carry syntax rules and custom CSS. */
+const customTheme = z.strictObject({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/),
   label: z.string().trim().min(1).max(48),
   appearance: z.enum(["light", "dark"]),
   colors: themeColours,
   variants: z.partialRecord(z.enum(["light", "dark"]), themeColours).optional(),
 });
+
+/** Match T3 Code’s per-theme CSS limit in UTF-16 code units. */
+export const MAX_THEME_CSS = 100_000;
+const syntaxStyle = z.strictObject({
+  color: themeColour.optional(),
+  font_style: z.enum(["normal", "italic"]).optional(),
+  font_weight: z.union([z.literal(400), z.literal(700)]).optional(),
+});
+export const themeExtras = z.strictObject({
+  css: z.string().max(MAX_THEME_CSS).optional(),
+  syntax: z.partialRecord(z.enum(["light", "dark"]), z.record(z.string().max(96), syntaxStyle)).optional(),
+});
+const savedTheme = customTheme.extend(themeExtras.shape);
+
+const themeKey = z.union([z.enum(["review", ...MOBILE_THEME_IDS]), z.string().regex(/^saved:[a-z0-9][a-z0-9-]{0,47}$/)]);
 
 /** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
 const SETTING = {
@@ -132,6 +150,8 @@ const SETTING = {
   textProvider: z.union([z.enum(["review", "codex", "claudeAgent"]), writingModel]),
   palette: z.enum(PALETTES),
   customTheme: customTheme.nullable(),
+  themePair: z.strictObject({ light: themeKey, dark: themeKey }),
+  savedThemes: z.array(savedTheme).refine(themes => new Set(themes.map(t => t.id)).size === themes.length, "Duplicate theme id."),
   notifications: z.enum(["off", "silent", "sound"]),
   autoUpdate: z.boolean(),
 } satisfies { [K in keyof AppSettings]: z.ZodType<AppSettings[K]> };

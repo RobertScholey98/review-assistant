@@ -112,11 +112,14 @@ export function windowColours(theme: ThemeDefinition | null, appearance: ThemeAp
 
 /** CSS that puts a theme over design.css, light and dark switching on the same media query. It holds only colours computed here. */
 export function reviewThemeCss(theme: ThemeDefinition): string {
-  const only = onlyAppearance(theme);
+  return pairedThemeCss(theme, theme, onlyAppearance(theme) ?? "system");
+}
+
+export function pairedThemeCss(light: ThemeDefinition | null, dark: ThemeDefinition | null, mode: ThemeAppearance | "system"): string {
   const block = (appearance: ThemeAppearance) => {
-    const lines = Object.entries(windowColours(theme, appearance)).map(([name, value]) => `  --${name}: ${value};`);
+    const lines = Object.entries(windowColours(appearance === "light" ? light : dark, appearance)).map(([name, value]) => `  --${name}: ${value};`);
     return [":root {", ...lines, `  color-scheme: ${appearance};`, "}"].join("\n");
   };
-  if (only !== null) return `${block(only)}\n`;
+  if (mode !== "system") return `${block(mode)}\n`;
   return `${block("light")}\n@media (prefers-color-scheme: dark) {\n${block("dark")}\n}\n`;
 }

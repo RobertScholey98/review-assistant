@@ -9,8 +9,8 @@ import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
-import { applyReviewTheme } from "./appearance/applyReviewTheme";
-import { chosenTheme } from "../core/appearance/themeChoice";
+import { paintAppearance } from "./appearance/applyReviewTheme";
+import { chosenTheme, nativeThemeSource, selectedPair } from "../core/appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
 import { onDesktopClose } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
@@ -95,9 +95,6 @@ export function App({ api }: { api: Api }) {
     },
     [api, prefs?.settings.insights],
   );
-  const theme = prefs === null ? null : chosenTheme(prefs.settings);
-  // Before the paint, so the window never shows one frame in the colours it is leaving.
-  useLayoutEffect(() => applyReviewTheme(theme), [theme]);
   const textSize = prefs?.settings.textSize;
   useLayoutEffect(() => {
     document.documentElement.dataset.textSize = textSize ?? "standard";
@@ -122,6 +119,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [standing, setStanding] = useState<readonly Notice[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("appearance");
+  const [pauseCss, setPauseCss] = useState(false);
+  const light = chosenTheme(prefs.settings, "light");
+  const dark = chosenTheme(prefs.settings, "dark");
+  const mode = nativeThemeSource(prefs.settings);
+  useLayoutEffect(() => paintAppearance(light, dark, mode, pauseCss), [light, dark, mode, pauseCss]);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [newSource, setNewSource] = useState<string | V1Review>("");
   const legacy = typeof newSource === "string" ? undefined : newSource;
@@ -404,13 +406,23 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // Ctrl+, opens Settings, as it does in T3 Code and most desktop apps.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "," && !e.defaultPrevented && !e.repeat && !e.isComposing) {
-        e.preventDefault();
-        if (!find("[data-sheet-context]")) setSettingsOpen(true);
+      if (!(e.ctrlKey || e.metaKey) || e.defaultPrevented || e.repeat || e.isComposing) return;
+      const appearance = e.altKey && e.code === "KeyA";
+      if (!appearance && (e.shiftKey || e.altKey || e.key !== ",")) return;
+      e.preventDefault();
+      if (appearance && e.shiftKey) {
+        const next = { system: "light", light: "dark", dark: "system" } as const;
+        savePrefs({ settings: { theme: next[mode], themePair: selectedPair(prefs.settings) } });
+        return;
       }
+      if (appearance) {
+        setPauseCss(true);
+        setSettingsPage("appearance");
+      }
+      if (appearance || !find("[data-sheet-context]")) setSettingsOpen(true);
     };
     return listen("document", "keydown", onKey);
-  }, []);
+  }, [mode, prefs.settings, savePrefs]);
   // A notification needs the OS's leave, asked for once, when the user has them on.
   useEffect(() => {
     if (prefs.settings.notifications !== "off" && typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission();
@@ -579,10 +591,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         )}
         <SettingsDialog
           open={settingsOpen}
+          cssPaused={pauseCss && !!(light?.css || dark?.css)}
           pageId={settingsPage}
           setPageId={setSettingsPage}
           readModels={api.models}
-          onOpenChange={setSettingsOpen}
+          onOpenChange={open => { setSettingsOpen(open); if (!open) setPauseCss(false); }}
           prefs={prefs}
           save={savePrefs}
           about={about}

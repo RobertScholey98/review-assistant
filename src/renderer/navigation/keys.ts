@@ -11,3 +11,5 @@ export const previousPaneShortcut = mac ? "⇧F6" : "Shift+F6";
 export const confirmShortcut = mac ? "⌘Enter" : "Ctrl+Enter";
 export const askShortcut = mac ? "⌥Enter" : "Alt+Enter";
 export const dictationShortcut = mac ? "⌘⇧D" : "Ctrl+Shift+D";
+export const themeShortcut = mac ? "⌥⌘A" : "Ctrl+Alt+A";
+export const cycleAppearanceShortcut = mac ? "⇧⌥⌘A" : "Ctrl+Alt+Shift+A";
