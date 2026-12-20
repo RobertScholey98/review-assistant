@@ -74,11 +74,14 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const { agent: selected, choose, loading } = useWriter(api, open);
-  const access = ownership === "mine" && selected.access === "write" ? "write" as const : "ask" as const;
-  const agent = { ...selected, access };
+  const [accessChoice, setAccessChoice] = useState<"write" | "ask">();
   const folder = path.trim();
   const pr = (source === "pr");
   const info = repo.kind === "ok" ? repo.info : null;
+  const defaultAccess = !pr && info?.writerAccess === "write" ? "write" : "ask";
+  const access = ownership === "peer" ? "ask" : accessChoice ?? defaultAccess;
+  // Only send Full access explicitly if the reviewer chose it here. Recheck the project default at start.
+  const agent = { ...selected, access: !accessChoice && access === "write" ? undefined : access };
   const recent = Array.from(new Set(reviews.flatMap(r => typeof r.checkoutPath === "string" && r.checkoutPath ? [r.checkoutPath] : []))).slice(0, 3);
   const same = base !== "" && base === tip;
   const manualRefs = info && (!!legacy || info.current === null || info.branches.length < 2);
@@ -122,6 +125,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     pickedPath.current = picked ? value.trim() : "";
     if (picked) pathInput.current?.focus();
     if (folder !== value.trim()) {
+      setAccessChoice(undefined);
       setRepo({ kind: value.trim() ? "reading" : "none" });
       setBase("");
       setTip("");
@@ -135,6 +139,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     else if (!picked.ok) setError(picked.error.message);
   };
   const close = () => {
+    setAccessChoice(undefined);
     setEditing(false);
     setRepo({ kind: folder ? "reading" : "none" });
     setError(null);
@@ -190,7 +195,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
           )}
           {!legacy && !revising && (
             <Segmented aria-label="Comparison source" itemData="plan-source" fit="content" value={source}
-              onValueChange={value => { if (starting) return; setSource(value); setOwnership(value === "local" ? "mine" : "peer"); setError(null); }}
+              onValueChange={value => { if (starting) return; setSource(value); setAccessChoice(undefined); setOwnership(value === "local" ? "mine" : "peer"); setError(null); }}
               options={[
                 { value: "local", label: <span className="flex items-center gap-1.5"><GitBranch className="size-3.5" />{manualRefs ? "Revisions" : "Branches"}</span> },
                 { value: "pr", label: <span className="flex items-center gap-1.5"><GitPullRequest className="size-3.5" />Pull request</span> },
@@ -275,7 +280,11 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                     onChange={event => setInstructions(event.target.value)} data-review-instructions
                     className="max-h-meter min-h-16 w-full resize-y bg-transparent group-has-[[data-plan-writer][aria-expanded=true]]/writer:invisible px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
                     placeholder="What should the writer focus on? (optional)" />}
-                  <WriterFields api={api} scope="plan" agent={agent} choose={choose} disabled={loading || starting} ownership={ownership} />
+                  <WriterFields api={api} scope="plan" agent={{ ...selected, access }} disabled={loading || starting} ownership={ownership}
+                    choose={next => {
+                      if (next.access !== access && (next.access === "ask" || next.access === "write")) setAccessChoice(next.access);
+                      choose(next);
+                    }} />
                 </div>
               </div>
             )}

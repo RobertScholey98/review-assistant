@@ -25,10 +25,11 @@ export const projectEnvironment = z.strictObject({
     "Use a path like /orders or a local address like http://localhost:5173/orders."),
 });
 export type ProjectEnvironment = z.infer<typeof projectEnvironment>;
-export type Project = { id: ProjectId; name: string; path: string; environment: ProjectEnvironment | null };
+export type Project = { id: ProjectId; name: string; path: string; writerAccess?: "ask" | "write"; environment: ProjectEnvironment | null };
 export const saveProject = z.strictObject({
   path: z.string().trim().min(1).max(4096),
   id: z.string().optional(),
   environment: projectEnvironment.nullable(),
+  writerAccess: z.enum(["ask", "write"]).optional(),
 });
 export type ProjectInput = z.infer<typeof saveProject>;

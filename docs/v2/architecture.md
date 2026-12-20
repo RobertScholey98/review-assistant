@@ -92,6 +92,8 @@ Keep arbitrary commands out of renderer input. Use typed operations, bounded out
 
 ## Coordinator and change journal
 
+A project can opt into full writer access for new local reviews of the user's own work and for agent handoffs. The choice is local to the shared Git directory. A handoff cannot select permissions. Peer reviews always use Ask first. Pin the chosen access at creation so changing a project default never changes an existing review.
+
 Give each review a consistent point of contact. A new session reconstructs relevant decisions from durable records. Keep the original request, cited revision and location, batch, work item, dependencies, assignments, tool approvals, attempts, test results and replies linked. Distinguish assignment completion, reviewer acceptance and external publication. Derive Messages and Status from these records.
 
 1. Snapshot pending requests transactionally. Later comments stay pending. Detect duplicates, conflicting requests and overlap with work already in flight. Keep every request identifiable even when combined.

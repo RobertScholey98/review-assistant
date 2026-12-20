@@ -229,6 +229,59 @@ describe("automatic review orchestration", () => {
 });
 
 describe("review-specific provider recovery", () => {
+  it("applies the project choice to new handoffs only and keeps access pinned on each review", async () => {
+    const { service, repo, id, view, bridge, open } = await writer("mine", terra);
+    bridge.finish(bridge.started[0]!.thread);
+    await service.pollAsks();
+    const project = { id: view.project.id, path: repo.root, environment: null };
+    expect((await read(service.repo(repo.root))).writerAccess).not.toBe("write");
+    await read(service.saveProject({ ...project, writerAccess: "write" }));
+    await service.close();
+    const next = open();
+    expect(next.projects()).toMatchObject({ data: [{ writerAccess: "write" }] });
+    expect((await read(next.repo(repo.root))).writerAccess).toBe("write");
+    expect((await read(next.view(id))).agent?.access).toBe("ask");
+    expect(next.agentDefaults()).toMatchObject({ data: { access: "ask" } });
+    const handoff = async (path: string, expected: string) => {
+      const { review } = await read(next.createReview({ title: "From another tool", path, base: "main", tip: "feature", instructions: "Review the change." }));
+      await next.idle();
+      expect(bridge.started.at(-1)!.agent?.access).toBe(expected);
+      bridge.finish(bridge.started.at(-1)!.thread);
+      await next.pollAsks();
+      return review;
+    };
+    const other = makeRepo();
+    other.write("file", "first");
+    other.commit("base");
+    git(other.root, "switch", "-q", "-c", "feature");
+    other.write("file", "second");
+    other.commit("change");
+    await handoff(other.root, "ask");
+    await read(next.saveProject({ ...project, environment: { command: "npm start", previewUrl: "/" } }));
+    const created = await handoff(repo.root, "write");
+    await read(next.saveProject({ ...project, writerAccess: "ask" }));
+    expect((await read(next.view(created))).agent?.access).toBe("write");
+    await handoff(repo.root, "ask");
+  });
+
+  it("keeps peer reviews and explicit Ask first choices supervised in a trusted project", async () => {
+    const { service, repo, view, bridge } = await writer("mine", terra);
+    bridge.finish(bridge.started[0]!.thread);
+    await service.pollAsks();
+    await read(service.saveProject({ id: view.project.id, path: repo.root, environment: null, writerAccess: "write" }));
+    const input = { path: repo.root, base: "main", tip: "feature" };
+    const { token } = await read(inspectPlan(input));
+    const request = { input, title: "Next", token, choice: { kind: "skip" as const, instructions: "" } };
+    for (const [ownership, agent, expected] of [["peer", undefined, "ask"], ["mine", undefined, "write"], ["mine", terra, "ask"]] as const) {
+      await read(service.createPlan({ ...request, ownership, agent }));
+      await service.idle();
+      expect(bridge.started.at(-1)!.agent?.access).toBe(expected);
+      bridge.finish(bridge.started.at(-1)!.thread);
+      await service.pollAsks();
+    }
+    expect(await service.createPlan({ ...request, ownership: "peer", agent: { ...terra, access: "write" } })).toMatchObject({ ok: false });
+  });
+
   it("remembers provider defaults separately without changing an existing writer", async () => {
     const { service, id, open } = await writer("mine", terra);
     const codexDefault = { model: "codex-test", effort: "xhigh" };

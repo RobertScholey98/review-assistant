@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, FolderGit2, FolderOpen, Play, Plus, Settings2 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -16,6 +17,7 @@ function Editor({ api, project, back, saved }: {
   api: Api; project?: Project; back: () => void; saved: (project: Project) => void;
 }) {
   const [path, setPath] = useState(project?.path ?? "");
+  const [access, setAccess] = useState(project?.writerAccess ?? "ask");
   const [setup, setSetup] = useState(project?.environment?.setup ?? "");
   const [command, setCommand] = useState(project?.environment?.command ?? "");
   const [previewUrl, setPreviewUrl] = useState(project?.environment?.previewUrl ?? "");
@@ -35,7 +37,7 @@ function Editor({ api, project, back, saved }: {
     fill(state.suggestion.environment);
   });
   // An answer about one repository must not fill in the setup of another.
-  const choosePath = (next: string) => { suggestion.cancel(); setPath(next); };
+  const choosePath = (next: string) => { suggestion.cancel(); setAccess("ask"); setPath(next); };
   const unavailable = suggestion.model?.ok === false ? suggestion.model.error.message : null;
   const suggest = <Button ref={suggestButton} size="xs" variant="ghost" data-suggest-setup focusableWhenDisabled={!unavailable}
     disabled={busy || !path.trim() || !suggestion.model?.ok || !!suggestion.running}
@@ -55,7 +57,10 @@ function Editor({ api, project, back, saved }: {
     if (custom && !env.success) return setError(env.error.issues[0]?.message ?? "Check your project settings.");
     setBusy(true);
     try {
-      const r = await api.saveProject({ id: project?.id, path, environment: custom && env.success ? env.data : null });
+      const r = await api.saveProject({
+        id: project?.id, path, environment: custom && env.success ? env.data : null,
+        ...(access !== (project?.writerAccess ?? "ask") && { writerAccess: access }),
+      });
       if (!r.ok) setError(r.error.message);
       else saved(r.data);
     } finally { setBusy(false); }
@@ -73,6 +78,18 @@ function Editor({ api, project, back, saved }: {
           <Button onClick={() => void browse()} disabled={busy}><FolderOpen aria-hidden />Browse</Button>
         </div>
       </div>}
+      {(!project || project.writerAccess !== undefined) && (
+        <div className="grid gap-1.5 border-t border-border pt-4">
+          <label className="flex items-center gap-2 font-medium">
+            <Checkbox checked={access === "write"} disabled={busy || !path.trim()} data-project-writer-access
+              aria-describedby="writer-access-hint" onCheckedChange={on => setAccess(on ? "write" : "ask")} />
+            Give new review writers full access
+          </label>
+          <p id="writer-access-hint" className="text-sm text-fg-muted">
+            Writers can run commands and edit files without asking. This applies to your new local reviews and agent handoffs across this repository’s worktrees. Peer reviews still ask.
+          </p>
+        </div>
+      )}
       <div className="grid gap-3 border-t border-border pt-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="mr-auto font-semibold">Development environment</h3>
@@ -156,9 +173,10 @@ export function Projects({ api, reviews, close, create, launch }: {
           <p className="font-mono text-xs text-fg-muted wrap-anywhere">{selected.path}</p>
           <div className="grid gap-1.5">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-semibold">Development environment</h3>
+              <h3 className="font-semibold">Project setup</h3>
               <Button size="xs" variant="ghost" data-edit-project onClick={() => edit(true)}><Settings2 aria-hidden />Edit</Button>
             </div>
+            <p className="text-sm">New review writers · {selected.writerAccess === "write" ? "Full access" : "Ask first"}</p>
             {selected.environment ? <div className="grid gap-1 rounded-md bg-canvas p-3 font-mono text-sm wrap-anywhere">
               {selected.environment.setup && <span>{selected.environment.setup}</span>}
               <span>{selected.environment.command}</span>

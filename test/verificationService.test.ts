@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { renameSync } from "node:fs";
 import { afterAll, expect, it, vi } from "vitest";
 import { inspectPlan } from "../src/core/planning";
 import { Reviews } from "../src/core/reviews";
@@ -35,6 +36,13 @@ it("keeps project setup local to a Git repository across worktrees and restarts"
     expect((await service.saveProject({ id: "different", path: repo.root, environment: null })).ok).toBe(false);
     read(await service.saveProject({ id: project.id, path: project.path, environment: null }));
     expect(read(service.projects())).toEqual([{ ...project, environment: null }]);
+    read(await service.saveProject({ id: project.id, path: other, environment: null, writerAccess: "write" }));
+    expect(read(await service.repo(other)).writerAccess).toBe("write");
+    expect(read(await service.repo(repo.root)).writerAccess).toBe("write");
+    const replacement = makeRepo();
+    renameSync(join(repo.root, ".git"), join(home, "original-git"));
+    renameSync(join(replacement.root, ".git"), join(repo.root, ".git"));
+    expect(read(await service.repo(repo.root)).writerAccess).toBe("ask");
   } finally {
     await service.close();
   }

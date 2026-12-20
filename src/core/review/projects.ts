@@ -1,6 +1,6 @@
 import type { AgentRuntime } from "../agentRuntime";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Project, ProjectInput } from "../verification/projects";
 import { readSetupFacts } from "../verification/setupFacts";
@@ -17,6 +17,16 @@ export const projectIdOf = (gitDir: string): ProjectId => {
   const norm = (process.platform === "win32" ? resolve(gitDir).toLowerCase() : resolve(gitDir)).replaceAll("\\", "/");
   return `p_${createHash("sha256").update(norm).digest("hex").slice(0, 12)}` as ProjectId;
 };
+
+// Linked worktrees share a Git directory. Replacing the repository at its old path must not inherit access.
+function directoryIdentity(gitDir: string): string | null {
+  try {
+    const stat = statSync(gitDir, { bigint: true });
+    return stat.isDirectory() ? [stat.dev, stat.ino, stat.birthtimeNs].join(":") : null;
+  } catch {
+    return null;
+  }
+}
 
 export const newReviewId = (): ReviewId => {
   const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
@@ -36,20 +46,36 @@ export class ReviewProjects {
     this.#setups = new SetupRuns({ bridge, closed: () => ctx.closed, track: work => ctx.track(work), now: () => ctx.now().getTime() });
   }
 
-  projects(): Result<Project[]> {
-    return ok(this.#ctx.store.projects().map(({ id, name, repoPath: path }) => ({ id, name, path, environment: this.#ctx.store.environment(id) })));
+  writerAccess(project: ProjectRow): "ask" | "write" {
+    const saved = this.#ctx.store.writerTrust(project.id);
+    if (!saved) return "ask";
+    const current = directoryIdentity(project.repoGit);
+    return saved === current ? "write" : "ask";
   }
 
-  async saveProject({ id, path, environment }: ProjectInput): Promise<Result<Project>> {
+  projects(): Result<Project[]> {
+    return ok(this.#ctx.store.projects().map(project => ({
+      id: project.id, name: project.name, path: project.repoPath,
+      environment: this.#ctx.store.environment(project.id), writerAccess: this.writerAccess(project),
+    })));
+  }
+
+  async saveProject({ id, path, environment, writerAccess }: ProjectInput): Promise<Result<Project>> {
     const repo = existsSync(path) ? await this.#ctx.git.repoOf(path) : null;
     if (!repo) return fail("not_found", "Choose a folder inside a Git repository.");
     const key = projectIdOf(repo.gitDir);
     if (id && key !== id) return fail("invalid_action", "The repository at this path has changed. Reopen Projects.");
     if (!id && this.#ctx.store.project(key)) return fail("invalid_action", "This repository is already in Projects. Select it to edit its setup.");
-    this.#ctx.store.upsertProject({ id: key, name: repo.name, repoGit: repo.gitDir, repoPath: repo.root }, this.#ctx.at());
-    this.#ctx.store.setPref("environment:" + key, environment);
+    const project = { id: key, name: repo.name, repoGit: repo.gitDir, repoPath: repo.root };
+    const trust = writerAccess === "write" ? directoryIdentity(repo.gitDir) : null;
+    if (writerAccess === "write" && !trust) return fail("invalid_action", "Could not verify this Git directory. Check the project folder.");
+    this.#ctx.store.transaction(() => {
+      this.#ctx.store.upsertProject(project, this.#ctx.at());
+      this.#ctx.store.setPref("environment:" + key, environment);
+      if (writerAccess !== undefined) this.#ctx.store.setPref("writerTrust:" + key, trust);
+    });
     for (const review of this.#ctx.store.reviews()) if (review.projectId === key) this.#ctx.changed(review.id);
-    return ok({ id: key, name: repo.name, path: repo.root, environment });
+    return ok({ id: key, name: repo.name, path: repo.root, environment, writerAccess: this.writerAccess(project) });
   }
 
   /** Asks a model, read-only in the repository's checkout, how the project starts. Nothing is saved and nothing runs. */
@@ -82,7 +108,9 @@ export class ReviewProjects {
 
   async repo(path: string): Promise<Result<RepoInfo>> {
     const info = existsSync(path) ? await this.#ctx.git.info(path) : null;
-    return info === null ? fail("not_found", `${path} is not inside a git repository`) : ok(info);
+    if (!info) return fail("not_found", `${path} is not inside a git repository`);
+    const project = this.#ctx.store.projects().find(p => p.repoPath === info.root);
+    return ok(project ? { ...info, writerAccess: this.writerAccess(project) } : info);
   }
 
   /** The checks every new review passes: a repo, a title, and two refs git can resolve. */
