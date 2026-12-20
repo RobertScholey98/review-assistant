@@ -332,7 +332,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
           control: <Switch aria-label="Show tests and coverage" checked={s.coverageSection !== false} onCheckedChange={on => setting("coverageSection", on)} data-setting-control="coverageSection" /> },
         { id: "furtherLearning", title: "Further learning", description: "Offer optional questions at the end of an item. Learn is always available on selected text.",
           control: <Switch aria-label="Show further learning" checked={s.furtherLearning !== false} onCheckedChange={on => setting("furtherLearning", on)} data-setting-control="furtherLearning" /> },
-        { id: "insights", title: "What Review Assistant remembers", description: "Writing preferences apply across projects. Project knowledge stays with the original project. Only entries you save are included.",
+        { id: "insights", title: "What revdoc remembers", description: "Writing preferences apply across projects. Project knowledge stays with the original project. Only entries you save are included.",
           detail: <Remembered entries={s.insights ?? []} update={entries => setting("insights", entries)} /> },
       ],
     },
@@ -433,7 +433,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       rows: [
         {
           id: "version",
-          title: about === null ? "Review Assistant" : `Review Assistant ${about.version}`,
+          title: about === null ? "revdoc" : `revdoc ${about.version}`,
           description: updateStatus(updates.state, updates.now),
           control:
             move === null ? undefined : (
@@ -539,7 +539,7 @@ export function SettingsDialog({
       setThemeFailure(e.message);
     }
   };
-  // Back to Review Assistant's own colours, without the imported theme. Light or dark stays as the user chose it.
+  // Back to revdoc's own colours, without the imported theme. Light or dark stays as the user chose it.
   const resetTheme = () => {
     setThemeFailure(null);
     save({ settings: { palette: "review", customTheme: null } });

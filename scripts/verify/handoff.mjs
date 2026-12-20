@@ -10,12 +10,12 @@ async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
   const { _electron: electron } = await import("playwright");
   const build = process.env.REVIEW_PREVIEW_ID ?? (process.argv.includes("--preview") ? "preview" : "");
   if (build) assert.match(build, /^(preview|hc-[0-9a-f]{12})$/);
-  const contents = join(root, "release", build, "mac-" + process.arch, "Review Assistant.app/Contents");
+  const contents = join(root, "release", build, "mac-" + process.arch, "revdoc.app/Contents");
   const marker = join(contents, "Resources/app/runtime/preview");
   if (build) assert.equal(readFileSync(marker, "utf8").trim(), build === "preview" ? "private" : build);
   else assert(!existsSync(marker));
   const { ELECTRON_RUN_AS_NODE, DEVELOPER_DIR, ...env } = childEnv;
-  const app = await electron.launch({ executablePath: join(contents, "MacOS/Review Assistant"), env, timeout: 30_000 });
+  const app = await electron.launch({ executablePath: join(contents, "MacOS/revdoc"), env, timeout: 30_000 });
   try {
     const page = await app.firstWindow();
     await page.locator("[data-window-start]").first().waitFor();

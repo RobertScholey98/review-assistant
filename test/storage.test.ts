@@ -126,7 +126,7 @@ describe("one migration transaction for the review database", () => {
 
   it("rechecks compatibility under the lock if another process upgraded first", () => {
     const path = prepare(noIndex);
-    expect(() => writeBeforeLock(path, "PRAGMA user_version = 99")).toThrow(/newer Review Assistant/);
+    expect(() => writeBeforeLock(path, "PRAGMA user_version = 99")).toThrow(/newer revdoc/);
     expect(state(path).review).toBe(99);
     expect(copies(path)).toEqual([]);
   });

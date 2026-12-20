@@ -426,9 +426,9 @@ try {
   await ui.call("POST", "/v1/ui/prefs", { settings: { textProvider: "claudeAgent" } });
   await click("[data-refresh-checks]");
   await find("[data-suggestion]").getByText(/claude-opus-5-5/).waitFor();
-  await suggest(peer, { title: "", body: "LGTM 🦉 Looks like we’re right on time." }, "claude-opus-5-5");
-  await suggest(peer, { title: "", body: "LGTM 🦉 The update interval checks out." }, "claude-opus-5-5");
-  await copy("LGTM 🦉 The tracking interval checks out.");
+  await suggest(peer, { title: "", body: "LGTM! Looks like we’re right on time." }, "claude-opus-5-5");
+  await suggest(peer, { title: "", body: "LGTM! The update interval checks out." }, "claude-opus-5-5");
+  await copy("LGTM! The tracking interval checks out.");
   await shot("10", "The peer can edit and copy a reply");
   check("Copying a reply leaves the repository alone", head() === latest && !git(repo, "status", "--porcelain"));
   // Keep the dialog open while work starts in a different review. There is

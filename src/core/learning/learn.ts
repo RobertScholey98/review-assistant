@@ -326,7 +326,7 @@ export class Learn {
     const tip = await this.#host.tip(review, project).catch(() => null);
     const at = this.#atTip(project, tip);
     const seeded = landed === null ? null : await fromDive(landed.content, at);
-    if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
+    if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
     const gone = noItem();
     if (gone !== null) return gone;
     // A dive written against other code than the tip's can't say it was read at this commit.

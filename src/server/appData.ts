@@ -45,7 +45,7 @@ export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = n
   const id = readFileSync(marker, "utf8").trim();
   env.REVIEW_RUNTIME = "private";
   if (id === "private") return;
-  if (!/^hc-[0-9a-f]{12}$/.test(id)) throw new Error("Unrecognised Review Assistant preview. Check the installed package.");
+  if (!/^hc-[0-9a-f]{12}$/.test(id)) throw new Error("Unrecognised revdoc preview. Check the installed package.");
   if (!env.REVIEW_HOME) env.REVIEW_HOME = reviewHome(env) + "-" + id;
 }
 
@@ -63,7 +63,7 @@ export function checkReviewHome(home: string, initialise = false): void {
     }
   }
   const stored = existsSync(marker) ? readFileSync(marker, "utf8") : "external";
-  if (stored !== profile) throw new Error("This Review Assistant home belongs to a different runtime. Use a separate REVIEW_HOME.");
+  if (stored !== profile) throw new Error("This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.");
 }
 
 /** Where screenshots and diagrams are kept, one file per image, named by its hash. */

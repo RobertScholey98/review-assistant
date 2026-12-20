@@ -30,7 +30,7 @@ export function createApi(token: string) {
       const res = await fetch(path, { method, headers, body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
       return (await res.json()) as Result<T>;
     } catch {
-      return { ok: false, error: { code: "unavailable", message: "Review Assistant's server didn't answer. If it happens again, restart the app." } };
+      return { ok: false, error: { code: "unavailable", message: "revdoc's server didn't answer. If it happens again, restart the app." } };
     }
   }
 

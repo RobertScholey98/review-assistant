@@ -12,7 +12,7 @@ export const onThemeChange = (paint: () => void): (() => void) => {
   return () => { painters.delete(paint); };
 };
 
-/** Paints every window in a theme, or in Review Assistant's own colours for null. Calling it again replaces the last one. */
+/** Paints every window in a theme, or in revdoc's own colours for null. Calling it again replaces the last one. */
 export function applyReviewTheme(theme: ThemeDefinition | null): void {
   // An adopted sheet comes after every sheet in the document, so it wins over design.css at the same specificity.
   if (sheet === null) {

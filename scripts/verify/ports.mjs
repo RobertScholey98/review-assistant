@@ -135,7 +135,7 @@ try {
   assert.equal(portOf(first.origin), usual + 1, "the copy counted up");
   assert.ok(first.took < 5000, "ready in a few seconds, not after " + first.took + " ms");
   assert.equal(await moved.innerText(), `Port ${usual} is in use by another program, so this review's copy runs on port ${usual + 1}. Links in this review open this copy.`);
-  assert.match(await f("[data-verify]").textContent(), new RegExp(`\\[Review Assistant\\] Port ${usual} is in use by another program, so PORT is \\d+ for this run\\.`));
+  assert.match(await f("[data-verify]").textContent(), new RegExp(`\\[revdoc\\] Port ${usual} is in use by another program, so PORT is \\d+ for this run\\.`));
   await shot("verify-moved");
   await shot("verify-moved-dark", "dark");
 

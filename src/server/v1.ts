@@ -66,6 +66,6 @@ export function readV1Archive(home: string, env: NodeJS.ProcessEnv = process.env
       rmSync(temp, { recursive: true, force: true });
     }
   } catch {
-    return { reviews: [], problem: "Couldn’t read the v1 reviews. Close v1 and restart Review Assistant to try again." };
+    return { reviews: [], problem: "Couldn’t read the v1 reviews. Close v1 and restart revdoc to try again." };
   }
 }

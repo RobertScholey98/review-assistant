@@ -6,7 +6,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { diffRows } from "../src/core/changes";
 import { contextLines } from "../src/cli/lines";
-import { PLAN_INTRO } from "../src/core/handoff";
+import { messageLabel, PLAN_INTRO } from "../src/core/handoff";
 import { checkChoice, generationMessage, inspectPlan, type Plan, type ReviewGuide } from "../src/core/planning";
 import { contentHash, emitWorkingCopy, guideIssues, itemChecks, parseWorkingCopy } from "../src/core/workingCopy";
 import type { Excerpt, ItemId, PathGroup, Result, ReviewId, WireFiles } from "../src/core/types";
@@ -107,6 +107,8 @@ describe("planning a migration of 300 screens", () => {
     expect(checkChoice(plan, choice).ok).toBe(true);
     const message = generationMessage(plan, choice);
     expect(message.startsWith(PLAN_INTRO)).toBe(true);
+    expect(messageLabel(message)).toBe("review plan");
+    expect(messageLabel(message.replace("in revdoc.", "in Review Assistant."))).toBe("review plan");
     for (const sha of [plan.base.sha, plan.tip.sha, plan.mergeBase]) expect(message).toContain(sha);
     const source = plan.claims.find(c => c.text.includes("WorkshopScreen03"))?.sha;
     expect(source).toBeDefined();

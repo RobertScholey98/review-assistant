@@ -15,7 +15,7 @@ export function updateMove(state: AppUpdateState | null): UpdateMove {
   return canCheck(state) ? "check" : null;
 }
 
-/** When Review Assistant last looked, as Settings and the update hint say it. */
+/** When revdoc last looked, as Settings and the update hint say it. */
 export function checkedText(checkedAt: string | null, now: number): string {
   if (checkedAt === null) return "Not checked yet";
   const ago = age(checkedAt, now);
@@ -34,15 +34,15 @@ export function updateStatus(state: AppUpdateState | null, now: number): string 
     case "checking":
       return "Checking for updates…";
     case "available":
-      return `Review Assistant ${state.version} is out. Download it when you're ready.`;
+      return `revdoc ${state.version} is out. Download it when you're ready.`;
     case "downloading":
-      return `Downloading Review Assistant ${state.version} · ${state.percent}%`;
+      return `Downloading revdoc ${state.version} · ${state.percent}%`;
     case "ready":
-      return `Review Assistant ${state.version} is downloaded. Restart to install it; quitting installs it too.`;
+      return `revdoc ${state.version} is downloaded. Restart to install it; quitting installs it too.`;
     case "installing":
-      return `Restarting into Review Assistant ${state.version}…`;
+      return `Restarting into revdoc ${state.version}…`;
     case "failed":
-      return state.version === null ? `The last check failed: ${state.message}` : `Review Assistant ${state.version} didn't install: ${state.message}`;
+      return state.version === null ? `The last check failed: ${state.message}` : `revdoc ${state.version} didn't install: ${state.message}`;
   }
 }
 

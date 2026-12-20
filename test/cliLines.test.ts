@@ -202,7 +202,7 @@ describe("what review context prints", () => {
   it("tells an author no round owes anything and no item behind the code that nothing is waiting, and gives it no command", () => {
     const current = FACTS.items.map((item) => ({ ...item, freshness: "current" as const }));
     expect(contextLines(turned({ ...FACTS, rounds: null, items: current })).slice(-2)).toEqual([
-      "No round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.",
+      "No round is waiting on this thread. The user sends the next one from revdoc, and it arrives as a message in this thread.",
       "next: none",
     ]);
   });
@@ -495,7 +495,7 @@ describe("what review context prints for a disposable thread", () => {
   const DISCUSSED: AgentContext = { ...AUTHORED, thread: null, rounds: null, item, discuss, todo: [], next: ["Answer the user in this T3 thread."] };
   const RULES = [
     "This thread is for talk. Change no code, and write nothing to the review.",
-    "What the user decides reaches the code through a request they write in Review Assistant.",
+    "What the user decides reaches the code through a request they write in revdoc.",
     "The user settles this thread themselves, so leave it open.",
     "`review context r_8f2k3a` reads the chain again.",
   ];

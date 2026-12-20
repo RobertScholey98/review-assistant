@@ -6,7 +6,7 @@ import { REVIEW_THEMES, windowColours } from "../../src/core/appearance/reviewTh
 
 describe("selected rows in menus and the review guide", () => {
   for (const theme of [null, ...REVIEW_THEMES]) {
-    it.each(["light", "dark"] as const)(`keeps ${theme?.label ?? "Review Assistant"} text, checks and focus readable in %s`, appearance => {
+    it.each(["light", "dark"] as const)(`keeps ${theme?.label ?? "revdoc"} text, checks and focus readable in %s`, appearance => {
       const colours = windowColours(theme, appearance);
       const row = mixOklab(colours.accent!, 0.12, colours.card!);
       for (const key of ["fg", "fg-muted", "accent", "success", "warning", "danger", "info"]) {

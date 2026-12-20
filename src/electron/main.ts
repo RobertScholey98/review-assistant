@@ -24,13 +24,13 @@ function launchProfile() {
     checkReviewHome(home);
     return home;
   } catch (error) {
-    dialog.showErrorBox("Review Assistant couldn't start", error instanceof Error ? error.message : String(error));
+    dialog.showErrorBox("revdoc couldn't start", error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 }
 
 const home = launchProfile();
-const icon = fileURLToPath(new URL("assets/owl.png", packageRoot()));
+const icon = fileURLToPath(new URL("assets/icon.png", packageRoot()));
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
 // scopes the single-instance lock to one home, so a test app on a temp home never focuses the user's window.
 app.setPath("userData", join(home, "electron"));
@@ -117,7 +117,7 @@ async function run(): Promise<void> {
       const picked = window === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(window, options);
       return picked.canceled ? null : (picked.filePaths[0] ?? null);
     };
-    const updates = updatesOff("Automatic updates are off for Review Assistant v2.");
+    const updates = updatesOff("Automatic updates are off for revdoc v2.");
     // The theme the user picks is the native one, so the page's prefers-color-scheme and the title bar overlay follow it,
     // the same way they follow the OS. A palette can change with no change of native theme, so the frame is painted here too.
     const onSettings = (next: AppSettings) => {
@@ -129,7 +129,7 @@ async function run(): Promise<void> {
     };
     server = await startServer({ home, updates, pickFolder, onSettings });
   } catch (e) {
-    dialog.showErrorBox("Review Assistant couldn't start", e instanceof Error ? e.message : String(e));
+    dialog.showErrorBox("revdoc couldn't start", e instanceof Error ? e.message : String(e));
     app.exit(1);
     return;
   }
@@ -172,7 +172,7 @@ async function run(): Promise<void> {
     height: 900,
     minWidth: 1100,
     minHeight: 720,
-    title: "Review Assistant",
+    title: "revdoc",
     // The browser pane hosts pages under test in a <webview>; browser.ts overrules everything such a tag asks for.
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true,
       preload: join(__dirname, "preload.cjs"),

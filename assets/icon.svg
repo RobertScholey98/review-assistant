@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#dc2626"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">RA</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="1024" height="1024">
+  <style>
+    @media (prefers-color-scheme: dark) { .lines { fill: #f2f1ee; } }
+  </style>
+  <path class="lines" fill="#1b1b1a" d="M8 10H53L47 21H8ZM8 43H41L35 54H8Z"/>
+  <path fill="#ff592d" d="M20 26H60L54 38H20Z"/>
 </svg>

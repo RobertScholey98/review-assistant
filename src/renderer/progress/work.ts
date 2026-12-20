@@ -125,7 +125,7 @@ const outcomes: Record<Outcome, string> = {
 
 export function requestOutcome(r: CoordinatedRequest) {
   const result = r.outcome ? outcomes[r.outcome] : r.replySeq != null ? "Reply received · Awaiting checks" : "Outstanding";
-  if (r.recovered) return result + " · Reply recovered by Review Assistant";
+  if (r.recovered) return result + " · Reply recovered by revdoc";
   if (r.claim === "question" && r.outcome !== "asked") return result + " · Writer asked a question";
   if (r.claim === "none" && r.outcome === "changed") return result + " · Writer reported no change";
   return result;
@@ -175,7 +175,7 @@ export function retryDescription({ replies, work, retry }: Recovery) {
   const parts: string[] = [];
   if (replies.length) {
     const count = replyCount(replies);
-    parts.push("Review Assistant will rebuild " + (count === 1 ? "one missing reply" : count + " missing replies") +
+    parts.push("revdoc will rebuild " + (count === 1 ? "one missing reply" : count + " missing replies") +
       " from existing commits. " + (work.length ? "Committed requests won’t be sent again." : "No writer will run or change code."));
   }
   if (work.length) parts.push("Only " + (work.length === 1 ? "one unfinished request goes" : work.length + " unfinished requests go") +

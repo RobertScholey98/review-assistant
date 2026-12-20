@@ -1,4 +1,4 @@
 interface:
   display_name: "Start Review"
-  short_description: "Hand finished work to an independent Review Assistant author"
-  default_prompt: "Use $start-review to hand this branch to Review Assistant for an independent review."
+  short_description: "Hand finished work to an independent revdoc author"
+  default_prompt: "Use $start-review to hand this branch to revdoc for an independent review."

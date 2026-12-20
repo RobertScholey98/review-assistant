@@ -1,13 +1,13 @@
 ---
 name: use-review
-description: Write or update an existing Review Assistant review in the app’s own writer session when a turn starts with `[review]`. Use start-review to request an independent review from another coding tool.
+description: Write or update an existing revdoc review in the app’s own writer session when a turn starts with `[review]`. Use start-review to request an independent review from another coding tool.
 ---
 
 # Use Review
 
-You are the writer for an existing Review Assistant review. The review explains the committed changes from the base to the tip. Organise it in chapters of items, each covering one behaviour or decision the user can judge. The app reads diffs from Git and keeps the user's decisions.
+You are the writer for an existing revdoc review. The review explains the committed changes from the base to the tip. Organise it in chapters of items, each covering one behaviour or decision the user can judge. The app reads diffs from Git and keeps the user's decisions.
 
-Use the bundled CLI path and `REVIEW_HOME` supplied by the app on every command. Read [the review loop](references/review-loop.md) before starting. Never attach a caller’s session or create a second review. If you are outside Review Assistant and the user requests a review, use the start-review skill to run `review handoff` once.
+Use the bundled CLI path and `REVIEW_HOME` supplied by the app on every command. Read [the review loop](references/review-loop.md) before starting. Never attach a caller’s session or create a second review. If you are outside revdoc and the user requests a review, use the start-review skill to run `review handoff` once.
 
 Match the first line of the app’s message to the work below.
 
@@ -82,7 +82,7 @@ The user sent this thread, the review's author, work on the review itself. A rou
 
 ## Boundaries
 
-- Reach Review Assistant only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant-v2` on Windows, `~/Library/Application Support/review-assistant-v2` on macOS or `~/.config/review-assistant-v2` on Linux) belongs to the app, so leave it unread and unwritten.
+- Reach revdoc only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant-v2` on Windows, `~/Library/Application Support/review-assistant-v2` on macOS or `~/.config/review-assistant-v2` on Linux) belongs to the app, so leave it unread and unwritten.
 - In `review.json`, edit only `chapters`, `items`, `path`, `pr` and `guide`. The other fields belong to the app.
 - Merge, rebase or push a thread's branch only when the user asks.
 - Run `review remove` only when the user asks, or on an item you wrote earlier in the same thread.

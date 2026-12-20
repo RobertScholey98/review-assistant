@@ -42,7 +42,7 @@ type Host = {
   at(): string;
 };
 
-const CLOSING = "Review Assistant is closing.";
+const CLOSING = "revdoc is closing.";
 /** How many readings an unknown session gets before it waits for the user. The runtime may carry on a cancelled run three minutes later. */
 const UNKNOWN_POLLS = 80;
 const WORKING = new Set(["starting", "preparing", "running"]);

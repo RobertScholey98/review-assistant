@@ -28,7 +28,7 @@ describe("the browser pane's address bar", () => {
 
   it("never reads an address as the app's own server, whatever name the machine goes by", () => {
     for (const typed of ["127.0.0.1:41873", "http://127.0.0.1:41873/#ui=token", "localhost:41873/v1/ui/reviews", "http://[::1]:41873/", "https://127.0.0.1:41873/", "http://rebind.example.test:41873/"]) {
-      expect(readAddress(typed, APP), typed).toEqual({ kind: "refused", reason: "That address is Review Assistant itself." });
+      expect(readAddress(typed, APP), typed).toEqual({ kind: "refused", reason: "That address is revdoc itself." });
     }
     expect(readAddress("127.0.0.1:41874", APP).kind).toBe("ok");
   });

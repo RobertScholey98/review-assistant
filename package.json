@@ -1,8 +1,8 @@
 {
-  "name": "review-assistant",
+  "name": "revdoc",
   "version": "0.1.0",
   "private": true,
-  "description": "A living code review attached to T3 Code threads",
+  "description": "Guided code reviews with independent Codex or Claude sessions",
   "type": "module",
   "main": "dist/electron/main.cjs",
   "engines": {

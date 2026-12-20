@@ -399,7 +399,7 @@ describe("listing the models", () => {
     const { bridge, runtime } = fixture({ modelsMs: 200 });
     expect(await bridge.models({ start: true })).toMatchObject({ problem: expect.stringContaining("hasn't finished"), providers: [{ source: "none" }, { source: "none" }] });
     await runtime.close();
-    expect((await bridge.models({ start: true })).problem).toBe("Review Assistant is closing.");
+    expect((await bridge.models({ start: true })).problem).toBe("revdoc is closing.");
   });
 });
 

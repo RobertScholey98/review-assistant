@@ -106,7 +106,7 @@ const LATER = "2026-01-02T00:00:00.000Z";
 const NOON = "2026-01-01T12:00:00.000Z";
 const START_ERROR = "t3 did not answer within 15 s";
 /** What a start reads once the app has closed before T3 answered it. */
-const UNANSWERED = "Review Assistant closed before it could confirm the session started. Check Activity before retrying.";
+const UNANSWERED = "revdoc closed before it could confirm the session started. Check Activity before retrying.";
 const CONTENT = JSON.stringify({
   chapter: 1,
   title: "Constants grow a fourth",
@@ -455,7 +455,7 @@ describe("a database from v0.1", () => {
       [7, "A snapshot whose link isn't words", T3(7), null, { kind: "started" }],
       [6, "A snapshot with an empty link", T3(6), null, { kind: "started" }],
       [5, "A snapshot with no link", T3(5), null, { kind: "started" }],
-      [4, "Still starting when the app closed", null, null, { kind: "start_failed", error: "Review Assistant closed before it could confirm the session started. Check Activity before retrying." }],
+      [4, "Still starting when the app closed", null, null, { kind: "start_failed", error: "revdoc closed before it could confirm the session started. Check Activity before retrying." }],
       [3, "Lost, with a snapshot that isn't JSON", T3(3), null, { kind: "closed" }],
       [2, "Never checked", T3(2), null, { kind: "started" }],
       [1, "Checked by the old tracker", T3(1), LINK, { kind: "started" }],
@@ -625,7 +625,7 @@ describe("a database from v0.1", () => {
     const { home, dbPath } = v1Home();
     // A folder where the copy is first written is in its way.
     mkdirSync(join(home, "review.v1.db.tmp"));
-    expect(() => open(home)).toThrow(/^Review Assistant couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
+    expect(() => open(home)).toThrow(/^revdoc couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
     const db = new DatabaseSync(dbPath);
     expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
     expect(db.prepare("SELECT text FROM note").all()).toEqual([{ text: "Running the unit tests" }]);
@@ -822,7 +822,7 @@ describe("a database from before reviews were settled", () => {
     const { home, dbPath } = v2Home();
     // A folder where the copy is first written is in its way.
     mkdirSync(join(home, "review.v2.db.tmp"));
-    expect(() => open(home)).toThrow(/^Review Assistant couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
+    expect(() => open(home)).toThrow(/^revdoc couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
     const db = new DatabaseSync(dbPath);
     expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 2 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "archived_at"]);
@@ -900,7 +900,7 @@ describe("a database from before reviews had a reading order", () => {
     const { home, dbPath } = v3Home();
     // A folder where the copy is first written is in its way.
     mkdirSync(join(home, "review.v3.db.tmp"));
-    expect(() => open(home)).toThrow(/^Review Assistant couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
+    expect(() => open(home)).toThrow(/^revdoc couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
     const db = new DatabaseSync(dbPath);
     expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(V3_COLUMNS);
@@ -1033,7 +1033,7 @@ describe("a database from before dives", () => {
     const { home, dbPath } = v4Home();
     // A folder where the copy is first written is in its way.
     mkdirSync(join(home, "review.v4.db.tmp"));
-    expect(() => open(home)).toThrow(/^Review Assistant couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
+    expect(() => open(home)).toThrow(/^revdoc couldn't save a copy of .+review\.db before bringing it up to date, so it left it as it was: /);
     const db = new DatabaseSync(dbPath);
     expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'dive%'").all()).toEqual([]);
@@ -1541,7 +1541,7 @@ describe("a database a newer build wrote", () => {
       () => "started",
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );
-    expect(refused).toMatch(/review\.db was written by a newer Review Assistant\. Its data is at version 99, and this build reads up to version \d+\. Update Review Assistant to open it\.$/);
+    expect(refused).toMatch(/review\.db was written by a newer revdoc\. Its data is at version 99, and this build reads up to version \d+\. Update revdoc to open it\.$/);
 
     const db = new DatabaseSync(dbPath);
     expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 99 });

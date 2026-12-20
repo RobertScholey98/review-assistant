@@ -178,7 +178,7 @@ describe("saysPortInUse", () => {
     for (const line of ["Error: listen EADDRINUSE: address already in use 127.0.0.1:3000", "Error: listen EADDRINUSE: address already in use :::3000", "Error: Port 3000 is already in use", "OSError: [Errno 48] Address already in use", "Error: That port is already in use.", "Something is already running on port 3000."]) {
       expect(saysPortInUse(line, 3000), line).toBe(true);
     }
-    for (const line of ["Error: listen EADDRINUSE: address already in use :::8080", "Port 3000 is in use, trying another one...", "Port 3000 is already in use, trying 3001 instead.", "ready on http://localhost:3000", "[Review Assistant] Port 3000 is in use by another program, so PORT is 51234 for this run."]) {
+    for (const line of ["Error: listen EADDRINUSE: address already in use :::8080", "Port 3000 is in use, trying another one...", "Port 3000 is already in use, trying 3001 instead.", "ready on http://localhost:3000", "[revdoc] Port 3000 is in use by another program, so PORT is 51234 for this run."]) {
       expect(saysPortInUse(line, 3000), line).toBe(false);
     }
   });

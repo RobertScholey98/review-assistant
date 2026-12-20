@@ -47,7 +47,7 @@ export function entryDetails(review: ReviewView, chain: ListedChain | ChainView,
     direct, targets: writer ? requests : questions,
     recovered, requestLabel,
     session: recovered ? undefined : replySession(review, chain, entry),
-    label: recovered ? "Recovered by Review Assistant" : entryLabel(entry, chain),
+    label: recovered ? "Recovered by revdoc" : entryLabel(entry, chain),
     text: replyText(entry.text, recovered),
   };
 }

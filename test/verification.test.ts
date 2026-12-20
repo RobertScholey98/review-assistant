@@ -1058,8 +1058,8 @@ describe("closing", () => {
     const count = told.length;
     await closed;
     expect(pids.map(running)).toEqual([false, false]);
-    expect(await view).toBe("Review Assistant is closing.");
-    expect(await refusal(v, { kind: "run_tests", plan: "test", token: "" })).toBe("Review Assistant is closing.");
+    expect(await view).toBe("revdoc is closing.");
+    expect(await refusal(v, { kind: "run_tests", plan: "test", token: "" })).toBe("revdoc is closing.");
     expect(told.length).toBe(count);
     expect(v.close()).toBe(closed);
 
@@ -1072,7 +1072,7 @@ describe("closing", () => {
     const actions = [await consent(v, "start_service", "dev"), await consent(v, "run_tests", "test")];
     const answers = actions.map((action) => refusal(v, action));
     await v.close();
-    expect(await Promise.all(answers)).toEqual(["Review Assistant is closing.", "Review Assistant is closing."]);
+    expect(await Promise.all(answers)).toEqual(["revdoc is closing.", "revdoc is closing."]);
     expect(db.prepare("SELECT count(*) AS n FROM verification_run").get()?.n).toBe(0);
     expect(existsSync(sign("server.pid"))).toBe(false);
   });

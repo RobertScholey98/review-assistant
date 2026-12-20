@@ -1,6 +1,6 @@
 # The review loop
 
-Review Assistant stores reviews in its own database. You edit a disposable working copy that `pull` writes and `commit` reads. The user's approvals, their comments and their threads live in the app, never in the working copy. Diffs, line counts and the file map come from git each time the app looks, so nothing you write stores them.
+revdoc stores reviews in its own database. You edit a disposable working copy that `pull` writes and `commit` reads. The user's approvals, their comments and their threads live in the app, never in the working copy. Diffs, line counts and the file map come from git each time the app looks, so nothing you write stores them.
 
 ## Commands
 
@@ -18,7 +18,7 @@ review reply    <review> <chain> [--assignment <number>] [--outcome changed|unch
 - Run `pull`, `validate` and `commit` from the root of your checkout, so their default `.review/<review>` is one folder. `pull` writes a `.gitignore` there, so the copy stays out of git.
 - When the thread's first message gives a `node "<path>"` form, that is the `review` command in this thread. When it names `REVIEW_HOME`, set it on every command.
 - Text output is compiler-style and enough to act on. Add `--json` when you need a field exactly, or the whole list of uncovered files, which the text output cuts at 60. It prints one `{ "ok": true, "data": … }` or `{ "ok": false, "error": { "code", "message", … } }`.
-- Exit codes are 0 for ok, 1 when the server rejected the request, 2 for bad usage and 3 when the app is unavailable. On 3, tell the user in one line that Review Assistant isn't reachable and stop.
+- Exit codes are 0 for ok, 1 when the server rejected the request, 2 for bad usage and 3 when the app is unavailable. On 3, tell the user in one line that revdoc isn't reachable and stop.
 - `validate` gives a commit's errors and warnings and saves nothing. A commit that changes an item saves a new revision of it, warnings included, so validate first and commit once.
 
 ## The message

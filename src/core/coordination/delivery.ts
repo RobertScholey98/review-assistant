@@ -208,7 +208,7 @@ export class Delivery {
     } catch (e) {
       return fail("git_unavailable", `Git can't read the checkout: ${reason(e)}`);
     }
-    if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
+    if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
     const refused = this.#store.transaction((): string | null => {
       const chains = this.#store.reviewChains(id);
       if (batchToken && batchToken !== pendingToken(id, tip, chains)) return CHANGED;
@@ -261,7 +261,7 @@ export class Delivery {
           if (this.#host.closed()) return;
           // Before the message was stored as on its way, nothing left the app. After, a writer may have it.
           if (this.#book.assignment(next.id)?.state === "preparing") this.#book.hold(next.id, "checkout", `The checkout couldn't be read: ${reason(e)}`);
-          else this.#book.uncertain(next.id, `Review Assistant couldn't finish sending this (${reason(e)}). A writer may have it.`);
+          else this.#book.uncertain(next.id, `revdoc couldn't finish sending this (${reason(e)}). A writer may have it.`);
         }
         this.#host.changed(next.review);
       }
@@ -608,7 +608,7 @@ export class Delivery {
           } catch (e) {
             return fail("git_unavailable", `Git can't read the branch, so no reply was written: ${reason(e)}`);
           }
-          if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
+          if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
           this.#reconcile(now, commits);
           now = this.#book.assignment(id);
           if (now === null) return fail("not_found", `there is no assignment ${id}`);
@@ -624,7 +624,7 @@ export class Delivery {
       if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
       if (tip.tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then retry.`);
       const home = await checkoutOf(tip.tipCheckout);
-      if (this.#host.closed()) return fail("unavailable", "Review Assistant is closing.");
+      if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
       this.#book.rehome(id, home, review.tip);
       this.#book.requeue(id, fresh);
       return ok(null);

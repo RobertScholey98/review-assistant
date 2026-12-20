@@ -74,10 +74,10 @@ describe("recovery at the selected attempt", () => {
 
   it("finds the recovered response by its entry, even after a later message", () => {
     const current = { ...view(), itemChains: [{ n: ref.chain, entries: [
-      { kind: "reply", seq: 2, text: "Recovered by Review Assistant. **Saved** in `abcd`." },
+      { kind: "reply", seq: 2, text: "Recovered by revdoc. **Saved** in `abcd`." },
       { kind: "reply", seq: 4, text: "An unrelated reply" },
     ] }] } as unknown as ReviewView;
-    expect(recoveredResponse(current, { ...ref, recovered: true, replySeq: 2 })).toBe("Recovered by Review Assistant. Saved in abcd.");
+    expect(recoveredResponse(current, { ...ref, recovered: true, replySeq: 2 })).toBe("Recovered by revdoc. Saved in abcd.");
     expect(recoveredResponse(current, { ...ref, recovered: false, replySeq: 2 })).toBeUndefined();
   });
 });
@@ -173,7 +173,7 @@ describe("individual decisions and linked conversations", () => {
     const request = { ...task.requests[0]!, outcome: "changed", claim: "question", replySeq: 2, commits: ["cafe1234"], commitFiles: { cafe1234: ["report.ts"] } } as const;
     expect(requestOutcome(request)).toMatch(/Committed locally.*asked a question/);
     expect(requestOutcome({ ...request, claim: "none" })).toMatch(/reported no change/);
-    expect(requestOutcome({ ...request, claim: null, recovered: true })).toContain("Review Assistant");
+    expect(requestOutcome({ ...request, claim: null, recovered: true })).toContain("revdoc");
     const assignment = { ...task, head: "start", requests: [request] };
     expect(matchesWork(view(), assignment, "report.ts")).toBe(true);
     expect(matchesWork(view(), assignment, "cafe")).toBe(true);

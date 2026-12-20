@@ -5,11 +5,11 @@
 import { reason } from "./types";
 
 /** The note on a start the app never heard back from. T3 may or may not have made the thread, and nothing here can tell. */
-export const CLOSED_BEFORE_START = "Review Assistant closed before it could confirm the session started. Check Activity before retrying.";
+export const CLOSED_BEFORE_START = "revdoc closed before it could confirm the session started. Check Activity before retrying.";
 /** The note on a send the app never heard back from. */
-export const CLOSED_MID_SEND = "Review Assistant closed while sending this. The message may have arrived. Check Activity before retrying.";
+export const CLOSED_MID_SEND = "revdoc closed while sending this. The message may have arrived. Check Activity before retrying.";
 /** The note on a send that threw before T3 answered. */
-export const unfinished = (e: unknown): string => `Review Assistant couldn't finish sending this (${reason(e)}). The message may have arrived. Check Activity before retrying.`;
+export const unfinished = (e: unknown): string => `revdoc couldn't finish sending this (${reason(e)}). The message may have arrived. Check Activity before retrying.`;
 
 export class Lanes {
   readonly #lanes = new Map<string, Promise<void>>();

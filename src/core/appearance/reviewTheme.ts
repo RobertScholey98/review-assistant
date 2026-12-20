@@ -1,5 +1,5 @@
 /**
- * T3 themes as Review Assistant's own colour tokens. A theme replaces the solid tokens in design.css and nothing else:
+ * T3 themes as revdoc's own colour tokens. A theme replaces the solid tokens in design.css and nothing else:
  * the derived ones (hover, selected, the subtle fills) are var() mixes there, so they follow by themselves.
  */
 import { mixOklab, solidColours } from "../design";
@@ -27,10 +27,10 @@ const T3_CODE_THEME: ThemeDefinition = {
   variants: { dark: T3_CODE_DARK_THEME_COLORS },
 };
 
-/** The themes that come with the app, beside Review Assistant's own colours, which are no theme at all (null). */
+/** The themes that come with the app, beside revdoc's own colours, which are no theme at all (null). */
 export const REVIEW_THEMES: readonly ThemeDefinition[] = [T3_CODE_THEME, ...BUILT_IN_THEMES];
 
-/** Every token a theme sets. The elevations and the shade stay Review Assistant's, for the appearance shown. */
+/** Every token a theme sets. The elevations and the shade stay revdoc's, for the appearance shown. */
 export type ReviewThemeToken =
   | "app" | "canvas" | "card" | "raised" | "muted"
   | "fg" | "fg-muted" | "border" | "border-strong" | "ring"
@@ -45,8 +45,8 @@ const TEXT = 4.5;
 const RING = 3;
 
 /**
- * One T3 palette as Review Assistant's tokens. T3 gives its sidebar and its chat their own text colours, where Review
- * Assistant writes one `fg` on every surface. So a surface on the other side of light and dark from the canvas, such as
+ * One T3 palette as revdoc's tokens. T3 gives its sidebar and its chat their own text colours, where revdoc
+ * writes one `fg` on every surface. So a surface on the other side of light and dark from the canvas, such as
  * a dark sidebar beside a light editor, takes the canvas colour, and each text colour moves in lightness only as far as
  * it must to read on them all.
  */
@@ -90,7 +90,7 @@ export function reviewThemeColours(colors: ThemeColors): ReviewThemeColours {
     "inverse-fg": canvas,
     accent,
     "accent-fg": readableThemeColorOn(solid("accentForeground"), [accent], TEXT),
-    // T3 has no role for success or for plain information, so these keep Review Assistant's hues.
+    // T3 has no role for success or for plain information, so these keep revdoc's hues.
     success: ink(own["success"]!, rows),
     info: ink(own["info"]!, rows),
     warning: ink(solid("warningForeground"), rows),
@@ -104,7 +104,7 @@ export function onlyAppearance(theme: ThemeDefinition): ThemeAppearance | null {
   return getThemeColorsForAppearance(theme, other) === null ? theme.appearance : null;
 }
 
-/** Every solid token for one appearance, in a theme or in Review Assistant's own colours for null. */
+/** Every solid token for one appearance, in a theme or in revdoc's own colours for null. */
 export function windowColours(theme: ThemeDefinition | null, appearance: ThemeAppearance): Readonly<Record<string, string>> {
   const own = solidColours(appearance);
   return theme === null ? own : { ...own, ...reviewThemeColours(getThemeColorsForAppearance(theme, appearance) ?? theme.colors) };

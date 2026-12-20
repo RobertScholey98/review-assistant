@@ -1,4 +1,4 @@
-# Review Assistant v2
+# revdoc v2
 
 This is the target product contract for the v2 branch. The [delivery checklist](delivery.md) distinguishes working features from design decisions. The v1 documents describe the compatibility path.
 

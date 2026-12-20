@@ -1,5 +1,5 @@
 /**
- * Built Review Assistant window → private service → installed provider CLIs → simulated loopback model.
+ * Built revdoc window → private service → installed provider CLIs → simulated loopback model.
  * After building the app and runtime:
  *   esbuild scripts/verify/provider-window.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/verify-provider-window.mjs
  *   node dist/verify-provider-window.mjs [output-directory]
@@ -379,7 +379,7 @@ for (const provider of ["codex", "claudeAgent"] as const) {
   await run(provider);
   if (!output) continue;
   const report = {
-    simulated: ["model"], description: "Local simulated model endpoints, installed provider CLIs, private runtime and built Review Assistant renderer.",
+    simulated: ["model"], description: "Local simulated model endpoints, installed provider CLIs, private runtime and built revdoc renderer.",
     checks, files, errors,
   };
   writeFileSync(join(output, "provider-window.json"), JSON.stringify(report, (_, v) => typeof v === "string" ? clean(v) : v, 2) + "\n");

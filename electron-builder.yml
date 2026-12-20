@@ -1,17 +1,17 @@
 # npm run dist packages the app and its native runtime for the host platform and CPU.
 appId: io.github.robertscholey98.review-assistant
 # src/core/installedApp.ts finds the executable by this name, so the two change together.
-productName: Review Assistant
-artifactName: review-assistant-${version}-${os}-${arch}.${ext}
+productName: revdoc
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 directories:
   output: release
 # Agents run the CLI as `node <install>/resources/app/bin/review.mjs`, and node can't read inside an asar archive.
 asar: false
 afterPack: ./scripts/after-pack.mjs
-icon: assets/owl.png
+icon: assets/icon.png
 files:
   - package.json
-  - assets/owl.png
+  - assets/icon.png
   - bin/**
   # Only ship the application entry points. Local verification bundles, mock
   # providers and optional screenshot outputs share this build directory.

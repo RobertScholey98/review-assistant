@@ -1042,7 +1042,7 @@ const threadListCommand = Command.make("list", {
   ),
 );
 
-// Review Assistant frames private files on stdin. The short-lived upload tokens and
+// revdoc frames private files on stdin. The short-lived upload tokens and
 // the launch belong to the same MCP session. No local path is passed to a provider.
 const reviewEnvelope = Schema.fromJsonString(Schema.Struct({
   message: Schema.String,

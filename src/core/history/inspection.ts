@@ -94,7 +94,7 @@ async function blocked(ctx: Inspection, selected: HistoryCommit, parents: string
   const { db, review, live } = ctx;
   const folder = live.tipCheckout;
   if (db.records.get(review.id, "settings", "ownership") === "peer") return "Reverts are disabled on someone else’s review.";
-  if (selected.origin === "other") return "Only changes recorded by Review Assistant can be reverted here.";
+  if (selected.origin === "other") return "Only changes recorded by revdoc can be reverted here.";
   if (parents.length !== 1) return "Merge commits need a manual revert.";
   if (live.git.kind !== "ok") return live.git.reason;
   if (!folder) return "Check out the reviewed branch to revert this change.";
@@ -181,7 +181,7 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
         ...(answer.later.length ? { later: answer.later } : {}),
       };
     } else if (selected.origin === "other") {
-      revert = { reason: "Only changes recorded by Review Assistant can be reverted here." };
+      revert = { reason: "Only changes recorded by revdoc can be reverted here." };
     }
   }
   return { path, head, base, points, commits, from, to, selected: selected?.sha, ...(subsequent && { subsequent }), reverse, files, diff, revert };

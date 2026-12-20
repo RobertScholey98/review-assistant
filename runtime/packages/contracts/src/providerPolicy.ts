@@ -23,7 +23,7 @@ export const ProviderSandboxMode = Schema.Literals([
 export type ProviderSandboxMode = typeof ProviderSandboxMode.Type;
 
 export const RuntimeMode = Schema.Literals([
-  /** Review Assistant: reads the workspace and answers. Never asks, writes, delegates or reaches MCP. */
+  /** revdoc: reads the workspace and answers. Never asks, writes, delegates or reaches MCP. */
   "read-only",
   "approval-required",
   "auto-accept-edits",

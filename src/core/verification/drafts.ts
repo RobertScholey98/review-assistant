@@ -16,7 +16,7 @@ const bounded = (rows: readonly string[], n: number) => rows.length <= n ? rows 
 export function localDraft(view: ReviewView, head: string, tests: string[], current: boolean): PrDescription {
   const short = head.slice(0, 8);
   if (view.ownership === "peer") {
-    return { title: "", body: "LGTM 🦉 I gave " + short + " a second look. " + tests.join(", ") + " passed." };
+    return { title: "", body: "LGTM! I gave " + short + " a second look. " + tests.join(", ") + " passed." };
   }
   const fresh = view.items.filter(i => i.freshness === "current").map(i => single(i.title));
   const edits = view.files.filter(f => !f.items.length || f.items.some(id => !view.items.some(i => i.id === id && i.freshness === "current")));

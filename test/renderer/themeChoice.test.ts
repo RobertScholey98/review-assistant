@@ -21,7 +21,7 @@ it("stores the review sidebar mode independently of the review's docked state", 
 });
 
 describe("the colours Settings holds", () => {
-  it("are Review Assistant's own until the user picks others, whatever light or dark they chose before", () => {
+  it("are revdoc's own until the user picks others, whatever light or dark they chose before", () => {
     const before = readPrefs([{ key: "setting.theme", json: '"dark"' }]).settings;
     expect(before).toMatchObject({ theme: "dark", palette: "review", customTheme: null });
     expect(chosenTheme(before)).toBeNull();
@@ -43,7 +43,7 @@ describe("the colours Settings holds", () => {
     expect(reset.settings).toEqual(settings({ theme: "light" }));
   });
 
-  it("stand back to Review Assistant's when the stored theme can't be read", () => {
+  it("stand back to revdoc's when the stored theme can't be read", () => {
     const rows = [
       { key: "setting.palette", json: '"custom"' },
       { key: "setting.customTheme", json: JSON.stringify({ ...night, colors: { canvas: "#fff" } }) },

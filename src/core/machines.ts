@@ -1141,7 +1141,7 @@ export function readInText(readIn: TipLocation, tip: string): string {
 /** What a disposable thread is told of what it may do, in its first message and in `review context`. */
 export const discussRules = (review: ReviewId): readonly string[] => [
   "This thread is for talk. Change no code, and write nothing to the review.",
-  "What the user decides reaches the code through a request they write in Review Assistant.",
+  "What the user decides reaches the code through a request they write in revdoc.",
   "The user settles this thread themselves, so leave it open.",
   `\`review context ${review}\` reads the chain again.`,
 ];
@@ -1266,7 +1266,7 @@ export function snippetInFile(code: string, fileText: string): boolean {
 // ---- which thread may run which command ----
 
 /** What a disposable thread is told when it would write to the review. It names how a change is asked for. */
-export const DISCUSS_WRITES_NOTHING = "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in Review Assistant.";
+export const DISCUSS_WRITES_NOTHING = "This thread is for talk, so it writes nothing to the review: the user asks for a change by writing a request in revdoc.";
 /** What a dive's agent is told when it would write an item. */
 export const DIVE_WRITES_NO_ITEM = "A dive's thread answers a question. It writes no item.";
 /** What an Ask's agent is told when it would read an item to write it, or write one. */
@@ -1331,7 +1331,7 @@ export type TurnAt = {
 };
 
 /** What an author no round owes anything is told. It has no command to run until the next round arrives. */
-export const NOTHING_WAITING = "No round is waiting on this thread. The user sends the next one from Review Assistant, and it arrives as a message in this thread.";
+export const NOTHING_WAITING = "No round is waiting on this thread. The user sends the next one from revdoc, and it arrives as a message in this thread.";
 
 /** How many items behind the code `next` names, one pull each. The rest are listed above it. */
 export const ITEM_PULLS = 5;

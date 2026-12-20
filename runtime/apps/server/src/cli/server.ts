@@ -54,7 +54,7 @@ const runServerCommand = Effect.fnUntraced(function* (
         "Project paths cannot end in whitespace. Rename the folder or start T3 Code from another directory.",
     });
   }
-  // Review Assistant owns the IPC pipe. A crash closes it on Windows as well as Unix.
+  // revdoc owns the IPC pipe. A crash closes it on Windows as well as Unix.
   const privateLaunch = (yield* HostProcess.Environment).REVIEW_PARENT_IPC === "1";
   const ownerStopped = privateLaunch
     ? Effect.callback<void>((resume) => {

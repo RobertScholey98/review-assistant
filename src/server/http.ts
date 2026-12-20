@@ -52,7 +52,7 @@ const MAX_BLOB_BYTES = 33 * 1024 * 1024;
 const RENDERER_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
 /** What a window of panes loads. The main window's page draws everything in it, so it holds nothing and runs nothing. */
-const PANE_DOCUMENT = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>Review Assistant</title></head>\n<body></body>\n</html>\n';
+const PANE_DOCUMENT = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>revdoc</title></head>\n<body></body>\n</html>\n';
 /** An image answered on its own can do nothing: an SVG opened directly runs no script and loads nothing. */
 const BLOB_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const ASSET_TYPES: Record<string, string> = {
@@ -654,7 +654,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       checkUpdate: async () => {
         if (updates.check()) return { ok: true, data: updates.state() };
         const state = updates.state();
-        const message = state.kind === "off" ? state.reason : "Review Assistant is already checking for, downloading or installing an update.";
+        const message = state.kind === "off" ? state.reason : "revdoc is already checking for, downloading or installing an update.";
         return { ok: false, error: { code: "invalid_action", message } };
       },
       downloadUpdate: async () =>

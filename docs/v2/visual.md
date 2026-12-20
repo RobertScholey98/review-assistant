@@ -10,7 +10,7 @@ The main surface is a well-written technical document. Use a modern sans serif f
 | Anytype | Space around related content |
 | T3 | Theme engine, tokens, icons, composer, model chooser, citations, floating context and right-hand diff panel |
 
-Use T3's compatible primitives selectively. Give Review Assistant its own layout, reading typography, default appearance and navigation. A shared theme should still leave the two products distinguishable. The provisional app icon is the orange owl.
+Use T3's compatible primitives selectively. Give revdoc its own layout, reading typography, default appearance and navigation. A shared theme should still leave the two products distinguishable. The revdoc mark has three lines with angled ends. The orange middle line is indented. The outer lines switch from charcoal to off-white in dark mode.
 
 Prefer surface changes to heavy outlines. Reserve strong emphasis for the current selection and decisions that require input. A running agent needs less contrast than a question blocking its work. Communicate state with labels or shapes as well as colour. Keep keyboard focus visible. Provide equivalent keyboard access to selection actions, panel controls and approval. Respect font scaling and reduced motion.
 

@@ -68,7 +68,7 @@ export class ChangePlanning {
     if (this.#planning.has(id)) return fail("invalid_action", "The review orchestrator is already planning these requests.");
     if ((action.plan?.trim().length ?? 0) > PLAN_LIMIT) return fail("invalid_action", "Shorten the plan before sending.");
     const live = await this.#reads.liveOf(review, project, true);
-    if (this.#ctx.closed) return fail("unavailable", "Review Assistant is closing.");
+    if (this.#ctx.closed) return fail("unavailable", "revdoc is closing.");
     if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
     if (!live.tipCheckout) return fail("invalid_action", "Check out the reviewed branch before sending changes.");
     const chains = this.#ctx.store.reviewChains(id);

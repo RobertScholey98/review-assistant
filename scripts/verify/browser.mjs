@@ -309,7 +309,7 @@ try {
   const pickers = "[isSecureContext, typeof showOpenFilePicker, typeof showSaveFilePicker, typeof showDirectoryPicker]";
   assert.deepEqual([await inGuest(pickers), await page.evaluate(pickers)], [[true, "undefined", "undefined", "undefined"], [true, "function", "function", "function"]], "the page has no native file pickers, which Electron otherwise gives it");
   // The address bar refuses the app by any of this machine's names, and whatever is no plain web address.
-  for (const [typed, why] of [[appOrigin, /Review Assistant itself/], ["localhost:" + appPort + "/#ui=x", /Review Assistant itself/], ["file:///etc/hosts", /http or https/], ["javascript:alert(1)", /http or https/],
+  for (const [typed, why] of [[appOrigin, /revdoc itself/], ["localhost:" + appPort + "/#ui=x", /revdoc itself/], ["file:///etc/hosts", /http or https/], ["javascript:alert(1)", /http or https/],
     ["data:text/html,x", /http or https/], ["user:secret@" + new URL(origin).host + "/settings", /http or https|user name and password/], ["http://user:secret@" + new URL(origin).host + "/settings", /user name and password/]]) {
     await enter(typed);
     await until(async () => why.test(await f("[data-browser-notice][role=alert]").innerText()), typed + " to be refused");
