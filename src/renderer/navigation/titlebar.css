@@ -100,16 +100,7 @@
 
 /* Keep the switch's extra click area inside the tab row. */
 [data-guide-tabs] [data-in-order]::after { right: 0; }
-[data-review-panel-head] [data-sync] {
-  height: auto;
-  min-height: var(--spacing-8);
-  padding-block: var(--spacing-1);
-  flex-wrap: wrap;
-  row-gap: 0;
-}
-[data-review-panel-head] [data-sync] [data-sync-scope] { white-space: normal; text-wrap: balance; }
 @container guide-head (max-width: 15.5rem) {
-  [data-sync-label] + span { display: none; }
   [data-review-panel-head] label { font-size: var(--text-xs); gap: var(--spacing-1); }
 }
 @container guide-head (max-width: 12.5rem) {
@@ -144,6 +135,29 @@
   width: 1px;
   height: 1px;
   overflow: hidden;
+}
+
+/* Sync sits beside the approval count. The progress marks below span both columns. */
+[data-guide-tracker] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  row-gap: var(--spacing-1);
+}
+[data-guide-track] {
+  grid-area: 1 / 1 / 3 / -1;
+  grid-template: subgrid / subgrid;
+}
+[data-guide-track] > [aria-hidden] { grid-column: 1 / -1; }
+[data-guide-summary] { container: guide-summary / inline-size; }
+@container guide-summary (max-width: 12rem) {
+  [data-approval-label] { display: none; }
+  [data-approval-fraction] { display: inline-flex; }
+}
+[data-guide-sync] {
+  grid-area: 1 / 2;
+  margin-left: var(--spacing-1);
+  align-self: center;
 }
 
 /* Consecutive untouched items form a quiet track. Preserve each individual

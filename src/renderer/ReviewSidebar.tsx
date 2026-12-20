@@ -3,6 +3,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } fro
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Button } from "@/components/ui/button";
 import { Count } from "@/components/ui/count";
 import { Segmented } from "@/components/ui/segmented";
 import {
@@ -30,7 +31,6 @@ import { guideReminder, outlineNames, repeatedTitles, revealGuideItem } from "./
 import { syncRow } from "./chainPage";
 import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
-import { itemApprovals } from "./Meter";
 import { FileTree } from "./FileTree";
 import { FilterChips } from "./FilterChips";
 import { useBusy, useSay } from "./hooks";
@@ -91,18 +91,13 @@ function InOrderSwitch({ path, inOrder, onInOrder }: { path: ReviewView["path"];
   );
 }
 
-/**
- * Sync, next to the list navigation: how many items are behind the code and changed files have no item, and one press that sends
- * the author a sync. It reads Syncing and is off while a sync is being sent or worked on, and is off while no checkout
- * has the tip out, and its hint says what the count is made of and what a press does, or why it is off. The window
- * starts no thread for it. A row that goes while it holds the focus hands it to Overview.
- */
-function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise<boolean> }) {
+/** Sync has its own focus target beside the progress popover. */
+function SyncButton({ review, onSync }: { review: ReviewView; onSync: () => Promise<boolean> }) {
   const why = useId();
   const [sending, run] = useBusy();
   const [say, live] = useSay("data-sync-live");
-  const row = useRef<HTMLLIElement>(null);
-  /** The row turns off once its sync is sent, so its wrapper takes the focus the button had. */
+  const row = useRef<HTMLDivElement>(null);
+  /** Keep keyboard focus when the button becomes disabled. */
   const keep = useRef(false);
   useLayoutEffect(() => {
     if (!keep.current) return;
@@ -117,13 +112,12 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
   useLayoutEffect(() => {
     if (shown || !held.current) return;
     held.current = false;
-    document.querySelector<HTMLElement>("[data-review-panel-head] [data-overview-entry]")?.focus();
+    document.querySelector<HTMLElement>("[data-guide-track]")?.focus();
   }, [shown]);
   if (sync === null) return null;
-  const { behind, uncovered } = review.sync;
-  const scope = behind
-    ? behind === 1 ? "item behind the code" : "items behind the code"
-    : uncovered === 1 ? "file without an item" : "files without an item";
+  const working = sending || sync.off === "working";
+  const label = sending ? "Syncing review" : sync.label + " review";
+  const hint = <span data-scope-hint><span className="block font-medium">{label}</span>{sync.hint}</span>;
   const off = sync.off !== null || sending;
   const press = () =>
     void run(async () => {
@@ -132,35 +126,26 @@ function SyncRow({ review, onSync }: { review: ReviewView; onSync: () => Promise
       keep.current = true;
     });
   const button = (
-    <SidebarMenuButton disabled={off} aria-describedby={why} onClick={off ? undefined : press} data-sync={sync.off ?? "ready"}>
-      <RefreshCw aria-hidden className={cn(sync.off === "working" && "animate-spin motion-reduce:animate-none")} />
-      <span><span data-sync-label>{sync.label}</span><span aria-hidden> review</span></span>
-      {sync.count > 0 && (
-        <span className="ml-auto text-xs text-fg-muted" data-sync-scope>
-          <Count data-sync-count className={behind && uncovered ? "sr-only" : undefined}>{sync.count}</Count>
-          <span aria-hidden>{behind && uncovered
-            ? `${behind} ${behind === 1 ? "item" : "items"} behind · ${uncovered} ${uncovered === 1 ? "file" : "files"} without an item`
-            : " " + scope}</span>
-        </span>
-      )}
-    </SidebarMenuButton>
+    <Button variant="ghost" size={sync.count ? "xs" : "icon-xs"} disabled={off} aria-label={label} aria-describedby={why}
+      onClick={off ? undefined : press} data-sync={working ? "working" : sync.off ?? "ready"}>
+      <RefreshCw aria-hidden className={cn(working && "animate-spin motion-reduce:animate-none")} />
+      {sync.count > 0 && <Count data-sync-count>{sync.count}</Count>}
+    </Button>
   );
   return (
-    <SidebarMenuItem ref={row}>
+    <div ref={row} className="flex items-center" data-guide-sync>
       {off ? (
-        <BlockedHint label={sync.hint} side="right" className="flex w-full rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring" data-sync-blocked>
+        <BlockedHint label={hint} side="right" className="flex" data-sync-blocked>
           {button}
         </BlockedHint>
       ) : (
-        <Hint label={sync.hint} side="right">
+        <Hint label={hint} side="right">
           {button}
         </Hint>
       )}
-      <span id={why} className="sr-only" data-sync-hint>
-        {sync.hint}
-      </span>
+      <span id={why} className="sr-only" data-sync-hint>{sync.hint}</span>
       {live}
-    </SidebarMenuItem>
+    </div>
   );
 }
 
@@ -366,7 +351,6 @@ export function ReviewPanel({
               {unread.has(null) && <span className="size-1.5 rounded-full bg-accent" aria-label="New chat reply" />}
             </SidebarMenuButton>
           </SidebarMenuItem>
-          {review !== null && <SyncRow review={review} onSync={onSync} />}
         </SidebarMenu>
         {context}
         <div className="flex min-w-0 items-center gap-2" data-guide-tabs>
@@ -605,9 +589,12 @@ export function ReviewPanel({
               {changes.every(change => change.target.chain) ? "Review fixes" : "Revisit changes"} <Count>{changes.length}</Count><ArrowRight aria-hidden className="ml-auto size-3.5" />
             </button>
           </Hint>}
-          <GuideTrack groups={groups} progress={progress} position={checkpointLabel ?? position}
-            summary={itemApprovals(review.tally)} onProgress={onProgress}
-            ready={ready} onItem={onItem} />
+          <div data-guide-tracker>
+            <GuideTrack groups={groups} progress={progress} position={checkpointLabel ?? position}
+              tally={review.tally} onProgress={onProgress}
+              ready={ready} onItem={onItem} />
+            <SyncButton review={review} onSync={onSync} />
+          </div>
           <div className="flex min-w-0 flex-wrap items-center gap-y-1 text-fg-muted empty:hidden">
             {ready && (progress.parked > 0 || noteCount > 0) && (
               <button type="button" data-guide-revisit className="ml-auto flex flex-wrap items-center gap-x-1 rounded-sm hover:text-fg hover:underline focus-visible:outline-2 focus-visible:outline-ring"

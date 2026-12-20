@@ -1,9 +1,10 @@
 import { Button } from "@/components/ui/button";
-import { ChevronRight } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { Hint } from "@/components/ui/tooltip";
-import type { ItemId, ItemListing } from "../../core/types";
+import type { ItemId, ItemListing, Tally } from "../../core/types";
+import { itemApprovals } from "../Meter";
 import { arrowFocus } from "../arrowFocus";
 import type { ContentsGroup } from "../contents";
 import { plainLabel } from "./copy";
@@ -31,16 +32,17 @@ function alignRows(list: HTMLElement, focused: HTMLElement) {
 
 /** Adjacent marks of the same state form one continuous fill. The whole
  * strip opens the list, so jumping never requires hitting a tiny cell. */
-export function GuideTrack({ groups, progress, position, summary, ready, onItem, onProgress }: {
+export function GuideTrack({ groups, progress, position, tally, ready, onItem, onProgress }: {
   groups: readonly ContentsGroup[];
   progress: Progress;
   position: string;
-  summary: string;
+  tally: Tally;
   ready: boolean;
   onProgress?: () => void;
   onItem: (id: ItemId) => void;
 }) {
   const heading = useId();
+  const summary = itemApprovals(tally);
   const [start, setStart] = useState<ItemId>();
   const [hover, setHover] = useState<ItemId>();
   const marks = useRef<HTMLSpanElement>(null);
@@ -80,8 +82,12 @@ export function GuideTrack({ groups, progress, position, summary, ready, onItem,
       <Hint label={label} side="right">
         <PopoverTrigger render={<button type="button" data-guide-track aria-label="Reading progress by item"
           aria-description={position + " · " + summary + (ready ? " · " + progress.seen + " seen" : "")} className="grid min-w-0 items-center gap-1 rounded-sm text-left">
-          <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
-            <span className="inline-flex items-center gap-1 font-medium">{summary}<ChevronRight aria-hidden className="size-3 shrink-0 text-fg-muted" /></span>
+          <span data-guide-summary className="flex min-w-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
+            <span className="inline-flex items-center gap-1 font-medium">
+              <span data-approval-label>{summary}</span>
+              <span data-approval-fraction className="hidden items-center gap-1"><Check aria-hidden className="size-3.5" />{tally.approved}/{tally.total}</span>
+              <ChevronRight aria-hidden className="size-3 shrink-0 text-fg-muted" />
+            </span>
             {ready && <span className="text-fg-muted">{progress.seen} seen</span>}
           </span>
           <span ref={marks} className={progress.columns ? "guide-grid" : "flex h-3 items-center"} aria-hidden onPointerLeave={() => setHover(undefined)}>

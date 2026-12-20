@@ -790,14 +790,20 @@ describe("syncRow", () => {
       tipCheckout: patch.tipCheckout === undefined ? "C:/work/app" : patch.tipCheckout,
     });
 
-  it("counts both kinds and says what a press does while a checkout has the tip out", () => {
-    expect(row({})).toEqual({ label: "Sync", count: 3, hint: "2 items are behind the code and 1 changed file has no item. Sync asks the author to bring the review up to date.", off: null });
+  it("counts outdated items and explains both kinds of work in the hint", () => {
+    expect(row({})).toEqual({ label: "Sync", count: 2, hint: "2 items are behind the code and 1 changed file has no item. Sync asks the author to bring the review up to date.", off: null });
+  });
+
+  it("offers sync without an item count when only uncovered files remain", () => {
+    expect(row({ behind: 0, uncovered: 2 })).toMatchObject({
+      count: 0, off: null, hint: expect.stringContaining("2 changed files have no item"),
+    });
   });
 
   it("is off with the reason while no checkout has the tip out", () => {
     expect(row({ tipCheckout: null })).toEqual({
       label: "Sync",
-      count: 3,
+      count: 2,
       hint: "2 items are behind the code and 1 changed file has no item. No checkout has ui/refresh out, so the author has nowhere to work on it. Check it out to sync.",
       off: "blocked",
     });
@@ -805,9 +811,9 @@ describe("syncRow", () => {
 
   it("reads Syncing, is off and says the author is at work while a sync is being sent or worked on, with no count once nothing is left", () => {
     expect([row({ round: status("sending") }), row({ round: status("working"), behind: 0, uncovered: 0 }), row({ round: status("working"), tipCheckout: null })]).toEqual([
-      { label: "Syncing", count: 3, hint: "The author is at work on a sync. 2 items are behind the code and 1 changed file has no item.", off: "working" },
+      { label: "Syncing", count: 2, hint: "The author is at work on a sync. 2 items are behind the code and 1 changed file has no item.", off: "working" },
       { label: "Syncing", count: 0, hint: "The author is at work on a sync.", off: "working" },
-      { label: "Syncing", count: 3, hint: "The author is at work on a sync. 2 items are behind the code and 1 changed file has no item.", off: "working" },
+      { label: "Syncing", count: 2, hint: "The author is at work on a sync. 2 items are behind the code and 1 changed file has no item.", off: "working" },
     ]);
   });
 
