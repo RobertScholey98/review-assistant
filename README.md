@@ -50,6 +50,16 @@ Use **New review** in the app, or run `review handoff --title "My changes" --bas
 
 Ask questions about a selection in **Learn**, leave feedback in the review and check sessions in **Activity**. You can close the calling tool after a successful handoff.
 
+## Themes
+
+Open **Settings → Appearance**. Pick the light and dark previews independently, or click a theme name to use both. **System** follows the device. **Reset colours** restores revdoc’s defaults and keeps your saved themes.
+
+Use **Create theme** or duplicate a palette from its **…** menu. Choose colours with the swatches or enter hex values. **Custom CSS** accepts rules for the whole app, including detached panes. Target `.dark` or `:root:not(.dark)` for one appearance. External resources are blocked.
+
+**Import theme** accepts T3 Code JSON and standalone VS Code JSON or JSONC files up to 256 KB. VS Code themes need an editor background. revdoc maps token rules to its five code highlighting groups. You can skip custom CSS when importing. **Export JSON** saves a theme in T3 Code’s format.
+
+Press **⌘⌥A** on macOS or **Ctrl+Alt+A** on Windows and Linux to open Appearance with custom CSS paused. Add **Shift** to cycle System, Light and Dark.
+
 ## Upgrading from v1
 
 Close v1 and start the regular v2 app. Use **Settle** or **Regenerate** on Home. [Upgrade details](docs/v2/preview.md#upgrading-from-v1) cover archived entries, moved branches and missing checkouts.

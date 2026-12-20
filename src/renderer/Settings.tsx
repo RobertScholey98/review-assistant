@@ -1,6 +1,6 @@
 import { Remembered } from "./document/Preferences";
 import { arrowFocus } from "./arrowFocus";
-import { ArrowUpRight, Bell, BookOpen, Bot, ChevronRight, FolderOpen, Keyboard, Palette, RefreshCw, RotateCcw, Search, Upload, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Bell, BookOpen, Bot, ChevronRight, FolderOpen, Keyboard, Palette, RefreshCw, Search, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
@@ -12,16 +12,15 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { OPEN_HOME_PATH, type AppAbout } from "../core/about";
-import type { AppSettings, NotifyChoice, PaletteChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
+import type { AppSettings, NotifyChoice, UiPrefs, UiPrefsPatch } from "../core/prefs";
 import { textAgent } from "../core/verification/drafts";
 import { MODEL_GUIDANCE_LIMIT, modelDefaultKey, preferredModel } from "../core/prefs";
 import { useProviders } from "./planning/providerCache";
 import { ModelPicker } from "./planning/ModelPicker";
 import { providerName, type ReadModels } from "./planning/modelCatalog";
-import { onlyAppearance, ThemeFileError } from "../core/appearance/reviewTheme";
-import { chosenTheme } from "../core/appearance/themeChoice";
-import { paletteNames, readThemeFile } from "./appearance/themeSettings";
-import { backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
+import { ThemeLibrary } from "./appearance/ThemeLibrary";
+import { nativeThemeSource, selectedPair } from "../core/appearance/themeChoice";
+import { themeShortcut, cycleAppearanceShortcut, backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
 import { updateMove, updateStatus, type UpdateActions } from "./Update";
 
@@ -39,6 +38,8 @@ const NOTIFY: Record<NotifyChoice, string> = { off: "Off", silent: "Notification
 const SHORTCUTS: readonly { readonly keys: string; readonly title: string; readonly description: string }[] = [
   { keys: "/", title: "Search reviews", description: "Focus the search field on Home." },
   { keys: settingsShortcut, title: "Settings", description: "Open these settings." },
+  { keys: themeShortcut, title: "Change theme", description: "Open Appearance with custom CSS paused." },
+  { keys: cycleAppearanceShortcut, title: "Change appearance", description: "Cycle through System, Light and Dark." },
   { keys: sidebarShortcut, title: "Toggle the sidebar", description: "Hide or show the review guide." },
   { keys: "F6  " + previousPaneShortcut, title: "Switch panes", description: "Move focus to the next or previous pane." },
   { keys: "A", title: "Approve and next", description: "Approve from the document and move to the next unreviewed item." },
@@ -71,35 +72,6 @@ const path = (p: string) => (
     {p}
   </p>
 );
-
-/** Picks a theme file. The input is emptied each time, so the same file can be picked again once it is fixed. */
-function ImportTheme({ onFile }: { onFile: (file: File) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  return (
-    <>
-      <input
-        ref={input}
-        type="file"
-        accept=".json,application/json"
-        hidden
-        aria-label="Theme file"
-        onChange={(e) => {
-          const file = e.currentTarget.files?.[0];
-          e.currentTarget.value = "";
-          if (file !== undefined) onFile(file);
-        }}
-        data-theme-file
-      />
-      <Button onClick={() => input.current?.click()} data-theme-import>
-        <Upload data-icon="inline-start" aria-hidden />
-        Import
-      </Button>
-    </>
-  );
-}
-
-/** The last theme import: why it failed, or null, and the two moves on it. */
-type Theming = { readonly failure: string | null; readonly onFile: (file: File) => void; readonly onReset: () => void };
 
 function ProviderModel({ provider, settings, read, save }: {
   provider: keyof typeof modelDefaultKey;
@@ -166,13 +138,10 @@ function ShortWritingModel({ settings, read, save }: {
     choose={choice => save(choice ?? "review")} />;
 }
 
-function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, updates: UpdateActions & { now: number }, theming: Theming, readModels?: ReadModels): readonly Page[] {
+function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, updates: UpdateActions & { now: number }, readModels?: ReadModels): readonly Page[] {
   const s = prefs.settings;
   const setting = <K extends keyof AppSettings>(name: K, value: AppSettings[K]) => save({ settings: { [name]: value } });
   const move = updateMove(updates.state);
-  const theme = chosenTheme(s);
-  const only = theme === null ? null : onlyAppearance(theme);
-  const palettes = paletteNames(s.customTheme);
   const notifications = "Session notifications";
   return [
     {
@@ -210,15 +179,15 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
       rows: [
         {
           id: "theme",
-          title: "Theme",
-          description: only === null ? "System follows your device’s appearance." : `${theme?.label} is ${only} only, so the app stays ${only}. Your choice here holds again with other colours.`,
+          title: "Appearance mode",
+          description: "System follows your device’s appearance.",
           control: (
             <Segmented
               aria-label="Theme"
               fit
               itemData="theme"
-              value={s.theme}
-              onValueChange={(v) => setting("theme", v)}
+              value={nativeThemeSource(s)}
+              onValueChange={(theme) => save({ settings: { theme, themePair: selectedPair(s) } })}
               options={[
                 { value: "system", label: "System" },
                 { value: "light", label: "Light" },
@@ -226,6 +195,12 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
               ]}
             />
           ),
+        },
+        {
+          id: "palette",
+          title: "Themes",
+          description: "Pick a preview for one mode or a name for both. Import T3 Code or VS Code themes, edit custom CSS and export JSON.",
+          detail: <ThemeLibrary settings={s} save={settings => save({ settings })} />,
         },
         {
           id: "textSize",
@@ -262,46 +237,6 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
                 { value: "overlay", label: "Overlay" },
               ]}
             />
-          ),
-        },
-        {
-          id: "palette",
-          title: "Colours",
-          description: "Choose an app colour palette.",
-          control: (
-            <Select value={theme === null ? "review" : s.palette} onValueChange={(v) => v !== null && setting("palette", v as PaletteChoice)} items={palettes}>
-              <SelectTrigger aria-label="Colours" data-setting-control="palette">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                {Object.entries(palettes).map(([id, name]) => (
-                  <SelectItem key={id} value={id} data-palette={id}>
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ),
-        },
-        {
-          id: "themeImport",
-          title: "T3 Code theme file",
-          description: "Only colours are imported from JSON. This replaces the previous import.",
-          detail: theming.failure !== null && (
-            <p role="alert" className="pt-1 text-sm text-danger" data-theme-failure>
-              {theming.failure}
-            </p>
-          ),
-          control: (
-            <>
-              {(s.palette !== "review" || s.customTheme !== null) && (
-                <Button onClick={theming.onReset} data-theme-reset>
-                  <RotateCcw data-icon="inline-start" aria-hidden />
-                  Reset colours
-                </Button>
-              )}
-              <ImportTheme onFile={theming.onFile} />
-            </>
           ),
         },
         {
@@ -505,6 +440,7 @@ function matchingPages(all: readonly Page[], query: string) {
 
 export function SettingsDialog({
   open,
+  cssPaused = false,
   pageId,
   setPageId,
   readModels,
@@ -515,6 +451,7 @@ export function SettingsDialog({
   updates,
 }: {
   open: boolean;
+  cssPaused?: boolean;
   pageId: SettingsPage;
   setPageId: (id: SettingsPage) => void;
   readModels?: ReadModels;
@@ -527,25 +464,8 @@ export function SettingsDialog({
   const [search, setSearch] = useState("");
   const query = search.trim();
   useEffect(() => { if (!open) setSearch(""); }, [open]);
-  const [themeFailure, setThemeFailure] = useState<string | null>(null);
-  useEffect(() => { setThemeFailure(null); }, [open, pageId, prefs.settings.palette]);
-  const importTheme = async (file: File) => {
-    try {
-      const customTheme = await readThemeFile(file);
-      setThemeFailure(null);
-      save({ settings: { palette: "custom", customTheme } });
-    } catch (e) {
-      if (!(e instanceof ThemeFileError)) throw e;
-      setThemeFailure(e.message);
-    }
-  };
-  // Back to revdoc's own colours, without the imported theme. Light or dark stays as the user chose it.
-  const resetTheme = () => {
-    setThemeFailure(null);
-    save({ settings: { palette: "review", customTheme: null } });
-  };
   const now = useNow();
-  const all = pages(prefs, save, about, { ...updates, now }, { failure: themeFailure, onFile: (file) => void importTheme(file), onReset: resetTheme }, readModels);
+  const all = pages(prefs, save, about, { ...updates, now }, readModels);
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
   const sections = query ? matchingPages(all, query) : [page];
   const matches = sections.reduce((count, section) => count + section.rows.length, 0);
@@ -586,6 +506,7 @@ export function SettingsDialog({
             ))}
           </nav>
           <ScrollPane key={query ? "search:" + query : page.id} inset={6} className="grid min-w-0 content-start gap-4 py-4 has-[[data-model-space]]:pt-3 has-[[data-settings-model][aria-expanded=true]]:overflow-y-hidden" data-settings-body>
+            {cssPaused && <p role="status" className="text-sm text-fg-muted">Custom CSS is paused until you close Settings.</p>}
             {query && <p role="status" className="text-sm text-fg-muted">
               {matches ? `${matches} matching ${matches === 1 ? "setting" : "settings"}`
                 : "No settings found. Try a different search."}

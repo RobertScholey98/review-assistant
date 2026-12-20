@@ -19,7 +19,7 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 - [x] Private runtime with isolated storage, registration, restart after a crash, shutdown on parent loss and read-only session activity.
 - [x] Verify the installed Codex and Claude clients against local model fixtures through the app and a linked repository.
 - [x] Accept a minimal writer example with purpose, evidence and files. Remove guidance encouraging speculative trade-offs.
-- [x] Persist the built-in palettes and one validated custom colour theme. Check native appearance, import failure, restart and reset on macOS.
+- [x] Persist paired light and dark palettes and the saved theme library. Check native appearance, import failure, restart and reset on macOS.
 - [x] Build and exercise an ad hoc signed Apple Silicon package with a bundled runtime and CLI.
 - [ ] Verify an end-to-end review with real provider permissions, generation, feedback and subsequent commits.
 - [ ] Verify Windows and Intel Mac packages.

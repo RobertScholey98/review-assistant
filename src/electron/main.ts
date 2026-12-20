@@ -48,7 +48,7 @@ const TRAFFIC_LIGHT_RADIUS = 7;
 const STRIP_HEIGHT = 32;
 /** The settings the window is drawn in, as the page has them, so the native frame takes the same colours. */
 let appearance: AppearanceSettings = DEFAULT_SETTINGS;
-const coloursIn = (shown: "light" | "dark") => windowColours(chosenTheme(appearance), shown);
+const coloursIn = (shown: "light" | "dark") => windowColours(chosenTheme(appearance, shown), shown);
 const theme = () => coloursIn(nativeTheme.shouldUseDarkColors ? "dark" : "light");
 const overlay = (height = OVERLAY_HEIGHT) => ({ color: theme()["app"], symbolColor: theme()["fg"], height });
 /** How every window of the app is dressed, round a title bar the page draws `height` tall. */
