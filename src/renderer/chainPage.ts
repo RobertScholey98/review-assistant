@@ -546,7 +546,7 @@ export function syncCount(behind: number, uncovered: number): string | null {
 const SYNC_AT_WORK = "The author is at work on a sync.";
 
 /**
- * The review sidebar's Sync: its label, how much a sync would ask for, its hint, and why a press sends nothing, which is
+ * The review sidebar's Sync: its label, the number of outdated items, its hint, and why a press sends nothing, which is
  * `working` while a sync is being sent or the author works on one, when the label reads Syncing, and `blocked` while no
  * checkout has the tip out. Null when the row is gone: on a settled review, on one with no items, which is still being
  * written and so counts every changed file as one with no item, and with nothing to sync and no sync at work.
@@ -567,7 +567,7 @@ export function syncRow({
   readonly tipCheckout: string | null;
 }): SyncRow | null {
   if (settled || items === 0) return null;
-  const count = sync.behind + sync.uncovered;
+  const count = sync.behind;
   const made = syncCount(sync.behind, sync.uncovered);
   if (atWork(sync.round)) return { label: "Syncing", count, hint: made === null ? SYNC_AT_WORK : `${SYNC_AT_WORK} ${made}.`, off: "working" };
   if (made === null) return null;
