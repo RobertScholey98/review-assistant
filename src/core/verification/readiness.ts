@@ -1,5 +1,5 @@
 /** Whether a review is complete, from facts alone. Pure, and free of Node, so the server and the window can both ask. */
-import type { ChainView, ItemId, ListedChain, ReviewView, WorkspaceMark } from "../types";
+import type { ChainN, ChainView, ItemId, ListedChain, ReviewView, WorkspaceMark } from "../types";
 import type { Blocker, BlockerCode, OpenWork, Readiness, StaleReason, VerificationView } from "./types";
 
 export type ReadinessFacts = {
@@ -7,6 +7,7 @@ export type ReadinessFacts = {
   readonly marks: readonly WorkspaceMark[];
   /** Null when the review has no checkout to verify in. */
   readonly verification: Pick<VerificationView, "target" | "checkout" | "planProblem" | "tests"> | null;
+  readonly outstanding?: readonly { chain: ChainN; message: string }[];
   readonly work?: readonly OpenWork[];
 };
 
@@ -68,7 +69,7 @@ function conversation(chain: ChainView | ListedChain): Blocker[] {
   return [{ key: `chain:${n}`, code: CONVERSATION[state], chain: n, message, ...(shown ? { item: anchor.item } : {}) }];
 }
 
-function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
+function openWork({ review, work = [], outstanding = [] }: ReadinessFacts): Blocker[] {
   const round = (n: Blocker["round"], what: string, status: string): Blocker => ({ key: `round:${n}`, code: "round_open", round: n, message: `${what} ${n} isn't over: ${status}.` });
   const covered = new Set(work.map(w => w.round).filter(n => n !== undefined));
   const sameAction = (target: NonNullable<Blocker["target"]>) => work.some(({ target: t }) => {
@@ -77,9 +78,14 @@ function openWork({ review, work = [] }: ReadinessFacts): Blocker[] {
     if (t.kind === "release" && target.kind === "release") return t.operation === target.operation;
     return t.kind === "assignment" && target.kind === "assignment" && t.id === target.id;
   });
+  const conversations = [...review.chains, ...review.itemChains].flatMap(conversation);
+  const coveredChains = new Set(conversations.map(b => b.chain));
+  const requests = new Map((review.rounds.open ?? []).map(r => [r.chain, "Send or withdraw the pending request."]));
+  for (const r of outstanding) requests.set(r.chain, r.message);
   return [
-    ...[...review.chains, ...review.itemChains].flatMap(conversation),
-    // The open round needs no entry of its own: each of its requests is an open conversation above.
+    ...conversations,
+    ...[...requests].flatMap(([chain, message]): Blocker[] => coveredChains.has(chain) ? [] :
+      [{ key: `request:${chain}`, chain, message, code: "conversation_open" }]),
     ...review.rounds.underway.filter(r => !covered.has(r.n)).map((r) => round(r.n, "Round", r.status.kind)),
     ...(review.sync.round === null ? [] : [round(review.sync.round.n, "Sync round", review.sync.round.status.kind)]),
     ...(review.tighten === null ? [] : [round(review.tighten.n, "Tighten round", review.tighten.status.kind)]),

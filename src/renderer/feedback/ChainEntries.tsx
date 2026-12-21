@@ -53,6 +53,7 @@ export function focusClarification(card: HTMLElement) {
 export function ChainHead({ chain, heading, children, onReply }: { chain: ChainView; heading: ReactNode; children?: ReactNode; onReply?: () => void }) {
   const chains = useContext(ChainContext);
   const [approving, setApproving] = useState(false);
+  const [refusal, setRefusal] = useState("");
   if (chains === null) return null;
 
   const pending = clarificationPair(chain);
@@ -78,19 +79,20 @@ export function ChainHead({ chain, heading, children, onReply }: { chain: ChainV
               if (box && box === focused(box)) card?.scrollIntoView({ block: "end" });
             });
           }}>Reply</Button>
-        <DismissClarification key={pending.seq} chain={chain} resolve={() => chains.approve(chain.n)} />
+        <DismissClarification key={pending.seq} chain={chain} resolve={() => chains.approve(chain, setRefusal)} />
       </>}
       {replyFirst && children}
       {!chains.settled && !pending && chain.state !== "approved" && (
         <Button
           size="xs"
           variant={"ghost"}
-          disabled={approving}
+          disabled={approving || inOpenRound(chain)}
           aria-label={canAccept ? "Resolve only this conversation without accepting the fix" : `${"Resolve"} ${chainName(chain)}`}
           onClick={(e) => {
             focusChainBox(e.currentTarget);
+            setRefusal("");
             setApproving(true);
-            void chains.approve(chain.n).then(() => setApproving(false));
+            void chains.approve(chain, setRefusal).then(() => setApproving(false));
           }}
           data-chain-approve
         >
@@ -98,6 +100,7 @@ export function ChainHead({ chain, heading, children, onReply }: { chain: ChainV
           {canAccept ? "Resolve only" : "Resolve"}
         </Button>
       )}
+      {refusal && chain.state !== "approved" && <p role="alert" className="text-danger">{refusal}</p>}
       {fixHere ? <PrivateStatus chain={chain} compact /> : !replyFirst && children}
     </div>
   );
@@ -250,7 +253,7 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
     setBusy(false);
   };
   const accept = async () => {
-    if (!current || busy) return;
+    if (!current || preview.blocked || busy) return;
     setBusy(true);
     const problem = await tell({ kind: "approve_chain", chain: chain.n, fix: preview.token });
     if (problem) {
@@ -296,9 +299,9 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
         {preview.commits.some(commit => commit.files.length > 1) && <span className="font-mono">{historyPath}</span>}
       </div>}
       <p data-fix-restore={preview.restore.kind} className="text-xs text-fg-muted">
-        {preview.restore.kind === "restore"
+        {preview.blocked ?? (preview.restore.kind === "restore"
           ? "Accepting resolves this conversation and restores your previous item approval if the checks still pass."
-          : "Accepting resolves this conversation only. " + preview.restore.reason}
+          : "Accepting resolves this conversation only. " + preview.restore.reason)}
       </p>
       {blocker && chains.host.showComment && <Button type="button" variant="ghost" size="choice" data-open-blocker={blocker.n}
         onClick={() => chains.host.showComment?.(blocker.n)}>
@@ -306,7 +309,7 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
         <Truncate>{`Open Comment ${blocker.n} · ${blocker.entries.findLast(e => e.kind !== "reply")?.text ?? "View conversation"}`}</Truncate>
       </Button>}
       <div className="flex flex-wrap gap-1.5">
-        <Button type="button" size="xs" variant="accent" disabled={busy} data-accept-fix onClick={() => void accept()}>
+        <Button type="button" size="xs" variant="accent" disabled={busy || !!preview.blocked} data-accept-fix onClick={() => void accept()}>
           <Check aria-hidden />Accept fix
         </Button>
         <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => {

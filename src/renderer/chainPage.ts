@@ -317,10 +317,9 @@ export function draftKey(about: DraftFor): string {
 /** What an open chain says under its last entry while the user's latest words in it are a request that waits in the open round. */
 export const IN_OPEN_ROUND = "In the open round. Send changes sends it to the author.";
 
-/** Whether an open chain's latest words from the user are a request no round has taken yet. */
-export function inOpenRound(chain: Pick<ChainView, "state" | "entries">): boolean {
-  const latest = chain.entries.findLast((entry) => entry.kind !== "reply");
-  return chain.state === "open" && latest?.kind === "request" && latest.round === null;
+/** A late answer or side question leaves the unsent requests in the queue. */
+export function inOpenRound(chain: Pick<ChainView, "entries">): boolean {
+  return chain.entries.some(entry => entry.kind === "request" && entry.round === null);
 }
 
 /**

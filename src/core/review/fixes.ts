@@ -1,3 +1,4 @@
+import { requestState, reviewRequests } from "./requests";
 import type { Asks } from "../asks";
 import type { Coverage } from "../coverage";
 import {
@@ -104,7 +105,20 @@ export class ReviewFixes {
       isAncestor(repo, prior.comparison.tipSha, git.tipSha),
       commitRange(repo, prior.comparison.tipSha, git.tipSha),
     ]).then(([ancestor, commits]) => ({ ancestor, commits }), () => null);
-    const restore = restoreDecision({
+    const requests = reviewRequests(this.#ctx.store, id);
+    const { delivery, outstanding } = requestState(this.#ctx.store, chain);
+    const record = delivery[0]?.record;
+    // A retry can retain a previous reply and add a later commit. The legacy
+    // journal cannot prove they came from the same attempt.
+    const verified = delivery.length === 1 && delivery[0]?.attempt === 1 && record?.outcome === "changed" && record.claim === "change" &&
+      !record.recovered && record.replySeq === seq && delivery[0]?.state === "done" &&
+      shown.length > 0 && shown.length === record.commits.length &&
+      shown.every(c => c.parents.length === 1 && c.files.length && c.trailers.length === 1 && record.commits.includes(c.sha));
+    const competing = busy || threads.some(t => t.row.item === item && isOpen(t.phase.kind)) ||
+      chains.some(c => !c.approved) || requests.outstanding.length > 0;
+    const blocked = outstanding ?? (chain.facts.approvedAt || !verified || competing
+      ? "Inspect the changes directly and settle outstanding work before resolving this conversation." : undefined);
+    const restore = blocked ? { kind: "manual" as const, reason: blocked } : restoreDecision({
       item, revision: row.revision, prior,
       verdict: this.#ctx.store.verdicts(id).has(item),
       openQuestions: content.open.length,
@@ -115,14 +129,15 @@ export class ReviewFixes {
       range,
     });
     const sequence = this.#ctx.store.decisions.sequence(id, "item", item);
-    const token = fixToken({ review: id, item, revision: row.revision, chain: n, seq, commits: shown.map((c) => c.sha), git, restore: restore.kind, sequence });
+    const token = fixToken({ review: id, item, revision: row.revision, chain: n, seq, commits: shown.map((c) => c.sha), git, restore: restore.kind, sequence, requests: requests.version, blocked });
     const later = laterFixChanges(branch, shown, git.tipSha);
     const preview: FixPreview = {
-      token, item, seq, tip: git.tipSha, restore,
+      token, item, seq, tip: git.tipSha, restore, blocked,
       commits: shown.map(({ sha, subject, files }) => ({ sha, subject, files })),
       ...(later && { later }),
     };
-    return ok({ preview, chain, row, content, live, git, tipBlobs, accepted, seq, sequence, prior, open: chains.find((c) => c.n === n)?.open ?? null });
+    const itemThreads = threads.filter(t => t.row.item === item).map(t => t.row);
+    return ok({ requests, itemThreads, preview, chain, row, content, live, git, tipBlobs, accepted, seq, sequence, prior, open: chains.find((c) => c.n === n)?.open ?? null });
   }
 
   /** Accept exactly the commits the preview showed. Restore the approval only when the preview proves it, or leave the item stale. */
@@ -135,26 +150,31 @@ export class ReviewFixes {
       this.#ctx.changed(id);
       return fail("invalid_action", "This fix changed. Check the latest commits before accepting.");
     }
+    if (preview.blocked) return fail("invalid_action", preview.blocked);
     if (open !== null) return fail("invalid_action", `This fix can't be accepted yet: ${open}`);
     let reason = preview.restore.kind === "manual" ? preview.restore.reason : null;
     const evidence = reason === null ? await this.#host.coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null) : null;
     if (reason === null && !evidence) reason = "Couldn't verify the code for this item. Approve it yourself.";
-    const now = this.#ctx.store.chain(id, n);
-    if (!await this.#reads.stillCurrent(review, project, live) || this.#ctx.store.item(id, row.id)?.revision !== row.revision ||
-      this.#ctx.store.decisions.sequence(id, "item", row.id) !== sequence || !now || (now.facts.entries.at(-1)?.seq ?? null) !== seq || now.goneAt !== null)
+    // The preview used effective thread phases. Keeping those same rows and
+    // verifying their branch heads preserves the merged/open distinction.
+    if (!await this.#reads.stillCurrent(review, project, live, true))
       return fail("invalid_action", "The review changed while you were accepting this fix. Check the latest version.");
     const at = this.#ctx.at();
-    this.#ctx.store.transaction(() => {
+    const saved = this.#ctx.store.transaction(() => {
+      const itemThreads = this.#ctx.store.threads(id).filter(t => t.item === row.id);
+      if (JSON.stringify(itemThreads) !== JSON.stringify(read.data.itemThreads) ||
+          reviewRequests(this.#ctx.store, id).version !== read.data.requests.version ||
+          this.#ctx.store.item(id, row.id)?.revision !== row.revision ||
+          this.#ctx.store.decisions.sequence(id, "item", row.id) !== sequence) return false;
       if (chain.facts.approvedAt === null) this.#ctx.store.setChainApproved(id, n, at);
       this.#ctx.store.records.set(id, FIX_NAMESPACE, String(n), { ...accepted, at });
-      if (reason !== null || !evidence) return;
+      if (reason !== null || !evidence) return true;
       this.#ctx.store.setVerdict(id, row.id, fingerprint(content.files, tipBlobs), at);
       this.#ctx.store.decisions.record(id, git, at, { ...evidence.decision, ...(prior?.confirmed && { confirmed: prior.confirmed }) });
       for (const file of evidence.files) this.#ctx.store.decisions.record(id, git, at, file);
-      for (const t of this.#ctx.store.threads(id)) {
-        if (t.item === row.id && t.state !== "closed") this.#ctx.store.updateThread(id, t.n, { state: "closed", closedAt: at });
-      }
+      return true;
     });
+    if (!saved) return fail("invalid_action", "The review changed. Inspect the fix again.");
     this.#ctx.changed(id);
     return ok({ chain: n, item: row.id, restored: reason === null, ...(reason !== null && { reason }) });
   }

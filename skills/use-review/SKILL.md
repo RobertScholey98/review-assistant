@@ -19,6 +19,10 @@ For an assignment, keep the checkout, chain numbers and assignment number from y
 
 ## Working contract
 
+- Run `review pull <id>` before editing, including on the first publication. After a Git commit, pull the relevant items again. Keep the generated basis with its copy. Successful commits update it automatically.
+- If another writer publishes or the comparison moves, keep your draft. Run `review pull <id> --out <fresh-folder>` with `--item <item>` where useful. Compare the source and reapply the intended edits and attachments. Use `--from <fresh-folder>` to validate and commit. Stop on expired authority. Never transfer credentials or repeat a writer run.
+- Quote unique complete source lines on each side with indentation intact. Surrounding context can explain a change. Only a complete change block counts toward code coverage.
+
 - `review context` is the source of truth for a thread, not the message. It gives the scope, the user's words, the mode, the branch and the exact `next` commands.
 - The words follow the code. Commit the code with git first and the item second, because the app records an item's words against the commit your branch is on.
 - An item says what the code does now. Rewrite it whole. A changelog of this thread belongs in the commit's `--note`.
@@ -85,4 +89,4 @@ The user sent this thread, the review's author, work on the review itself. A rou
 - Reach revdoc only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant-v2` on Windows, `~/Library/Application Support/review-assistant-v2` on macOS or `~/.config/review-assistant-v2` on Linux) belongs to the app, so leave it unread and unwritten.
 - In `review.json`, edit only `chapters`, `items`, `path`, `pr` and `guide`. The other fields belong to the app.
 - Merge, rebase or push a thread's branch only when the user asks.
-- Run `review remove` only when the user asks, or on an item you wrote earlier in the same thread.
+- Only a document writer may remove items. Pull the item first, run `review remove <id> <item>` only when asked or on an item you just wrote, then pull again.

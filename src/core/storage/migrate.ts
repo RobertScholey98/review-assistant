@@ -8,7 +8,11 @@ import { reviewMigrations } from "./reviewSchema";
 type Migration = string | ((db: DatabaseSync) => void);
 
 // All features share user_version from 18 onward. Keep published steps in their original order.
-const updates: readonly Migration[] = [];
+const updates: readonly Migration[] = [
+  // 18. Withdrawal events preserve the original request. Older builds would
+  // dispatch it again, so they must refuse to open this database.
+  "-- Withdrawal events in review_private",
+];
 const latest = reviewMigrations.length + updates.length;
 
 /**
@@ -66,7 +70,7 @@ function pendingUpgrade(db: DatabaseSync, path: string) {
   }
   if (version < 0 || !Number.isInteger(journal) || journal < 0) throw new Error("Invalid revdoc database version.");
 
-  const needsVerification = version <= reviewMigrations.length && !hasVerification(db);
+  const needsVerification = !hasVerification(db);
   if (version === latest && journal === coordinationMigrations.length && !needsVerification) return null;
   return { version, journal, needsVerification };
 }

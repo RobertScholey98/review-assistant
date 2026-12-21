@@ -243,6 +243,13 @@ const SENDING = "sent_at IS NULL AND send_error IS NULL";
 /** An entry to add to the end of a chain's log. Each of the user's requests starts in the open round, and an agent's reply names its thread. */
 export type NewChainEntry = { readonly kind: "comment" | "request" | "ask"; readonly text: string } | { readonly kind: "reply"; readonly text: string; readonly by: ReplyBy };
 
+/** The same event check is used by the pending queue and by the conversation projection. */
+const withdrawn = (table: string) => `EXISTS (
+  SELECT 1 FROM review_private w WHERE w.review_id = ${table}.review_id
+    AND w.namespace = 'withdrawal' AND w.name = ${table}.chain_n || '/' || ${table}.seq
+)`;
+const pendingRequest = `kind = 'request' AND round_n IS NULL AND NOT ${withdrawn("chain_entry")}`;
+
 /** A guard on a write to an Ask's delivery: its chain's Ask thread is still the one named. */
 const SAME_ASK_THREAD = "EXISTS (SELECT 1 FROM chain c WHERE c.review_id = chain_entry.review_id AND c.n = chain_entry.chain_n AND c.ask_thread_id = ?)";
 
@@ -272,7 +279,7 @@ const anchorOf = (r: Row): ChainAnchor => {
 const entryOf = (r: Row): ChainEntry => {
   const common = { seq: num(r.seq), text: str(r.text), at: str(r.created_at) };
   const kind = str(r.kind) as ChainEntry["kind"];
-  if (kind === "request") return { ...common, kind, round: numOrNull(r.round_n) as RoundN | null };
+  if (kind === "request" && !r.withdrawn) return { ...common, kind, round: numOrNull(r.round_n) as RoundN | null };
   if (kind === "reply") {
     // An author's reply names its thread, and an Ask thread is no thread of the review, so its reply names none.
     const thread = numOrNull(r.thread_n) as ThreadN | null;
@@ -628,6 +635,10 @@ export class Store {
   threadsInState(state: ThreadState): ThreadRow[] {
     return this.#all("SELECT * FROM thread WHERE state = ?", state).map(threadOf);
   }
+  threadEpoch(review: ReviewId, n: ThreadN): number {
+    return this.records.get(review, "threadEpoch", String(n)) ?? 0;
+  }
+
   updateThread(
     review: ReviewId,
     n: ThreadN,
@@ -647,6 +658,11 @@ export class Store {
     const columns: [string, string | number | null][] = [];
     if (patch.threadId !== undefined) columns.push(["thread_id", patch.threadId]);
     if (patch.title !== undefined) columns.push(["title", patch.title]);
+    if (patch.state === "closed") {
+      // End every turn already dispatched on this thread, including starts
+      // whose provider id hasn't arrived. Reopening never reverses this.
+      this.records.set(review, "threadEpoch", String(n), this.threadEpoch(review, n) + 1);
+    }
     if (patch.state !== undefined) columns.push(["state", patch.state]);
     if (patch.error !== undefined) columns.push(["error", patch.error]);
     if (patch.link !== undefined) columns.push(["link", patch.link]);
@@ -868,7 +884,7 @@ export class Store {
   chain(review: ReviewId, n: ChainN): ChainRow | null {
     const r = this.#get("SELECT * FROM chain WHERE review_id = ? AND n = ?", review, n);
     if (r === undefined) return null;
-    const entries = this.#all("SELECT * FROM chain_entry WHERE review_id = ? AND chain_n = ? ORDER BY seq", review, n);
+    const entries = this.#all(`SELECT *, ${withdrawn("chain_entry")} AS withdrawn FROM chain_entry WHERE review_id = ? AND chain_n = ? ORDER BY seq`, review, n);
     return chainOf(r, entries, this.#get(`SELECT d.* FROM disposable d WHERE d.review_id = ? AND d.chain_n = ? AND ${LATEST_DISPOSABLE}`, review, n));
   }
   /** Every chain of a review, by number, those about the whole review and those whose item was removed included. */
@@ -886,7 +902,7 @@ export class Store {
   /** The chains `where` picks, by number, each with its log. `where` names the chain table `c`. */
   #chains(where: string, ...args: string[]): ChainRow[] {
     const entries = new Map<number, Row[]>();
-    for (const r of this.#all(`SELECT e.* FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n WHERE ${where} ORDER BY e.chain_n, e.seq`, ...args)) {
+    for (const r of this.#all(`SELECT e.*, ${withdrawn("e")} AS withdrawn FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n WHERE ${where} ORDER BY e.chain_n, e.seq`, ...args)) {
       const log = entries.get(num(r.chain_n)) ?? [];
       log.push(r);
       entries.set(num(r.chain_n), log);
@@ -901,17 +917,27 @@ export class Store {
   insertChainEntry(review: ReviewId, n: ChainN, entry: NewChainEntry, at: string): void {
     const seq = (numOrNull(this.#get("SELECT MAX(seq) AS seq FROM chain_entry WHERE review_id = ? AND chain_n = ?", review, n)?.seq) ?? 0) + 1;
     const [who, thread] = entry.kind === "reply" ? ["agent", entry.by.kind === "author" ? entry.by.thread : null] : ["user", null];
+    this.#advanceChain(review, n);
     this.#run("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, thread_n, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", review, n, seq, who, entry.kind, entry.text, thread, at);
   }
   /** When the user approved a chain, or null to clear it. */
   setChainApproved(review: ReviewId, n: ChainN, at: string | null): void {
+    this.#advanceChain(review, n);
     this.#run("UPDATE chain SET approved_at = ? WHERE review_id = ? AND n = ?", at, review, n);
   }
-  /** Makes a chain's requests in the open round plain comments. Answers how many it changed. */
-  withdrawChain(review: ReviewId, n: ChainN): number {
-    return Number(
-      this.#db.prepare("UPDATE chain_entry SET kind = 'comment' WHERE review_id = ? AND chain_n = ? AND kind = 'request' AND round_n IS NULL").run(review, n).changes,
-    );
+  #advanceChain(review: ReviewId, n: ChainN): void {
+    this.records.set(review, "chainVersion", String(n), (this.records.get(review, "chainVersion", String(n)) ?? 0) + 1);
+    this.advanceDecision(review);
+  }
+
+  advanceDecision(review: ReviewId): void {
+    this.records.set(review, "settings", "decisionVersion", (this.records.get(review, "settings", "decisionVersion") ?? 0) + 1);
+  }
+
+  /** Preserve the original request. Every legacy selector sees a comment after withdrawal. */
+  withdrawChain(review: ReviewId, n: ChainN, entries: readonly number[], at: string): void {
+    for (const seq of entries) this.records.set(review, "withdrawal", n + "/" + seq, { at });
+    this.setChainApproved(review, n, null);
   }
   /** An item was removed from the review. Nothing takes the stamp off its chains. */
   setChainsItemGone(review: ReviewId, item: ItemId, at: string): void {
@@ -1043,7 +1069,7 @@ export class Store {
 
   /** How many requests wait in the review's open round. */
   openRequests(review: ReviewId): number {
-    return num(this.#get("SELECT count(*) AS n FROM chain_entry WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", review)?.n);
+    return num(this.#get(`SELECT count(*) AS n FROM chain_entry WHERE review_id = ? AND ${pendingRequest}`, review)?.n);
   }
   /** How many chains have a request in a round. */
   roundChains(review: ReviewId, n: RoundN): number {
@@ -1061,8 +1087,12 @@ export class Store {
    */
   takeOpenRound(review: ReviewId, at: string, only?: { readonly chain: ChainN; readonly seq: number }): RoundN {
     const n = this.addRound(review, "changes", at);
-    if (only === undefined) this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND kind = 'request' AND round_n IS NULL", n, review);
-    else this.#run("UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND chain_n = ? AND seq = ? AND kind = 'request' AND round_n IS NULL", n, review, only.chain, only.seq);
+    if (only === undefined) this.#run(`UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND ${pendingRequest}`, n, review);
+    else this.#run(`UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND chain_n = ? AND seq = ? AND ${pendingRequest}`, n, review, only.chain, only.seq);
+    // Older clients could leave an approved chain with unsent work. Once
+    // explicitly sent, that approval must not suppress dispatch or the reply.
+    this.#run(`UPDATE chain SET approved_at = NULL WHERE review_id = ? AND approved_at IS NOT NULL
+      AND n IN (SELECT chain_n FROM chain_entry WHERE review_id = ? AND round_n = ?)`, review, review, n);
     return n;
   }
   /** The rounds waiting to be sent, oldest first. */

@@ -1,3 +1,4 @@
+import { localSignature } from "../src/server/authoring";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, expect } from "vitest";
 import { Git, type Repo, type Worktree } from "../src/core/git";
@@ -47,7 +48,7 @@ afterAll(disposeTemps);
 type Held = { readonly asked: Promise<void>; readonly letGo: () => void };
 
 /** A held reading and what it waits on: `wait` says git was asked, and resolves at `letGo`. */
-function gate(): Held & { readonly wait: () => Promise<void> } {
+export function gate(): Held & { readonly wait: () => Promise<void> } {
   let letGo = (): void => {};
   let wasAsked = (): void => {};
   const open = new Promise<void>((resolve) => (letGo = resolve));
@@ -217,15 +218,28 @@ export async function restarted(ctx: Ctx): Promise<Ctx> {
   return { ...ctx, ...(await serve(ctx.home, ctx.bridge, ctx.logged)) };
 }
 
-export async function call<T>(ctx: Ctx, token: string, method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<{ status: number; result: Result<T> }> {
+export async function call<T>(ctx: Ctx, token: string, method: "GET" | "POST" | "DELETE", path: string, body?: unknown, proof?: string): Promise<{ status: number; result: Result<T> }> {
   const res = await fetch(`${ctx.url}${path}`, {
     method,
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${token}`, ...(proof && { "x-review-grant": proof }), "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, result: (await res.json()) as Result<T> };
 }
-export const agent = <T>(ctx: Ctx, method: "GET" | "POST", path: string, body?: unknown) => call<T>(ctx, ctx.agentToken, method, path, body);
+/** Existing single-operation fixtures pull just before writing. Race tests supply their own
+ * captured basis. Use call() for raw wire / missing grant / old client tests. */
+export async function agent<T>(ctx: Ctx, method: "GET" | "POST", path: string, body?: unknown) {
+  if (method === "GET") return call<T>(ctx, ctx.agentToken, method, path);
+  const match = /^\/v1\/agent\/reviews\/([^/]+)\/(commit|validate|remove)$/.exec(path);
+  if (match && body && typeof body === "object" && !("basis" in body)) {
+    const pull = await ctx.server.service.pull(match[1] as ReviewId, []);
+    if (pull.ok) body = { ...body, basis: pull.data.basis };
+  }
+  const thread = (body as { thread?: ThreadId })?.thread;
+  const grant = thread && ctx.bridge.grant(thread);
+  const proof = grant ? "fake-" + grant.run : localSignature(ctx.home, path, body);
+  return call<T>(ctx, ctx.agentToken, method, path, body, proof);
+}
 export const ui = <T>(ctx: Ctx, method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => call<T>(ctx, ctx.server.uiToken, method, path, body);
 
 export async function good<T>(pending: Promise<{ status: number; result: Result<T> }>): Promise<T> {
@@ -241,6 +255,13 @@ export async function bad(pending: Promise<{ status: number; result: Result<unkn
 
 /** `review context` from a thread. */
 export const contextOf = (ctx: Ctx, id: ReviewId, thread: ThreadId) => good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${thread}`));
+export async function displayed(ctx: Ctx, id: ReviewId, chain: number) {
+  const current = await view(ctx, id);
+  const expected = [...current.chains, ...current.itemChains].find(c => c.n === chain)?.expected;
+  if (!expected) throw new Error("Missing conversation " + chain);
+  return expected;
+}
+
 export async function act(ctx: Ctx, id: ReviewId, action: UserAction) {
   if ((action.kind === "approve" || action.kind === "unapprove") && action.expected === undefined) {
     const idOfItem = action.item;
@@ -308,7 +329,7 @@ export async function oldThread(ctx: Ctx, id: ReviewId, thread: { readonly scope
 
 export async function uploadImage(ctx: Ctx, bytes: Buffer, mime = "image/png"): Promise<string> {
   const hash = sha256(bytes);
-  const res = await fetch(`${ctx.url}/v1/agent/blobs/${hash}`, { method: "POST", headers: { authorization: `Bearer ${ctx.agentToken}`, "content-type": mime }, body: new Uint8Array(bytes) });
+  const res = await fetch(`${ctx.url}/v1/agent/blobs/${hash}`, { method: "POST", headers: { authorization: `Bearer ${ctx.agentToken}`, "content-type": mime, "x-review-grant": localSignature(ctx.home, "/v1/agent/blobs/" + hash, bytes) }, body: new Uint8Array(bytes) });
   expect(((await res.json()) as Result<unknown>).ok).toBe(true);
   return hash;
 }
@@ -334,18 +355,19 @@ export const CONSTANTS = { title: "Constants grow a fourth", files: ["src/app.ts
 export const RENAME = { title: "The helper's file is renamed", files: ["src/new-name.ts"] };
 
 /** A review of `feature` against `main` with two items, written by an agent with no thread. */
-export async function writerReview(ctx: Ctx) {
+export async function writerReview(ctx: Ctx, running = false) {
   const result = await ctx.server.service.createReview({ title: "Feature work", base: "main", tip: "feature", instructions: "", path: ctx.repo.root });
   if (!result.ok) throw new Error(result.error.message);
   await ctx.server.service.idle();
   const thread = ctx.bridge.started.at(-1)!.thread;
+  if (running) return { id: result.data.review, thread };
   ctx.bridge.finish(thread);
   await ctx.server.service.pollAsks();
   await ctx.server.service.idle();
   return { id: result.data.review, thread };
 }
 export async function seeded(ctx: Ctx, thread: ThreadId | null = null): Promise<ReviewId> {
-  const id = thread ? (await writerReview(ctx)).id :
+  const id = thread ? (await writerReview(ctx, true)).id :
     (await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Feature work", base: "main", tip: "feature", thread: null, path: ctx.repo.root }))).review.id;
   await good(
     agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
@@ -353,5 +375,10 @@ export async function seeded(ctx: Ctx, thread: ThreadId | null = null): Promise<
       files: { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"], { pr: PR }), "items/app-constants/item.json": itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
     }),
   );
+  if (thread) {
+    ctx.bridge.finish(thread);
+    await ctx.server.service.pollAsks();
+    await ctx.server.service.idle();
+  }
   return id;
 }

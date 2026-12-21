@@ -27,6 +27,7 @@ import {
   bad,
   contextOf,
   act,
+  displayed,
   view,
   itemView,
   refused,
@@ -158,11 +159,14 @@ describe("comment chains", () => {
     db.close();
     expect(await statesOf(ctx, id)).toEqual([[1, "waiting"]]);
 
-    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    const expected = (await itemView(ctx, id, ITEM)).chains[0]!.expected;
+    expect((await refused(ctx, id, { kind: "approve_chain", chain: 1, expected })).message).toMatch(/withdraw/);
+    await act(ctx, id, { kind: "withdraw_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
     expect(await statesOf(ctx, id)).toEqual([[1, "approved"]]);
     const [approved] = rows(ctx, "SELECT approved_at FROM chain");
     // Approving it again changes nothing.
-    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
     expect(rows(ctx, "SELECT approved_at FROM chain")).toEqual([approved]);
 
     await act(ctx, id, { kind: "request_chain", chain: 1 as ChainN, text: "One more: log it." });
@@ -178,7 +182,7 @@ describe("comment chains", () => {
     ]);
 
     expect(await refused(ctx, id, { kind: "request_chain", chain: 9, text: "Why?" })).toEqual({ status: 404, code: "not_found", message: `review ${id} has no chain 9` });
-    expect(await refused(ctx, id, { kind: "approve_chain", chain: 9 })).toEqual({ status: 404, code: "not_found", message: `review ${id} has no chain 9` });
+    expect(await refused(ctx, id, { kind: "approve_chain", chain: 9, expected })).toEqual({ status: 404, code: "not_found", message: `review ${id} has no chain 9` });
     expect(await refused(ctx, id, { kind: "request_chain", chain: 1, text: " " })).toEqual({ status: 400, code: "usage", message: "words in a chain are 1 to 4,000 characters" });
     expect(await refused(ctx, id, { kind: "approve_chain", chain: 0 })).toMatchObject({ status: 400, code: "usage" });
     expect(rows(ctx, "SELECT count(*) AS n FROM chain_entry")).toEqual([{ n: 4 }]);
@@ -191,12 +195,13 @@ describe("comment chains", () => {
     await act(ctx, id, { kind: "settle", settled: true });
     for (const about of [underRisk(), inDiff, { kind: "item", item: ITEM }, { kind: "review" }] as const) expect(await bad(startChain(ctx, id, about)), about.kind).toEqual(SETTLED);
     expect(await refused(ctx, id, { kind: "request_chain", chain: 1, text: "Why?" })).toEqual(SETTLED);
-    expect(await refused(ctx, id, { kind: "approve_chain", chain: 1 })).toEqual(SETTLED);
+    expect(await refused(ctx, id, { kind: "approve_chain", chain: 1, expected: await displayed(ctx, id, 1) })).toEqual(SETTLED);
     expect(await chainsOf(ctx, id)).toEqual([[1, underRisk(), "open", [[1, "request", "Say what b must fit.", null]]]]);
     expect(rows(ctx, "SELECT count(*) AS n FROM chain_entry")).toEqual([{ n: 1 }]);
 
     await act(ctx, id, { kind: "settle", settled: false });
-    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    await act(ctx, id, { kind: "withdraw_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
     expect(await good(startChain(ctx, id, { kind: "review" }))).toEqual({ chain: 2 });
     expect(await statesOf(ctx, id)).toEqual([[1, "approved"]]);
   });
@@ -235,7 +240,7 @@ describe("comment chains", () => {
     const id = await reviewed(ctx);
     await good(startChain(ctx, id));
     await good(startChain(ctx, id, { kind: "item", item: "rename-helper" as ItemId }, "Keep the old name."));
-    expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: [ITEM] }))).toEqual({ removed: [ITEM] });
+    expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: [ITEM] }))).toMatchObject({ removed: [ITEM] });
     expect(rows(ctx, "SELECT n, item_gone_at IS NOT NULL AS gone FROM chain ORDER BY n")).toEqual([
       { n: 1, gone: 1 },
       { n: 2, gone: 0 },
@@ -246,7 +251,8 @@ describe("comment chains", () => {
       message: "This chain's item was removed from the review, so the chain takes no more words.",
     });
     // It can still be resolved.
-    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    await act(ctx, id, { kind: "withdraw_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
     expect(rows(ctx, "SELECT n, approved_at IS NOT NULL AS approved FROM chain WHERE n = 1")).toEqual([{ n: 1, approved: 1 }]);
     expect(await bad(startChain(ctx, id))).toEqual({ status: 404, code: "not_found", message: `review ${id} has no item ${ITEM}` });
 
@@ -291,9 +297,11 @@ describe("comment chains", () => {
     expect((await good(ui<ReviewListing[]>(ctx, "GET", "/v1/ui/reviews")))[0]?.tally).toEqual({ total: 2, approved: 0, stale: 0, inThread: 0, commented: 2, none: 0 });
 
     // An item whose every chain is approved waits on the user's verdict again, and the item reads its approval first.
-    await act(ctx, id, { kind: "approve_chain", chain: 3 as ChainN });
+    await act(ctx, id, { kind: "withdraw_chain", chain: 3 as ChainN, expected: await displayed(ctx, id, 3) });
+    await act(ctx, id, { kind: "approve_chain", chain: 3 as ChainN, expected: await displayed(ctx, id, 3) });
     expect(await refused(ctx, id, { kind: "approve", item: ITEM, expected: (await view(ctx, id)).items.find(i => i.id === ITEM)?.decisionToken })).toMatchObject({ code: "invalid_action" });
-    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN });
+    await act(ctx, id, { kind: "withdraw_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
+    await act(ctx, id, { kind: "approve_chain", chain: 1 as ChainN, expected: await displayed(ctx, id, 1) });
     await act(ctx, id, { kind: "approve", item: ITEM });
     expect(await reviewedOf()).toEqual([
       [
@@ -404,6 +412,33 @@ describe("rounds", () => {
     const running = (ctx: Ctx, thread: ThreadId) =>
       ctx.bridge.statuses.set(thread, { kind: "ok", status: { status: "running", activeRunId: "run:9", latestRunId: "run:9", pending: 0, link: null, worktreePath: null } });
 
+    it.each(["send_sync", "send_tighten"] as const)("keeps old evidence historical until corrected during %s", async kind => {
+      const ctx = await setup(), id = await authored(ctx);
+      const root = "/v1/agent/reviews/" + id;
+      const file = "items/app-constants/item.json";
+      const pull = () => good(agent<PullResult>(ctx, "GET", root + "/pull?item=app-constants"));
+      const item = (b: number, summary = "The constants change.") => itemJson({ ...CONSTANTS, summary,
+        excerpts: [{ file: "src/app.ts", after: "export const b = " + b + ";" }] });
+      const original = await pull();
+      await good(agent(ctx, "POST", root + "/commit", { thread: null, basis: original.basis, files: { ...original.files, [file]: item(20) } }));
+      moveTip(ctx);
+      await refresh(ctx, id);
+      await sendChore(ctx, id, kind);
+      const { basis, files } = await pull();
+      const commit = (content: ReturnType<typeof itemJson>) => agent(ctx, "POST", root + "/commit", { thread: AUTHOR, basis, files: { ...files, [file]: content } });
+      const freshness = async () => (await contextOf(ctx, id, AUTHOR)).items.find(i => i.id === ITEM)?.freshness;
+      if (kind === "send_sync") {
+        expect((await bad(commit(files[file]!))).code).toBe("validation_failed");
+        expect(await freshness()).toBe("behind");
+        await good(commit(item(21)));
+        expect(await freshness()).toBe("current");
+      } else {
+        expect((await bad(commit(item(99, "Reworded.")))).code).toBe("validation_failed");
+        await good(commit(item(20, "Reworded.")));
+        expect(await freshness()).toBe("behind");
+      }
+    });
+
     it("sends a sync to the author at rest, gives it the work, says what is left after each commit, and reads the round over once the author rests", async () => {
       let ctx = await setup();
       const id = await authored(ctx);
@@ -500,6 +535,48 @@ describe("rounds", () => {
       reader.failNext("git broke");
       expect(await refused(ctx, id, { kind: "send_sync" })).toMatchObject({ status: 409, code: "git_unavailable" });
       expect(rows(ctx, "SELECT n FROM round")).toEqual([]);
+    });
+
+    it("keeps the active tighten wording-only while a sync is queued", async () => {
+      const ctx = await setup(), id = await authored(ctx);
+      await sendChore(ctx, id, "send_tighten");
+      moveTip(ctx);
+      const path = "/v1/agent/reviews/" + id;
+      const pull = () => good(agent<PullResult>(ctx, "GET", path + "/pull?item=app-constants"));
+      const copy = await pull();
+      await sendChore(ctx, id, "send_sync");
+      const files = { ...copy.files, "items/app-constants/item.json": itemJson({ ...CONSTANTS, title: "A clearer title" }) };
+      await good(agent(ctx, "POST", path + "/commit", { thread: AUTHOR, basis: copy.basis, files }));
+      const freshness = async () => (await contextOf(ctx, id, AUTHOR)).items.find(i => i.id === ITEM)?.freshness;
+      expect(await freshness()).toBe("behind");
+      ctx.bridge.finish(AUTHOR);
+      const sync = await pull();
+      await good(agent(ctx, "POST", path + "/commit", { thread: AUTHOR, basis: sync.basis, files: sync.files }));
+      expect(await freshness()).toBe("current");
+    });
+
+    it("keeps the current sync authorised when a tighten is queued on the same writer", async () => {
+      const ctx = await setup(), id = await authored(ctx);
+      await sendChore(ctx, id, "send_sync");
+      const first = ctx.bridge.grant(AUTHOR)!;
+      await sendChore(ctx, id, "send_tighten");
+      expect(ctx.bridge.grant(AUTHOR)).toEqual(first);
+      await commitAll(ctx, id, AUTHOR, true);
+      ctx.bridge.finish(AUTHOR);
+      expect(ctx.bridge.grant(AUTHOR)?.run).not.toBe(first.run);
+      await commitAll(ctx, id, AUTHOR, true);
+      expect(ctx.bridge.sent).toHaveLength(2);
+    });
+
+    it("uses a fresh writer for a new sync after bringing a settled review back", async () => {
+      const ctx = await setup(), id = await authored(ctx);
+      await act(ctx, id, { kind: "settle", settled: true });
+      await act(ctx, id, { kind: "settle", settled: false });
+      await sendChore(ctx, id, "send_sync");
+      const next = ctx.bridge.started.at(-1)!.thread;
+      expect(next).not.toBe(AUTHOR);
+      await commitAll(ctx, id, next, true);
+      expect(ctx.bridge.sent).toEqual([]);
     });
 
     it("refuses a second sync or tighten while one is underway, and both on a settled review, with the rounds still out read as stopped", async () => {
@@ -654,8 +731,13 @@ describe("rounds", () => {
       );
       expect([whole.changed, whole.unchanged, whole.sync?.behind]).toEqual([["app-constants"], 1, ["rename-helper"]]);
       // That item pulled alone and committed unchanged says its words still hold.
+      const path = "/v1/agent/reviews/" + id;
+      const before = await good(agent<PullResult>(ctx, "GET", path + "/pull?item=app-constants"));
       const alone = await commitPulled(ctx, id, AUTHOR, "rename-helper");
       expect([alone.changed, alone.unchanged, alone.sync?.behind]).toEqual([[], 1, []]);
+      // Restamping alone invalidates another folder even when no item text changed.
+      const stale = await bad(agent(ctx, "POST", path + "/commit", { thread: AUTHOR, basis: before.basis, files: before.files }));
+      expect(stale.message).toContain("--out");
     });
 
     it("stops a sync whose author shows no run after it, without ending it, and sends it again on Retry", async () => {
@@ -744,7 +826,7 @@ describe("rounds", () => {
       });
     });
 
-    it("tells the author of a sync that git can't be read, in its context and after a commit, never that nothing is left", async () => {
+    it("reports unavailable Git in sync context and refuses a publication without a readable comparison", async () => {
       const reader = new TestGit();
       const ctx = await setup(reader);
       const id = await authored(ctx);
@@ -754,8 +836,11 @@ describe("rounds", () => {
       const sync = (await contextOf(ctx, id, AUTHOR)).rounds?.sync;
       expect([sync?.behind, sync?.uncovered, sync?.unread]).toEqual([[], [], expect.stringContaining("git broke")]);
       reader.failNext("git broke");
-      const committed = (await commitAll(ctx, id, AUTHOR, false)).sync;
-      expect([committed?.behind, committed?.uncovered, committed?.unread]).toEqual([[], [], expect.stringContaining("git broke")]);
+      const { basis } = await good(agent<PullResult>(ctx, "GET", "/v1/agent/reviews/" + id + "/pull"));
+      reader.failNext("git broke");
+      expect(await bad(agent(ctx, "POST", "/v1/agent/reviews/" + id + "/commit", {
+        basis, thread: AUTHOR, files: { "review.json": manifest(id) },
+      }))).toMatchObject({ code: "git_unavailable" });
     });
 
     it("refuses a sync, and its Retry, while no checkout has the tip out, and sends a tighten all the same", async () => {

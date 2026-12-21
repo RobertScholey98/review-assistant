@@ -19,6 +19,7 @@ import type {
   FileCoverage,
   ThreadView,
   DiveView,
+  ChainExpectation,
   ChainView,
   ListedChain,
   ChangedFor,
@@ -200,9 +201,10 @@ export type UserAction =
   /** The user's next words in a chain, as a request in the open round. Words in an approved chain clear the approval. */
   | { readonly kind: "request_chain"; readonly chain: ChainN; readonly text: string }
   /** Resolves a chain. Nothing else does. */
-  | { readonly kind: "approve_chain"; readonly chain: ChainN; readonly fix?: string }
+  | { readonly kind: "approve_chain"; readonly chain: ChainN; readonly expected: ChainExpectation; readonly fix?: never }
+  | { readonly kind: "approve_chain"; readonly chain: ChainN; readonly fix: string; readonly expected?: never }
   /** Takes a chain out of the open round. Its requests there become plain comments, and the chain stays. */
-  | { readonly kind: "withdraw_chain"; readonly chain: ChainN }
+  | { readonly kind: "withdraw_chain"; readonly chain: ChainN; readonly expected: ChainExpectation }
   /** The user's question in a chain, which the chain's Ask thread answers. Words in an approved chain clear the approval. */
   | { readonly kind: "ask_chain"; readonly chain: ChainN; readonly text: string }
   /** Sends a chain's latest Ask again when it was not sent, stopped, failed or was lost. A lost thread or a failed start gets a new thread. */

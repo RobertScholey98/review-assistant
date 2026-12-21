@@ -1,4 +1,4 @@
-/** What a writer's reply says it did. Pure. Git has the last word: a commit that names the chain counts whatever the reply says. */
+/** What a writer's reply says it did. Pure. A commit never turns a question into an answer. */
 import type { Claim, ReplyOutcome } from "./types";
 
 const DECLARED: Readonly<Record<ReplyOutcome, Claim>> = { changed: "change", unchanged: "none", question: "question" };

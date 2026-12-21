@@ -11,6 +11,7 @@ import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
 import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
 import { openInVsCode, type OpenEditor } from "./editor";
+import { authoring } from "./authoring";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
@@ -90,7 +91,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const stored = service.prefs();
   options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
   const http = createHttpHandler(
-    { service, agentToken, uiToken, version, pickFolder: options.pickFolder ?? null, home, cli, onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode, updates: options.updates ?? updatesOff("The headless server has no app to update.") },
+    { service, agentToken, uiToken, version, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli, onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode, updates: options.updates ?? updatesOff("The headless server has no app to update.") },
     () => port,
   );
   const server: Server = createServer(http.listener);

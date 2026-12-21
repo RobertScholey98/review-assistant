@@ -101,7 +101,8 @@ export function startHeadless(env, app = root) {
 export function uiClient(server) {
   const headers = { authorization: `Bearer ${server.uiToken}`, "content-type": "application/json" };
   const call = async (method, path, body) => {
-    const res = await fetch(`${server.origin}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const signed = server.sign && method === "POST" && path.startsWith("/v1/agent/") ? { ...headers, "x-review-grant": server.sign(path, body) } : headers;
+    const res = await fetch(`${server.origin}${path}`, { method, headers: signed, body: body === undefined ? undefined : JSON.stringify(body) });
     const result = await res.json();
     if (!result.ok) throw new Error(`${method} ${path}: ${result.error.code}: ${result.error.message}`);
     return result.data;

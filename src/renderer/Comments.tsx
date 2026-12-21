@@ -115,6 +115,7 @@ export function CommentsPage({
   const [say, live] = useSay("data-comments-live");
   const page = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
+  const [refused, setRefused] = useState<ChainN>();
   const settled = review.review.settledAt !== null;
 
   const chains = useMemo(() => new Map([...review.chains, ...review.itemChains].map((chain) => [chain.n, chain])), [review]);
@@ -162,7 +163,13 @@ export function CommentsPage({
   };
   /** Approves a removed item's chain. Its button goes with the approval, so the row keeps the focus. */
   const approve = (n: ChainN) => async () => {
-    if (!(await act({ kind: "approve_chain", chain: n }))) return;
+    setRefused(undefined);
+    const expected = chains.get(n)?.expected;
+    if (!expected || !(await act({ kind: "approve_chain", chain: n, expected }))) {
+      setRefused(n);
+      refresh?.();
+      return;
+    }
     say("Conversation resolved.");
     page.current?.querySelector<HTMLElement>(`[data-comment-row="${n}"]`)?.focus();
   };
@@ -215,6 +222,9 @@ export function CommentsPage({
                 return <Row key={row.n} row={message} clarification={pending?.seq} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !pending && !settled && row.state !== "approved" ? approve(row.n) : null}>
                   {chain ? <>
                     <Message review={review} chain={chain} api={api} refresh={refresh} />
+                    {refused === row.n && row.state !== "approved" && <p role="alert" className="text-sm text-danger">
+                      Could not resolve this conversation. Check the latest messages and any pending work.
+                    </p>}
                     {pending && <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
                       <DismissClarification key={pending.seq} chain={chain} resolve={approve(row.n)} />
                     </div>}

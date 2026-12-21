@@ -80,8 +80,10 @@ async function setup() {
   symlinkSync(git, join(bin, "git"));
   symlinkSync(process.execPath, join(bin, "node"));
   // Neither the host tool runner nor Git gets the caller's CLI configuration, credentials or repos.
+  const developer = process.env.DEVELOPER_DIR;
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, {
+    ...(developer && { DEVELOPER_DIR: developer }),
     HOME: temp, PATH: bin, TMPDIR: temp, LANG: "en_US.UTF-8", REVIEW_HOME: home, REVIEW_RUNTIME: "private",
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file",
   });
@@ -155,7 +157,7 @@ async function startPR(provider, url, sequence) {
     && message.includes("uncommitted work") && !dirty.test(message));
   check(provider + " writer is independent", new Set(bridge.started.map(s => s.thread)).size, sequence);
   const files = author(id, fixture, plan.chapters, message, false);
-  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  const result = data(await server.service.commit(id, { thread, files, note: null, basis: data(await server.service.pull(id, [])).basis }, bridge.grant(thread)));
   bridge.finish(thread);
   await server.service.pollAsks();
   await server.service.idle();
@@ -283,7 +285,7 @@ async function generate(skip) {
     && message.slice(message.indexOf("Left open by the evidence"), message.indexOf("Other people's words")).includes(GAP));
   stage = "Commit scripted evidence for the " + mode + " review";
   const files = author(id, fixture, skip ? plan.chapters : choice.chapters, message, !skip);
-  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  const result = data(await server.service.commit(id, { thread, files, note: null, basis: data(await server.service.pull(id, [])).basis }, bridge.grant(thread)));
   bridge.finish(thread);
   // The fixture disables timed polling. Observe the exact run end before reusing the checkout.
   await server.service.pollAsks();
@@ -706,7 +708,7 @@ async function finishMigration() {
   check("The independent writer gets the clean checkout and a per-file evidence requirement",
     cwd === clean.repo && message.includes("every file's own edit") && message.includes(clean.tip));
   const { files, groups, order } = groupedAuthor(id, clean, plan, message);
-  const result = data(await server.service.commit(id, { thread, files, note: null }));
+  const result = data(await server.service.commit(id, { thread, files, note: null, basis: data(await server.service.pull(id, [])).basis }, bridge.grant(thread)));
   bridge.finish(thread);
   await server.service.pollAsks();
   await server.service.idle();

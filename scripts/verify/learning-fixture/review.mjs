@@ -39,13 +39,14 @@ export async function prepare(server, home, temp) {
   write(repo, file, source(code));
   const tip = commit(repo, "Limit polling intervals to five minutes");
 
-  const agent = uiClient({ origin: server.origin, uiToken: readJson(join(home, "api.json")).agentToken });
+  const agent = uiClient({ origin: server.origin, sign: server.sign, uiToken: readJson(join(home, "api.json")).agentToken });
   const { review: { id } } = await agent.call("POST", "/v1/agent/reviews", {
     title: "Vehicle location updates", base: "main", tip: "shorter-interval", path: repo, thread: null,
   });
   const json = (contents) => ({ text: JSON.stringify(contents) });
   const path = "/v1/agent/reviews/" + id;
   await agent.call("POST", path + "/commit", {
+    basis: (await agent.call("GET", path + "/pull")).basis,
     thread: null,
     files: {
       "review.json": json({
@@ -65,7 +66,7 @@ export async function prepare(server, home, temp) {
 
 export function attach(server, home, repo, { id, base, tip }) {
   const ui = uiClient(server);
-  const agent = uiClient({ origin: server.origin, uiToken: readJson(join(home, "api.json")).agentToken });
+  const agent = uiClient({ origin: server.origin, sign: server.sign, uiToken: readJson(join(home, "api.json")).agentToken });
   const path = "/v1/agent/reviews/" + id;
   return {
     id, base, tip,

@@ -355,6 +355,8 @@ describe("a private question", () => {
     expect([ask(r)?.status, log(r).length]).toEqual([{ kind: "working" }, 3]);
     await r.polls(10);
     expect([ask(r)?.status, log(r).length, shown(r)[0]?.state]).toEqual([{ kind: "stopped" }, 3, "open"]);
+    good(r.chains.act(r.review(), { kind: "approve_chain", chain, expected: shown(r)[0]!.expected! }));
+    expect(shown(r)[0]?.state).toBe("approved");
   });
 
   it("asks what was meant, queues nothing, and takes an explicit request after it even once the chain is resolved", async () => {
@@ -364,7 +366,7 @@ describe("a private question", () => {
     expect(r.provider.session().message).toContain("It may ask for a change");
     r.provider.say(r.provider.session().thread, "Do you want `b` renamed everywhere?");
     await r.polls();
-    good(r.chains.act(r.review(), { kind: "approve_chain", chain }));
+    good(r.chains.act(r.review(), { kind: "approve_chain", chain, expected: shown(r)[0]!.expected! }));
     expect(shown(r)[0]?.state).toBe("approved");
 
     const started = r.bridge.started.length;
@@ -435,7 +437,7 @@ describe("a private question", () => {
       expect((await say(r, chain, "Yes, do that")).route.kind).toBe("change");
       expect(pending(r)[0]).toBeNull();
       // Taking the request back leaves the user's words in the log, so they are not asked again.
-      good(r.chains.act(r.review(), { kind: "withdraw_chain", chain }));
+      good(r.chains.act(r.review(), { kind: "withdraw_chain", chain, expected: shown(r)[0]!.expected! }));
       expect(pending(r)[0]).toBeNull();
     });
 
@@ -443,7 +445,7 @@ describe("a private question", () => {
       const r = await rig();
       const { chain } = await start(r, BOTH);
       await replies(r, "Do you want it changed?");
-      good(r.chains.act(r.review(), { kind: "approve_chain", chain }));
+      good(r.chains.act(r.review(), { kind: "approve_chain", chain, expected: shown(r)[0]!.expected! }));
       expect(pending(r)).toEqual([null, null]);
       await say(r, chain, "Who reads b?");
       expect([r.store.chain(r.id, chain)!.facts.approvedAt, pending(r)[0]]).toEqual([null, null]);
@@ -454,13 +456,12 @@ describe("a private question", () => {
       expect(pending(r)[0]).toEqual({ question: 5, reply: 6 });
     });
 
-    it("keeps an approval given while the session was at work, though its words come after a new question", async () => {
+    it("rejects resolution while the clarification is still running", async () => {
       const r = await rig();
       const { chain } = await start(r, BOTH);
-      good(r.chains.act(r.review(), { kind: "approve_chain", chain }));
-      await say(r, chain, "Who reads b?");
+      expect(r.chains.act(r.review(), { kind: "approve_chain", chain, expected: shown(r)[0]!.expected! }).ok).toBe(false);
       await replies(r, "Do you want it changed?");
-      expect([log(r).length, pending(r)[0]]).toEqual([3, null]);
+      expect(pending(r)[0]).toEqual({ question: 1, reply: 2 });
     });
 
     it("is not settled by a question written before it arrived, but is by a request or by words that rule a change out", async () => {
@@ -540,6 +541,17 @@ describe("a private question", () => {
       expect(ask(r)?.status).toEqual({ kind: "working" });
       await r.polls(10);
       expect(ask(r)).toMatchObject({ status: { kind: "failed" }, problem: "The session ended without an answer." });
+    });
+
+    it("allows explicit resolution when an initial Ask has definitively failed", async () => {
+      const r = await rig();
+      r.provider.configured = false;
+      const { chain } = await start(r, "Why?");
+      const before = shown(r)[0]!;
+      expect(before.ask?.status.kind).toBe("unsent");
+      good(r.chains.act(r.review(), { kind: "approve_chain", chain, expected: before.expected! }));
+      expect(shown(r)[0]?.state).toBe("approved");
+      expect(r.bridge.started).toHaveLength(0);
     });
 
     it("reports a missing model and a refused start, and a lost session is replaced with the conversation", async () => {

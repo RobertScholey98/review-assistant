@@ -87,7 +87,10 @@ const sameVersions = (a: Versions, b: Versions): boolean => {
 };
 
 function outcomeOf(request: CoordinatedRequest, commits: readonly string[], approved: boolean): Outcome {
-  if (request.replySeq !== null) return commits.length > 0 ? "changed" : request.claim === "none" ? "unchanged" : request.claim === "question" ? "asked" : "unverified";
+  if (request.replySeq !== null) {
+    if (request.claim === "question") return "asked";
+    return commits.length > 0 ? "changed" : request.claim === "none" ? "unchanged" : "unverified";
+  }
   if (commits.length > 0) return "committed";
   return approved ? "resolved" : "unanswered";
 }
@@ -422,6 +425,16 @@ export class Coordinator {
     });
   }
 
+  /** A named first turn or the direct continuation of an answered provider
+   * question belongs to the same attempt. Leave uncertain sends on hold. */
+  bindActiveRun(review: ReviewId, thread: ThreadId, previous: string | null, run: string) {
+    this.#run(`UPDATE coordination_attempt AS t SET run_id = ?
+      WHERE t.thread_id = ? AND t.run_id IS ? AND t.ended_at IS NULL
+        AND t.n = (SELECT max(x.n) FROM coordination_attempt x WHERE x.assignment_id = t.assignment_id)
+        AND t.assignment_id IN (SELECT id FROM coordination_assignment WHERE review_id = ? AND state = 'working')`,
+      run, thread, previous, review);
+  }
+
   /** T3 says it took nothing, so no writer runs and the checkout is free. */
   undelivered(id: number, error: string): void {
     this.#tx(() => {
@@ -461,6 +474,10 @@ export class Coordinator {
     const mine = this.requestsOf(review, thread, assignment).filter((r) => r.chain === chain);
     const to = mine[0]?.assignment ?? null;
     if (to === null) return null;
+    if (mine.length !== 1) {
+      this.#event("reply_ambiguous", { review, assignment: to, attempt: this.deliveryState(to)?.attempt }, { chain, seq, thread });
+      return to;
+    }
     const claim = claimOf(text, outcome);
     for (const r of mine) {
       // A retry's second reply is checked afresh.
@@ -536,6 +553,8 @@ export class Coordinator {
       const name = `${review}/${chain}`;
       const known = found.get(name);
       if (known !== undefined) return known;
+      // A chain trailer cannot distinguish messages grouped into one assignment.
+      if (this.requestsIn(id).filter(r => r.chain === chain).length !== 1) return [];
       const named = commits.filter((commit) => commit.trailers.includes(name));
       const others = named.length === 0 ? [] : this.#requests("review_id = ? AND chain_n = ? AND assignment_id <> ?", review, chain, id);
       const theirs = new Set(others.flatMap((r) => r.commits));
@@ -804,6 +823,14 @@ export class Coordinator {
     return this.#assignments("id = ?", id)[0] ?? null;
   }
 
+  /** The decision guard needs the current attempt identity, never its prompt or checkout inventory. */
+  deliveryState(assignment: number) {
+    const row = this.#get(`SELECT a.state, t.n, t.run_id FROM coordination_assignment a
+      LEFT JOIN coordination_attempt t ON t.assignment_id = a.id
+      WHERE a.id = ? ORDER BY t.n DESC LIMIT 1`, assignment);
+    return row && { state: str(row.state), attempt: numOrNull(row.n), run: strOrNull(row.run_id) };
+  }
+
   attempts(assignment: number): Attempt[] {
     // Old attempts can hold multi-megabyte messages. Leave the original on disk and never load the private baseline here.
     return this.#all(`SELECT n, thread_n, thread_id, head, versions_json, since_request_json, since_assignment_json,
@@ -825,6 +852,10 @@ export class Coordinator {
     ).map(row => ({ chain: Number(row.chain_n), commits: json<string[]>(row.commits_json).slice(-3) }));
   }
 
+  requestsFor(review: ReviewId, chain: ChainN): CoordinatedRequest[] {
+    return this.#requests("review_id = ? AND chain_n = ?", review, chain);
+  }
+
   requestsIn(assignment: number): CoordinatedRequest[] {
     return this.#requests("assignment_id = ?", assignment);
   }
@@ -836,15 +867,20 @@ export class Coordinator {
    */
   requestsOf(review: ReviewId, thread: ThreadN, assignment: number | null = null): CoordinatedRequest[] {
     const given = this.#all(
-      `SELECT t.assignment_id AS id, a.state AS state FROM coordination_attempt t JOIN coordination_assignment a ON a.id = t.assignment_id
+      `SELECT t.assignment_id AS id, t.n AS attempt, a.state AS state FROM coordination_attempt t JOIN coordination_assignment a ON a.id = t.assignment_id
        WHERE a.review_id = ? AND t.thread_n = ? AND t.n = (SELECT max(x.n) FROM coordination_attempt x WHERE x.assignment_id = t.assignment_id AND x.result IS NOT 'not sent') ORDER BY t.rowid DESC`, review, thread,
-    ).map((r) => ({ id: Number(r.id), state: str(r.state) as AssignmentState }));
+    ).map((r) => ({ id: Number(r.id), attempt: Number(r.attempt), state: str(r.state) as AssignmentState }));
     const owes = ({ state }: { readonly state: AssignmentState }): boolean => WRITING.has(state) || state === "attention";
     const at = given.findIndex((a) => (assignment === null ? WRITING.has(a.state) : a.id === assignment && owes(a)));
     const found = at >= 0 || assignment !== null ? at : given.findIndex(owes);
     const mine = given[found];
     if (mine === undefined) return [];
     const since = new Set(assignment !== null || WRITING.has(mine.state) ? [] : given.slice(0, found).flatMap((a) => this.requestsIn(a.id).map((r) => r.chain)));
+    // A chain-only report is saved once per attempt. It gives no request
+    // credit, but the writer should not be prompted to submit it again.
+    const reported = this.#all(`SELECT json_extract(detail_json, '$.chain') AS chain FROM coordination_event
+      WHERE review_id = ? AND assignment_id = ? AND attempt = ? AND kind = 'reply_ambiguous'`, review, mine.id, mine.attempt);
+    for (const row of reported) since.add(Number(row.chain) as ChainN);
     return this.requestsIn(mine.id).filter((r) => !closedByUser(r.outcome) && !since.has(r.chain));
   }
 

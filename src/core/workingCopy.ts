@@ -40,6 +40,7 @@ import { chapterVoiceIssues, LIMITS, prIssues, styleFindings, voiceIssues, WHY_W
 
 export const MANIFEST_FILE = "review.json";
 export const GUIDE_FILE = "GUIDE.md";
+export const BASIS_FILE = ".revdoc-basis.json";
 const IGNORE_FILE = ".gitignore";
 /** Files `pull` writes for the agent's benefit, which a commit skips. */
 const IGNORED = new Set([GUIDE_FILE, IGNORE_FILE]);
@@ -113,6 +114,7 @@ const quote = z.strictObject({ question: optionalText, answer: optionalText, dat
 const excerpt = z.strictObject({
   file: repoPath,
   caption: z.string().default(""),
+  // Keep the stored spelling of blank sides stable across a pull and commit.
   before: z.string().nullable().default(null),
   after: z.string().nullable().default(null),
 });
@@ -586,7 +588,7 @@ export const isImagePath = (path: string): boolean => imageType(path) !== null;
 export const GUIDE = `# Review working copy
 
 This folder is a working copy of one review. Edit the files, then run \`review commit <review>\`.
-\`review validate <review>\` checks without writing. This file and .gitignore are generated; a commit ignores them.
+\`review validate <review>\` checks without writing. Keep the generated .revdoc-basis.json beside this copy. Pull into a new folder to reconcile a stale draft.
 
 ## Layout
 
@@ -598,7 +600,10 @@ items/<item-id>/<image>       screenshots and diagrams that item.json names
 
 A commit upserts. It writes the chapters, and each item here whose content differs from what the review has. Items that
 are not in this folder are left alone, so a pull of one item (\`review pull <review> --item <id>\`) commits one item.
-\`review remove <review> <item>\` deletes an item. Any file other than these is an error.
+\`review remove <review> <item>\` deletes an item. Pull again after removal. If the comparison or document changes,
+keep this draft and pull the affected items into another folder with \`--out\`. Reapply edits there and use \`--from\`.
+Quote unique complete lines with their indentation from the before and after versions. A context-only excerpt
+does not cover a change block.
 
 ## review.json
 

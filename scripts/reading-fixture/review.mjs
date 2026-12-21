@@ -19,9 +19,9 @@ export function reviewFiles({ commits }) {
       why: null,
       open: ["Should a threshold that is not a number be refused at load, like a fractional cooldown is?"],
       excerpts: [
-        { file: "src/validate.js", caption: "`||` falls back on any falsy value: a missing threshold, `NaN` and 0 alike.", before: null, after: "const threshold = Number(raw.threshold) || DEFAULT_THRESHOLD;\nif (threshold < 0) throw new Error(`Rule \"${name}\": threshold must be 0 or more.`);" },
-        { file: "config/alerts.example.json", caption: "The example config relies on 0 meaning any failure.", before: null, after: '"name": "Payment failures",\n"metric": "payment_failures",\n"threshold": 0,\n"cooldownMinutes": 5' },
-        { file: "src/validate.js", caption: "Two lines below, the cooldown uses `??`, which keeps 0.", before: null, after: "const cooldownMinutes = raw.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES;" },
+        { file: "src/validate.js", caption: "`||` falls back on any falsy value: a missing threshold, `NaN` and 0 alike.", before: null, after: "  const threshold = Number(raw.threshold) || DEFAULT_THRESHOLD;\n  if (threshold < 0) throw new Error(`Rule \"${name}\": threshold must be 0 or more.`);" },
+        { file: "config/alerts.example.json", caption: "The example config relies on 0 meaning any failure.", before: null, after: "      \"name\": \"Payment failures\",\n      \"metric\": \"payment_failures\",\n      \"threshold\": 0,\n      \"cooldownMinutes\": 5" },
+        { file: "src/validate.js", caption: "Two lines below, the cooldown uses `??`, which keeps 0.", before: null, after: "  const cooldownMinutes = raw.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES;" },
       ],
       tests: [
         { file: "test/validate.test.js", name: "uses the default threshold when none is given", kind: "unit", proves: "A rule with no threshold gets 5. It does not cover a threshold of 0.", mutation: null },
@@ -96,7 +96,7 @@ export function reviewFiles({ commits }) {
       whySource: "commit",
       whyCommit: commits.validate,
       excerpts: [
-        { file: "src/validate.js", caption: "Each check throws with the rule's name.", before: null, after: "if (typeof raw.metric !== \"string\" || raw.metric === \"\") throw new Error(`Rule \"${name}\" needs a metric.`);\n…\nif (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 0) throw new Error(`Rule \"${name}\": cooldownMinutes must be a whole number, 0 or more.`);" },
+        { file: "src/validate.js", caption: "Each check throws with the rule's name.", before: null, after: "  if (typeof raw.metric !== \"string\" || raw.metric === \"\") throw new Error(`Rule \"${name}\" needs a metric.`);\n  const threshold = Number(raw.threshold) || DEFAULT_THRESHOLD;\n  if (threshold < 0) throw new Error(`Rule \"${name}\": threshold must be 0 or more.`);\n  const cooldownMinutes = raw.cooldownMinutes ?? DEFAULT_COOLDOWN_MINUTES;\n  if (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 0) throw new Error(`Rule \"${name}\": cooldownMinutes must be a whole number, 0 or more.`);" },
       ],
       tests: [
         { file: "test/validate.test.js", name: "rejects a rule with no name", kind: "unit", proves: "A blank name is refused, after trimming.", mutation: null },
@@ -129,7 +129,7 @@ export function reviewFiles({ commits }) {
       notRuled: ["The cooldown runs from when the rule last fired, even if the metric recovered in between."],
       open: ["If a metric recovers and breaks again within the cooldown, should the second break alert?"],
       excerpts: [
-        { file: "src/rules.js", caption: "The rule is skipped while its last alert is younger than its cooldown.", before: null, after: "const last = lastFired.get(rule.name);\nif (last !== undefined && now - last < rule.cooldownMinutes * 60_000) continue;\nlastFired.set(rule.name, now);" },
+        { file: "src/rules.js", caption: "The rule is skipped while its last alert is younger than its cooldown.", before: null, after: "    if (value === undefined || !shouldAlert(rule, value)) continue;\n    const last = lastFired.get(rule.name);\n    if (last !== undefined && now - last < rule.cooldownMinutes * 60_000) continue;" },
       ],
       tests: [
         { file: "test/rules.test.js", name: "stays quiet inside the cooldown and fires again after it", kind: "unit", proves: "Fires at 0, not at 5 minutes, and again at exactly 15.", mutation: null },
@@ -169,7 +169,7 @@ export function reviewFiles({ commits }) {
       visible: true,
       ruling: "not-ruled",
       summary: "`loadConfig` reads the config file, checks every rule, and posts to `#ops-alerts` when the file has no `channel`. A file without a `rules` list is refused.",
-      excerpts: [{ file: "src/config.js", caption: "The channel default, and every rule through the checks.", before: null, after: "return { channel: raw.channel ?? \"#ops-alerts\", rules: raw.rules.map(validateRule) };" }],
+      excerpts: [{ file: "src/config.js", caption: "The channel default, and every rule through the checks.", before: null, after: "  return { channel: raw.channel ?? \"#ops-alerts\", rules: raw.rules.map(validateRule) };" }],
       tests: [
         { file: "test/config.test.js", name: "posts to #ops-alerts when the config names no channel", kind: "unit", proves: "The default channel applies.", mutation: null },
         { file: "test/config.test.js", name: "refuses a config with no rules list", kind: "unit", proves: "An empty object fails with a clear message.", mutation: null },
@@ -185,7 +185,7 @@ export function reviewFiles({ commits }) {
       visible: true,
       ruling: "not-ruled",
       summary: "Each alert is posted as one line, such as `API errors: errors_per_minute is 12, above 5`. The rule's name comes first, so the channel reads as a list of what broke.",
-      excerpts: [{ file: "src/format.js", caption: "One line per alert.", before: null, after: "return `${alert.rule}: ${alert.metric} is ${alert.value}, above ${alert.threshold}`;" }],
+      excerpts: [{ file: "src/format.js", caption: "One line per alert.", before: null, after: "  return `${alert.rule}: ${alert.metric} is ${alert.value}, above ${alert.threshold}`;" }],
       tests: [{ file: "test/format.test.js", name: "names the rule, the metric, the value and the threshold", kind: "unit", proves: "The exact wording of one alert.", mutation: null }],
       steps: { setup: null, do: ["In the checkout, run `node --test test/format.test.js`."], see: "One passing test with the expected line." },
       evidenceLead: "tests",

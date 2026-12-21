@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AgentRuntime } from "../agentRuntime";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -33,7 +34,7 @@ type Options = {
 function environment(source: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
-    if (!/^(T3CODE_|OTEL_|REVIEW_T3_|VITE_DEV_SERVER_URL$|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$|REVIEW_PARENT_IPC$|CLAUDECODE$|CODEX_THREAD_ID$)/i.test(key)) env[key] = value;
+    if (!/^(T3CODE_|OTEL_|REVIEW_T3_|REVIEW_WRITER_TOKEN$|REVIEW_MANAGED$|VITE_DEV_SERVER_URL$|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$|REVIEW_PARENT_IPC$|CLAUDECODE$|CODEX_THREAD_ID$)/i.test(key)) env[key] = value;
   }
   // Only the provider subprocess needs installer paths for node and the local CLIs.
   if (process.platform === "darwin" && env.PATH?.split(":").every(d => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].includes(d))) {
@@ -43,6 +44,7 @@ function environment(source: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv
     ...env,
     REVIEW_HOME: home,
     REVIEW_RUNTIME: "private",
+    REVIEW_MANAGED: "1",
     T3CODE_HOME: join(home, "runtime"),
     T3CODE_NO_BROWSER: "true",
     T3CODE_TELEMETRY_ENABLED: "false",
@@ -101,6 +103,7 @@ export function createPrivateRuntime(options: Options) {
   const node = process.execPath;
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
   const shutdown = new AbortController();
+  const grants = new Map<string, { thread: ThreadId; run: string }>();
   let active: ChildProcess | undefined;
   let openedAt: number | null = null;
   let starting: Promise<void> | undefined;
@@ -114,6 +117,16 @@ export function createPrivateRuntime(options: Options) {
       env: { ...env, REVIEW_PARENT_IPC: "1" }, cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     active = child;
+    grants.clear();
+    child.on("message", message => {
+      if (active !== child || !message || typeof message !== "object") return;
+      const grant = z.object({ kind: z.literal("review:writer"), hash: z.string().regex(/^[0-9a-f]{64}$/), thread: z.string(), run: z.string().min(1) }).safeParse(message);
+      if (!grant.success) return;
+      const thread = parseThreadId(grant.data.thread);
+      if (!thread) return;
+      for (const [hash, prior] of grants) if (prior.thread === thread) grants.delete(hash);
+      grants.set(grant.data.hash, { thread, run: grant.data.run });
+    });
     let failure = "";
     child.stderr?.setEncoding("utf8").on("data", (text: string) => { failure = (failure + text).slice(-1200); });
     child.on("error", (error) => { failure = error.message; });
@@ -304,7 +317,8 @@ export function createPrivateRuntime(options: Options) {
     ).start({ ...input, message: [input.message, instructions, ...grants].join("\n") });
   }
 
-  const bridge = { ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models } satisfies AgentRuntime;
+  const writerGrant = (token: string) => active?.connected ? grants.get(createHash("sha256").update(token).digest("hex")) ?? null : null;
+  const bridge = { writerGrant, ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models } satisfies AgentRuntime;
 
   return {
     bridge, ready, register,

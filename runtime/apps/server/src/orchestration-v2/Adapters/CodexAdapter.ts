@@ -1,3 +1,4 @@
+import { reviewWriterToken } from "./ReviewWriter.ts";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import * as NodeURL from "node:url";
 
@@ -1955,6 +1956,7 @@ function codexMcpServerNames(mcpServers: unknown): CodexMcpServerNames {
 }
 
 function codexThreadRuntimeParams(input: {
+  readonly writerToken?: string | undefined;
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly mcpServerNames?: CodexMcpServerNames;
@@ -2022,6 +2024,8 @@ function codexThreadRuntimeParams(input: {
         ? {}
         : {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
+            ...(input.appManaged ? { "shell_environment_policy.set.REVIEW_MANAGED": "1" } : {}),
+            ...(input.writerToken ? { "shell_environment_policy.set.REVIEW_WRITER_TOKEN": input.writerToken } : {}),
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
             ...Object.fromEntries(
               (input.mcpServerNames?.stdio ?? [])
@@ -9166,8 +9170,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             // Tools and MCP servers are fixed when a thread loads, so a thread loaded for another
             // mode, or before a server was added, has to load again.
+            // Rotate shell credentials on each app-managed writer turn, including a reused session.
+            const writerToken = appManaged && !readOnly ? reviewWriterToken(turnInput.threadId, turnInput.runId) : undefined;
             const toolsChanged = restricted
-              ? pinned?.readOnly !== readOnly ||
+              ? !!writerToken || pinned?.readOnly !== readOnly ||
                 (mcpServerNames?.all ?? []).some((name) => !pinned.servers.has(name))
               : pinned?.readOnly === true;
             // Reloading without the server list would lose the user's disabled MCP overrides.
@@ -9190,6 +9196,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   threadId: turnInput.threadId,
                   mcpSession,
                   mcpServerNames,
+                  writerToken,
                   readOnlyCwd: readOnlyCwd ?? undefined,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),

@@ -88,13 +88,15 @@ export type FixShown = {
   readonly commits: readonly string[];
   readonly git: Extract<GitState, { kind: "ok" }>;
   /** What accepting would do, so a token from a manual preview can never restore an approval. */
+  readonly requests?: string;
+  readonly blocked?: string;
   readonly restore: Restore["kind"];
   /** The item's decision sequence, so any approval or revoke since the preview needs a fresh look. */
   readonly sequence: number;
 };
 
 export const fixToken = (shown: FixShown): string =>
-  digest(["accept-fix", shown.review, shown.item, shown.revision, shown.chain, shown.seq, shown.commits, shown.git.baseSha, shown.git.mergeBase, shown.git.tipSha, shown.restore, shown.sequence]);
+  digest(["accept-fix", shown.review, shown.item, shown.revision, shown.chain, shown.seq, shown.commits, shown.git.baseSha, shown.git.mergeBase, shown.git.tipSha, shown.restore, shown.sequence, shown.requests, shown.blocked]);
 
 /** What the local store keeps once the user accepts a fix, under `fix/<chain>`. */
 export type AcceptedFix = {

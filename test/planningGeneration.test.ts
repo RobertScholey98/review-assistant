@@ -193,7 +193,7 @@ describe("a migration review from plan to commit", () => {
     await until(() => bridge.started.length === 1, "the writer to start");
     expect(bridge.started).toHaveLength(1);
     const thread = bridge.started[0]!.thread;
-    const commit = async (files: WireFiles) => data(await service.commit(review as ReviewId, { thread, files, note: null }));
+    const commit = async (files: WireFiles) => data(await service.commit(review as ReviewId, { thread, basis: data(await service.pull(review as ReviewId, [])).basis, files, note: null }, bridge.grant(thread)));
     const context = async () => data(await service.context(review as ReviewId, { thread, item: null }));
     expect(contextLines(await context()).some((line) => line.startsWith("  review plan: "))).toBe(true);
 
@@ -278,16 +278,19 @@ describe("the guide and the route in a working copy", () => {
     const { service } = server;
     const review = data(await service.createReview({ path: project.root, title: "Drafts", base: "main", tip: "feature", instructions: "" })).review as ReviewId;
     await until(() => bridge.started.length === 1, "the independent writer");
+    const basis = data(await service.pull(review, [])).basis;
+    const grant = bridge.grant(bridge.started[0]!.thread);
     const input = (whyCommit: string) => ({
+      basis,
       thread: bridge.started[0]!.thread, note: null,
       files: copy({ review }, { why: "Keep edits safe.", whySource: "commit", whyCommit }),
     });
     for (const id of [project.sha("main"), "0".repeat(40)]) {
-      for (const result of [await service.validate(review, input(id)), await service.commit(review, input(id))]) {
+      for (const result of [await service.validate(review, input(id), grant), await service.commit(review, input(id), grant)]) {
         expect(result).toMatchObject({ ok: false, error: { code: "validation_failed", issues: [{ pointer: "/whyCommit" }] } });
       }
     }
-    data(await service.commit(review, input(sha)));
+    data(await service.commit(review, input(sha), grant));
     const item = () => service.item(review, "a-item" as ItemId).then(data);
     expect((await item()).reasonSource).toEqual({ sha, message, truncated: false });
     git(project.root, "checkout", "-q", "--detach", other);
@@ -296,7 +299,10 @@ describe("the guide and the route in a working copy", () => {
     const historical = await item();
     expect(historical.content.whyCommit).toBe(sha);
     expect(historical.reasonSource).toBeNull();
-    expect(data(await service.commit(review, input(sha))).unchanged).toBe(1);
+    expect((await service.commit(review, input(sha), grant)).ok).toBe(false);
+    const current = data(await service.pull(review, [])).basis;
+    expect((await service.commit(review, { ...input(sha), basis: current }, grant)).ok).toBe(false);
+    expect(data(await service.commit(review, { ...input(sha), thread: null, basis: current }, { thread: null })).unchanged).toBe(1);
   });
   const value = (manifest: object, item?: object) => {
     const parsed = parse(manifest, item);

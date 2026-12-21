@@ -70,9 +70,10 @@ it("finishes a review only with the suites it requires now, and ties the receipt
     const item = { title: "The value", chapter: 1, summary: "The value is 12.", files: ["index.ts"], noEvidence: "It is one constant." };
     const wire = (value: object) => ({ text: JSON.stringify(value) });
     read(await service.commit(review, {
+      basis: read(await service.pull(review, [])).basis,
       thread, note: null,
       files: { "review.json": wire({ format: 1, review, chapters: [{ n: 1, title: "Value", blurb: "What it is." }], items: ["value"] }), "items/value/item.json": wire(item) },
-    }));
+    }, bridge.grant(thread)));
     // The writer holds the checkout until its session is over.
     bridge.finish(thread);
     await service.pollAsks();

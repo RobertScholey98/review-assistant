@@ -206,6 +206,7 @@ export class ReviewWriters {
     const row = this.#ctx.store.thread(id, n);
     if (found === null || row === null) return;
     const { review, project } = found;
+    const threadEpoch = this.#ctx.store.threadEpoch(id, n);
     const input = {
       title: row.title,
       message: formatThreadMessage({ review: id, thread: n, scope: scopeOf(row), message: row.message ?? "", cli: this.#host.command.cli ?? null, home: this.#host.command.agentHome ?? null }),
@@ -225,7 +226,7 @@ export class ReviewWriters {
         ? { kind: "failed", error: "The review branch is no longer checked out. Restore its checkout and retry." }
         : await this.#host.sessions.start(id, { ...input, cwd,
           message: row.purpose === "generate" ? [input.message, authorGuide, guidance(this.#host.settings.current().settings, String(project.id))].filter(Boolean).join("\n\n") : input.message,
-          source: { role: row.purpose === "generate" ? "writer" : "other" } });
+          source: { role: row.purpose === "generate" ? "writer" : "other" }, threadEpoch });
     }
     if (this.#ctx.closed) return;
     // The user may have closed it while T3 was answering; a closed thread stays closed, and keeps what T3 said.
@@ -272,7 +273,13 @@ export class ReviewWriters {
     const conflict = retryProblem(this.#ctx.store, id, row, live.git);
     if (conflict) return fail("invalid_action", conflict);
     if (this.#ctx.store.items(id).length) return fail("invalid_action", "The review already has items. Continue from the overview.");
-    this.#ctx.store.updateThread(id, row.n, { state: "starting", error: null, startSha: live.git.tipSha, activeAt: this.#ctx.at() });
+    // A legacy retry was checked against its original tip above. Pin the
+    // complete comparison before launching so the new run can publish.
+    const git = live.git;
+    this.#ctx.store.transaction(() => {
+      this.#ctx.store.records.set(id, "settings", "generationComparison", comparisonKey(git));
+      this.#ctx.store.updateThread(id, row.n, { state: "starting", error: null, startSha: git.tipSha, activeAt: this.#ctx.at() });
+    });
     this.#launch(id, row.n);
     this.#ctx.changed(id);
     return ok(null);
@@ -281,7 +288,9 @@ export class ReviewWriters {
   closeThread(id: ReviewId, thread: ThreadN): Result<null> {
     const row = this.#ctx.store.thread(id, thread);
     if (row === null) return fail("not_found", `review ${id} has no thread ${thread}`);
-    if (row.state !== "closed") this.#ctx.store.updateThread(id, row.n, { state: "closed", closedAt: this.#ctx.at() });
+    if (row.state !== "closed") this.#ctx.store.transaction(() => {
+      this.#ctx.store.updateThread(id, row.n, { state: "closed", closedAt: this.#ctx.at() });
+    });
     this.#ctx.changed(id);
     return ok(null);
   }

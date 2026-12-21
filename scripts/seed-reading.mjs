@@ -33,6 +33,7 @@ if (existsSync(home)) {
 
 const checkout = join(home, "example-checkouts", "uptime-alerts");
 const gitEnv = {
+  ...(process.env.DEVELOPER_DIR && { DEVELOPER_DIR: process.env.DEVELOPER_DIR }),
   PATH: process.env.PATH,
   LANG: "en_US.UTF-8",
   HOME: home,

@@ -1123,7 +1123,7 @@ async function inspectFix({ writer, pinned }) {
   const n = pinned.chain;
   const sha = commit(repo, "Reduce the polling interval\n\nReview-Comment: " + review.id + "/" + n);
   const text = "Reduced the upper bound to four minutes.";
-  const result = await server.service.reply(review.id, { thread: writer.thread, chain: n, text });
+  const result = await server.service.reply(review.id, { thread: writer.thread, chain: n, text }, server.bridge.grant(writer.thread));
   check("The simulated writer answered the sent request", result.ok, true);
   server.bridge.finish(writer.thread);
   // The coordinator needs two consecutive idle readings to settle an unnamed run.

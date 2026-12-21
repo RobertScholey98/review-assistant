@@ -62,7 +62,7 @@ const current = () => bridge.started.at(-1).thread;
 const runCLI = promisify(execFile);
 async function invokeWriter(thread, ...args) {
   const result = await runCLI(process.execPath, [resolve("dist/cli/main.js"), args[0], "--json", ...args.slice(1).map(String)], {
-    env: { ...process.env, REVIEW_HOME: join(temp, "review"), T3CODE_THREAD_ID: thread },
+    env: { ...process.env, REVIEW_HOME: join(temp, "review"), T3CODE_THREAD_ID: thread, REVIEW_MANAGED: "1", REVIEW_WRITER_TOKEN: "fake-" + bridge.grant(thread)?.run },
     cwd: repo, timeout: 10000,
   }).catch(error => error);
   if (!result.stdout) throw Error("No response from review " + args[0] + ": " + result.stderr);
@@ -128,7 +128,7 @@ const ask = async (thread, id, kind, summary, questions = []) => {
   await tick();
 };
 const reply = async (thread, chain, text) => {
-  const result = await fixture.server.service.reply(id, { thread, chain, text });
+  const result = await fixture.server.service.reply(id, { thread, chain, text }, fixture.bridge.grant(thread));
   if (!result.ok) throw Error(JSON.stringify(result.error));
 };
 const log = [];
@@ -375,16 +375,13 @@ try {
   await shot("05b", "Revisit the exact recovered reply, even for a repeated request");
   const decision = '[data-fix-decision="' + duplicate + '"]';
   check("Fixes can be revisited in this review", await page.locator("[data-next-change]").isVisible());
-  await click(decision + " [data-preview-fix]");
-  await wait(decision + " [data-accept-fix]");
-  check("The preview names the exact commit and preserves manual review of subsequent work",
-    await page.locator(decision + ' [data-fix-commit="' + firstSha + '"]').count() === 1 &&
-    await page.locator(decision + ' [data-fix-restore="manual"]').isVisible());
-  await shot("05c", "Review a recovered fix from its original conversation before accepting");
-  await click(decision + " [data-accept-fix]");
-  await find(decision).waitFor({ state: "hidden" });
+  check("Recovered evidence offers inspection without automatic credit", await page.locator(decision + " [data-preview-fix]").count() === 0);
+  const displayed = (await view()).itemChains.find(c => c.n === duplicate);
+  const preview = await call("fix-preview", { chain: duplicate });
+  check("The server also blocks acceptance", !!preview.blocked && preview.restore.kind === "manual");
+  await act({ kind: "approve_chain", chain: duplicate, expected: displayed.expected });
   const accepted = await view();
-  check("Accept fix resolves only its conversation",
+  check("Explicit resolution applies to the displayed conversation only",
     accepted.itemChains.find(c => c.n === duplicate)?.state === "approved" &&
     accepted.itemChains.find(c => c.n === one)?.state === "waiting");
   check("Other changes keep the item stale", accepted.items.find(i => i.id === "frequency").approval.state === "stale");

@@ -16,6 +16,20 @@ import type { SendResult, Shown, StartInput, StartResult, StatusResult, ThreadId
  * run with `finish`.
  */
 export class FakeRuntime implements AgentRuntime {
+  grant(thread: ThreadId) {
+    const status = this.statuses.get(thread);
+    const run = status?.kind === "ok" && status.status.activeRunId;
+    return run ? { thread, run } : undefined;
+  }
+
+  writerGrant(token: string) {
+    for (const { thread, agent } of this.started) {
+      const grant = this.grant(thread);
+      if (agent?.access !== "read-only" && grant && token === "fake-" + grant.run) return grant;
+    }
+    return null;
+  }
+
   readonly writers: WriterSessions = {
     start: (_review, input) => this.start(input),
     send: (_review, thread, message) => this.send(thread, message),

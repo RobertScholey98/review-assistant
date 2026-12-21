@@ -1,3 +1,4 @@
+import { reviewWriterToken } from "./ReviewWriter.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -15737,7 +15738,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0)
               ? existing.queryPolicyKey
               : openedQueryPolicyKey;
-          let replaceStaleProcess = false;
+          // An idle process still has the previous turn's environment. Only
+          // rotate the credential after the background-work guard permits replacement.
+          const managedWriter = appManaged && !readOnly;
+          let replaceStaleProcess = managedWriter;
           if (
             !turnInput.resume &&
             existing !== null &&
@@ -15926,6 +15930,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const writerToken = managedWriter ? reviewWriterToken(turnInput.threadId, turnInput.runId) : undefined;
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
@@ -15946,7 +15951,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
-              adapterOptions.environment,
+              appManaged
+                ? { ...adapterOptions.environment, REVIEW_MANAGED: "1", ...(writerToken ? { REVIEW_WRITER_TOKEN: writerToken } : {}) }
+                : adapterOptions.environment,
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)

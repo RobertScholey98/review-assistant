@@ -272,7 +272,7 @@ describe("one item for files that make the same edit", () => {
           "review.json": { text: JSON.stringify({ format: 1, review, chapters: [{ n: 1, title: "Orders" }], items: ["orders-form"], path: [{ why: "One area", items: ["orders-form"] as ItemId[] }] }) },
           "items/orders-form/item.json": { text: JSON.stringify({ chapter: 1, title: "Order panels read their fields from the shared form", summary: "Each panel calls `useForm` with its own name.", files: same, excerpts: excerpts(quoted) }) },
         };
-        const { warnings } = data(await service.commit(review as ReviewId, { thread: bridge.started[0]!.thread, files, note: null }));
+        const { warnings } = data(await service.commit(review as ReviewId, { thread: bridge.started[0]!.thread, basis: data(await service.pull(review as ReviewId, [])).basis, files, note: null }, bridge.grant(bridge.started[0]!.thread)));
         const view = data(await service.view(review as ReviewId));
         return { errors: warnings.filter((warning) => warning.severity === "error"), codes: [...new Set(warnings.map((warning) => warning.code))], open: view.files.filter((file) => file.coverage?.unmapped !== false || file.coverage.gaps.length > 0).map((file) => file.path) };
       };

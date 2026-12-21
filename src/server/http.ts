@@ -14,6 +14,8 @@ import type { AppUpdates } from "../core/appUpdate";
 import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
 import { agentOptionsShape, sessionControlShape } from "../core/bridge/session";
 import { REPLY_OUTCOMES } from "../core/coordination/types";
+import { localAuthor, type MutationGrant } from "../core/review/authority";
+import type { AgentRuntime } from "../core/agentRuntime";
 import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
 import { PANE_PAGE } from "../core/panes/window";
@@ -119,6 +121,10 @@ const coordinationAction = z.discriminatedUnion("kind", [
 ]);
 const roundN = zBranded(z.number(), parseRoundN, "round number");
 const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
+const chainExpectation = z.strictObject({
+  seq: z.number().int().positive(), version: z.string().length(64),
+  requests: z.array(z.number().int().positive()), pending: z.array(z.number().int().positive()),
+});
 const callingThread = threadId.nullable().default(null);
 const wireFiles = z.record(z.string(), z.union([z.strictObject({ text: z.string() }), z.strictObject({ blob: blobHash })]));
 
@@ -134,8 +140,9 @@ const handoffBody = z.strictObject({
   tip: z.string(),
   context: z.string().default(""),
 });
-const commitBody = z.strictObject({ thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
-const removeBody = z.strictObject({ thread: callingThread, items: z.array(itemId).min(1) });
+const basis = z.strictObject({ nonce: z.string().regex(/^[a-f0-9]{32}$/), selected: z.array(itemId), version: sourceVersion });
+const commitBody = z.strictObject({ basis, thread: callingThread, files: wireFiles, note: z.string().nullable().default(null) });
+const removeBody = z.strictObject({ basis, thread: callingThread, items: z.array(itemId).min(1) });
 /** The service checks a question's and an option's length, so its own sentence is the one the agent reads. */
 /** The service checks a reply's length, so its own sentence is the one the agent reads. */
 const replyBody = z.strictObject({
@@ -242,8 +249,11 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
   settle: z.strictObject({ kind: z.literal("settle"), settled: z.boolean() }),
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
-  approve_chain: z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, fix: sourceVersion.optional() }),
-  withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN }),
+  approve_chain: z.union([
+    z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, expected: chainExpectation }),
+    z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, fix: sourceVersion }),
+  ]),
+  withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN, expected: chainExpectation }),
   send_round: z.strictObject({ kind: z.literal("send_round"), plan: z.string().trim().min(1).max(8000).optional(), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
   send_sync: z.strictObject({ kind: z.literal("send_sync") }),
@@ -281,7 +291,7 @@ const decodeSegment = (raw: string): string | null => {
 type Bytes = { readonly bytes: Buffer; readonly mime: string };
 const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
 
-type Input<P> = { readonly params: P; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
+type Input<P> = { readonly grant?: MutationGrant; readonly params: P; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
 type Endpoint = Route & ((...args: never[]) => RequestFor<Auth, unknown, Route["format"]>);
 type ResponseOf<E extends Endpoint> = E["format"] extends "bytes"
   ? Bytes | Result<never>
@@ -308,6 +318,8 @@ const sameToken = (given: string, expected: string) => timingSafeEqual(digest(gi
 export type HttpOptions = {
   readonly service: Reviews;
   readonly agentToken: string;
+  readonly local: (signature: string, path: string, body: unknown) => boolean;
+  readonly bridge: AgentRuntime;
   readonly uiToken: string;
   readonly version: string;
   /** The window's native folder dialog, or null where there's no window to show one. */
@@ -392,21 +404,21 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const items = queryItems(query);
         return items.ok ? service.pull(id, items.data) : items;
       }),
-      validate: withReview(async (id, { body }) => {
+      validate: withReview(async (id, { body, grant }) => {
         const b = parseBody(commitBody, body);
-        return b.ok ? service.validate(id, b.data) : b;
+        return b.ok ? service.validate(id, b.data, grant) : b;
       }),
-      commit: withReview(async (id, { body }) => {
+      commit: withReview(async (id, { body, grant }) => {
         const b = parseBody(commitBody, body);
-        return b.ok ? service.commit(id, b.data) : b;
+        return b.ok ? service.commit(id, b.data, grant) : b;
       }),
-      remove: withReview(async (id, { body }) => {
+      remove: withReview(async (id, { body, grant }) => {
         const b = parseBody(removeBody, body);
-        return b.ok ? service.remove(id, b.data) : b;
+        return b.ok ? service.remove(id, b.data, grant) : b;
       }),
-      reply: withReview(async (id, { body }) => {
+      reply: withReview(async (id, { body, grant }) => {
         const b = parseBody(replyBody, body);
-        return b.ok ? service.reply(id, b.data) : b;
+        return b.ok ? service.reply(id, b.data, grant) : b;
       }),
       missing: async ({ body }) => {
         const b = parseBody(missingBody, body);
@@ -751,7 +763,32 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const body = route.method !== "POST" ? undefined : route.format === "upload" ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req);
         if (body instanceof BodyError) return send(res, usage(body.message));
         const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-        const result = await handle({ params: match.groups ?? {}, query: url.searchParams, body, contentType });
+        let grant: MutationGrant | undefined;
+        if (route.auth === "agent" && route.method === "POST" && route !== agent.missing) {
+          const proof = String(req.headers["x-review-grant"] ?? "");
+          if (options.local(proof, url.pathname, body)) grant = localAuthor;
+          else {
+            const writer = options.bridge.writerGrant?.(proof);
+            if (!writer || route === agent.newReview || route === agent.importReview || route === agent.handoff)
+              return refuse(res, "Use the updated bundled review CLI. This operation needs a local grant or an active writer.");
+            const status = await options.bridge.status(writer.thread).catch(() => null);
+            if (status?.kind !== "ok" || status.status.activeRunId !== writer.run) return refuse(res, "The writer run is no longer active.");
+            // Runtime status can lag a credential rotation. Check the live
+            // binding again synchronously where the operation takes effect.
+            grant = { ...writer, current: () => {
+              const latest = options.bridge.writerGrant?.(proof);
+              return latest?.thread === writer.thread && latest.run === writer.run;
+            } };
+            if (route === agent.upload) {
+              const id = parseReviewId(String(req.headers["x-review-id"] ?? ""));
+              if (!id || !service.mayUpload(id, grant)) return refuse(res, "This session cannot upload review images.");
+            }
+          }
+          if ((route === agent.commit || route === agent.remove || route === agent.validate) &&
+              (!body || typeof body !== "object" || !("basis" in body)))
+            return send(res, usage("Update the bundled review CLI and pull a fresh copy into a new folder before writing."));
+        }
+        const result = await handle({ grant, params: match.groups ?? {}, query: url.searchParams, body, contentType });
         return isBytes(result) ? sendBytes(res, result) : send(res, result);
       }
       send(res, usage(`no route ${req.method} ${url.pathname}`));

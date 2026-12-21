@@ -1,9 +1,10 @@
+import { localSignature } from "../server/authoring";
 import { agent, health } from "../core/http/agent";
 import type { RequestFor } from "../core/http/route";
 import { reviewRuntime } from "../server/launchRuntime";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,11 +27,12 @@ import {
   type ItemId,
   type Result,
   type ReviewId,
+  type PublicationBasis,
   type ThreadId,
   type WireFile,
   type WireFiles,
 } from "../core/types";
-import { isImagePath, manifestReview, MANIFEST_FILE, ownedByPull } from "../core/workingCopy";
+import { BASIS_FILE, isImagePath, manifestReview, MANIFEST_FILE, ownedByPull } from "../core/workingCopy";
 
 const MAX_FILES = 5000;
 const MAX_TEXT_BYTES = 32 * 1024 * 1024;
@@ -49,7 +51,7 @@ const USAGE = `usage:
   review pull     <review> [--item <id>]... [--out <dir>]
   review validate <review> [--from <dir>] [--thread <id>]
   review commit   <review> [--from <dir>] [--thread <id>] [--note <text>]
-  review remove   <review> <item>... [--thread <id>]
+  review remove   <review> <item>... [--from <dir>] [--thread <id>]
   review reply    <review> <chain> [--thread <id>] [--assignment <number>] [--outcome changed|unchanged|question] -- <text>
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
 Use review handoff to start an independent writer. --context-file - reads stdin.
@@ -154,13 +156,26 @@ async function connect(): Promise<ApiInfo | Failure> {
   return { code: "unavailable", message: `revdoc didn't start within ${START_TIMEOUT_MS / 1000} s; see ${logFile(home)}` };
 }
 
+function writeHeaders(path: string, body: unknown): Result<Record<string, string>> {
+  const token = process.env.REVIEW_WRITER_TOKEN;
+  if (!token && process.env.REVIEW_MANAGED)
+    return { ok: false, error: { code: "invalid_action", message: "No writer grant for this run. Check Activity." } };
+  try {
+    return { ok: true, data: { "x-review-grant": token || localSignature(reviewHome(), path, body) } };
+  } catch {
+    return { ok: false, error: { code: "invalid_action", message: "Local authoring is unavailable. Check the review home and use the bundled CLI." } };
+  }
+}
+
 async function call<T>({ method, path, body }: RequestFor<"agent", T>): Promise<Result<T>> {
   const api = await connect();
   if ("code" in api) return { ok: false, error: api };
+  const grant = method === "POST" && path !== agent.missing.template ? writeHeaders(path, body) : null;
+  if (grant && !grant.ok) return grant;
   try {
     const res = await fetch(`http://127.0.0.1:${api.port}${path}`, {
       method,
-      headers: { authorization: `Bearer ${api.agentToken}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${api.agentToken}`, "content-type": "application/json", ...grant?.data },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     return (await res.json()) as Result<T>;
@@ -186,7 +201,7 @@ async function inTurns<T>(items: readonly T[], run: (item: T) => Promise<Failure
 }
 
 /** Sends the images the server doesn't hold yet. An image is named by its hash, so one already there is never sent again. */
-async function upload(images: ReadonlyMap<BlobHash, Image>): Promise<Failure | null> {
+async function upload(images: ReadonlyMap<BlobHash, Image>, review?: ReviewId): Promise<Failure | null> {
   if (images.size === 0) return null;
   const asked = await call(agent.missing({ hashes: [...images.keys()] }));
   if (!asked.ok) return asked.error;
@@ -195,11 +210,13 @@ async function upload(images: ReadonlyMap<BlobHash, Image>): Promise<Failure | n
   return inTurns(asked.data.missing, async (hash) => {
     const image = images.get(hash);
     if (image === undefined) return null;
+    const { path, method } = agent.upload(hash);
+    const grant = writeHeaders(path, image.bytes);
+    if (!grant.ok) return grant.error;
     try {
-      const { path, method } = agent.upload(hash);
       const res = await fetch(`http://127.0.0.1:${api.port}${path}`, {
         method,
-        headers: { authorization: `Bearer ${api.agentToken}`, "content-type": image.mime },
+        headers: { authorization: `Bearer ${api.agentToken}`, "content-type": image.mime, ...grant.data, ...(review && { "x-review-id": review }) },
         body: new Uint8Array(image.bytes),
       });
       const result = (await res.json()) as Result<unknown>;
@@ -243,6 +260,7 @@ function readCopy(root: string): Result<Copy> {
         if (failure !== null) return failure;
       } else if (entry.isFile()) {
         const name = relative(root, path).split(sep).join("/");
+        if (name === BASIS_FILE) continue;
         const mime = imageType(name);
         if (mime !== null) {
           const bytes = readFileSync(path);
@@ -272,7 +290,17 @@ function pruneEmptyDirs(dir: string, root: string): void {
 }
 
 /** Replaces what pull owns in `root` with `files`. A directory that holds something else is refused, never emptied. */
-async function writePull(root: string, review: ReviewId, files: WireFiles): Promise<Failure | null> {
+async function writePull(root: string, review: ReviewId, files: WireFiles, basis: PublicationBasis): Promise<Failure | null> {
+  // No network waits after checking for unsaved edits. A failed download must
+  // leave the previous working copy, including all its attachments, intact.
+  const images = new Map<BlobHash, Buffer>();
+  for (const body of Object.values(files)) {
+    if ("text" in body || images.has(body.blob)) continue;
+    const bytes = await download(body.blob);
+    if (!Buffer.isBuffer(bytes)) return bytes;
+    if (hashOf(bytes) !== body.blob) return usage("The downloaded image does not match its content hash. Pull again.");
+    images.set(body.blob, bytes);
+  }
   if (existsSync(root)) {
     const existing = readCopy(root);
     const paths = existing.ok ? Object.keys(existing.data.files) : [];
@@ -281,20 +309,33 @@ async function writePull(root: string, review: ReviewId, files: WireFiles): Prom
     if (!existing.ok || (paths.length > 0 && holds !== review)) {
       return usage(`${root} is not empty and isn't a working copy of ${review}; pass --out with another directory`);
     }
+    if (paths.length && existing.ok && metadata(root)?.snapshot !== snapshot(existing.data.files))
+      return usage(`Keep your local changes in ${root}. Run review pull ${review} --out <new-folder>, compare and reapply your edits, then review commit ${review} --from <new-folder>.`);
     for (const path of paths.filter(ownedByPull)) unlinkSync(join(root, ...path.split("/")));
     pruneEmptyDirs(root, root);
   }
   for (const [path, body] of Object.entries(files)) {
     const file = join(root, ...path.split("/"));
     mkdirSync(dirname(file), { recursive: true });
-    if ("text" in body) writeFileSync(file, body.text);
-    else {
-      const bytes = await download(body.blob);
-      if (!Buffer.isBuffer(bytes)) return bytes;
-      writeFileSync(file, bytes);
-    }
+    writeFileSync(file, "text" in body ? body.text : images.get(body.blob)!, { flag: "wx" });
   }
+  saveBasis(root, basis, snapshot(files));
   return null;
+}
+
+function snapshot(files: WireFiles) {
+  return createHash("sha256").update(JSON.stringify(Object.entries(files).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))).digest("hex");
+}
+
+function metadata(root: string): { basis: PublicationBasis; snapshot: string; refresh?: boolean } | null {
+  try { return JSON.parse(readFileSync(join(root, BASIS_FILE), "utf8")); }
+  catch { return null; }
+}
+
+function saveBasis(root: string, basis: PublicationBasis, snapshot: string, refresh?: boolean) {
+  const tmp = join(root, BASIS_FILE + "." + process.pid);
+  writeFileSync(tmp, JSON.stringify({ basis, snapshot, refresh }), { flag: "wx" });
+  renameSync(tmp, join(root, BASIS_FILE));
 }
 
 // ---- commands ----
@@ -310,11 +351,11 @@ const str = (flags: Flags, name: string): string | undefined => {
   return typeof v === "string" ? v : undefined;
 };
 
-/** Every value of a flag that may be given more than once. */
-
-/** --thread, else the thread the agent is in. A standalone command has no session. */
-function threadFrom(flags: Flags): ThreadId | null | Failure {
-  const raw = str(flags, "thread") ?? process.env.T3CODE_THREAD_ID;
+/** A standalone publication uses a local signature. An ambient T3 session
+ * is not a revdoc writer. Keep explicit --thread subject to server checks. */
+function threadFrom(flags: Flags, publication = false): ThreadId | null | Failure {
+  const local = publication && !process.env.REVIEW_MANAGED && !process.env.REVIEW_WRITER_TOKEN;
+  const raw = str(flags, "thread") ?? (local ? undefined : process.env.T3CODE_THREAD_ID);
   if (raw === undefined || raw === "") return null;
   return parseThreadId(raw) ?? usage(`"${raw}" is not a T3 thread id`);
 }
@@ -329,13 +370,19 @@ const threadOption = { thread: { type: "string" } } as const;
 async function sendCopy(command: "validate" | "commit", { flags, positionals }: Parsed): Promise<Output> {
   const review = reviewFrom(positionals[0]);
   if (isFailure(review)) return failed(review);
-  const thread = threadFrom(flags);
+  const thread = threadFrom(flags, true);
   if (isFailure(thread)) return failed(thread);
-  const copy = readCopy(copyDir(flags, "from", review));
+  const root = copyDir(flags, "from", review);
+  const saved = metadata(root);
+  if (saved?.refresh) return failed(usage("An item was removed. Pull again before publishing from this folder. Keep any edits in a separate draft."));
+  const basis = saved?.basis;
+  if (!basis) return failed(usage(`This copy has no basis. Keep your edits and run review pull ${review} --out <new-folder>.`));
+  const copy = readCopy(root);
   if (!copy.ok) return { result: copy, lines: [] };
-  const uploaded = await upload(copy.data.images);
+  const uploaded = await upload(copy.data.images, review);
   if (uploaded !== null) return failed(uploaded);
-  const result = await call(agent[command](review, { thread, files: copy.data.files, note: str(flags, "note") ?? null }));
+  const result = await call(agent[command](review, { thread, basis, files: copy.data.files, note: str(flags, "note") ?? null }));
+  if (result.ok && command === "commit" && metadata(root)?.basis?.nonce === basis.nonce) saveBasis(root, result.data.basis, snapshot(copy.data.files));
   return { result, lines: result.ok ? commitLines(result.data, command === "commit") : [] };
 }
 
@@ -475,7 +522,7 @@ const COMMANDS: Record<string, Command> = {
       const result = await call(agent.pull(review, { item: items }));
       if (!result.ok) return { result, lines: [] };
       const dir = copyDir(flags, "out", review);
-      const refused = await writePull(dir, review, result.data.files);
+      const refused = await writePull(dir, review, result.data.files, result.data.basis);
       if (refused !== null) return failed(refused);
       const pulled = result.data.items;
       const what = pulled.length === 0 ? `an empty working copy of ${review}` : items.length === 0 ? `all ${plural(pulled.length, "item")} of ${review}` : `${pulled.join(", ")} of ${review}`;
@@ -493,12 +540,12 @@ const COMMANDS: Record<string, Command> = {
     run: (args) => sendCopy("commit", args),
   },
   remove: {
-    options: threadOption,
+    options: { ...threadOption, from: { type: "string" } },
     positionals: { names: "<review> <item>...", min: 2, max: 500 },
     async run({ flags, positionals }) {
       const review = reviewFrom(positionals[0]);
       if (isFailure(review)) return failed(review);
-      const thread = threadFrom(flags);
+      const thread = threadFrom(flags, true);
       if (isFailure(thread)) return failed(thread);
       const items: ItemId[] = [];
       for (const raw of positionals.slice(1)) {
@@ -506,8 +553,13 @@ const COMMANDS: Record<string, Command> = {
         if (item === null) return failed(usage(`"${raw}" is not an item id`));
         items.push(item);
       }
-      const result = await call(agent.remove(review, { thread, items }));
-      return { result, lines: result.ok ? [`removed ${result.data.removed.join(", ")}`] : [] };
+      const root = copyDir(flags, "from", review);
+      const saved = metadata(root);
+      const basis = saved?.basis;
+      if (!basis) return failed(usage("Pull the items into a fresh folder before removing them. Use --from to select the folder."));
+      const result = await call(agent.remove(review, { thread, items, basis }));
+      if (result.ok && metadata(root)?.basis?.nonce === basis.nonce) saveBasis(root, result.data.basis, saved.snapshot, true);
+      return { result, lines: result.ok ? [`removed ${result.data.removed.join(", ")}. Pull again before committing from this folder.`] : [] };
     },
   },
   reply: {

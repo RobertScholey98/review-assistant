@@ -117,8 +117,15 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
     setOpen(false);
     onActivity(target);
   } : undefined;
-  const logs = (review.ownership !== "peer") && open
-    ? new Map([...review.chains, ...review.itemChains].map(chain => [chain.n, chain.entries])) : undefined;
+  const logs = open
+    ? new Map([...review.chains, ...review.itemChains].map(chain => [chain.n, chain])) : undefined;
+  const withdraw = async (chain: ChainN) => {
+    setProblem("");
+    const expected = logs?.get(chain)?.expected;
+    if (expected && await act({ kind: "withdraw_chain", chain, expected })) return;
+    setProblem("Could not withdraw the requests. Check the latest messages and try again.");
+    onRefresh?.();
+  };
   const counts = new Map<ChainN, number>();
   for (const row of pending) counts.set(row.chain, (counts.get(row.chain) ?? 0) + 1);
   const labelRow = (row: RoundChain) => ({ ...row, words: progressLabel(row.words) });
@@ -263,8 +270,8 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                   const count = counts.get(row.chain) ?? 1;
                   const last = group.chains[index + 1]?.chain !== row.chain;
                   return <RoundRow key={row.chain + "/" + (row.seq ?? index)} requests={count} row={row} pending
-                    entries={logs?.get(row.chain)}
-                    onOpen={opener(row)} onTakeOut={settled || !last ? undefined : () => act({ kind: "withdraw_chain", chain: row.chain })} />;
+                    entries={review.ownership === "peer" ? undefined : logs?.get(row.chain)?.entries}
+                    onOpen={opener(row)} onTakeOut={settled || !last ? undefined : () => withdraw(row.chain)} />;
                 })}
               </ul>
             </section>

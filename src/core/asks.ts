@@ -167,7 +167,10 @@ export class Asks {
     } else {
       if (status === null) return fail("invalid_action", `Chain ${row.n} has no Ask.`);
       if (!roundRetries(status)) return fail("invalid_action", NOT_AT_REST);
-      this.#store.transaction(() => this.#revive(id, row, status, true));
+      this.#store.transaction(() => {
+        if (row.facts.approvedAt !== null) this.#store.setChainApproved(id, row.n, null);
+        this.#revive(id, row, status, true);
+      });
     }
     this.deliver(id, row.n);
     this.#host.changed(id);

@@ -126,7 +126,7 @@ export async function rig(options: { readonly repo?: TestRepo; readonly dbPath?:
     agent: provider.agent, send: provider.send, final: provider.final, source: (request) => provider.source!(request), tip,
     citations: (_review, delivered, body) => cache.citations(repo.root, delivered, body),
   } });
-  const chains = new Chains(host);
+  const chains = new Chains({ ...host, askStatus: (review, chain) => asks.status(review, chain) });
   const learn = new Learn({ ...host, sessions: provider });
   const talk = new Conversations({ asks, chains, chain: (review, n) => store.chain(review, n) });
   asks.reopen();

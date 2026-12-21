@@ -2,7 +2,7 @@ import type { ReplyOutcome } from "../coordination/types";
 import type { HandoffResult } from "../handoff";
 import type {
   AgentContext, BlobHash, ChainN, CommitInput, CommitResult, ImportInput, ImportResult, ItemId,
-  NewReviewResult, PullResult, ReplyResult, ReviewListing, ThreadId,
+  NewReviewResult, PullResult, ReplyResult, ReviewListing, ThreadId, RemoveInput, RemoveResult,
 } from "../types";
 import { routesFor } from "./route";
 
@@ -19,7 +19,7 @@ export const agent = {
   pull: query<PullResult, { item: readonly string[] }>()("/reviews/:review/pull"),
   validate: post<CommitResult, CommitInput>()("/reviews/:review/validate"),
   commit: post<CommitResult, CommitInput>()("/reviews/:review/commit"),
-  remove: post<{ removed: readonly ItemId[] }, Caller & { items: ItemId[] }>()("/reviews/:review/remove"),
+  remove: post<RemoveResult, RemoveInput>()("/reviews/:review/remove"),
   reply: post<ReplyResult, Reply>()("/reviews/:review/reply"),
   missing: post<{ missing: readonly BlobHash[] }, { hashes: BlobHash[] }>()("/blobs/missing"),
   upload: upload<{ hash: BlobHash }>()("/blobs/:uploadHash"),

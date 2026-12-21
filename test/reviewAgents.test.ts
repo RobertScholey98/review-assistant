@@ -181,7 +181,7 @@ describe("automatic review orchestration", () => {
     const view = await complete('{"groups":[["1.1","2.1","3.1"]],"conflicts":[]}');
     const writer = bridge.started.at(-1)!;
     const chain = view.coordination!.assignments[0]!.requests[0]!.chain;
-    await read(service.reply(id, { thread: writer.thread, chain, text: "Which documentation?" }));
+    await read(service.reply(id, { thread: writer.thread, chain, text: "Which documentation?" }, bridge.grant(writer.thread)));
     await read(service.act(id, { kind: "request_chain", chain, text: "Include the API documentation" }));
     await request("Keep this unrelated request pending");
     const before = await read(service.view(id));

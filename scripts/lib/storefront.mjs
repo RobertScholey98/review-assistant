@@ -123,8 +123,8 @@ const ITEMS = {
     ],
     open: ["In dark, the chart bars use the lighter indigo that was meant for text. Should charts have a token of their own?"],
     excerpts: [
-      { file: "src/theme/colors.css", caption: "Light: five tokens where there was a variable for each colour.", before: "--indigo: #4f46e5;\n--grey-700: #334155;\n--grey-900: #0f172a;", after: "/* Text. */\n--ink: #1e293b;\n--ink-soft: #64748b;\n/* The accent: indigo. */\n--accent: #4f46e5;\n--accent-hover: #4338ca;" },
-      { file: "src/theme/colors.css", caption: "Dark: main overrode two variables and stopped; now each token has its dark value.", before: "--indigo-on-dark: #ffffff;\n--grey-700: #cbd5e1;", after: "--ink: #f1f5f9;\n--ink-soft: #94a3b8;\n--accent: #6366f1;\n--accent-ink: #c7d2fe;" },
+      { file: "src/theme/colors.css", caption: "Light: five tokens where there was a variable for each colour.", before: BASE["src/theme/colors.css"].split("\n").slice(1, 6).join("\n"), after: TIP["src/theme/colors.css"].split("\n").slice(1, 8).join("\n") },
+      { file: "src/theme/colors.css", caption: "Dark: main overrode two variables and stopped; now each token has its dark value.", before: BASE["src/theme/colors.css"].split("\n").slice(8, 10).join("\n"), after: TIP["src/theme/colors.css"].split("\n").slice(10, 15).join("\n") },
     ],
     tests: [{ file: "test/button.test.ts", name: "renders a label", kind: "unit", proves: "A button still renders with the new tokens.", mutation: null }],
     shots: [
@@ -148,7 +148,7 @@ const ITEMS = {
     quotes: [{ question: "Do we keep the outline button?", answer: "no, if it isn't the main action make it a link", date: "2026-11-02", source: "docs/decisions.md" }],
     pros: ["Two sizes to choose from. A busy button can't be pressed twice."],
     cons: ["Callers that passed `outline` now fail to compile until they drop it."],
-    excerpts: [{ file: "src/components/Button.tsx", caption: "Height comes from a size, never from the caller.", before: "style={{ borderRadius: 2, height: 38 }}", after: "const HEIGHT: Record<Size, number> = { md: 36, lg: 44 };\n…\nstyle={{ borderRadius: 6, height: HEIGHT[size] }}" }],
+    excerpts: [{ file: "src/components/Button.tsx", caption: "Height comes from a size, never from the caller.", before: BASE["src/components/Button.tsx"].split("\n").slice(1, 2).join("\n"), after: TIP["src/components/Button.tsx"].split("\n").slice(3, 8).join("\n") }],
     tests: [
       { file: "test/button.test.ts", name: "is 36px tall by default", kind: "unit", proves: "The default size is md.", mutation: "Set md to 40: the test fails." },
       { file: "test/button.test.ts", name: "shows a spinner and is disabled while busy", kind: "unit", proves: "A busy button can't be pressed again.", mutation: null },
@@ -170,7 +170,7 @@ const ITEMS = {
     pros: ["Every card reads the same, and a page can no longer leave the heading out or style it its own way."],
     cons: ["A card with no title still gets an empty header's height."],
     arch: { caption: "On main each page drew its own heading inside the card. Now the card owns its header and every page goes through it.", before: { kind: "svg", light: "arch-before.light.svg", dark: "arch-before.dark.svg" }, after: { kind: "svg", light: "arch-after.light.svg", dark: "arch-after.dark.svg" } },
-    excerpts: [{ file: "src/components/Card.tsx", caption: "The header belongs to the card.", before: '<section className="card shadow">\n  <h2 style={{ fontSize: 20 }}>{title}</h2>', after: '<section className="card card-bordered">\n  <header className="card-header">\n    <h2 style={{ fontSize: 16 }}>{title}</h2>\n  </header>' }],
+    excerpts: [{ file: "src/components/Card.tsx", caption: "The header belongs to the card.", before: BASE["src/components/Card.tsx"].split("\n").slice(2, 4).join("\n"), after: TIP["src/components/Card.tsx"].split("\n").slice(2, 6).join("\n") }],
     shots: [{ label: "A card on the dashboard, in light.", before: "dashboard-light-before.png", after: "dashboard-light-after.png" }],
     files: ["src/components/Card.tsx"],
     why: "The UI review settled on a 16px title in a header with a hairline under it. With the header inside the card, a page can't leave the heading out or style it its own way. A border keeps a card's edge on the dark panel, where the shadow was hard to see.",

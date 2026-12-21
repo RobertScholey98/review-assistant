@@ -41,7 +41,10 @@ export async function privateFixture(home, configure = () => {}) {
         const wire = (obj) => ({ text: JSON.stringify(obj) });
         const files = { "review.json": wire({ format: 1, review: id, chapters, items: Object.keys(items), ...extra }) };
         for (const [slug, body] of Object.entries(items)) files["items/" + slug + "/item.json"] = wire(body);
-        const result = await server.service.commit(id, { thread, files, note: null });
+        const pull = await server.service.pull(id, []);
+        if (!pull.ok) throw Error(pull.error.message);
+        const result = await server.service.commit(id, { thread, files, note: null, basis: pull.data.basis },
+          thread === null ? { thread: null } : bridge.grant(thread));
         if (!result.ok) throw Error(JSON.stringify(result.error));
         if (thread !== null) bridge.finish(thread);
         await server.service.pollAsks();

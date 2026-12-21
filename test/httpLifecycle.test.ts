@@ -201,12 +201,13 @@ describe("settling a review", () => {
     expect((await act(ctx, id, { kind: "check" })).git).toEqual(FROZEN);
   });
 
-  it("refuses an agent's validate, commit and remove on a settled review, reads no git for its context, and takes them again once it is back", async () => {
+  it("refuses an agent's validate, commit and remove on a settled review, reads no git for its context, and needs fresh authority and a new pull once it is back", async () => {
     const reader = new TestGit();
     const ctx = await setup(reader);
     const id = await seeded(ctx);
     // An agent is still at work in thread 1 when the user settles.
     const { branch } = await worktreeThread(ctx, id, "rename-helper", 1);
+    const before = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`));
     const settled = await settle(ctx, id);
     await ctx.server.service.idle();
     const asked = reader.asked;
@@ -216,8 +217,8 @@ describe("settling a review", () => {
     expect(pulled.items).toEqual(["rename-helper"]);
     expect(Object.keys(pulled.files).filter((p) => p.startsWith("items/"))).toEqual(["items/rename-helper/item.json"]);
 
-    const rewrite = { thread: FIRST, files: { ...pulled.files, "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name." }) }, note: "A clearer name" };
-    const removal = { thread: FIRST, items: ["rename-helper"] };
+    const rewrite = { thread: FIRST, basis: pulled.basis, files: { ...pulled.files, "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name." }) }, note: "A clearer name" };
+    const removal = { thread: FIRST, basis: pulled.basis, items: ["rename-helper"] };
     expect(await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/validate`, rewrite))).toEqual(SETTLED_TO_AGENT);
     expect(await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, rewrite))).toEqual(SETTLED_TO_AGENT);
     expect(await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, removal))).toEqual(SETTLED_TO_AGENT);
@@ -238,7 +239,7 @@ describe("settling a review", () => {
     expect([context.uncovered, context.tipCheckout, context.next]).toEqual([[], null, []]);
     expect(reader.asked).toBe(asked);
 
-    // Brought back, it reads git for an agent again and takes what it refused. The thread stays closed.
+    // Reads survive bringing the review back. Previous authority does not.
     await bringBack(ctx, id);
     const live = await good(agent<AgentContext>(ctx, "GET", `/v1/agent/reviews/${id}/context?thread=${FIRST}`));
     expect(reader.asked).toBeGreaterThan(asked);
@@ -250,13 +251,20 @@ describe("settling a review", () => {
     ]);
     expect([live.uncovered, live.next]).toEqual([["legacy.txt"], [`review pull ${id} --item rename-helper`, `review commit ${id} --note "<what changed>"`]]);
     expect((await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`))).items).toEqual(["rename-helper"]);
+    for (const operation of ["validate", "commit", "remove"]) {
+      await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/${operation}`, operation === "remove" ? removal : rewrite));
+    }
+    const fresh = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull?item=rename-helper`));
+    const local = { ...rewrite, thread: null, basis: fresh.basis };
+    await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { ...local, basis: before.basis }));
+    await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { ...local, thread: FIRST }));
     const wouldChange = { created: [], changed: ["rename-helper"], unchanged: 0, chapters: false, path: false, pr: false, warnings: [], sync: null };
-    expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, rewrite))).toEqual(wouldChange);
+    expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/validate`, local))).toMatchObject(wouldChange);
     expect((await itemView(ctx, id, "rename-helper")).revision.n).toBe(1);
-    expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, rewrite))).toEqual(wouldChange);
+    expect(await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, local))).toMatchObject(wouldChange);
     const rewritten = await itemView(ctx, id, "rename-helper");
-    expect([rewritten.content.summary, rewritten.revision.n, rewritten.revision.thread, rewritten.revision.note, rewritten.history.map((r) => r.n)]).toEqual(["The helper moved to a clearer name.", 2, 1, "A clearer name", [1]]);
-    expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, removal))).toEqual({ removed: ["rename-helper"] });
+    expect([rewritten.content.summary, rewritten.revision.n, rewritten.revision.thread, rewritten.revision.note, rewritten.history.map((r) => r.n)]).toEqual(["The helper moved to a clearer name.", 2, null, "A clearer name", [1]]);
+    expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: removal.items }))).toMatchObject({ removed: ["rename-helper"] });
     expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants"]);
   });
 
@@ -265,8 +273,9 @@ describe("settling a review", () => {
     const ctx = await setup(slow);
     const id = await seeded(ctx);
     const files = { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name." }) };
+    const { basis } = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`));
     const held = slow.holdNext();
-    const committing = agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files });
+    const committing = agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files, basis });
     await held.asked;
     await settle(ctx, id);
     held.letGo();
@@ -496,8 +505,9 @@ describe("deleting a review", () => {
     const ctx = await setup(slow);
     const id = await seeded(ctx);
     const files = { "review.json": manifest(id, undefined, ["app-constants", "rename-helper"]), "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "The helper moved to a clearer name." }) };
+    const { basis } = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`));
     const held = slow.holdNext();
-    const committing = agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files });
+    const committing = agent(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files, basis });
     await held.asked;
     await settled(ctx, id);
     expect(await good(remove(ctx, id))).toEqual({ deleted: id });

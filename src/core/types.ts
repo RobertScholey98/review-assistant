@@ -90,6 +90,10 @@ export type IssueCode =
   | "unused_image"
   | "bad_image"
   | "review_mismatch"
+  | "ambiguous_reply"
+  | "context_only"
+  | "source_unreadable"
+  | "unverified_import"
   | "file_not_in_diff"
   | "no_files"
   | "out_of_scope"
@@ -943,7 +947,15 @@ export type DisposableThread =
   | { readonly kind: "failed"; readonly error: string };
 
 /** A chain as the window draws it: on its item, or on the overview for a chain about the whole review. */
+export type ChainExpectation = {
+  readonly seq: number;
+  readonly version: string;
+  readonly requests: readonly number[];
+  readonly pending: readonly number[];
+};
+
 export type ChainView = {
+  readonly expected?: ChainExpectation;
   readonly n: ChainN;
   readonly anchor: ChainAnchor;
   readonly state: ChainState;
@@ -977,7 +989,7 @@ export type ChainView = {
 };
 
 /** A chain as the Comments page lists it, which may be about an item the review no longer has. */
-export type ListedChain = Pick<ChainView, "n" | "anchor" | "state" | "entries" | "origin"> & {
+export type ListedChain = Pick<ChainView, "expected" | "n" | "anchor" | "state" | "entries" | "origin"> & {
   /** Match private answers to their original questions even outside the item. */
   readonly ask?: ChainView["ask"];
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
@@ -1279,9 +1291,14 @@ export type AgentContext = {
 
 export type NewReviewResult = { readonly review: ReviewSummary; readonly thread: ThreadN | null };
 
-export type PullResult = { readonly files: WireFiles; readonly items: readonly ItemId[] };
+/** Public, per-copy precondition. Possession grants no write access. */
+export type PublicationBasis = { readonly nonce: string; readonly selected: readonly ItemId[]; readonly version: string };
+export type RemoveInput = { readonly thread: ThreadId | null; readonly items: readonly ItemId[]; readonly basis: PublicationBasis };
+export type RemoveResult = { readonly removed: readonly ItemId[]; readonly basis: PublicationBasis };
+export type PullResult = { readonly basis: PublicationBasis; readonly files: WireFiles; readonly items: readonly ItemId[] };
 
 export type CommitInput = {
+  readonly basis: PublicationBasis;
   /** The committing thread, which a rewrite is credited to. Null outside T3. */
   readonly thread: ThreadId | null;
   readonly files: WireFiles;
@@ -1289,6 +1306,7 @@ export type CommitInput = {
 };
 
 export type CommitResult = {
+  readonly basis: PublicationBasis;
   readonly created: readonly ItemId[];
   readonly changed: readonly ItemId[];
   /** Items in the working copy that are what the review already has. */

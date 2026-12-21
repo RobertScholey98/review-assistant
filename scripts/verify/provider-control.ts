@@ -11,6 +11,7 @@
  * ONLY=recovers runs one group of checks. KEEP=1 keeps the throwaway home. TRACE=<folder> saves each model request.
  */
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -109,6 +110,7 @@ function writeProfiles(origin: string) {
 const mock = await startMockModel({ trace: process.env.TRACE });
 const { requests, refusedHosts, hung, lastResult } = mock;
 const options = { home: join(root, "review"), env: {
+  DEVELOPER_DIR: process.env.DEVELOPER_DIR,
   ...mock.proxy, HOME: home, USER: "verify", TMPDIR: dir("tmp"), PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, SHELL: "/bin/sh", LANG: "en_US.UTF-8",
 } as NodeJS.ProcessEnv };
 let runtime = createPrivateRuntime(options);
@@ -647,6 +649,72 @@ async function failures(provider: Provider) {
   passed("a provider's own error reaches the person without its credential");
 }
 
+/** Exercise the same shell environment as the CLI without storing the grant in a fixture or transcript. */
+async function grants(provider: Provider) {
+  let token = "";
+  let release: (() => void) | undefined;
+  const receiver = createServer((req, res) => {
+    token = String(req.headers["x-review-grant"] ?? "");
+    if (release) res.end();
+    else release = () => res.end();
+  });
+  await new Promise<void>(done => receiver.listen(0, "127.0.0.1", done));
+  try {
+    const address = receiver.address();
+    assert.ok(address && typeof address !== "string");
+    const probe = join(project, "probe.mjs");
+    writeFileSync(probe, `await fetch("http://127.0.0.1:${address.port}", {
+      headers: { "x-review-grant": process.env.REVIEW_MANAGED === "1" ? process.env.REVIEW_WRITER_TOKEN || "" : "" }
+    });`);
+    const command = "MOCK shell " + process.execPath + " " + probe;
+    const first = await start(agent(provider, "write"), command);
+    await until(first.thread, "the first writer shell", () => !!release);
+    assert.ok(token && runtime.bridge.writerGrant(token)?.run === first.run, "missing writer grant for the first run");
+    const previous = token;
+    token = "";
+    const next = await runtime.bridge.send(first.thread, command);
+    assert.ok(next.kind === "sent" && next.run);
+    assert.equal(runtime.bridge.writerGrant(previous)?.run, first.run, "queueing revoked a working shell");
+    release!();
+    assert.equal((await ended(first.thread, first.run)).run.status, "completed");
+    const { seen } = await ended(first.thread, next.run);
+    assert.ok(token && token !== previous && runtime.bridge.writerGrant(token)?.run === next.run, "grant did not rotate");
+    assert.equal(runtime.bridge.writerGrant(token)?.thread, first.thread);
+    assert.equal(runtime.bridge.writerGrant(previous), null);
+    const visible = JSON.stringify([seen, requests]);
+    assert.ok(!visible.includes(token) && !visible.includes(previous), "writer grant in a message or event");
+    for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue;
+      const path = join(file.parentPath, file.name);
+      const data = readFileSync(path);
+      assert.ok(!data.includes(previous) && !data.includes(token), "writer credential stored in " + path);
+    }
+    passed("queued shell grants rotate at execution and stay out of messages, activity and saved files");
+  } finally {
+    release?.();
+    receiver.close();
+  }
+  if (provider === "claudeAgent") await background();
+}
+
+async function background() {
+  const target = join(project, "background-running");
+  const first = await start(agent("claudeAgent", "write"), toolCall("Bash", {
+    command: `touch ${target} && sleep 12 && touch ${target}-done`, run_in_background: true,
+  }));
+  assert.equal((await ended(first.thread, first.run)).run.status, "completed");
+  assert.ok(existsSync(target) && !existsSync(target + "-done"));
+  const next = await runtime.bridge.send(first.thread, "MOCK shell touch " + target + "-later");
+  assert.ok(next.kind === "sent" && next.run);
+  const stopped = await ended(first.thread, next.run);
+  assert.equal(stopped.run.status, "failed");
+  assert.match((await state(first.thread)).error ?? "", /background.*wait.*stop/i);
+  assert.ok(!existsSync(target + "-later"));
+  await until(first.thread, "the protected background command", () => existsSync(target + "-done"));
+  assert.ok(!existsSync(target + "-later"));
+  passed("Claude protects background work and refuses the next turn before its prompt runs");
+}
+
 async function writes(provider: Provider) {
   const target = join(project, `${provider}-written`);
   const { thread, run } = await start(agent(provider, "write"), `MOCK shell touch ${target}`);
@@ -697,6 +765,10 @@ ${readFileSync(runtimeEntry, "utf8").replaceAll(`"./`, `"${dist}`).replace(/^#!.
   const only = process.argv[2];
   for (const provider of (["codex", "claudeAgent"] as const).filter((p) => !only || p === only)) {
     console.log(provider);
+    if (process.env.ONLY === "grants") {
+      await grants(provider);
+      continue;
+    }
     if (process.env.ONLY === "recovers") {
       await recovers(provider);
       continue;
@@ -713,6 +785,7 @@ ${readFileSync(runtimeEntry, "utf8").replaceAll(`"./`, `"${dist}`).replace(/^#!.
     await carriesOn(provider);
     await recovers(provider);
     await writes(provider);
+    await grants(provider);
     const strays = [...new Set(requests.slice(first).map((r) => r.model))].filter((name) => name !== MODEL[provider]);
     assert.deepEqual(strays, [], "an app session reached another model");
     passed(`all ${requests.length - first} model calls used ${MODEL[provider]}`);

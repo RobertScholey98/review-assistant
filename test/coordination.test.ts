@@ -445,15 +445,18 @@ describe("two requests of one conversation that can't both be done", () => {
     expect(contextOf(app, r)).toContain("Change refresh to 60");
     expect(contextOf(app, r)).not.toContain("Set refresh to 90");
 
-    // One commit and one reply name the whole chain, and still answer only what was sent.
-    const sha = app.commit(r, [one], "src/a.ts", "export const refresh = 60;\n");
+    // One chain trailer cannot identify which of the two remaining requests changed.
+    app.commit(r, [one], "src/a.ts", "export const refresh = 60;\n");
     app.reply(r, one, "I've set it to 60 and logged it.");
     app.bridge.finish(app.writer());
     await app.poll();
-    expect(app.assignments(r).find((a) => a.id === held.id)?.requests).toMatchObject([{ seq: 1, outcome: "superseded", replySeq: null, commits: [] }, { seq: 2, outcome: "changed", commits: [sha] }, { seq: 3, outcome: "changed", commits: [sha] }]);
-    expect(app.book.effects({ review: r })[0]?.requests.map((q) => q.seq)).toEqual([2, 3]);
+    expect(app.assignments(r).find(a => a.id === held.id)).toMatchObject({ state: "attention", requests: [
+      { seq: 1, outcome: "superseded", replySeq: null, commits: [] },
+      { seq: 2, outcome: "unanswered", replySeq: null, commits: [] },
+      { seq: 3, outcome: "unanswered", replySeq: null, commits: [] },
+    ] });
+    expect(app.book.effects({ review: r })[0]?.requests).toEqual([]);
     expect(app.store.chain(r, one)?.facts.approvedAt).toBeNull();
-    expect(app.round(r)).toBe("answered");
     expect(app.entries(r, one).map((e) => e.kind)).toEqual(["request", "request", "request", "reply"]);
   });
 
@@ -1773,6 +1776,7 @@ describe("the whole service", () => {
     const repo = new App().repo;
     const home = tempDir("review-service-");
     const bridge = new CoordinationRuntime();
+    bridge.namesRuns = true;
     const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined });
     try {
       const { review } = good(await service.createReview({ path: repo.root, title: "Scratch", base: "main", tip: "feature", instructions: "" }));
@@ -1795,7 +1799,7 @@ describe("the whole service", () => {
       expect(context.rounds?.chains.map((c) => c.n)).toEqual([chain]);
       repo.write("src/a.ts", "export const renamed = 2;\n");
       repo.commit(`Rename it\n\nReview-Comment: ${review}/${chain}`);
-      expect(good(await service.reply(review, { thread: writer.thread, chain, text: "I've renamed it." })).left.kind).toBe("finished");
+      expect(good(await service.reply(review, { thread: writer.thread, chain, text: "I've renamed it." }, bridge.grant(writer.thread))).left.kind).toBe("finished");
       bridge.finish(writer.thread);
       await service.pollRounds();
       await service.pollRounds();
@@ -1804,4 +1808,36 @@ describe("the whole service", () => {
       service.close();
     }
   });
+});
+
+it("leaves a single chain-only answer and trailer uncredited for two requests", async () => {
+  const app = new App();
+  const review = app.review("r1");
+  const chain = app.ask(review, item("a"), "Make input borders lighter");
+  app.again(review, chain, "Round the corners");
+  await app.send(review);
+  app.commit(review, [chain], "src/a.ts", 'export const inputBorder = "#ccc";\n');
+  app.reply(review, chain, "I made the input border lighter.");
+  const thread = app.store.threadByT3(review, app.writer())!;
+  expect(app.book.requestsOf(review, thread.n)).toEqual([]);
+  expect(app.rounds.reply(review, { thread: app.writer(), chain, text: "Repeated report" }).ok).toBe(false);
+  app.bridge.finish(app.writer());
+  await app.poll();
+  expect(app.states(review)).toEqual(["attention"]);
+  for (const request of app.book.requestsIn(1)) expect(request).toMatchObject({ replySeq: null, commits: [] });
+  expect(await app.coordinate(review, { kind: "acknowledge", assignment: 1, note: "Inspected both requests." })).toBe("ok");
+  expect(app.states(review)).toEqual(["done"]);
+  expect(app.bridge.started).toHaveLength(1);
+});
+
+it("preserves a declared question alongside a commit", async () => {
+  const app = new App();
+  const review = app.review("r1");
+  const chain = app.ask(review, item("a"), "Make input borders lighter");
+  await app.send(review);
+  app.commit(review, [chain], "src/a.ts", 'export const inputBorder = "#ccc";\n');
+  good(app.rounds.reply(review, { chain, thread: app.writer(), text: "Which controls?", outcome: "question" }));
+  app.bridge.finish(app.writer());
+  await app.poll();
+  expect(app.outcomes(review)).toEqual({ "1#1": "asked" });
 });

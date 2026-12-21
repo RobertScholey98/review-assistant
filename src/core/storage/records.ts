@@ -15,6 +15,10 @@ import type { AgentChoice, ItemId, PlanningState, ReviewId, ThreadId } from "../
 
 // These names are persisted. Older plans have no checkout and older questions predate clarification tracking.
 type Settings = {
+  decisionVersion: number;
+  documentVersion: number;
+  publicationKey: string;
+  authorityEpoch: number;
   agent: AgentChoice;
   agentVersion: string;
   generationComparison: string;
@@ -27,6 +31,11 @@ type Settings = {
 };
 
 type Collections = {
+  disposition: string;
+  withdrawal: { at: string };
+  chainVersion: number;
+  threadEpoch: number;
+  revoked: boolean;
   sessions: SavedSession;
   session_records: StoredRecord;
   session_controls: StoredControl[];

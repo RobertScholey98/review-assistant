@@ -24,6 +24,8 @@ import {
   type NewReviewInput,
   type NewReviewResult,
   type PullResult,
+  type RemoveInput,
+  type RemoveResult,
   type ReplyResult,
   type RepoInfo,
   type Result,
@@ -78,6 +80,7 @@ import { ReviewHistory } from "./review/history";
 import { WorkspaceMarks } from "./review/workspace";
 import { ReviewFixes } from "./review/fixes";
 import { ReviewFeedback } from "./review/feedback";
+import { permits, type MutationGrant } from "./review/authority";
 import { ReviewPublication } from "./review/publication";
 import { ReviewActions } from "./review/actions";
 import { ReviewViews } from "./review/views";
@@ -162,6 +165,7 @@ export class Reviews {
     };
     this.#source = new SourceCache({ dir: join(dirname(options.dbPath), "source"), now: () => this.#ctx.now(), log: threads.log });
     const chains = new Chains({
+      askStatus: (review, chain) => this.#asks.status(review, chain),
       store: this.#ctx.store,
       now: () => this.#ctx.now(),
       changed: (review) => this.#ctx.emit({ kind: "review", review }),
@@ -285,6 +289,12 @@ export class Reviews {
       conversations,
     });
     this.#publication = new ReviewPublication(this.#ctx, this.#reads, {
+      active: async grant => {
+        if (grant.thread === null) return true;
+        const read = await options.bridge.status(grant.thread).catch(() => null);
+        return read?.kind === "ok" && read.status.activeRunId === grant.run;
+      },
+      coverage,
       projects: this.#projects,
       blobs: this.#blobs,
       rounds: this.#rounds,
@@ -522,6 +532,10 @@ export class Reviews {
     return this.#blobs.missingBlobs(hashes);
   }
 
+  mayUpload(id: ReviewId, grant: MutationGrant) {
+    return permits(this.#ctx.store, id, grant.thread, grant, "upload");
+  }
+
   putBlob(hash: BlobHash, mime: string, bytes: Buffer): Result<{ readonly hash: BlobHash }> {
     return this.#blobs.putBlob(hash, mime, bytes);
   }
@@ -634,24 +648,24 @@ export class Reviews {
     return this.#publication.context(id, asked);
   }
 
-  reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome }): Promise<Result<ReplyResult>> {
-    return this.#publication.reply(id, input);
+  reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome }, grant?: MutationGrant): Promise<Result<ReplyResult>> {
+    return this.#ctx.inTurn(id, () => this.#publication.reply(id, input, grant));
   }
 
   pull(id: ReviewId, only: readonly ItemId[]): Promise<Result<PullResult>> {
-    return this.#publication.pull(id, only);
+    return this.#ctx.consistent(id, () => this.#publication.pull(id, only));
   }
 
-  validate(id: ReviewId, input: CommitInput): Promise<Result<CommitResult>> {
-    return this.#publication.validate(id, input);
+  validate(id: ReviewId, input: CommitInput, grant?: MutationGrant): Promise<Result<CommitResult>> {
+    return this.#publication.validate(id, input, grant);
   }
 
-  commit(id: ReviewId, input: CommitInput): Promise<Result<CommitResult>> {
-    return this.#publication.commit(id, input);
+  commit(id: ReviewId, input: CommitInput, grant?: MutationGrant): Promise<Result<CommitResult>> {
+    return this.#publication.commit(id, input, grant);
   }
 
-  remove(id: ReviewId, input: { thread: ThreadId | null; items: readonly ItemId[] }): Promise<Result<{ readonly removed: readonly ItemId[] }>> {
-    return this.#publication.remove(id, input);
+  remove(id: ReviewId, input: RemoveInput, grant?: MutationGrant): Promise<Result<RemoveResult>> {
+    return this.#publication.remove(id, input, grant);
   }
 
   importReview(input: ImportInput): Promise<Result<ImportResult>> {

@@ -448,7 +448,7 @@ await walk("opinion-in-context", async ({ page, openItem, shot }) => {
   const current = (await server.service.view(seed.review)).data;
   const chain = current.itemChains.find(c => c.anchor.item === ITEM).n;
   const response = "Should blank strings also count as missing?";
-  const said = await server.service.reply(seed.review, {thread:writer.thread, chain, text:response, outcome:"question"});
+  const said = await server.service.reply(seed.review, {thread:writer.thread, chain, text:response, outcome:"question"}, bridge.grant(writer.thread));
   need(said.ok, "reply was refused " + JSON.stringify(said.error));
   bridge.finish(writer.thread);
   await server.service.pollRounds();

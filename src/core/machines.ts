@@ -305,9 +305,9 @@ export function commitStamp(
   item: { readonly changed: boolean; readonly sameFiles: boolean; readonly ownItem: boolean; readonly alone: boolean },
   thread: { readonly purpose: ThreadPurpose | null; readonly author: boolean; readonly owes: Owes } | null,
 ): "keep" | "stamp" {
+  if (thread && (thread.purpose === "tighten" || readsNoCode(thread.owes)) && item.sameFiles) return "keep";
   if (!item.changed) return item.ownItem || (thread?.author === true && item.alone) ? "stamp" : "keep";
-  if (!item.sameFiles || thread === null) return "stamp";
-  return thread.purpose === "tighten" || readsNoCode(thread.owes) ? "keep" : "stamp";
+  return "stamp";
 }
 
 /** A round as the rule of what is owed reads it. */
@@ -958,8 +958,10 @@ export type RoundFacts =
 export function roundStatus(round: RoundFacts, t3: T3Reading | null, settled: boolean): RoundStatus {
   if (round.kind !== "changes" && round.overAt !== null) return { kind: "answered" };
   if (round.delivery.state === "waiting") return { kind: "sending" };
-  if (round.delivery.state === "failed") return { kind: "unsent", error: round.delivery.error };
+  // A reviewer can explicitly dispose of a failed pre-coordinator round.
+  // Keep in-flight delivery above this check, even with no outstanding words.
   if (round.kind === "changes" && round.unanswered === 0) return { kind: "answered" };
+  if (round.delivery.state === "failed") return { kind: "unsent", error: round.delivery.error };
   if (settled) return { kind: "stopped" };
   const run = authorRun(t3);
   const ranSince = t3?.kind === "ok" && t3.ranSince;

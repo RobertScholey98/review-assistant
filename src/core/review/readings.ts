@@ -456,9 +456,26 @@ export class ReviewReadings {
     }
   }
 
-  async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live): Promise<boolean> {
-    const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip);
-    if (live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha) return true;
+  /** Recheck checkout identity and the worktree refs used to read branches or infer merged phases. */
+  async #sameCheckout(review: ReviewSummary, project: ProjectRow, live: Live): Promise<boolean> {
+    if (live.git.kind !== "ok") return false;
+    const pinned = review.tip === live.git.tipSha;
+    const branches = this.#ctx.store.threads(review.id).flatMap(t =>
+      t.mode === "worktree" && t.branch && t.state !== "closed" ? [t.branch] : []);
+    const [checkout, heads] = await Promise.all([
+      pinned ? this.pinnedCheckout(review, project) : this.#ctx.git.checkoutOf(project.repoPath, review.tip),
+      branches.length ? this.#ctx.git.heads(project.repoPath) : live.heads,
+    ]);
+    return JSON.stringify(checkout) === JSON.stringify(pinned ? live.pinnedCheckout : live.tipCheckout) &&
+      branches.every(branch => heads.get(branch) === live.heads.get(branch));
+  }
+
+  async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
+    const [now, same] = await Promise.all([
+      this.#ctx.git.state(project.repoPath, review.base, review.tip),
+      checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true,
+    ]);
+    if (same && live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase) return true;
     this.#live.delete(review.id);
     this.#ctx.changed(review.id);
     return false;

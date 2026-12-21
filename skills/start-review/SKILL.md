@@ -9,7 +9,7 @@ You made the change, so you don't write its review. Run `review handoff` from yo
 
 1. Check that the intended work is committed. The review excludes uncommitted changes. Leave unrelated changes alone. revdoc fetches nothing, so both branches must be local and up to date.
 2. Pick the two branches by name: the **base** the work merges into and the **tip** that holds it. `HEAD` is refused, since it names a different commit in each worktree.
-3. Run the command from the repo or worktree, or pass `--project <path>`. revdoc starts its own writer.
+3. Use the current local CLI. It authorises this handoff separately and the new writer gets its own run. Leave credentials out of the context. If the handoff reports an error, check the app before starting another writer. Run the command from the repo or worktree, or pass `--project <path>`. revdoc starts its own writer.
 
    ```sh
    review handoff --title "Retry failed uploads" --base main --tip upload-retry --context-file - <<'CONTEXT'

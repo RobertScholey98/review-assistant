@@ -4,6 +4,7 @@
  * hands them in. Nothing here talks to T3: a request goes in a round (`rounds.ts`), and an Ask to the chain's own thread
  * (`asks.ts`), and Discuss in T3 starts a disposable thread (`disposables.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
  */
+import { requestState } from "./review/requests";
 import { SETTLED_REFUSAL, WORDS_MAX } from "./conversation";
 import { readInOf, type TipReading } from "./tip";
 import { originOf, seenAt } from "./learning/origin";
@@ -77,6 +78,7 @@ function stateOf(facts: ChainFacts, round: RoundStatus | null, ask: AskStatus | 
 
 /** What the chains need of the service they are part of. */
 export type ChainsHost = {
+  readonly askStatus?: (review: ReviewSummary, chain: ChainRow) => AskStatus | null;
   readonly store: Store;
   readonly now: () => Date;
   /** Tells the window a review changed. No list shows a chain, so the lists are told nothing. */
@@ -125,10 +127,13 @@ export class Chains {
       const { n, anchor, facts, createdAt } = chain;
       const round = roundOf(chain, rounds);
       const asked = ask(chain);
+      const { expected, outstanding } = requestState(this.#store, chain);
+      const visible = outstanding ? { ...facts, approvedAt: null } : facts;
       return {
         n,
         anchor,
-        state: stateOf(facts, round?.status ?? null, asked?.status ?? null),
+        expected,
+        state: stateOf(visible, round?.status ?? null, asked?.status ?? null),
         entries: facts.entries,
         round,
         ask: asked,
@@ -148,8 +153,10 @@ export class Chains {
       const { n, anchor, facts, goneAt } = chain;
       if (anchor.kind === "review") return [];
       const asked = ask(chain);
+      const { expected, outstanding } = requestState(this.#store, chain);
+      const visible = outstanding ? { ...facts, approvedAt: null } : facts;
       return [{
-        n, anchor, state: stateOf(facts, roundOf(chain, rounds)?.status ?? null, asked?.status ?? null),
+        n, anchor, expected, state: stateOf(visible, roundOf(chain, rounds)?.status ?? null, asked?.status ?? null),
         entries: facts.entries, gone: goneAt !== null, sectionHeading: anchorHeading(anchor, chainItem(chain, items)),
         ...(asked?.answers ? { ask: asked } : {}),
       }];
@@ -226,13 +233,27 @@ export class Chains {
         });
         break;
       }
-      case "approve_chain": {
-        if (row.facts.approvedAt !== null) return ok(null);
-        this.#store.setChainApproved(id, row.n, this.#at());
-        break;
-      }
+      case "approve_chain":
       case "withdraw_chain": {
-        if (this.#store.withdrawChain(id, row.n) === 0) return fail("invalid_action", `Chain ${row.n} has no request in the open round.`);
+        const result = this.#store.transaction(() => {
+          const current = this.#store.chain(id, row.n)!;
+          const { expected, blocked, outstanding, disposition } = requestState(this.#store, current, this.#host.askStatus?.(review, current));
+          const seen = action.expected;
+          if (!seen || seen.seq !== expected.seq || seen.version !== expected.version ||
+              seen.requests.join() !== expected.requests.join() || seen.pending.join() !== expected.pending.join())
+            return fail("invalid_action", "This conversation changed. Check the latest messages and try again.");
+          if (action.kind === "withdraw_chain") {
+            if (!expected.pending.length) return fail("invalid_action", "There are no pending requests to withdraw.");
+            this.#store.withdrawChain(id, row.n, expected.pending, this.#at());
+          } else {
+            if (blocked) return fail("invalid_action", blocked);
+            if (current.facts.approvedAt !== null && !outstanding) return ok(null);
+            if (outstanding) this.#store.records.set(id, "disposition", String(row.n), disposition);
+            this.#store.setChainApproved(id, row.n, this.#at());
+          }
+          return ok(null);
+        });
+        if (!result.ok) return result;
         break;
       }
     }

@@ -14,6 +14,7 @@ export type FixPreview = {
   readonly commits: readonly FixCommit[];
   /** Later commits on the same paths, oldest first. Omitted when order is uncertain. */
   readonly later?: readonly FixCommit[];
+  readonly blocked?: string;
   readonly restore: Restore;
 };
 

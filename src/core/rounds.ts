@@ -44,6 +44,7 @@ import {
 import type { ChainRow, ProjectRow, RoundRow, Store } from "./store";
 import {
   fail,
+  issue,
   ok,
   reason,
   type AgentRounds,
@@ -227,7 +228,7 @@ export class Rounds {
         const { anchor } = chain;
         const latest = chainRound(chain.facts.entries);
         const item = anchor.kind === "review" ? null : { id: anchor.item, title: chain.goneAt === null ? (titles.get(anchor.item) ?? null) : null };
-        const state = chainState(chain.facts, latest === null ? null : (statuses.get(latest) ?? null), ask(chain));
+        const state = round === null ? "open" : chainState(chain.facts, latest === null ? null : (statuses.get(latest) ?? null), ask(chain));
         return [{ chain: chain.n, item, words: roundWords(request.text), state, owed: round !== null && owed(chain, round) }];
       });
     const changes = new Set(this.#store.rounds(review.id).flatMap((round) => (round.kind === "changes" ? [round.n] : [])));
@@ -333,7 +334,7 @@ export class Rounds {
   }
 
   /**
-   * `review reply`: the author answers a chain a round sent it. It waits in no queue. The checks and the write happen with
+   * `review reply`: the author answers a chain a round sent it. Within the review turn the checks and the write happen with
    * nothing between them, so a settle can't come between. A `style` warning never stops a reply. It answers with the
    * chains the rounds sent to the author still owe a reply, by number.
    *
@@ -370,9 +371,13 @@ export class Rounds {
     });
     if (took !== null) this.#delivery.replied(took);
     this.#host.changed(id);
-    // The reply answers every request before it, so its own chain owes nothing now.
+    // A chain-level reply cannot identify multiple entries. Preserve its words,
+    // leave credit open in Activity and avoid asking the writer to repeat it.
+    const warnings = replyIssues(text);
+    if (assigned.filter(r => r.chain === chain.n).length > 1) warnings.push(issue("ambiguous_reply",
+      "Saved the reply. Several requests share this conversation. Leave them for the reviewer to reconcile in Activity.", { severity: "warning" }));
     const owed = chains.flatMap(({ n, facts }) => (n !== chain.n && (chainReply(facts, sent) === "owed" || assigned.some((request) => request.chain === n && owesReply(request))) ? [n] : []));
-    return ok({ review, warnings: replyIssues(text), owed, ...(assigned[0]?.assignment == null ? {} : { assignment: assigned[0].assignment }) });
+    return ok({ review, warnings, owed, ...(assigned[0]?.assignment == null ? {} : { assignment: assigned[0].assignment }) });
   }
 
   planningInput(id: ReviewId, only: SendBatch["only"]) {
@@ -537,9 +542,10 @@ export class Rounds {
     if ("error" in written) return this.#failed(id, n, written.error);
     const message = written.text;
     const author = this.#store.author(id);
-    const thread = author === null ? null : (this.#store.thread(id, author)?.threadId ?? null);
+    const row = author === null ? null : this.#store.thread(id, author);
+    const thread = row?.state === "started" ? row.threadId : null;
     if (author !== null && thread !== null) {
-      const sent = await this.#host.managed.send(id, thread, message);
+      const sent = await this.#host.managed.send(id, thread, message, undefined, round.kind);
       if (this.#host.closed()) return;
       if (sent.kind === "sent") {
         if (this.#store.markRoundSent(id, n, author, this.#at())) this.#reached(id, n, author, thread);
@@ -547,20 +553,21 @@ export class Rounds {
       }
       if (sent.kind === "failed") return this.#failed(id, n, sent.error);
     }
-    await this.#startAuthor(review, project, n, message);
+    await this.#startAuthor(review, project, round, message);
   }
 
   /**
    * Starts an author with the round as its first message, in the project's folder with no worktree. It becomes the
    * review's author once T3 gives its id, and a start that fails leaves the round not sent.
    */
-  async #startAuthor(review: ReviewSummary, project: ProjectRow, n: RoundN, message: string): Promise<void> {
+  async #startAuthor(review: ReviewSummary, project: ProjectRow, round: RoundRow, message: string): Promise<void> {
     const id = review.id;
+    const { n, kind: roundKind } = round;
     const title = threadTitle({ kind: "review", purpose: "rounds" }, null, review.title);
     // A private session starts where it is told, so it is told the tip's own checkout when there is one.
     const cwd = (await this.#host.tip(review, project)).tipCheckout;
     if (this.#host.closed()) return;
-    const input = { title, message, worktree: null, source: { role: "writer" as const } };
+    const input = { title, message, roundKind, worktree: null, source: { role: "writer" as const } };
     const started = await (cwd === null ? this.#host.start(review, project, input)
       : this.#host.managed.start(id, { ...input, cwd }));
     if (this.#host.closed()) return;

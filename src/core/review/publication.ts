@@ -1,3 +1,7 @@
+import { advanceDocument, currentBasis, publicationBasis, staleDraft } from "./basis";
+import { authorTurn, publicationRefusal, permits, denied, type MutationGrant } from "./authority";
+import { evidenceIssues } from "./evidence";
+import type { Coverage } from "../coverage";
 import type { Asks } from "../asks";
 import type { Chains } from "../chains";
 import type { ReplyOutcome } from "../coordination/types";
@@ -23,6 +27,8 @@ import {
   type PathGroup,
   type PrDescription,
   type PullResult,
+  type RemoveInput,
+  type RemoveResult,
   type ReplyResult,
   type Result,
   type ReviewId,
@@ -61,6 +67,8 @@ const unplacedWarnings = (path: readonly PathGroup[] | null, items: readonly Ite
   );
 
 type Host = {
+  readonly active: (grant: MutationGrant) => Promise<boolean>;
+  readonly coverage: Coverage;
   readonly projects: Pick<ReviewProjects, "prepare">;
   readonly blobs: Pick<ReviewBlobs, "hasBlob">;
   readonly rounds: Pick<Rounds, "forAuthor" | "owes" | "reply" | "sentAny">;
@@ -188,7 +196,7 @@ export class ReviewPublication {
    * `review reply`: the author answers a chain, and learns what the round still needs. Git is read for the items behind
    * the code only once no chain owes a reply, since until then the replies come first.
    */
-  async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome }): Promise<Result<ReplyResult>> {
+  async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome }, grant?: MutationGrant): Promise<Result<ReplyResult>> {
     const caller = this.#caller(id, input.thread);
     const refused = this.#refused("reply", caller, true);
     if (refused !== null) return refused;
@@ -196,6 +204,7 @@ export class ReviewPublication {
       if (input.assignment != null || input.outcome != null) return fail("invalid_action", "Assignment details belong to a change request. Answer the question without those options.");
       return this.#host.asks.refuseReply(id);
     }
+    if (!grant || !await this.#host.active(grant) || !permits(this.#ctx.store, id, input.thread, grant, "reply", input)) return fail("invalid_action", denied);
     const replied = this.#host.rounds.reply(id, input);
     if (!replied.ok) return replied;
     const { review, warnings, owed } = replied.data;
@@ -211,12 +220,15 @@ export class ReviewPublication {
   async pull(id: ReviewId, only: readonly ItemId[]): Promise<Result<PullResult>> {
     const found = this.#ctx.found(id);
     if (found === null) return this.#ctx.missing(id);
+    const live = await this.#reads.liveUnlessSettled(found.review, found.project, true);
+    if (!this.#ctx.store.review(id)) return this.#ctx.missing(id);
     const items = this.#reads.items(id);
     const unknown = only.filter((item) => !items.some((i) => i.row.id === item));
     if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
     const picked = only.length === 0 ? items : items.filter((i) => only.includes(i.row.id));
     const order = items.map((i) => i.row.id);
     return ok({
+      basis: publicationBasis(this.#ctx.store, id, live, picked.map(i => i.row.id)),
       files: emitWorkingCopy({
         review: found.review,
         chapters: this.#ctx.store.chapters(id),
@@ -232,11 +244,11 @@ export class ReviewPublication {
     });
   }
 
-  validate(id: ReviewId, input: CommitInput): Promise<Result<CommitResult>> {
-    return this.#commit(id, input, false);
+  validate(id: ReviewId, input: CommitInput, grant?: MutationGrant): Promise<Result<CommitResult>> {
+    return this.#commit(id, input, false, grant);
   }
-  commit(id: ReviewId, input: CommitInput): Promise<Result<CommitResult>> {
-    return this.#commit(id, input, true);
+  commit(id: ReviewId, input: CommitInput, grant?: MutationGrant): Promise<Result<CommitResult>> {
+    return this.#commit(id, input, true, grant);
   }
 
   /** An issue for each image a parsed working copy names that isn't stored. */
@@ -265,7 +277,7 @@ export class ReviewPublication {
     return issues;
   }
 
-  async #commit(id: ReviewId, input: CommitInput, write: boolean): Promise<Result<CommitResult>> {
+  async #commit(id: ReviewId, input: CommitInput, write: boolean, grant?: MutationGrant): Promise<Result<CommitResult>> {
     const found = this.#ctx.found(id);
     if (found === null) return this.#ctx.missing(id);
     const { review, project } = found;
@@ -273,9 +285,15 @@ export class ReviewPublication {
     const command = write ? "commit" : "validate";
     const refused = this.#refused(command, caller, true) ?? (review.settledAt !== null ? fail("invalid_action", SETTLED_TO_AGENT) : this.#refused(command, caller, false));
     if (refused !== null) return refused;
+    if (!permits(this.#ctx.store, id, input.thread, grant, command)) return fail("invalid_action", denied);
     const parsed = parseWorkingCopy(input.files, id);
     if (!parsed.ok) return { ok: false, error: { code: "validation_failed", message: `${parsed.issues.length} problem${parsed.issues.length === 1 ? "" : "s"} in the working copy`, issues: parsed.issues } };
     const copy = parsed.value;
+    const live = await this.#reads.liveOf(review, project, true);
+    if (!this.#ctx.store.review(id)) return this.#ctx.missing(id);
+    if (this.#ctx.store.review(id)?.settledAt) return fail("invalid_action", SETTLED_TO_AGENT);
+    if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+    if (!currentBasis(this.#ctx.store, id, live, input.basis)) return fail("invalid_action", staleDraft(id));
     const existing = this.#reads.items(id);
     const byId = new Map(existing.map((i) => [i.row.id, i]));
     const inCopy = new Set(copy.items.map((i) => i.id));
@@ -283,9 +301,13 @@ export class ReviewPublication {
     const issues = [...this.#storeIssues(copy, existing.filter((i) => !inCopy.has(i.row.id)), new Set([...byId.keys(), ...inCopy])), ...[...checks.values()].flat().filter((i) => i.severity === "error")];
     if (issues.length > 0) return { ok: false, error: { code: "validation_failed", message: `${issues.length} problem${issues.length === 1 ? "" : "s"} in the working copy`, issues } };
 
-    const live = await this.#reads.liveOf(review, project, true);
+    if (copy.items.some(i => byId.has(i.id) && !input.basis.selected.includes(i.id))) return fail("invalid_action", staleDraft(id));
     const thread = input.thread === null ? null : this.#ctx.store.threadByT3(id, input.thread);
-    const owes = thread === null ? null : this.#host.rounds.owes(review, thread.n);
+    // A queued Sync cannot upgrade an active Tighten into a code-reading turn.
+    const kind = authorTurn(this.#ctx.store, id, grant)?.roundKind;
+    const owes = thread === null ? null : kind
+      ? { changes: kind === "changes", sync: kind === "sync", tighten: kind === "tighten" }
+      : this.#host.rounds.owes(review, thread.n);
     const stampOf = (item: ItemId, changed: boolean, sameFiles: boolean) =>
       commitStamp({ changed, sameFiles, ownItem: thread?.item === item, alone: copy.items.length === 1 }, thread === null || owes === null ? null : { purpose: thread.purpose, author: caller.kind === "author", owes });
     // The words describe the code the agent was looking at: its own branch for a worktree thread, else the tip.
@@ -317,16 +339,6 @@ export class ReviewPublication {
     } catch {
       // What the branch changes only feeds a warning, which then goes by the review's own diff. The words keep their fingerprint.
     }
-    // The user may have settled the review while git answered, and deleted it after. Nothing below waits, so what holds here
-    // holds through the write.
-    const now = this.#ctx.store.review(id);
-    if (now === null) return this.#ctx.missing(id);
-    if (now.settledAt !== null) return fail("invalid_action", SETTLED_TO_AGENT);
-    // The delete of another review in that wait may have removed an image this commit names, when only that review's
-    // words named it. The agent's next commit finds it missing and uploads it again.
-    const removed = this.#missingImages(copy);
-    if (removed.length > 0) return { ok: false, error: { code: "validation_failed", message: `${removed.length} problem${removed.length === 1 ? "" : "s"} in the working copy`, issues: removed } };
-
     const created: ItemId[] = [];
     const changed: ItemId[] = [];
     const restamped: { item: ItemId; n: number; rev: string }[] = [];
@@ -382,8 +394,26 @@ export class ReviewPublication {
     const storedPr = this.#ctx.store.pr(id);
     const pr = copy.pr !== null && JSON.stringify(copy.pr) !== JSON.stringify(storedPr);
     warnings.push(...noPrWarnings(copy.pr ?? storedPr, existing.length + created.length));
-    const result: CommitResult = { created, changed, unchanged, chapters, path, pr, warnings, sync: null };
-    if (!write) return ok(result);
+    // A wording-only Tighten keeps the original code version. It may also
+    // keep that version's excerpts. Check every new quote and every restamp.
+    const publishing = copy.items.filter(item => {
+      const before = byId.get(item.id);
+      if (!before || restamped.some(r => r.item === item.id)) return true;
+      return changed.includes(item.id) && (
+        stampOf(item.id, true, sameFiles(before.content.files, item.content.files)) === "stamp" ||
+        JSON.stringify(before.content.excerpts) !== JSON.stringify(item.content.excerpts)
+      );
+    });
+    if (live.git.kind !== "ok" || !blobsAt || (thread?.mode === "worktree" && branchSha === null))
+      return fail("git_unavailable", "Check the current comparison and pull again before publishing.");
+    const comparison = branchSha && branchSha !== live.git.tipSha
+      ? await this.#reads.readLive({ ...review, tip: branchSha }, project) : live;
+    if (comparison.git.kind !== "ok") return fail("git_unavailable", "Cannot verify this working copy.");
+    const evidence = await evidenceIssues(this.#ctx.git, this.#host.coverage, project.repoPath, comparison, publishing);
+    if (evidence.some(i => i.severity === "error"))
+      return { ok: false, error: { code: "validation_failed", message: "Check the excerpts against the current comparison.", issues: evidence } };
+    warnings.push(...evidence);
+    const result: CommitResult = { basis: input.basis, created, changed, unchanged, chapters, path, pr, warnings, sync: null };
 
     // The items' own order: what review.json lists, then every other item as it was, then new ones it didn't place.
     const all = new Set<ItemId>([...existing.map((i) => i.row.id), ...created]);
@@ -403,67 +433,106 @@ export class ReviewPublication {
       if (before !== undefined && stampOf(item.id, true, sameFiles(before.content.files, item.content.files)) === "keep") return before.row.describedRev;
       return blobsAt === null ? null : fingerprint(item.content.files, blobsAt);
     };
-    this.#ctx.store.transaction(() => {
-      if (chapters) this.#ctx.store.replaceChapters(id, copy.chapters);
-      if (path) this.#ctx.store.setPath(id, nextPath);
-      if (pr && copy.pr !== null) {
-        this.#ctx.store.setPr(id, copy.pr);
-        this.#ctx.store.records.set(id, "settings", "prComparison", digest(live.git));
-      }
-      if (copy.guide !== null) this.#ctx.store.records.set(id, "settings", "guide", copy.guide);
-      for (const item of copy.items) {
-        if (!created.includes(item.id) && !changed.includes(item.id)) continue;
-        this.#ctx.store.writeRevision({
-          review: id,
-          item: item.id,
-          position: position.get(item.id) ?? order.length,
-          hash: item.hash,
-          content: item.content,
-          describedRev: describedRev(item),
-          threadN: thread?.n ?? null,
-          note: input.note === null || input.note.trim() === "" ? null : input.note.trim().slice(0, NOTE_MAX),
-          at,
-        });
-      }
-      for (const r of restamped) this.#ctx.store.restamp(id, r.item, r.n, r.rev);
-      if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#ctx.store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
-      if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#ctx.store.updateThread(id, thread.n, { activeAt: at });
-      // An earlier version's Update all started such a thread to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
-      if (settles) this.#ctx.store.updateThread(id, thread.n, { state: "closed", closedAt: at });
+    const saved = await this.#ctx.inTurn(id, async () => {
+      const current = this.#ctx.found(id);
+      if (!current) return this.#ctx.missing(id);
+      if (current.review.settledAt) return fail("invalid_action", SETTLED_TO_AGENT);
+      const fresh = await this.#reads.liveOf(current.review, current.project, true);
+      if (fresh.git.kind !== "ok") return fail("git_unavailable", fresh.git.reason);
+      if (!grant || !await this.#host.active(grant)) return fail("invalid_action", denied);
+      if (!await this.#reads.stillCurrent(current.review, current.project, fresh, true)) return fail("invalid_action", staleDraft(id));
+      // Bracket the Git read. A queued run can take over without a session poll.
+      if (!await this.#host.active(grant)) return fail("invalid_action", denied);
+      return this.#ctx.store.transaction(() => {
+        if (!currentBasis(this.#ctx.store, id, fresh, input.basis)) return fail("invalid_action", staleDraft(id));
+        const refusal = publicationRefusal(this.#ctx.store, id, input.thread, grant, command, fresh.git);
+        if (refusal) return fail("invalid_action", refusal);
+        const missing = this.#missingImages(copy);
+        if (missing.length) return { ok: false, error: { code: "validation_failed", message: "Upload missing images.", issues: missing } } as const;
+        if (!write) return ok(result);
+        if (chapters) this.#ctx.store.replaceChapters(id, copy.chapters);
+        if (path) this.#ctx.store.setPath(id, nextPath);
+        if (pr && copy.pr !== null) {
+          this.#ctx.store.setPr(id, copy.pr);
+          this.#ctx.store.records.set(id, "settings", "prComparison", digest(live.git));
+        }
+        if (copy.guide !== null) this.#ctx.store.records.set(id, "settings", "guide", copy.guide);
+        for (const item of copy.items) {
+          if (!created.includes(item.id) && !changed.includes(item.id)) continue;
+          this.#ctx.store.writeRevision({
+            review: id,
+            item: item.id,
+            position: position.get(item.id) ?? order.length,
+            hash: item.hash,
+            content: item.content,
+            describedRev: describedRev(item),
+            threadN: thread?.n ?? null,
+            note: input.note === null || input.note.trim() === "" ? null : input.note.trim().slice(0, NOTE_MAX),
+            at,
+          });
+        }
+        for (const r of restamped) this.#ctx.store.restamp(id, r.item, r.n, r.rev);
+        if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#ctx.store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
+        if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#ctx.store.updateThread(id, thread.n, { activeAt: at });
+        // An earlier version's Update all started such a thread to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
+        if (settles) this.#ctx.store.updateThread(id, thread.n, { state: "closed", closedAt: at });
+        if (created.length || changed.length || restamped.length || chapters || path || pr || guideChanged || existing.some(i => position.get(i.row.id) !== i.row.position))
+          advanceDocument(this.#ctx.store, id);
+        const selected = [...new Set([...input.basis.selected, ...created])];
+        return ok({ ...result, basis: publicationBasis(this.#ctx.store, id, fresh, selected) });
+      });
     });
-    if (created.length > 0 || changed.length > 0 || chapters || path || pr || guideChanged || restamped.length > 0 || reorder || settles) this.#ctx.changed(id);
+    if (!saved.ok || !write) return saved;
+    this.#ctx.changed(id);
     // The author of a sync round learns what is left, so it knows when to stop. The tip's reading from before the write still holds.
-    if (owes?.sync !== true) return ok(result);
-    return ok({ ...result, sync: await this.#reads.syncWork(id, project, live, this.#reads.items(id)) });
+    if (owes?.sync !== true) return saved;
+    return ok({ ...saved.data, sync: await this.#reads.syncWork(id, project, live, this.#reads.items(id)) });
   }
 
-  async remove(id: ReviewId, input: { thread: ThreadId | null; items: readonly ItemId[] }): Promise<Result<{ readonly removed: readonly ItemId[] }>> {
+  async remove(id: ReviewId, input: RemoveInput, grant?: MutationGrant): Promise<Result<RemoveResult>> {
     const found = this.#ctx.found(id);
     if (found === null) return this.#ctx.missing(id);
     const caller = this.#caller(id, input.thread);
     const refused = this.#refused("remove", caller, true) ?? (found.review.settledAt !== null ? fail("invalid_action", SETTLED_TO_AGENT) : this.#refused("remove", caller, false));
     if (refused !== null) return refused;
-    const unknown = input.items.filter((item) => this.#ctx.store.item(id, item) === null);
-    if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
-    const at = this.#ctx.at();
-    this.#ctx.store.transaction(() => {
-      for (const item of input.items) this.#ctx.store.deleteItem(id, item);
-      const guide = this.#ctx.store.records.get(id, "settings", "guide");
-      if (guide?.explainers || guide?.attentionItems) this.#ctx.store.records.set(id, "settings", "guide", { ...guide,
-        attentionItems: guide.attentionItems?.filter(item => !input.items.includes(item)),
-        explainers: guide.explainers?.map(e => ({ ...e, items: e.items.filter(item => !input.items.includes(item)) })),
+    if (!permits(this.#ctx.store, id, input.thread, grant, "remove")) return fail("invalid_action", denied);
+    return this.#ctx.inTurn(id, async () => {
+      const current = this.#ctx.found(id);
+      if (!current) return this.#ctx.missing(id);
+      if (current.review.settledAt) return fail("invalid_action", SETTLED_TO_AGENT);
+      const live = await this.#reads.liveOf(current.review, current.project, true);
+      if (live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
+      if (!grant || !await this.#host.active(grant)) return fail("invalid_action", denied);
+      if (!await this.#reads.stillCurrent(current.review, current.project, live, true)) return fail("invalid_action", staleDraft(id));
+      if (!await this.#host.active(grant)) return fail("invalid_action", denied);
+      const removed = this.#ctx.store.transaction(() => {
+        if (!currentBasis(this.#ctx.store, id, live, input.basis)) return fail("invalid_action", staleDraft(id));
+        const refusal = publicationRefusal(this.#ctx.store, id, input.thread, grant, "remove", live.git);
+        if (refusal) return fail("invalid_action", refusal);
+        const unknown = input.items.filter((item) => this.#ctx.store.item(id, item) === null);
+        if (unknown.length > 0) return fail("not_found", `review ${id} has no item ${unknown.join(", ")}`);
+        const at = this.#ctx.at();
+        if (input.items.some(i => !input.basis.selected.includes(i))) return fail("invalid_action", staleDraft(id));
+        for (const item of input.items) this.#ctx.store.deleteItem(id, item);
+        const guide = this.#ctx.store.records.get(id, "settings", "guide");
+        if (guide?.explainers || guide?.attentionItems) this.#ctx.store.records.set(id, "settings", "guide", { ...guide,
+          attentionItems: guide.attentionItems?.filter(item => !input.items.includes(item)),
+          explainers: guide.explainers?.map(e => ({ ...e, items: e.items.filter(item => !input.items.includes(item)) })),
+        });
+        // A thread about an item that is gone has nothing left to show under.
+        for (const t of this.#ctx.store.threads(id)) {
+          if (t.item !== null && input.items.includes(t.item) && t.state !== "closed") this.#ctx.store.updateThread(id, t.n, { state: "closed", closedAt: at });
+        }
+        this.#host.chains.itemsRemoved(id, input.items, at);
+        for (const row of this.#ctx.store.dives(id)) {
+          if (row.facts.kind === "landed" && input.items.includes(row.item)) this.#ctx.store.setDiveItemGone(id, row.n, at);
+        }
+        advanceDocument(this.#ctx.store, id);
+        return ok({ removed: input.items, basis: publicationBasis(this.#ctx.store, id, live, input.basis.selected.filter(i => !input.items.includes(i))) });
       });
-      // A thread about an item that is gone has nothing left to show under.
-      for (const t of this.#ctx.store.threads(id)) {
-        if (t.item !== null && input.items.includes(t.item) && t.state !== "closed") this.#ctx.store.updateThread(id, t.n, { state: "closed", closedAt: at });
-      }
-      this.#host.chains.itemsRemoved(id, input.items, at);
-      for (const row of this.#ctx.store.dives(id)) {
-        if (row.facts.kind === "landed" && input.items.includes(row.item)) this.#ctx.store.setDiveItemGone(id, row.n, at);
-      }
+      if (removed.ok) this.#ctx.changed(id);
+      return removed;
     });
-    this.#ctx.changed(id);
-    return ok({ removed: input.items });
   }
 
   /**
@@ -497,12 +566,32 @@ export class ReviewPublication {
 
     const review: ReviewSummary = { id: newReviewId(), projectId: project.id, title, base: input.base, tip: input.tip, createdAt: this.#ctx.at(), settledAt: null };
     const repo = project.repoPath;
-    let blobsAt: ReadonlyMap<string, string> | null = null;
-    try {
-      const commit = (input.describedAt === null ? null : await this.#ctx.git.resolve(repo, input.describedAt)) ?? (await this.#ctx.git.resolve(repo, input.tip));
-      if (commit !== null) blobsAt = await this.#ctx.git.blobs(repo, commit);
-    } catch {
-      blobsAt = null;
+    // Keep a guide readable when its source has gone. Never substitute the
+    // destination branch for an explicitly supplied historical revision.
+    const commit = await this.#ctx.git.resolve(repo, input.describedAt ?? input.tip).catch(() => null);
+    const blobsAt = commit ? await this.#ctx.git.blobs(repo, commit).catch(() => null) : null;
+    const warnings = [...copy.warnings];
+    const unverified = new Set<ItemId>();
+    const quoted = copy.items.filter(i => i.content.excerpts.length);
+    if (!commit || !blobsAt) {
+      for (const item of copy.items) unverified.add(item.id);
+      warnings.push(issue("unverified_import", "The guide's original revision is unavailable. Review its items again before approving.", { severity: "warning" }));
+    } else if (quoted.length) {
+      const source = await this.#reads.readLive({ ...review, tip: commit }, project);
+      if (source.git.kind === "ok") {
+        const evidence = await evidenceIssues(this.#ctx.git, this.#host.coverage, repo, source, quoted);
+        for (const problem of evidence) {
+          if (problem.severity === "warning") warnings.push(problem);
+          else {
+            const item = quoted.find(i => problem.file === `items/${i.id}/item.json`);
+            if (item) unverified.add(item.id);
+            warnings.push({ ...problem, code: "unverified_import", severity: "warning", message: problem.message + " Review this item again before approving." });
+          }
+        }
+      } else {
+        for (const item of quoted) unverified.add(item.id);
+        warnings.push(issue("unverified_import", "The original comparison is unavailable. Review items with excerpts again before approving.", { severity: "warning" }));
+      }
     }
     // The delete of a review in that wait may have removed an image this guide names, when only that review's words
     // named it. Nothing below waits, so an image found here is there through the write.
@@ -512,6 +601,7 @@ export class ReviewPublication {
     const order = [...listed, ...copy.items.map((i) => i.id).filter((item) => !listed.includes(item))];
     const path = copy.path === null || copy.path.length === 0 ? null : copy.path;
     const position = new Map(order.map((item, index) => [item, index]));
+    warnings.push(...unplacedWarnings(path, order), ...noPrWarnings(copy.pr, copy.items.length));
     const files = new Map(copy.items.map((i) => [i.id, i.content.files]));
     let approved = 0;
     const at = review.createdAt;
@@ -528,21 +618,23 @@ export class ReviewPublication {
           position: position.get(item.id) ?? 0,
           hash: item.hash,
           content: item.content,
-          describedRev: blobsAt === null ? null : fingerprint(item.content.files, blobsAt),
+          describedRev: blobsAt && !unverified.has(item.id) ? fingerprint(item.content.files, blobsAt) : null,
           threadN: null,
-          note: "Imported from the published guide",
+          note: unverified.has(item.id) && input.verdicts.some(v => v.item === item.id && v.state === "approved")
+            ? "Approved in the imported guide. Original evidence unverified."
+            : "Imported from the published guide",
           at,
         });
       }
       for (const verdict of input.verdicts) {
         const itemFiles = files.get(verdict.item);
-        if (itemFiles === undefined || verdict.state !== "approved") continue;
-        this.#ctx.store.setVerdict(review.id, verdict.item, blobsAt === null ? null : fingerprint(itemFiles, blobsAt), at);
+        if (!blobsAt || itemFiles === undefined || verdict.state !== "approved" || unverified.has(verdict.item)) continue;
+        this.#ctx.store.setVerdict(review.id, verdict.item, fingerprint(itemFiles, blobsAt), at);
         approved += 1;
       }
       for (const note of notes) this.#ctx.store.insertChain(review.id, { kind: "item", item: note.item }, { kind: note.kind, text: note.text }, at);
     });
     this.#ctx.changed(review.id);
-    return ok({ review, items: copy.items.length, approved, requests: notes.filter((n) => n.kind === "request").length, comments: notes.filter((n) => n.kind === "comment").length, warnings: [...copy.warnings, ...unplacedWarnings(path, order), ...noPrWarnings(copy.pr, copy.items.length)] });
+    return ok({ review, items: copy.items.length, approved, requests: notes.filter((n) => n.kind === "request").length, comments: notes.filter((n) => n.kind === "comment").length, warnings });
   }
 }

@@ -69,7 +69,10 @@ export class WorkspaceMarks {
             return ok(saved);
           });
         }
-        this.#ctx.store.mark(id, mark);
+        this.#ctx.store.transaction(() => {
+          this.#ctx.store.mark(id, mark);
+          if (mark.kind === "park") this.#ctx.store.advanceDecision(id);
+        });
         if (mark.kind === "park") this.#ctx.emit({ kind: "review", review: id });
         return ok(mark);
       }

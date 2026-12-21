@@ -95,7 +95,7 @@ export function mapChanges(file: FileChange, live: Comparison, full: string | nu
 }
 
 /** Partial strings, whitespace changes, and ambiguous repetitions must never convey approval. */
-function locate(text: string, quoted: string | null): Span | null {
+export function locate(text: string, quoted: string | null): Span | null {
   if (!quoted?.trim()) return null;
   const lines = quoted.replace(/\r\n/g, "\n").replace(/\n$/, "");
   const needle = "\n" + lines + "\n";
@@ -113,7 +113,7 @@ function encloses(excerpt: Span | null, side: Span | null): boolean {
 export function verifiedBlocks(map: ChangeMap, excerpt: Excerpt): number[] {
   const before = locate(map.before, excerpt.before);
   const after = locate(map.after, excerpt.after);
-  if ((!before && excerpt.before !== null) || (!after && excerpt.after !== null) || (!before && !after)) return [];
+  if ((!before && excerpt.before?.trim()) || (!after && excerpt.after?.trim()) || (!before && !after)) return [];
   return map.blocks.flatMap((block, index) => encloses(before, block.before) && encloses(after, block.after) ? [index] : []);
 }
 

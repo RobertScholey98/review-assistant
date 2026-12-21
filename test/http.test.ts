@@ -383,3 +383,24 @@ describe("the window's own routes", () => {
     expect((await fetch(`${ctx.url}/v1/ui/events`)).status).toBe(401);
   });
 });
+
+it.each(["missing revision", "invalid excerpt"])("imports historical words without granting current approval for %s", async reason => {
+  const ctx = await setup();
+  const describedAt = reason === "missing revision" ? "f".repeat(40) : ctx.repo.sha("feature");
+  const result = await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
+    path: ctx.repo.root, title: "Historical guide", base: "main", tip: "feature", describedAt,
+    files: {
+      "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], ["app-constants"]),
+      "items/app-constants/item.json": itemJson({ ...CONSTANTS, excerpts: [
+        { file: "src/app.ts", after: "export const b = 999;" },
+      ] }),
+    },
+    verdicts: [{ item: "app-constants", state: "approved", note: "Saved opinion" }],
+  }));
+  expect(result).toMatchObject({ approved: 0, comments: 1 });
+  expect(result.warnings.some(w => w.code === "unverified_import")).toBe(true);
+  const item = await itemView(ctx, result.review.id, "app-constants");
+  expect(item.revision.note).toContain("Approved in the imported guide");
+  expect(item.chains[0]?.entries[0]?.text).toBe("Saved opinion");
+  expect((await view(ctx, result.review.id)).items[0]).toMatchObject({ freshness: "unknown", approval: { state: "none" } });
+});

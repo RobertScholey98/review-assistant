@@ -304,7 +304,7 @@ async function run(provider: Provider) {
     }, { sameRun: true, event: true, turns: 0, actions: 3 });
     const author = view.threads.find(t => t.n === writer.thread)?.thread;
     if (!author) throw Error("Missing author for the simulated review");
-    await publishColours(server, review, author);
+    await publishColours(server, review);
     await control("interrupt", { action: "interrupt", run }, "Run stopped.");
     const stopped = await state(s => !s.activeRun && s.runs[0]?.id === run);
     await panel.locator("[data-session-interrupt]").waitFor({ state: "hidden" });

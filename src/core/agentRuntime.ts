@@ -9,6 +9,8 @@ export interface AgentRuntime {
   defaultAgent(): AgentChoice;
   providerChoice(provider: AgentChoice["provider"], model?: string, effort?: string): AgentChoice;
 
+  /** Private runtime attestation, separate from identifiers reported by a caller. */
+  writerGrant?(token: string): { thread: ThreadId; run: string } | null;
   start(input: StartInput): Promise<StartResult>;
   send(thread: ThreadId, message: string): Promise<SendResult>;
   status(thread: ThreadId): Promise<StatusResult>;

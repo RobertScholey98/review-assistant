@@ -1,4 +1,5 @@
 import type { ReviewSessions } from "../bridge/registry";
+import { reviewRequests } from "./requests";
 import { digest } from "../decisions/ranges";
 import type { ProjectRow } from "../store";
 import type { GitState, ReviewSummary, ReviewView } from "../types";
@@ -24,9 +25,10 @@ export function decisionState(ctx: ReviewContext, sessions: Pick<ReviewSessions,
   const work = outstandingWork(view);
   const testHold = checkoutHold(verification, work, ctx.store.coordination, (owner, thread) => sessions.key(owner, thread));
   if (testHold && !work.some(w => w.id === testHold.id)) work.push(testHold);
-  const check = readiness({ review: view, marks: ctx.store.workspace(id), verification, work });
+  const requests = reviewRequests(ctx.store, id);
+  const check = readiness({ review: view, outstanding: requests.outstanding, marks: ctx.store.workspace(id), verification, work });
   const ownership = view.ownership ?? "mine";
-  const token = check.ready ? digest([id, git, ownership, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
+  const token = check.ready ? digest([id, git, ownership, requests.version, view.items.map((item) => [item.id, item.decisionToken, item.approval]),
     view.files.map((f) => f.fingerprint), verification?.tests.filter((t) => t.required).map((t) => t.run?.id), view.pr]) : null;
   return { check, testHold, ownership, token };
 }

@@ -1,3 +1,4 @@
+import { advanceDocument } from "./basis";
 import {
   fail,
   ok,
@@ -113,13 +114,16 @@ export class ReviewActions {
       return ok(null);
     },
 
-    set_refs: async ({ id }, project, action) => {
+    set_refs: async ({ id, base, tip }, project, action) => {
       for (const ref of [action.base, action.tip]) {
         if (!REF_PATTERN.test(ref)) return fail("usage", `"${ref}" is not a branch, tag or commit name the app can use`);
       }
       const state = await this.#ctx.git.state(project.repoPath, action.base, action.tip);
       if (state.kind !== "ok") return fail("git_unavailable", state.reason);
-      this.#ctx.store.updateReview(id, { base: action.base, tip: action.tip });
+      this.#ctx.store.transaction(() => {
+        this.#ctx.store.updateReview(id, { base: action.base, tip: action.tip });
+        if (base !== action.base || tip !== action.tip) advanceDocument(this.#ctx.store, id);
+      });
       this.#reads.invalidate(id);
       this.#ctx.changed(id);
       return ok(null);
@@ -153,6 +157,7 @@ export class ReviewActions {
         return fail("invalid_action", "A session is still active. Open Activity to finish or stop it before archiving.");
       await this.#host.verification.stopFor(id);
       this.#ctx.store.transaction(() => {
+        this.#ctx.store.records.set(id, "settings", "authorityEpoch", (this.#ctx.store.records.get(id, "settings", "authorityEpoch") ?? 0) + 1);
         this.#ctx.store.updateReview(id, { settledAt: at });
         // A thread that reads merged is stored as started, so it closes too.
         const open = this.#ctx.store.threads(id).filter((t) => t.state !== "closed");

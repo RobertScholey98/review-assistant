@@ -33,6 +33,7 @@ const { server, bridge, create, ui } = await privateFixture(home);
 
 async function seed() {
   const { id, thread } = await create(repo, "Storefront UI refresh", "mine", "ui/refresh");
+  env.REVIEW_WRITER_TOKEN = "fake-" + bridge.grant(thread).run;
   const copy = join(work, "copy");
   const cli = (...args) => promisify(execFile)(process.execPath, [cliPath, ...args], { env, cwd: repo });
   const save = note => cli("commit", id, "--from", copy, "--thread", thread, "--note", note);
@@ -46,6 +47,7 @@ async function seed() {
   }
   writeFileSync(manifest, JSON.stringify({ ...guide, path, pr }));
   await save("The reading order");
+  delete env.REVIEW_WRITER_TOKEN;
   bridge.finish(thread);
   await server.service.pollAsks();
   await server.service.idle();

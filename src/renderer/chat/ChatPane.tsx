@@ -351,7 +351,13 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
                 {chain && !chain.gone ? <Button size="xs" variant="ghost" onClick={() => comment(receipt.item, receipt.chain)}>
                   <FileText />Comment {receipt.chain}</Button> : "Comment removed"}
                 {chain && !chain.gone && (pending ? "Pending" : chain.entries.some(e => e.kind === "request") ? "Sent" : "Withdrawn")}
-                {pending && chain?.entries.length === 1 && <Button variant="ghost" size="xs" onClick={() => void act({ kind: "withdraw_chain", chain: receipt.chain })}><Undo2 />Undo</Button>}
+                {pending && chain?.entries.length === 1 && <Button variant="ghost" size="xs" onClick={async () => {
+                  setFailure("");
+                  if (!chain.expected || !await act({ kind: "withdraw_chain", chain: receipt.chain, expected: chain.expected })) {
+                    setFailure("Could not withdraw the request. Check the latest messages.");
+                    refresh();
+                  }
+                }}><Undo2 />Undo</Button>}
               </div>}
               {(turn.state.kind === "failed" || turn.state.kind === "stopped") && <div className="grid gap-1 text-sm wrap-anywhere">
                 <p>{turn.state.kind === "failed" ? turn.state.error : "Answer stopped."}</p>

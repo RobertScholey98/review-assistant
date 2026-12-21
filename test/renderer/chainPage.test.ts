@@ -370,14 +370,14 @@ describe("conversationOf", () => {
 });
 
 describe("inOpenRound", () => {
-  it("holds for an open chain whose latest words from the user are a request no round took, and for no other", () => {
+  it("keeps unsent work visible across later answers, questions and stale aggregate approval", () => {
     expect([
       inOpenRound(chainOf(1, [request(1, null)])),
-      inOpenRound(chainOf(1, [request(1, null), reply(2)])),
+      inOpenRound(chainOf(1, [request(1, null), reply(2)], "waiting")),
       inOpenRound(chainOf(1, [request(1, 3)])),
       inOpenRound(chainOf(1, [request(1, null), ask(2)])),
       inOpenRound(chainOf(1, [request(1, null)], "approved")),
-    ]).toEqual([true, true, false, false, false]);
+    ]).toEqual([true, true, false, true, true]);
   });
 });
 

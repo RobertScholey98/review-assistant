@@ -28,7 +28,7 @@ export type Chains = ReturnType<typeof useSends> & {
   /** Each of these answers why the server refused the words, or null once it has them. */
   readonly start: (about: ChainAnchor, text: string, as: Submission) => Promise<Refusal | null>;
   readonly add: (n: ChainN, text: string, as: Submission) => Promise<Refusal | null>;
-  readonly approve: (n: ChainN) => Promise<boolean>;
+  readonly approve: (chain: ChainView, refused: (message: string) => void) => Promise<boolean>;
   /**
    * Sends a round that was not sent, stopped, failed or was lost again, unless `retryBlocked` says why it can't go, from
    * chain `n`'s card.
@@ -104,10 +104,16 @@ export function chainActions(host: ChainHost): Chains {
       say(addedLine(as, text));
       return null;
     },
-    approve: async (n) => {
-      const done = await act({ kind: "approve_chain", chain: n });
-      if (done) say("Conversation resolved.");
-      return done;
+    approve: async (chain, refused) => {
+      const why = chain.expected ? await tell({ kind: "approve_chain", chain: chain.n, expected: chain.expected })
+        : "Refresh the conversation before resolving it.";
+      if (why) {
+        refused(why);
+        host.refresh();
+        return false;
+      }
+      say("Conversation resolved.");
+      return true;
     },
     retry: (round) => act({ kind: "retry_round", round }),
     retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),

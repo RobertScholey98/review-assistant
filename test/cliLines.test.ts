@@ -317,7 +317,7 @@ describe("what review context prints for a sync or a tighten round", () => {
 });
 
 describe("what review commit prints", () => {
-  const WROTE: CommitResult = { created: [], changed: [ITEM], unchanged: 1, chapters: false, path: false, pr: false, warnings: [], sync: null };
+  const WROTE: CommitResult = { basis: { nonce: "", selected: [], version: "" }, created: [], changed: [ITEM], unchanged: 1, chapters: false, path: false, pr: false, warnings: [], sync: null };
 
   it("says the PR description changed, alone or beside what else did", () => {
     const described = { ...WROTE, changed: [], unchanged: 2, pr: true };

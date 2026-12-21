@@ -1,8 +1,10 @@
+import { DatabaseSync } from "node:sqlite";
+import { dbFile } from "../src/server/appData";
 import { describe, expect, it, vi } from "vitest";
 import type { ChainN } from "../src/core/types";
 import { QUIET_POLLS } from "../src/core/machines";
 import { FakeRuntime } from "./fakeRuntime";
-import { type Ctx, setup, restarted, agent, ui, good, bad, contextOf, act, view, itemView, refused, refresh, seeded } from "./httpHarness";
+import { TestGit, type Ctx, setup, restarted, agent, ui, good, bad, contextOf, act, displayed, view, itemView, refused, refresh, seeded } from "./httpHarness";
 
 describe("private learning and completion through the window", () => {
   it("reads a saved model list without starting a provider and requires an explicit UI request for discovery", async () => {
@@ -43,6 +45,20 @@ describe("private learning and completion through the window", () => {
     const seen = { tip: ctx.repo.sha("feature"), base: ctx.repo.sha("main") };
     return { id, ctx: isolated, respond, url, seen, about };
   }
+
+  it("keeps polling a question after removing its item and permits resolution after the answer", async () => {
+    const { id, ctx, respond, url, about, seen } = await privateExample();
+    const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", url + "/conversation", { about, seen, text: "What is b?", access: "read-only" }));
+    await ctx.server.service.idle();
+    await good(agent(ctx, "POST", "/v1/agent/reviews/" + id + "/remove", { thread: null, items: [about.item] }));
+    const resolve = async () => ({ kind: "approve_chain" as const, chain, expected: await displayed(ctx, id, chain) });
+    expect((await refused(ctx, id, await resolve())).message).toMatch(/waiting/);
+    await respond("The constant b is now 20.");
+    const result = await act(ctx, id, await resolve());
+    expect(result.itemChains[0]?.entries.at(-1)?.text).toBe("The constant b is now 20.");
+    expect(result.itemChains[0]?.state).toBe("approved");
+    expect(ctx.bridge.started).toHaveLength(1);
+  });
 
   it("revisits all files changed since the item decision even after a later file approval", async () => {
     const { id, ctx, url, about, seen } = await privateExample();
@@ -131,7 +147,7 @@ describe("private learning and completion through the window", () => {
     await check(ctx);
     const fresh = await restarted(ctx);
     const approval = await check(fresh);
-    await act(fresh, id, { kind: "approve_chain", chain });
+    await act(fresh, id, { kind: "approve_chain", chain, expected: await displayed(fresh, id, chain) });
     const approved = await act(fresh, id, approval);
     expect(approved.itemChains[0]?.state).toBe("approved");
     expect(approved.items.find(i => i.id === about.item)?.approval.state).toBe("approved");
@@ -223,7 +239,8 @@ describe("private learning and completion through the window", () => {
   });
 
   it("keeps archive and completion separate, blocks every missing decision and expires a receipt after a commit", async () => {
-    const ctx = await setup();
+    const reader = new TestGit();
+    const ctx = await setup(reader);
     ctx.repo.write("package.json", JSON.stringify({ private: true, scripts: { test: "node check.cjs" } }));
     ctx.repo.write("check.cjs", "require('assert').ok(require('fs').existsSync('src/app.ts'));\n");
     ctx.repo.commit("Add a real test command");
@@ -251,7 +268,39 @@ describe("private learning and completion through the window", () => {
     expect(clean.readiness.ready).toBe(true);
     expect(clean.draft?.body).toContain("Verified");
     expect(clean.draft?.body).not.toContain("my private reminder");
-    const done = await good(finish(clean.token!));
+    await mark({ kind: "note", item: "app-constants", value: "a different private reminder" });
+    expect((await verify()).token).toBe(clean.token);
+    const pause = reader.holdNext();
+    const writing = finish(clean.token!);
+    await pause.asked;
+    // Simulate the contradictory state left by an old client during a Finish.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.prepare("INSERT INTO chain(review_id, n, created_at, approved_at) VALUES (?, 99, 'a', 'b')").run(id);
+      db.prepare("INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, created_at) VALUES (?, 99, 1, 'user', 'request', 'Check width', 'a')").run(id);
+    } finally {
+      db.close();
+      pause.letGo();
+    }
+    await bad(writing);
+    expect((await verify()).readiness.ready).toBe(false);
+    const legacy = (await view(ctx, id)).chains.find(c => c.n === 99)!;
+    expect(legacy.state).not.toBe("approved");
+    await act(ctx, id, { kind: "withdraw_chain", chain: legacy.n, expected: legacy.expected! });
+    await act(ctx, id, { kind: "approve_chain", chain: legacy.n, expected: await displayed(ctx, id, legacy.n) });
+    const resumed = await verify();
+    expect(resumed.readiness.ready).toBe(true);
+    const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", root + "/chains", { about: { kind: "review" }, text: "Round corners" }));
+    await bad(finish(clean.token!));
+    const pending = (await view(ctx, id)).chains.find(c => c.n === chain)!;
+    const withdrawn = await act(ctx, id, { kind: "withdraw_chain", chain, expected: pending.expected! });
+    await act(ctx, id, { kind: "approve_chain", chain, expected: withdrawn.chains.find(c => c.n === chain)!.expected! });
+    const ready = await verify();
+    expect(ready.readiness.ready).toBe(true);
+    expect(ready.token).not.toBe(resumed.token);
+    await bad(finish(resumed.token!));
+    await bad(finish(clean.token!));
+    const done = await good(finish(ready.token!));
     expect(done.completedAt).toBeTruthy();
     expect((await verify()).completedAt).toBe(done.completedAt);
     ctx.repo.write("docs/more.md", "More to read");

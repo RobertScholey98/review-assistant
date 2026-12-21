@@ -20,7 +20,9 @@ function writerReply(chain: Pick<ListedChain, "state" | "entries" | "ask">) {
 export function fixForReply(review: ReviewView, chain: ChainView, work: Returned | undefined) {
   if (work?.kind !== "fix" || chain.anchor.kind === "review" || review.git.kind !== "ok" || review.review.settledAt ||
       chain.ask && chain.ask.status.kind !== "answered") return false;
-  return writerReply(chain) === work.request.replySeq;
+  const requests = chain.entries.filter(e => e.kind === "request");
+  return !work.request.recovered && requests.length === 1 && requests[0]?.round != null &&
+    requests[0]?.seq === work.request.seq && writerReply(chain) === work.request.replySeq;
 }
 
 /** The server validates the token again on accept. Also refuse a preview of a
@@ -28,7 +30,7 @@ export function fixForReply(review: ReviewView, chain: ChainView, work: Returned
 export function matchesPreview(review: ReviewView, chain: ChainView, preview: FixPreview, work: Returned) {
   return chain.anchor.kind !== "review" && preview.item === chain.anchor.item &&
     preview.seq === chain.entries.at(-1)?.seq && review.git.kind === "ok" && preview.tip === review.git.tipSha &&
-    !!preview.commits.length && work.request.commits.every(sha => preview.commits.some(c => c.sha === sha));
+    !!preview.commits.length && preview.commits.length === work.request.commits.length && work.request.commits.every(sha => preview.commits.some(c => c.sha === sha));
 }
 
 /** A message that claims a fix isn't enough. Match the latest reply to the

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { scriptPlanner } from "../lib/scriptPlanner.mjs";
 /** Run a real per-review application and tests. The writer and clipboard are local stand-ins. */
 import { readFileSync } from "node:fs";
@@ -331,19 +332,24 @@ try {
   await refusal("An unanswered question revokes readiness", afterUnit.token);
   bridge.finish(questionThread, false, "The interval comes from interval.cjs.");
   await tick();
-  await ui.act(id, { kind: "approve_chain", chain: question.chain });
+  const resolve = async chain => {
+    const v = await ui.view(id);
+    const shown = [...v.chains, ...v.itemChains].find(c => c.n === chain);
+    return ui.act(id, { kind: "approve_chain", chain, expected: shown.expected });
+  };
+  await resolve(question.chain);
   const changeRequest = await ask("Set the interval to 90 seconds", "change");
   await blockedBy(id, "The unsent request alone blocks the review", ["conversation_open"]);
   await refusal("An unsent request blocks completion", afterUnit.token);
   await ui.act(id, { kind: "send_round", batchToken: (await ui.view(id)).batchToken });
   await tick();
   const writer = bridge.started.at(-1);
-  const ack = await server.service.reply(id, { thread: writer.thread, chain: changeRequest.chain, text: "Not changed. It already uses 90 seconds." });
+  const ack = await server.service.reply(id, { thread: writer.thread, chain: changeRequest.chain, text: "Not changed. It already uses 90 seconds." }, bridge.grant(writer.thread));
   if (!ack.ok) throw Error(ack.error.message);
-  await ui.act(id, { kind: "approve_chain", chain: changeRequest.chain });
+  await assert.rejects(resolve(changeRequest.chain), /invalid_action/);
   const underway = await statuses(id);
-  check("The agent remains outstanding even after its reply is accepted", underway.includes("work_open") && !underway.some(k => k.startsWith("conversation_")), underway);
-  await refusal("An active writer blocks completion after resolving the request", afterUnit.token);
+  check("The reply and its active writer remain outstanding", underway.includes("work_open") && underway.some(k => k.startsWith("conversation_")), underway);
+  await refusal("An active writer blocks completion before resolving the request", afterUnit.token);
   await tab("tests");
   await click("[data-refresh-checks]");
   await wait("[data-test-hold]");
@@ -353,10 +359,10 @@ try {
   await tab("finish");
   await click("[data-refresh-checks]");
   await wait('[data-blocker="work_open"]');
-  const remaining = (await state(id)).readiness.blockers;
+  const remaining = (await state(id)).readiness.blockers.filter(b => b.code === "work_open");
   check("One active fix has one action, linked to its assignment", remaining.length === 1 &&
     remaining[0].target?.kind === "assignment" && remaining[0].message.includes("90 seconds"), remaining);
-  await shot("working", "Accepted feedback with a writer still holding the checkout");
+  await shot("working", "Feedback with a writer still holding the checkout");
   await click('[data-blocker="work_open"] button');
   await wait('[data-review-status] [data-assignment-detail="' + remaining[0].target.id + '"]');
   await shot("writer", "The outstanding fix opens directly from the completion check");
@@ -377,7 +383,8 @@ try {
   check("An idle writer without a receipt cannot enable Run tests", await find("[data-run-tests]").isDisabled());
   bridge.answer = answer;
   await tick();
-  check("The exact writer receipt restores readiness", (await state(id)).readiness.ready);
+  await resolve(changeRequest.chain);
+  check("The exact writer receipt and explicit resolution restore readiness", (await state(id)).readiness.ready);
   await wait("[data-run-tests]:enabled");
   check("Releasing the writer enables Test without launching another command",
     !await find("[data-test-hold]").count() && beforeRelease === await runIds());

@@ -36,7 +36,7 @@ import {
 describe("an agent writes a review and the window reads it", () => {
   it("goes from an empty review to chapters, items, files and images", async () => {
     const ctx = await setup();
-    const { id, thread } = await writerReview(ctx);
+    const { id, thread } = await writerReview(ctx, true);
     expect((await view(ctx, id)).review).toMatchObject({ title: "Feature work", base: "main", tip: "feature", settledAt: null });
     const empty = await good(agent<PullResult>(ctx, "GET", `/v1/agent/reviews/${id}/pull`));
     expect(Object.keys(empty.files).sort()).toEqual([".gitignore", "GUIDE.md", "review.json"]);
@@ -45,7 +45,7 @@ describe("an agent writes a review and the window reads it", () => {
     // An image is posted to its own hash, and nothing else is taken under that name.
     const shot = png(8, 6, [20, 120, 110]);
     const wrong = await fetch(`${ctx.url}/v1/agent/blobs/${"0".repeat(64)}`, { method: "POST", headers: { authorization: `Bearer ${ctx.agentToken}`, "content-type": "image/png" }, body: new Uint8Array(shot) });
-    expect(wrong.status).toBe(400);
+    expect(wrong.status).toBe(401);
     const hash = sha256(shot);
     expect(await good(agent<{ missing: string[] }>(ctx, "POST", "/v1/agent/blobs/missing", { hashes: [hash] }))).toEqual({ missing: [hash] });
 
@@ -144,7 +144,7 @@ describe("an agent writes a review and the window reads it", () => {
     // A chapter can't go while an item is in it, and an item can be removed.
     const dropped = await agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: { "review.json": manifest(id, [{ n: 2, title: "Docs", blurb: "" }]) } });
     expect(dropped.status).toBe(422);
-    expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }))).toEqual({ removed: ["rename-helper"] });
+    expect(await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }))).toMatchObject({ removed: ["rename-helper"] });
     expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants"]);
     expect(await bad(agent(ctx, "POST", `/v1/agent/reviews/${id}/remove`, { thread: null, items: ["rename-helper"] }))).toMatchObject({ status: 404 });
 
@@ -295,7 +295,7 @@ describe("an item's why and its evidence", () => {
           title: "A new one",
           files: ["src/app.ts", "src/added.ts", "src/new-name.ts"],
           noEvidence: null,
-          excerpts: [{ file: "src/app.ts", caption: "b moves.", before: "b = 2", after: "b = 20" }],
+          excerpts: [{ file: "src/app.ts", caption: "b moves.", before: "export const b = 2;", after: "export const b = 20;" }],
           tests: [{ file: "src/new-name.ts", name: "helps", proves: "The helper still helps." }],
         }),
       }),

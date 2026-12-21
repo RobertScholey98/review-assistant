@@ -7,7 +7,7 @@ import { groupedFacts, statusFacts } from "../../src/renderer/navigation/notific
 const item = "alerts" as ItemId;
 const other = "email" as ItemId;
 const n = 1 as ChainN;
-const request = { kind: "request", text: "Use local time", seq: 1, at: "first" };
+const request = { kind: "request", round: 1, text: "Use local time", seq: 1, at: "first" };
 const reply = { kind: "reply", by: { kind: "author" }, text: "Changed the alert time", seq: 2, at: "second" };
 const question = { kind: "ask", text: "Why?", seq: 3 };
 const answer = { kind: "reply", by: { kind: "ask" }, text: "To match the calendar", seq: 4, at: "fourth" };
@@ -84,6 +84,10 @@ describe("returning work", () => {
     const preview: FixPreview = { item, token: "token", tip: "head", seq: 2, restore: { kind: "restore" },
       commits: [{ sha: "head", subject: "Use local time", files: ["alerts.ts"] }] };
     expect(fixForReply(review, current, work)).toBe(true);
+    const pending = { ...request, seq: 2, round: null };
+    const late = { ...chain, entries: [request, pending, { ...reply, seq: 3 }] } as unknown as ChainView;
+    expect(fixForReply(review, late, { ...work, request: { ...work.request, replySeq: 3 } })).toBe(false);
+    expect(fixForReply(review, current, { ...work, request: { ...work.request, recovered: true } })).toBe(false);
     expect(matchesPreview(review, current, preview, work)).toBe(true);
     for (const mismatch of [{ item: other }, { seq: 3 }, { tip: "moved" }, { commits: [] },
       { commits: [{ ...preview.commits[0]!, sha: "other" }] }]) {

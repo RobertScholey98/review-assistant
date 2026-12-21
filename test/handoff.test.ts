@@ -1,14 +1,15 @@
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { HANDOFF_CONTEXT_MAX_BYTES } from "../src/core/handoff";
 import type { Result, ReviewId, ReviewView, ThreadId } from "../src/core/types";
+import { localSignature } from "../src/server/authoring";
 import { readApi } from "../src/server/appData";
 import { startServer, type RunningServer } from "../src/server/index";
 import { FakeRuntime } from "./fakeRuntime";
-import { disposeTemps, git, makeReviewedRepo, tempDir, until, type TestRepo } from "./helpers";
+import { disposeTemps, git, makeReviewedRepo, png, tempDir, until, type TestRepo } from "./helpers";
 
 /** The thread of the agent that hands off, which must reach nothing the app stores or starts. */
 const CALLER = "0c9b7a52-1111-4222-8333-444455556666";
@@ -47,11 +48,11 @@ async function setup(): Promise<Ctx> {
 
 type Run = { code: number | null; stdout: string; stderr: string };
 /** The real command, run as an agent in a T3 thread would run it. It is async since the server it calls is in this process. */
-function review(ctx: Ctx, args: readonly string[], options: { cwd?: string; stdin?: string } = {}): Promise<Run> {
+function review(ctx: Ctx, args: readonly string[], options: { cwd?: string; stdin?: string; standalone?: boolean; managed?: boolean } = {}): Promise<Run> {
   return new Promise((done, reject) => {
     const child = spawn(process.execPath, [cli, ...args], {
       cwd: options.cwd ?? ctx.repo.root,
-      env: { ...process.env, REVIEW_HOME: ctx.home, REVIEW_RUNTIME: "private", T3CODE_THREAD_ID: CALLER },
+      env: { ...process.env, REVIEW_MANAGED: options.managed ? "1" : "", REVIEW_WRITER_TOKEN: "", REVIEW_HOME: ctx.home, REVIEW_RUNTIME: "private", T3CODE_THREAD_ID: options.standalone ? "" : CALLER },
     });
     const run: Run = { code: null, stdout: "", stderr: "" };
     child.stdout.on("data", (d) => (run.stdout += String(d)));
@@ -68,7 +69,7 @@ const REFS = ["--title", "Feature work", "--base", "main", "--tip", "feature"] a
 async function post(ctx: Ctx, token: string | null, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; result: Result<{ review: ReviewId }> }> {
   const res = await fetch(`http://127.0.0.1:${ctx.server.port}/v1/agent/handoff`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...headers },
+    headers: { "content-type": "application/json", "x-review-grant": localSignature(ctx.home, "/v1/agent/handoff", body), ...(token === null ? {} : { authorization: `Bearer ${token}` }), ...headers },
     body: JSON.stringify(body),
   });
   return { status: res.status, result: (await res.json()) as Result<{ review: ReviewId }> };
@@ -238,4 +239,47 @@ describe("review handoff", () => {
     expect(refused.map((r) => r.status)).toEqual([401, 401, 401, 401, 400, 400, 400]);
     expect(await made(ctx)).toEqual({ reviews: 0, starts: 0 });
   });
+});
+
+it("keeps two independent CLI drafts, rolls the successful basis and preserves images when the other copy is stale", async () => {
+  const ctx = await setup();
+  const run = (...args: string[]) => review(ctx, args);
+  const created = await review(ctx, ["new", ...REFS], { standalone: true });
+  expect(created.code).toBe(0);
+  const id = created.stdout.split("\n")[0]!;
+  const a = join(ctx.home, "a"), b = join(ctx.home, "b");
+  const pull = (out: string) => run("pull", id, "--out", out);
+  const publish = (from: string) => run("commit", id, "--from", from);
+  expect((await pull(a)).code).toBe(0);
+  expect((await pull(a)).code).toBe(0);
+  const denied = await review(ctx, ["validate", id, "--from", a, "--json"], { managed: true });
+  expect(JSON.parse(denied.stdout)).toMatchObject({ ok: false, error: { code: "invalid_action", message: expect.stringMatching(/grant/i) } });
+  const path = (dir: string, file: string) => join(dir, "items", "palette", file);
+  const edit = (dir: string, title: string) => writeFileSync(path(dir, "item.json"), JSON.stringify({
+    chapter: 1, title, summary: "Set the colour.", why: "Make borders visible.", files: ["src/app.ts"],
+    shots: [{ label: "Palette", after: "shot.png" }],
+  }));
+  writeFileSync(join(a, "review.json"), JSON.stringify({ format: 1, review: id, items: ["palette"], chapters: [{ n: 1, title: "Controls", blurb: "Button colour." }] }));
+  mkdirSync(join(a, "items", "palette"), { recursive: true });
+  const image = png(8, 6, [20, 120, 110]);
+  writeFileSync(path(a, "shot.png"), image);
+  edit(a, "First");
+  expect((await run("validate", id, "--from", a)).code).toBe(0);
+  expect(await publish(a)).toMatchObject({ code: 0 });
+  expect((await pull(b)).code).toBe(0);
+  expect(readFileSync(path(b, "shot.png"))).toEqual(image);
+  edit(b, "Unpublished");
+  edit(a, "Newer");
+  expect((await publish(a)).code).toBe(0);
+  expect((await publish(b)).stderr).toMatch(/--out/);
+  expect((await run("remove", id, "palette", "--from", b)).code).toBe(1);
+  expect((await pull(b)).stderr).toMatch(/local changes/);
+  expect(readFileSync(path(b, "item.json"), "utf8")).toContain("Unpublished");
+  expect(readFileSync(path(b, "shot.png"))).toEqual(image);
+  expect(readFileSync(join(b, ".revdoc-basis.json"), "utf8")).not.toContain(ctx.agentToken);
+  expect((await view(ctx, id)).items[0]?.title).toBe("Newer");
+  expect((await run("remove", id, "palette", "--from", a)).code).toBe(0);
+  expect((await publish(a)).code).not.toBe(0);
+  expect((await pull(a)).code).toBe(0);
+  expect((await view(ctx, id)).items).toHaveLength(0);
 });

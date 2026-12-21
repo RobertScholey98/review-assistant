@@ -1,3 +1,4 @@
+import { reviewRequests } from "./requests";
 import { decisionState, verificationTarget } from "./readiness";
 import type { ReviewViews } from "./views";
 import type { ReviewSessions } from "../bridge/registry";
@@ -79,10 +80,6 @@ export class ReviewCompletion {
     const verification: VerificationView | null = live.tipCheckout || live.pinnedCheckout || this.#host.verification.hasRuns(id)
       ? await this.#host.verification.view(verificationTarget(review, live, project)) : null;
     const { check, testHold, ownership, token } = decisionState(this.#ctx, this.#host.sessions, view, verification, live.git);
-    if (check.ready && (view.git.kind !== "ok" || live.git.kind !== "ok" || view.git.tipSha !== live.git.tipSha ||
-        view.git.baseSha !== live.git.baseSha || !await this.#reads.stillCurrent(review, project, live))) {
-      return fail("invalid_action", "The comparison moved while checking readiness. Check the latest version.");
-    }
     const record = this.#ctx.store.records.get(id, "settings", "completed");
     const completedAt = record?.token === token ? record.at : null;
     // Older receipts only identify the decision by token. Don't guess their
@@ -99,6 +96,10 @@ export class ReviewCompletion {
       suggestion: await this.#suggestion(id, token, ownership),
       outdatedDescription: ownership === "mine" && !!view.pr && !current,
     } : {};
+    if (check.ready && (view.git.kind !== "ok" || live.git.kind !== "ok" || view.git.tipSha !== live.git.tipSha ||
+        view.git.baseSha !== live.git.baseSha || !await this.#reads.stillCurrent(review, project, live))) {
+      return fail("invalid_action", "The comparison moved while checking readiness. Check the latest version.");
+    }
     // A writer for another review can start while we await Git or a draft.
     // It doesn't invalidate this review's own publication counter.
     if (token && verification?.checkout.kind === "ok" && this.#ctx.store.coordination.lease(verification.checkout.revision.folder))
@@ -165,13 +166,22 @@ export class ReviewCompletion {
 
   async finish(id: ReviewId, token: string): Promise<Result<Completion>> {
     return this.#ctx.inTurn(id, async (): Promise<Result<Completion>> => {
+      const before = reviewRequests(this.#ctx.store, id);
       const result = await this.#completion(id);
       if (!result.ok) return result;
       const state = result.data;
       if (!state.readiness.ready || !state.token || state.token !== token)
         return fail("invalid_action", state.readiness.blockers[0]?.message ?? "The review changed. Check the latest results before finishing.");
       const completedAt = state.completedAt ?? this.#ctx.at();
-      this.#ctx.store.records.set(id, "settings", "completed", { token, at: completedAt, head: state.head, ownership: state.ownership });
+      const written = this.#ctx.store.transaction(() => {
+        const current = reviewRequests(this.#ctx.store, id);
+        const checkout = state.verification?.checkout;
+        if (current.outstanding.length || current.version !== before.version ||
+            (checkout?.kind === "ok" && this.#ctx.store.coordination.lease(checkout.revision.folder))) return false;
+        this.#ctx.store.records.set(id, "settings", "completed", { token, at: completedAt, head: state.head, ownership: state.ownership });
+        return true;
+      });
+      if (!written) return fail("invalid_action", "The review changed. Check outstanding work before finishing.");
       // Finishing records a new decision, even when the reviewer gets here
       // before the last approval's shortcut has disappeared in another window.
       this.#host.forgetApproval(id);

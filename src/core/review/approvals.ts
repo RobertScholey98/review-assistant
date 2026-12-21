@@ -1,3 +1,4 @@
+import { requestState } from "./requests";
 import { fail, ok, type ChainN, type Result, type ReviewId, type ReviewSummary, type UserAction } from "../types";
 import type { Asks } from "../asks";
 import { type Coverage, decisionToken } from "../coverage";
@@ -57,7 +58,12 @@ export class ReviewApprovals {
       return fail("invalid_action", "The review changed while you were approving it. Check the latest version.");
     const questions: ChainN[] = [];
     for (const chain of this.#ctx.store.reviewChains(id)) {
-      if (chain.anchor.kind === "review" || chain.anchor.item !== row.id || chain.goneAt || chain.facts.approvedAt) continue;
+      if (chain.anchor.kind === "review" || chain.anchor.item !== row.id || chain.goneAt) continue;
+      if (chain.facts.approvedAt) {
+        const { outstanding: blocked } = requestState(this.#ctx.store, chain);
+        if (blocked) return fail("invalid_action", blocked);
+        continue;
+      }
       const entries = chain.facts.entries;
       const reply = entries.at(-1);
       if (this.#host.asks.clarification(chain))

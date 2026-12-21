@@ -284,12 +284,13 @@ export function ChainLayer({
     ...shared,
     inComments,
     openPrompt: undefined,
-    approve: async (n) => {
+    approve: async (chain, refused) => {
+      const { n } = chain;
       const now = state.current;
       // A card in the margin folds to its marker once its chain is approved, so the marker takes the focus.
       const folds = now.layout === "margin" && now.card !== n && now.marked.some(({ chain }) => chain.n === n);
       if (folds) focusNext.current = markerOf(n);
-      const done = await shared.approve(n);
+      const done = await shared.approve(chain, refused);
       if (!done && folds) focusNext.current = null;
       return done;
     },

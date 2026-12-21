@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "playwright";
-import type { ReviewId, ReviewView, ThreadId } from "../../../src/core/types";
+import type { ReviewId, ReviewView } from "../../../src/core/types";
 import type { RunningServer } from "../../../src/server";
 import { git, write, uiClient } from "../../lib/harness.mjs";
 import type { startMockModel } from "./model";
@@ -16,16 +16,18 @@ export function addFixFixture(repo: string, home: string) {
   write(repo, "fix.mjs", readFileSync(resolve("scripts/verify/provider-fixture/fix.mjs"), "utf8"));
 }
 
-export async function publishColours(server: RunningServer, id: ReviewId, author: ThreadId) {
+export async function publishColours(server: RunningServer, id: ReviewId) {
   const wire = (value: object) => ({ text: JSON.stringify(value) });
   const item = (file: string, title: string, before: string, after: string) => wire({
     chapter: 1, title, summary: title, files: [file], excerpts: [{ file, caption: title, before, after }],
   });
-  const result = await server.service.commit(id, { thread: author, note: null, files: {
+  const pull = await server.service.pull(id, []);
+  if (!pull.ok) throw Error(pull.error.message);
+  const result = await server.service.commit(id, { thread: null, basis: pull.data.basis, note: null, files: {
     "review.json": wire({ format: 1, review: id, chapters: [{ n: 1, title: "Palette", blurb: "Default colours." }], items: ["colour", "contrast"] }),
     "items/colour/item.json": item("palette.ts", "Switch the default to blue", 'export const colour = "red";', 'export const colour = "blue";'),
     "items/contrast/item.json": item("contrast.ts", "Raise contrast to four", "export const contrast = 3;", "export const contrast = 4;"),
-  } });
+  } }, { thread: null });
   if (!result.ok) throw Error(result.error.message);
 }
 

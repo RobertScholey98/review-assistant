@@ -641,12 +641,13 @@ describe("the whole service", () => {
       await service.idle();
       const writer = bridge.started[0]!.thread;
       const published = good(await service.commit(review, {
+      basis: good(await service.pull(review, [])).basis,
         thread: writer, note: null,
         files: {
           "review.json": { text: JSON.stringify({ format: 1, review, chapters: [{ n: 1, title: "One", blurb: "" }], items: ["a-item"] }) },
           "items/a-item/item.json": { text: JSON.stringify({ chapter: 1, title: "The constant is 2", summary: "It was 1.", files: ["a.ts"], noEvidence: "One number changed." }) },
         },
-      }));
+      }, bridge.grant(writer)));
       expect(published.created).toEqual(["a-item"]);
       const { chain } = good(await service.startChain(review, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
       expect(chain).toBe(1);

@@ -484,7 +484,7 @@ describe("a database from v0.1", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -582,7 +582,7 @@ describe("a database from v0.1", () => {
     const pulled = await service.pull(REVIEW, [ITEM as ItemId]);
     if (!pulled.ok) throw new Error(pulled.error.message);
     expect(JSON.parse((pulled.data.files[`items/${ITEM}/item.json`] as { text: string }).text)).toEqual(READ_BACK);
-    const committed = await service.commit(REVIEW, { thread: null, files: pulled.data.files, note: null });
+    const committed = await service.commit(REVIEW, { thread: null, basis: pulled.data.basis, files: pulled.data.files, note: null }, { thread: null });
     expect(committed.ok && [committed.data.created, committed.data.changed, committed.data.unchanged]).toEqual([[], [], 1]);
     const after = await service.item(REVIEW, ITEM as ItemId);
     expect(after.ok && after.data.revision.n).toBe(1);
@@ -617,7 +617,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     db.close();
   });
 
@@ -756,7 +756,7 @@ describe("a database from before reviews were settled", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json", "author_n", "pr_json"]);
     expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
@@ -854,13 +854,15 @@ describe("a database from before reviews had a reading order", () => {
     expect(shelved.ok && [shelved.data.review.settledAt, shelved.data.path]).toEqual([LATER, null]);
     // The store takes a reading order on a row it migrated.
     const manifest = { format: 1, review: REVIEW, chapters: [{ n: 1, title: "Core", blurb: "The app's own code." }], items: [], path: PATH };
-    const committed = await service.commit(REVIEW, { thread: null, note: null, files: { "review.json": { text: JSON.stringify(manifest) } } });
+    const pull = await service.pull(REVIEW, []);
+    if (!pull.ok) throw new Error(pull.error.message);
+    const committed = await service.commit(REVIEW, { thread: null, basis: pull.data.basis, note: null, files: { "review.json": { text: JSON.stringify(manifest) } } }, { thread: null });
     // It has an item and, from before PR descriptions, none, which is the one thing a commit warns about.
     expect(committed.ok && [committed.data.path, committed.data.chapters, committed.data.warnings.map((w) => w.code)]).toEqual([true, false, ["no_pr_description"]]);
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual([...V3_COLUMNS, "path_json", "author_n", "pr_json"]);
     expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
@@ -970,7 +972,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(columns(db, "dive")).toEqual([
       "review_id",
       "n",
@@ -1136,7 +1138,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(columns(db, "dive").at(-1)).toBe("diff_json");
     expect(db.prepare("SELECT n, diff_json FROM dive").all()).toEqual([{ n: 1, diff_json: null }]);
     db.close();
@@ -1163,7 +1165,7 @@ describe("a database from before Update all", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(columns(db, "thread").at(-1)).toBe("settles");
     expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null, settles: 0 }]);
     db.close();
@@ -1201,7 +1203,7 @@ describe("a database from before comment chains", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect([db.prepare("SELECT * FROM item_revision").all(), db.prepare("SELECT * FROM verdict").all(), db.prepare("SELECT * FROM thread WHERE review_id = ?").all(REVIEW)]).toEqual([
       [REVISION],
       [VERDICT],
@@ -1323,7 +1325,7 @@ describe("a database from before rounds", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(db.prepare("SELECT id, author_n FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, author_n: null },
       { id: REVIEW, author_n: 2 },
@@ -1393,7 +1395,7 @@ describe("a database from before Asks", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect([
       db.prepare("SELECT n, item_id, ask_thread_id, ask_link, ask_start_error FROM chain").all(),
       db.prepare("SELECT seq, kind, text, sent_at, send_error FROM chain_entry ORDER BY seq").all(),
@@ -1472,7 +1474,7 @@ describe("a database from before disposable threads", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect([
       db.prepare("SELECT n, ask_thread_id, ask_link, approved_at FROM chain ORDER BY n").all(),
       db.prepare("SELECT chain_n, seq, who, kind, text, sent_at FROM chain_entry ORDER BY chain_n, seq").all(),
@@ -1594,7 +1596,7 @@ describe("a database from before drafts became comments", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'draft'").all()).toEqual([]);
     const chains = db.prepare("SELECT n, item_id, section, quote, diff_json, approved_at, created_at FROM chain WHERE review_id = ? ORDER BY n").all(REVIEW);
     expect(chains.map(({ created_at, ...chain }) => chain)).toEqual([
@@ -1644,7 +1646,7 @@ describe("a database from before sync and tighten rounds", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     // No round knew the author's latest run, so each is read as the app reads a round sent before a restart it saw nothing of.
     expect(db.prepare("SELECT n, author_n, sent_at, send_error, kind, over_at, prior_known, prior_run, ran_at FROM round WHERE review_id = ? ORDER BY n").all(REVIEW)).toEqual([
       { n: 1, author_n: 8, sent_at: AT, send_error: null, kind: "changes", over_at: null, prior_known: 0, prior_run: null, ran_at: null },
@@ -1716,14 +1718,16 @@ describe("a database from before PR descriptions", () => {
     const shelved = await service.view(SHELVED);
     expect(shelved.ok && [shelved.data.review.settledAt, shelved.data.pr]).toEqual([LATER, null]);
     const manifest = { format: 1, review: REVIEW, chapters: [{ n: 1, title: "Core", blurb: "The app's own code." }], items: [], pr: PR };
-    const committed = await service.commit(REVIEW, { thread: null, note: null, files: { "review.json": { text: JSON.stringify(manifest) } } });
+    const pull = await service.pull(REVIEW, []);
+    if (!pull.ok) throw new Error(pull.error.message);
+    const committed = await service.commit(REVIEW, { thread: null, basis: pull.data.basis, note: null, files: { "review.json": { text: JSON.stringify(manifest) } } }, { thread: null });
     expect(committed.ok && [committed.data.pr, committed.data.warnings]).toEqual([true, []]);
     const after = await service.view(REVIEW);
     expect(after.ok && after.data.pr).toEqual(PR);
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 17 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
     expect(db.prepare("SELECT id, pr_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, pr_json: null },
       { id: REVIEW, pr_json: JSON.stringify(PR) },
