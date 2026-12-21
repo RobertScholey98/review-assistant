@@ -809,3 +809,50 @@ it("treats withheld items as unknown coverage and preserves patches when full co
   expect(run.record().findings?.some((f) => f.kind === "uncertain")).toBe(true);
   expect(run.bridge.started).toHaveLength(1);
 });
+
+it.each([true, false])("S9 holds a start with unknown delivery when an approval changes, poll before queue=%s", async (pollFirst) => {
+  const { ctx, id, run, runtime } = await pending();
+  const uncertain = run.job().id;
+  const db = new DatabaseSync(dbFile(ctx.home));
+  db.exec("UPDATE reader_job SET state='observe/starting'; UPDATE reader_attempt SET thread=NULL,run=NULL,state='starting'");
+  db.close();
+  await run.close();
+  await act(ctx, id, { kind: "approve", item: "app-constants" as ItemId });
+  const again = observe(ctx, id, appPaths, runtime);
+  if (pollFirst) await again.poll();
+  await again.queue();
+  await again.poll();
+  expect(runtime.started).toHaveLength(1);
+  expect(again.record().waiting).toBe(uncertain);
+});
+
+it("a recovered source at the same tip replaces an incomplete observation on explicit requeue", async () => {
+  const { ctx, id } = await controls();
+  const run = observe(ctx, id);
+  const broken = vi.spyOn(run.core.git, "text").mockResolvedValueOnce(null);
+  const before = await complete(run);
+  broken.mockRestore();
+  expect(before.snapshot.limitations.join()).toContain("unreadable");
+  const first = run.job().id;
+  const next = await run.queue();
+  expect(next).toBeGreaterThan(first);
+  await run.poll();
+  expect(message<Snapshot>(run.bridge).limitations).toEqual([]);
+});
+
+it("holds a superseded reader while its run has outstanding background activity", async () => {
+  const { ctx, run, runtime } = await pending();
+  const thread = run.job().thread!;
+  runtime.finish(thread);
+  const status = runtime.statuses.get(thread)!;
+  if (status.kind !== "ok") throw Error("missing fake thread");
+  runtime.statuses.set(thread, { kind: "ok", status: { ...status.status, background: 1 } });
+  ctx.repo.write("extra.ts", "external");
+  ctx.repo.commit("Later");
+  await run.queue();
+  await run.poll();
+  expect(runtime.started).toHaveLength(1);
+  runtime.statuses.set(thread, status);
+  await run.poll();
+  expect(runtime.started).toHaveLength(2);
+});

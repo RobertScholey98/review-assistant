@@ -57,7 +57,7 @@ export function observe(
 }
 
 export type Example = {
-  route?: "two" | "editor" | "external";
+  route?: "overlap" | "two" | "editor" | "external";
   layout?: "separate" | "same line";
   review?: "broad" | "merged" | "token";
   support?: boolean;
@@ -180,7 +180,7 @@ export async function controls(example: Example = {}) {
   await publish(start);
   await act(ctx, id, { kind: "approve", item: "buttons" as ItemId });
   let seq = 1;
-  const send = async (words: string[], next: string, targets: string[], last = false) => {
+  const submit = async (words: string[], seq: number) => {
     await good(
       ui(ctx, "POST", url + "/conversation", {
         ...(seq === 1 ? { about: { kind: "item", item: "border" } } : { chain: 1 }),
@@ -205,10 +205,23 @@ export async function controls(example: Example = {}) {
     );
     await service.pollAsks();
     await service.idle();
+  };
+  const overlap = example.route === "overlap";
+  const followUp = overlap ? ["Round the corners to 8px", "darken the background."] : [round, dark];
+  const send = async (words: string[], next: string, targets: string[], last = false) => {
+    if (!overlap || seq === 1) await submit(words, seq);
+    const key = "1." + seq;
     const current = await view(ctx, id);
     const assignment = current.coordination!.assignments.find((a) => a.state === "working");
     expect(assignment, JSON.stringify(current.coordination)).toBeDefined();
     const thread = assignment!.attempts.at(-1)!.threadId!;
+    if (overlap && seq === 1) {
+      await submit(followUp, 2);
+      const running = await view(ctx, id);
+      expect(running.itemChains).toHaveLength(1);
+      expect(running.coordination?.assignments.map((a) => a.state)).toEqual(["working", "queued"]);
+      expect(bridge.started.filter((a) => a.agent?.access !== "read-only")).toHaveLength(1);
+    }
     repo.write(input, next);
     if (last && example.added === "assignment") extraFile();
     if (last && example.support) repo.write("contrast.test.ts", "export const expectedBackground = '#333';\n");
@@ -240,10 +253,10 @@ export async function controls(example: Example = {}) {
       await service.pollAsks();
       await service.idle();
     }
-    seq += 2;
+    seq += overlap ? 1 : 2;
     return refresh(ctx, id);
   };
-  const first = await send([light], lighter, ["border"]);
+  const first = await send([overlap ? "Make the input borders lighter." : light], lighter, ["border"]);
   const p = first.itemChains[0]!.parts![0]!;
   await act(ctx, id, {
     kind: "part",
@@ -269,7 +282,7 @@ export async function controls(example: Example = {}) {
     await send([dark], final, ["background"], true);
   } else
     await send(
-      [round, dark],
+      followUp,
       final,
       [example.review === "broad" || example.review === "merged" ? "background" : "radius", example.missing ? "" : "background"],
       true,

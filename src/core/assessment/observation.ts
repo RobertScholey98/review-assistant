@@ -38,11 +38,18 @@ function isolated(runtime: ScriptedRuntime) {
       const status = await runtime.status(thread);
       if (status.kind === "unreachable") return null;
       if (status.kind === "gone" || status.status.latestRunId !== run) return wrong;
-      if (status.status.activeRunId || status.status.pending) return null;
+      if (status.status.activeRunId || status.status.pending || status.status.background) return null;
       const answer = await runtime.answer(thread, run);
       const check = await runtime.status(thread);
       if (check.kind === "unreachable") return null;
-      if (check.kind !== "ok" || check.status.latestRunId !== run || check.status.activeRunId || check.status.pending) return wrong;
+      if (
+        check.kind !== "ok" ||
+        check.status.latestRunId !== run ||
+        check.status.activeRunId ||
+        check.status.pending ||
+        check.status.background
+      )
+        return wrong;
       return answer.ok ? answer.data : answer.error.code === "not_found" ? wrong : null;
     },
   };
@@ -232,7 +239,8 @@ export class Observation {
       }
       if (old && same && old.stopped !== "stale" && latest?.state !== "stale") {
         if (old.stopped || latest?.state === "lost" || latest?.state === "failed") return;
-        return old.first;
+        // Transient blob reads may recover without a ref or document change.
+        if (!old.findings || task.message === prompt(data)) return old.first;
       }
       // A→B→A needs its own receipt. A stale job cannot be resumed and a
       // completed reading may now have a different predecessor for reverts.
@@ -259,7 +267,9 @@ export class Observation {
     const { store } = this.#ctx;
     const job = store.readers.get(record.second ?? record.first)!;
     if (!["applied", "lost", "failed", "stale", "cancelled"].includes(job.state)) store.readers.set(job, state, this.#ctx.at());
-    const waiting = ["starting", "running", "lost"].includes(job.state) || (job.state === "stale" && job.thread) ? job.id : record.waiting;
+    // Polling after restart can mark a claimed start stale before its
+    // missing acknowledgement is diagnosed. The attempt still counts.
+    const waiting = ["starting", "running", "lost"].includes(job.state) || (job.state === "stale" && job.n > 0) ? job.id : record.waiting;
     this.#save(id, { ...record, stopped: state, waiting });
     return waiting;
   }
@@ -431,7 +441,11 @@ export class Observation {
         const old = ctx.store.readers.get(record.waiting);
         if (!old?.thread) return;
         const status = await this.#runtime.status(old.thread);
-        if (ctx.closed || status.kind === "unreachable" || (status.kind === "ok" && (status.status.activeRunId || status.status.pending)))
+        if (
+          ctx.closed ||
+          status.kind === "unreachable" ||
+          (status.kind === "ok" && (status.status.activeRunId || status.status.pending || status.status.background))
+        )
           return;
         const drained = ctx.store.transaction(() => {
           const current = this.record(id);
