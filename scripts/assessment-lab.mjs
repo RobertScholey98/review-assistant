@@ -154,13 +154,27 @@ async function main() {
           (config.model !== "scripted-css" || config.effort !== "offline" || config.provider !== "codex" || config.cohort !== "development")
         )
           throw Error("Use recorded model data for this configuration");
+        const replies = new Map();
+        for (const response of tape?.responses ?? []) {
+          if (
+            !/^[a-f0-9]{64}$/.test(response?.promptDigest) ||
+            typeof response.text !== "string" ||
+            !Number.isSafeInteger(response.simulatedMicros) ||
+            response.simulatedMicros < 0 ||
+            response.simulatedMicros > 1000000000 ||
+            replies.has(response.promptDigest)
+          )
+            throw Error("Invalid or repeated recorded response");
+          replies.set(response.promptDigest, response);
+        }
         study = new Study(ctx, info.review, config, {
           scripted: true,
           id: tape ? digest(tape) : "controls-v2",
+          hasReply: (key) => !tape || replies.has(key),
           async reply({ message, maximumMicros }) {
             if (tape) {
-              const answer = tape.responses.find((r) => r.promptDigest === digest(message));
-              if (!answer || typeof answer.text !== "string") throw Error("No matching recorded input");
+              const answer = replies.get(digest(message));
+              if (!answer) throw Error("No matching recorded input");
               return { text: answer.text, simulatedMicros: answer.simulatedMicros };
             }
             const data = JSON.parse(message.split("\nCorrect these validation errors.", 1)[0].split("\n").at(-1));
@@ -180,7 +194,7 @@ async function main() {
           case "status":
             return study.metrics();
           case "label":
-            study.record(read(arg));
+            await study.record(read(arg));
             return study.metrics();
           case "reveal":
             return study.reveal();

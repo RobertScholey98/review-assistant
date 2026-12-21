@@ -30,7 +30,9 @@ The explicit receipt binds the exact snapshot, configuration and replay. The led
 
 ## Compare with your own reading
 
-Inspect the pinned diff and guide without looking at the private journal or replay. Record independently reviewable decisions, criticality, omissions, side effects and interventions before revealing the output. Label the scope you actually reviewed. Use an empty findings array for a clean control. The CLI enforces this ordering, although a developer with local file access can read the database.
+Inspect the pinned diff and guide without looking at the private journal or replay. Record independently reviewable decisions, criticality, omissions, side effects and interventions before revealing the output. Label the scope you actually reviewed. Use an empty findings array for a clean control and an empty decisions array for a supporting-only edit. The CLI enforces this ordering, although a developer with local file access can read the database.
+
+Keep the review and branch unchanged from planning through labelling. The lab checks the snapshot again before sealing. If it changed, use a fresh case. Open the guide for reading only. Approval changes, new messages or edits can invalidate a run.
 
 ```sh
 lab label "$id" human.json
@@ -76,7 +78,9 @@ Use `{"observed":"f2","reason":"Covered by an adjacent explanation"}` for a dism
 
 Before planning, a developer can prepare a different disposable change on the generated branch and edit the adjacent `options.json`. Keep calibration and held-out cases separate. Choose `cohort` of `development` or `held-out`, explicit permitted source `paths`, `provider` of `codex` or `claudeAgent`, `model`, `effort`, `calls` from 1 to 6, `corrections` from 0 to 2, `ceilingMicros` and `maxCallMicros`. Model names select recorded data only. The built-in `scripted-css` is development-only.
 
-For another model, supply a local `replay.json` beside the options with matching provider, model, effort and a `responses` array of objects with `promptDigest`, `text` and `simulatedMicros`. Use an existing offline recording of this exact case. The digest is the SHA-256 of the UTF-8 JSON string encoding of the exact emitted prompt. Every correction has its own input. A mismatch stops the run. This tool cannot obtain new recordings. Keep generation separate from routine updates and use a separate cohort manifest to avoid repeating the same change set under different IDs.
+For another model, supply a local `replay.json` beside the options with matching provider, model, effort and a `responses` array of objects with `promptDigest`, `text` and `simulatedMicros`. Use an existing offline recording of this exact case. The digest is the SHA-256 of the UTF-8 JSON string encoding of the exact emitted prompt. Every correction has its own input. A missing match stops the run before reserving that attempt and sets `replayMismatch`. This tool cannot obtain new recordings.
+
+Keep generation separate from routine updates. A held-out summary rejects repeated Git changes across started cases by comparing changed paths, modes and before and after blob IDs. Keep a separate cohort manifest to identify near duplicates and overlaps with development data. The built-in example rehearses the procedure and has a known answer. Reopening and approval-loss counts come from the adjudicator.
 
 All such runs are marked scripted, even with a held-out label. Provider calls and actual spend are zero by construction. Host-generated comparisons are separate from validated model passes. Neither simulated cost nor local elapsed time estimates provider performance. Before live use we still need an authorised provider with enforceable billing limits, explicit scope and budget, a tested stop mechanism and the real [pilot evidence](assessment.md#pilot-gate). No live pilot has been run. C.9 and C.10 remain gated.
 

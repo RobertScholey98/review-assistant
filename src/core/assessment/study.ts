@@ -35,6 +35,7 @@ type Debit = {
 };
 export type StudyRecord = {
   signature: string;
+  changeSet: string;
   pin: string;
   receipt: string;
   options: Options;
@@ -50,10 +51,12 @@ export type StudyRecord = {
 export type OfflineModel = {
   readonly id: string;
   readonly scripted: true;
+  hasReply?(promptDigest: string): boolean;
   reply(input: { message: string; agent: AgentChoice; maximumMicros: number }): Promise<{ text: string; simulatedMicros: number }>;
 };
 const disclosure =
   "Offline replay only. Read-only local Git patches and committed source for the selected files, delivered request words, then review items, excerpts, approval scope, report prose and prior observations. Prose may name other files. Local private journal retains prompts and results. No writer session, checkout, agent token or review action. No network or live billing.";
+const missingReply = "No matching recorded input";
 
 function clock(ctx: ReviewContext) {
   return ctx.now().getTime();
@@ -98,12 +101,14 @@ export class Study {
         // including after restart. Each retry is a new debit.
         if (study.calls.length >= c.calls || (study.calls.length + 1) * c.maxCallMicros > c.ceilingMicros)
           throw Error("Assessment limit reached. Inspect directly.");
+        const key = digest(message);
+        if (model.hasReply && !model.hasReply(key)) throw Error(missingReply);
         debit = {
           job: job.id,
           attempt: job.n + 1,
           role: job.task.role,
           at: clock(ctx),
-          digest: digest(message),
+          digest: key,
           characters: message.length,
         };
         study.calls.push(debit);
@@ -172,7 +177,7 @@ export class Study {
     const ctx = this.#ctx,
       id = this.#id;
     let authorised = false;
-    const first = await this.#worker.queue(id, (pin) => {
+    const first = await this.#worker.queue(id, (pin, changeSet) => {
       authorised = true;
       if (consent !== digest([this.#signature, pin])) throw Error("Consent does not match current scope");
       const old = this.#read();
@@ -188,6 +193,7 @@ export class Study {
       if (this.#worker.record(id)) throw Error("Use a fresh disposable review for each study");
       this.#save({
         signature: this.#signature,
+        changeSet,
         receipt: consent,
         options: this.#config,
         pin,
@@ -257,6 +263,7 @@ export class Study {
     const waiting = !study?.stopped && !overLimit && (!!record?.waiting || ["starting", "running", "lost"].includes(current?.state ?? ""));
     return {
       caseId: c.caseId,
+      changeSet: study?.changeSet,
       cohort: c.cohort,
       scripted: true,
       adjudicated: !!study?.matches,
@@ -284,6 +291,7 @@ export class Study {
       hostComparison,
       validatedPasses: [...validated].filter((job) => this.#ctx.store.readers.get(job)?.state === "applied").length,
       exhausted,
+      replayMismatch: current?.problem === missingReply,
       reservedMicros: calls.length * c.maxCallMicros,
       simulatedMicros: calls.every((d) => d.charge !== undefined) ? calls.reduce((v, d) => v + d.charge!, 0) : null,
       passes: calls.map(({ role, attempt, characters, elapsedMs, charge }) => ({ role, attempt, characters, elapsedMs, charge })),
@@ -293,9 +301,10 @@ export class Study {
     };
   }
   record(human: Labels) {
-    this.#ctx.store.transaction(() => {
+    return this.#worker.withCurrentPin(this.#id, (pin) => {
       const saved = this.#read();
       if (!saved || saved.human || saved.revealed) throw Error("Human labels are absent or already sealed");
+      if (saved.pin !== pin || saved.stopped) throw Error("Study stopped or snapshot changed. Labels were not saved.");
       this.#save({ ...saved, human: labels.parse(human) });
     });
   }
@@ -358,6 +367,11 @@ export function summarise(cases: Outcome[]) {
     cases.some((c) => c.cohort !== first.cohort || digest([c.model, c.policy]) !== digest([first.model, first.policy]))
   )
     throw Error("Supply distinct cases in one cohort with the same model, effort and limits.");
+  if (first.cohort === "held-out") {
+    const started = cases.filter((c) => c.state !== "not-run");
+    if (started.some((c) => !c.changeSet) || new Set(started.map((c) => c.changeSet)).size !== started.length)
+      throw Error("Held-out cases require distinct, identified change sets.");
+  }
   const rated = cases.flatMap((c) => (c.comparison ? [c.comparison] : []));
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
   const latency = cases.flatMap((c) => (c.usableMs === null ? [] : [c.usableMs])).sort((a, b) => a - b);
@@ -374,7 +388,7 @@ export function summarise(cases: Outcome[]) {
     actualSpendMicros: 0,
     model: first.model,
     policy: first.policy,
-    inputs: cases.map(({ caseId, signature }) => ({ caseId, signature })),
+    inputs: cases.map(({ caseId, signature, changeSet }) => ({ caseId, signature, changeSet })),
     cohort: first.cohort,
     cases: cases.length,
     usable: latency.length,
@@ -399,6 +413,7 @@ export function summarise(cases: Outcome[]) {
     validatedPasses: sum(cases.map((c) => c.validatedPasses)),
     overLimit: cases.filter((c) => c.overLimit).length,
     exhausted: cases.filter((c) => c.exhausted).length,
+    replayMismatches: cases.filter((c) => c.replayMismatch).length,
     invalidAfterRepair: cases.filter((c) => c.invalidAfterRepair).length,
     reservedMicros: sum(cases.map((c) => c.reservedMicros)),
     simulatedMicros: cases.every((c) => c.simulatedMicros !== null) ? sum(cases.map((c) => c.simulatedMicros!)) : null,

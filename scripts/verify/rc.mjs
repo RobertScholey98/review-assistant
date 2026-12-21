@@ -144,6 +144,7 @@ try {
     primary,
   );
   assert.deepEqual(lab("status", blind.caseId), result);
+  assert.equal(lab("plan", blind.caseId).pin, plan.pin, "Opening a review must leave it eligible for blind labelling");
   console.log("Verified simultaneous isolation, bundled CLI routing and unchanged hidden exercise.");
 } finally {
   for (const app of opened.reverse()) await app.close();

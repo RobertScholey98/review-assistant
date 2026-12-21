@@ -152,6 +152,23 @@ try {
       if (limit === 1) {
         rmSync(tape);
         assert.equal(lab({}, "stop", bid).state, "stopped");
+      } else {
+        const duplicate = lab({ GIT_COMMITTER_DATE: "2026-09-02T12:00:00Z" }, "create", "blind");
+        writeFileSync(
+          duplicate.options,
+          JSON.stringify({ ...config, ...model, calls: limit, cohort: "held-out", caseId: duplicate.caseId }),
+        );
+        writeFileSync(join(dirname(duplicate.options), "replay.json"), JSON.stringify({ ...model, responses }));
+        const preview = lab({}, "plan", duplicate.caseId);
+        const mismatch = lab({}, "run", duplicate.caseId, preview.consent);
+        assert.equal(mismatch.state, "failed");
+        assert.equal(mismatch.waiting, false);
+        assert.equal(mismatch.replayMismatch, true);
+        assert.equal(mismatch.reservedMicros, 0);
+        assert.equal(mismatch.calls, 0);
+        assert.equal(mismatch.changeSet, run.changeSet);
+        assert.throws(() => lab({}, "summary", bid, duplicate.caseId), /distinct, identified change sets/);
+        console.log("PASS no debit for unmatched tape and no duplicate held-out diff under another ID or commit date");
       }
       console.log(
         "PASS exact prerecorded prompts, different model, limit",

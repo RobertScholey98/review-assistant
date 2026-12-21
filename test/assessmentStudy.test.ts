@@ -2,11 +2,12 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { afterEach, expect, it } from "vitest";
 import { Study, summarise, type OfflineModel, type Options } from "../src/core/assessment/study";
-import type { Labels, Adjudication } from "../src/core/assessment/retrospective";
+import { score, type Labels, type Adjudication } from "../src/core/assessment/retrospective";
 import { ReviewContext } from "../src/core/review/context";
 import { dbFile } from "../src/server/appData";
 import { controls, paths, readControls, compareControls } from "./assessmentFixtures";
-import { gate, rows, view, seeded, setup, ui, good } from "./httpHarness";
+import { act, gate, rows, view, seeded, setup, ui, good } from "./httpHarness";
+import { git } from "./helpers";
 
 const config: Options = {
   caseId: "fixture",
@@ -123,10 +124,10 @@ it("seals independent labels, aligns after reveal and preserves denominators and
   expect(() => study.adjudicate(links)).toThrow();
   expect(starts.slice(0, 2).join()).not.toMatch(/WRITER|AUTHOR|Human:/);
   expect(starts[2]).toContain("WRITER-CLAIM");
-  study.record(human);
+  await study.record(human);
   await close();
   const resumed = open().study;
-  expect(() => resumed.record(human)).toThrow();
+  await expect(resumed.record(human)).rejects.toThrow();
   expect(resumed.reveal().findings).toMatchObject([{ subject: "radius", id: "f1" }]);
   expect(() => resumed.adjudicate({ ...links, dismissals: [] })).toThrow();
   expect(() => resumed.adjudicate({ ...links, decisions: [...links.decisions, links.decisions[0]!] })).toThrow();
@@ -148,6 +149,7 @@ it("seals independent labels, aligns after reveal and preserves denominators and
   const other = {
     ...outcome,
     caseId: "lost",
+    changeSet: "another diff",
     calls: 1,
     state: "lost",
     validatedPasses: 0,
@@ -171,6 +173,7 @@ it("seals independent labels, aligns after reveal and preserves denominators and
     unscored: [{ caseId: "lost", state: "lost" }],
   });
   expect(() => summarise([outcome, outcome])).toThrow();
+  expect(() => summarise([outcome, { ...outcome, caseId: "copy" }])).toThrow(/distinct.*change sets/);
   expect(() => summarise([outcome, { ...other, cohort: "development" }])).toThrow();
   expect(resumed.report().comparison.interventions).toEqual(["split manually"]);
 });
@@ -310,7 +313,7 @@ it("preserves the blind labels and counts discoveries separately from false alar
   const { study } = await fixture();
   const { consent } = await study.plan();
   await study.run(consent);
-  study.record({ ...human, findings: [] });
+  await study.record({ ...human, findings: [] });
   const result = study.reveal();
   expect(result.findings).toHaveLength(1);
   const discoveries = [{ observed: "f1", reason: "Confirmed an omitted radius explanation after reveal" }];
@@ -325,4 +328,37 @@ it("preserves the blind labels and counts discoveries separately from false alar
   const outcome = study.outcome();
   expect(summarise([outcome])).toMatchObject({ discoveries: 1, falseAlarms: 0, clean: 0 });
   expect(() => summarise([outcome, { ...outcome, caseId: "other", policy: { ...outcome.policy, calls: 1 } }])).toThrow();
+});
+
+it("refuses to seal labels against a changed Git tip or document without dispatching again", async () => {
+  const { study, ctx, id, starts } = await fixture();
+  const { consent } = await study.plan();
+  await study.run(consent);
+  const before = ctx.repo.sha("HEAD");
+  ctx.repo.write("input.css", "input { color: blue; }\n");
+  ctx.repo.commit("Different snapshot");
+  await expect(study.record(human)).rejects.toThrow(/snapshot changed/);
+  expect(study.metrics().sealed).toBe(false);
+  git(ctx.repo.root, "reset", "--hard", before);
+  const item = (await view(ctx, id)).items.find((i) => i.id === "buttons")!;
+  await act(ctx, id, { kind: "unapprove", item: item.id });
+  await expect(study.record(human)).rejects.toThrow(/snapshot changed/);
+  expect(() => study.reveal()).toThrow();
+  expect(starts).toHaveLength(2);
+});
+
+it("scores supporting edits without inventing a behavioural decision", () => {
+  const result = score(
+    { decisions: [], findings: [], interventions: [], extraPrompts: 0 },
+    {
+      inventory: {
+        effects: [{ id: "test", kind: "support", reason: "Test only", evidence: ["fixture"], requests: [] }],
+        requests: [],
+        unchecked: [],
+      },
+      findings: [],
+    },
+    { decisions: [], findings: [], dismissals: [], reopened: [], approvalLosses: [] },
+  );
+  expect(result).toMatchObject({ decisions: { expected: 0, observed: 0, matched: 0 }, clean: true });
 });

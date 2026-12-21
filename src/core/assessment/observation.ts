@@ -204,7 +204,7 @@ export class Observation {
   retryComparison(id: ReviewId, failed: number) {
     return this.#queue(id, failed);
   }
-  queue(id: ReviewId, authorise?: (pin: string) => void) {
+  queue(id: ReviewId, authorise?: (pin: string, changeSet: string) => void) {
     return this.#queue(id, undefined, authorise);
   }
   async preview(id: ReviewId) {
@@ -222,12 +222,23 @@ export class Observation {
     const { repo, review, requests, document, targets } = basis;
     const git = await ctx.git.state(repo, review.base, review.tip);
     if (git.kind !== "ok") throw Error("No current Git comparison. Assessment unavailable.");
-    const data = await snapshot(ctx.git, repo, git, this.#policy.paths, requests);
+    const { data, changeSet } = await snapshot(ctx.git, repo, git, this.#policy.paths, requests);
     const comparison = digest(git);
     if (ctx.closed || comparison !== digest(await ctx.git.state(repo, review.base, review.tip)) || ctx.closed) return;
-    return { data, comparison, document, targets, pin: digest([id, version, document, targets, data]) };
+    return { data, changeSet, comparison, document, targets, pin: digest([id, version, document, targets, data]) };
   }
-  async #queue(id: ReviewId, retry?: number, authorise?: (pin: string) => void) {
+  /** Recheck Git and source before sealing labels, then check the document
+   * again under the same write lock as the seal. No new reader is queued. */
+  async withCurrentPin(id: ReviewId, apply: (pin: string) => void) {
+    const prepared = await this.#prepare(id);
+    if (!prepared || this.#ctx.closed) throw Error("Snapshot unavailable");
+    this.#ctx.store.transaction(() => {
+      const current = this.#basis(id);
+      if (!current || prepared.document !== current.document || prepared.targets !== current.targets) throw Error("Snapshot changed");
+      apply(prepared.pin);
+    });
+  }
+  async #queue(id: ReviewId, retry?: number, authorise?: (pin: string, changeSet: string) => void) {
     const ctx = this.#ctx,
       { store } = ctx;
     const prepared = await this.#prepare(id);
@@ -236,7 +247,7 @@ export class Observation {
     return store.transaction(() => {
       const current = this.#basis(id);
       if (!current || document !== current.document || targets !== current.targets) return;
-      authorise?.(pin);
+      authorise?.(pin, prepared.changeSet);
       const old = this.record(id);
       const inventory = old && store.readers.get(old.first);
       const task = inventory?.task;

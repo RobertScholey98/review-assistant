@@ -45,7 +45,7 @@ export async function origins(
         const paths = files.map((f) => f.path);
         const revisions: Snapshot[] = [];
         for (const tipSha of [...path].reverse().slice(1).concat(head))
-          revisions.push(await snapshot(git, repo, { ...data.git, tipSha }, paths, []));
+          revisions.push((await snapshot(git, repo, { ...data.git, tipSha }, paths, [])).data);
         for (const file of files) {
           for (const block of file.blocks.filter((b) => ids.has(b.id))) {
             let commit = data.git.tipSha;

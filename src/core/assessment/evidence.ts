@@ -40,7 +40,7 @@ export async function snapshot(
   pinned: ReviewedRevision,
   paths: readonly string[],
   requests: Snapshot["requests"],
-): Promise<Snapshot> {
+): Promise<{ data: Snapshot; changeSet: string }> {
   const { mergeBase, tipSha } = pinned;
   const [files, before, after] = await Promise.all([
     git.changes(repo, mergeBase, tipSha),
@@ -143,5 +143,10 @@ export async function snapshot(
     }
   }
   bundle.limitations = [...limits];
-  return bundle;
+  // A case ID or a fresh commit date must not make a repeated diff count
+  // twice. Keep this local fingerprint out of both reader prompts.
+  const changeSet = digest(
+    files.map((f) => [f.from, f.path, f.oldMode, f.newMode, before.blobs.get(f.from ?? f.path), after.blobs.get(f.path)]),
+  );
+  return { data: bundle, changeSet };
 }

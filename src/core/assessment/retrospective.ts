@@ -7,10 +7,7 @@ const count = z.number().int().nonnegative().safe();
 const label = z.strictObject({ id: key, description: text, critical: z.boolean() });
 export const labels = z
   .strictObject({
-    decisions: z
-      .array(label.extend({ unchanged: z.boolean(), cosmetic: z.boolean() }))
-      .min(1)
-      .max(200),
+    decisions: z.array(label.extend({ unchanged: z.boolean(), cosmetic: z.boolean() })).max(200),
     findings: z.array(label).max(200),
     interventions: z.array(text).max(100),
     extraPrompts: count,
