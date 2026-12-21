@@ -19,6 +19,7 @@ const TRACKER_MS = 3000;
 export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
   readonly home?: string;
+  readonly sharedCase?: boolean;
   readonly bridge?: AgentRuntime;
   /** How the service reads git, for tests that hold a reading back or fail one. */
   readonly git?: Git;
@@ -81,6 +82,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       classicActivity:process.env.REVIEW_CLASSIC_ACTIVITY==="1",
     },
     dbPath: dbFile(home),
+    sharedCase: options.sharedCase,
     blobsDir: blobsDir(home),
     bridge: runtime.bridge,
     git: options.git,

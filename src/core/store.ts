@@ -360,9 +360,12 @@ export class Store {
    * first, as it was, since a migration can't be undone, and is not migrated when the copy can't be made. One written by
    * a newer build is refused.
    */
-  constructor(path: string) {
+  constructor(path: string, sharedCase = false) {
     this.#db = new DatabaseSync(path);
     try {
+      // The RC desktop and offline lab can briefly contend for a case's
+      // write lock. Wait for SQLite, never replay an acknowledged action.
+      if (sharedCase) this.#db.exec("PRAGMA busy_timeout = 2000");
       this.parts = new RequestBook(this.#db);
       this.inbox=new Inbox(this.#db,this.parts);
       this.sends = new SendQueue(this.#db,this.parts);

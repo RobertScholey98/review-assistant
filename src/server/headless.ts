@@ -1,8 +1,8 @@
 import { configureLaunch } from "./appData";
 import { startServer } from "./index";
 
-configureLaunch();
-const server = await startServer();
+const candidate = configureLaunch() === "rc";
+const server = await startServer({ sharedCase: candidate && !!process.env.REVDOC_RC_CASE });
 process.stdout.write(`revdoc is running at ${server.url}\n`);
 
 const stop = () => void server.close().finally(() => process.exit(0));

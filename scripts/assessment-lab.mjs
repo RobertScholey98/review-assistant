@@ -126,7 +126,11 @@ async function main() {
         if (command === "create") return await create(home, caseId, id);
         const info = read(join(home, "case.json"));
         if (info.caseId !== caseId || realpathSync(dbFile(home)) !== join(realpathSync(home), "review.db")) throw Error("Wrong case");
-        ctx = new ReviewContext({ dbPath: dbFile(home), recovery: { pauseRequests: process.env.REVIEW_PAUSE_REQUESTS === "1" } });
+        ctx = new ReviewContext({
+          dbPath: dbFile(home),
+          sharedCase: true,
+          recovery: { pauseRequests: process.env.REVIEW_PAUSE_REQUESTS === "1" },
+        });
         if (ctx.found(info.review)?.project.repoPath !== realpathSync(join(home, "controls")))
           throw Error("Review is outside this disposable repository");
         // A changed or missing replay must never disable the stop switch.

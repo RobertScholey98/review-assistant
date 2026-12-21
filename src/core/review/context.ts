@@ -22,6 +22,7 @@ export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId 
 export type ReviewsOptions = {
   readonly recovery?:{pauseRequests?:boolean;disableHeadings?:boolean;classicActivity?:boolean};
   readonly dbPath: string;
+  readonly sharedCase?: boolean;
   /** The folder images are kept in, one file per hash. */
   readonly blobsDir: string;
   readonly bridge: AgentRuntime;
@@ -60,9 +61,9 @@ export class ReviewContext {
     return this.#closed;
   }
 
-  constructor(options: Pick<ReviewsOptions, "dbPath" | "git" | "now" | "log" | "recovery">) {
+  constructor(options: Pick<ReviewsOptions, "dbPath" | "sharedCase" | "git" | "now" | "log" | "recovery">) {
     this.recovery=options.recovery??{};
-    this.store = new Store(options.dbPath);
+    this.store = new Store(options.dbPath, options.sharedCase);
     this.git = options.git ?? new Git();
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((line) => console.error(line));

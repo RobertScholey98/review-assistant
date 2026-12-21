@@ -20,20 +20,24 @@ export const labels = z
       if (new Set(data[k].map((v) => v.id)).size !== data[k].length) ctx.addIssue({ code: "custom", message: "Repeated " + k + " label" });
   });
 export type Labels = z.infer<typeof labels>;
+const disposition = z.strictObject({ observed: key, reason: text });
 const match = z.strictObject({ human: key, observed: key });
 export const mapping = z.strictObject({
   decisions: z.array(match),
   findings: z.array(match),
-  dismissals: z.array(z.strictObject({ observed: key, reason: text })),
+  dismissals: z.array(disposition),
+  discoveries: z.array(disposition).optional(),
   reopened: z.array(key),
   approvalLosses: z.array(key),
 });
 export type Adjudication = z.infer<typeof mapping>;
 export type Result = { inventory: Inventory; findings: Finding[] };
 export function show(out: Result) {
+  const rows = out.findings.map((f, i) => ({ ...f, id: "f" + (i + 1) }));
   return {
     decisions: out.inventory.effects.filter((e) => e.kind !== "support"),
-    findings: out.findings.map((f, i) => ({ ...f, id: "f" + (i + 1) })),
+    findings: rows.filter((f) => f.kind !== "unchecked"),
+    limitations: rows.filter((f) => f.kind === "unchecked"),
   };
 }
 function check(values: string[], allowed: string[]) {
@@ -64,11 +68,13 @@ export function score(human: Labels, result: Result, input: Adjudication) {
   }
   const decisions = tally("decisions"),
     findings = tally("findings");
+  const discoveries = m.discoveries ?? [];
+  const dispositions = [...m.dismissals, ...discoveries];
   check(
-    m.dismissals.map((d) => d.observed),
+    dispositions.map((d) => d.observed),
     findings.extras,
   );
-  if (m.dismissals.length !== findings.extras.length) throw Error("Record a dismissal reason for each unmatched finding.");
+  if (dispositions.length !== findings.extras.length) throw Error("Confirm or dismiss every unmatched finding with a reason.");
   const unchanged = gold.decisions.filter((d) => d.unchanged).map((d) => d.id),
     cosmetic = gold.decisions.filter((d) => d.cosmetic).map((d) => d.id);
   check(m.reopened, unchanged);
@@ -77,7 +83,9 @@ export function score(human: Labels, result: Result, input: Adjudication) {
     decisions,
     findings,
     falseAlarms: m.dismissals,
-    clean: findings.expected === 0,
+    discoveries,
+    limitations: out.limitations,
+    clean: findings.expected === 0 && !discoveries.length && !out.limitations.length,
     unchanged: unchanged.length,
     reopened: m.reopened.length,
     cosmetic: cosmetic.length,

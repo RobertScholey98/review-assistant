@@ -132,7 +132,7 @@ async function run(): Promise<void> {
       paintFrame();
       updates.setAutoDownload(next.autoUpdate);
     };
-    server = await startServer({ home, updates, pickFolder, onSettings });
+    server = await startServer({ home, updates, pickFolder, onSettings, sharedCase: candidate && !!process.env.REVDOC_RC_CASE });
   } catch (e) {
     dialog.showErrorBox("revdoc couldn't start", e instanceof Error ? e.message : String(e));
     app.exit(1);

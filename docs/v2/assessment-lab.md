@@ -40,7 +40,7 @@ lab report "$id"
 lab summary "$id"
 ```
 
-Example input shapes follow. Use your own labels and the actual IDs returned by reveal. Labels are sealed once, and adjudication is final. Match only equivalent claims supported by the evidence. Alignment is one-to-one, so a split or grouped decision can create a miss or an extra. Record the reason for human adjudication. Every unmatched observation finding requires a reason for dismissal. An unmatched human label counts as a miss. Keep a genuinely new discovery distinct in the reason and investigate it separately. Reopenings are unnecessary reopenings of unchanged decisions. Approval losses refer to cosmetic changes.
+Example input shapes follow. Use your own labels and the actual IDs returned by reveal. Labels are sealed once, and adjudication is final. Match only equivalent claims supported by the evidence. Alignment is one-to-one, so a split or grouped decision can create a miss or an extra. Record the reason for human adjudication. Every unmatched observation finding needs exactly one disposition. Use `discoveries` for a new finding you confirmed against the evidence and `dismissals` for a false alarm. Both require reasons. Unchecked evidence stays in `limitations`, outside these counts. Neither a new discovery nor an unchecked case counts as a clean control. An unmatched human label counts as a miss. Sealed labels never change. Reopenings are unnecessary reopenings of unchanged decisions. Approval losses refer to cosmetic changes.
 
 `human.json`
 
@@ -64,12 +64,13 @@ Example input shapes follow. Use your own labels and the actual IDs returned by 
   "decisions": [{"human":"d1","observed":"border"}],
   "findings": [{"human":"h1","observed":"f1"}],
   "dismissals": [],
+  "discoveries": [],
   "reopened": [],
   "approvalLosses": []
 }
 ```
 
-Use `{"observed":"f2","reason":"Covered by an adjacent explanation"}` for a dismissal. The report includes misses, additional decisions, false alarms, repairs, elapsed time, prompts, interventions, simulated charges and reservations. `lab summary ID1 ID2 ...` combines distinct IDs for the same cohort, provider, model and effort. Supply the full preselected cohort, including failures. Only adjudicated cases count towards recall and the prompt median. Budget exhaustion and over-limit recorded charges appear separately from invalid answers after repair. A waiting start consumes its reservation and may require stop and a fresh case. The p95 uses nearest rank among usable results. Count unscored and missing cases separately. Never infer a pass from a missing denominator.
+Use `{"observed":"f2","reason":"Covered by an adjacent explanation"}` for a dismissal. The report includes misses, additional decisions, false alarms, repairs, elapsed time, prompts, interventions, simulated charges and reservations. `lab summary ID1 ID2 ...` combines distinct IDs for the same cohort, provider, model, effort and limits. Each case retains its own signature for its options, including paths, and its recording or scripted reader. Recorded responses depend on each individual diff, so verify the model provenance separately. Supply the full preselected cohort, including failures. Configured cases that never ran appear under `not-run`. A missing or changed case file fails the command. Restore the original inputs before counting the cohort. Only adjudicated cases count towards recall and the prompt median. Budget exhaustion and over-limit recorded charges appear separately from invalid answers after repair. A waiting start consumes its reservation and may require stop and a fresh case. The p95 uses nearest rank among usable results. Count unscored and missing cases separately. Never infer a pass from a missing denominator.
 
 ## Held-out rehearsal
 
@@ -77,7 +78,7 @@ Before planning, a developer can prepare a different disposable change on the ge
 
 For another model, supply a local `replay.json` beside the options with matching provider, model, effort and a `responses` array of objects with `promptDigest`, `text` and `simulatedMicros`. Use an existing offline recording of this exact case. The digest is the SHA-256 of the UTF-8 JSON string encoding of the exact emitted prompt. Every correction has its own input. A mismatch stops the run. This tool cannot obtain new recordings. Keep generation separate from routine updates and use a separate cohort manifest to avoid repeating the same change set under different IDs.
 
-All such runs are marked scripted, even with a held-out label. Neither simulated cost nor local elapsed time estimates provider performance. Before live use we still need an authorised provider with enforceable billing limits, explicit scope and budget, a tested stop mechanism and the real [pilot evidence](assessment.md#pilot-gate). No live pilot has been run. C.9 and C.10 remain gated.
+All such runs are marked scripted, even with a held-out label. Provider calls and actual spend are zero by construction. Host-generated comparisons are separate from validated model passes. Neither simulated cost nor local elapsed time estimates provider performance. Before live use we still need an authorised provider with enforceable billing limits, explicit scope and budget, a tested stop mechanism and the real [pilot evidence](assessment.md#pilot-gate). No live pilot has been run. C.9 and C.10 remain gated.
 
 ## Run the combined Mac candidate
 
@@ -91,7 +92,7 @@ bundle="$PWD/release/rc-2.1.0-$revision/mac-arm64/revdoc 2.1 RC.app"
 REVDOC_RC_CASE="$id" "$bundle/Contents/MacOS/revdoc"
 ```
 
-Use only disposable data. The RC has a separate bundle ID and always selects the RC profile or case, even with an inherited `REVIEW_HOME`. Its bundled CLI needs the same case variable. Leave the installed CLI alone. The app does not load assessment code or schedule lab work. Its normal provider controls remain available. Stop before any paid action unless separately authorised.
+Use only disposable data. The lab and RC can share a case. Both wait up to two seconds for a database write lock. If a longer lock causes an error, inspect status and Activity before acting. Never repeat a send of uncertain delivery. The RC has a separate bundle ID and always selects the RC profile or case, even with an inherited `REVIEW_HOME`. Its bundled CLI needs the same case variable. Leave the installed CLI alone. The app does not load assessment code or schedule lab work. Its normal provider controls remain available. Stop before any paid action unless separately authorised.
 
 For the zero-spend overlapping Send exercise, use `npm run test:integrity-sequences`. For the CLI isolation, pause and correction checks use `npm run verify:assessment-lab`. Both use disposable data.
 

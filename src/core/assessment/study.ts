@@ -242,38 +242,54 @@ export class Study {
       this.#save({ ...study, stopped: true });
     });
   }
-  metrics() {
+  metrics(includeUnstarted = false) {
     const study = this.#read();
-    if (!study) throw Error("No authorised run");
-    const { calls, options: c, finished, started } = study;
+    if (!study && !includeUnstarted) throw Error("No authorised run");
+    const calls = study?.calls ?? [],
+      c = this.#config,
+      finished = study?.finished;
     const record = this.#worker.record(this.#id);
     const current = record && this.#ctx.store.readers.get(record.second ?? record.first);
     const exhausted = current?.problem?.includes("Assessment limit reached") ?? false;
-    const waiting = !study.stopped && (!!record?.waiting || ["starting", "running", "lost"].includes(current?.state ?? ""));
+    const overLimit = calls.some((d) => d.charge !== undefined && d.charge > c.maxCallMicros);
+    const validated = new Set(calls.map((d) => d.job));
+    const hostComparison = !!(record?.second && current?.state === "applied" && current.n === 0);
+    const waiting = !study?.stopped && !overLimit && (!!record?.waiting || ["starting", "running", "lost"].includes(current?.state ?? ""));
     return {
       caseId: c.caseId,
       cohort: c.cohort,
       scripted: true,
-      adjudicated: !!study.matches,
+      adjudicated: !!study?.matches,
+      policy: { calls: c.calls, corrections: c.corrections, ceilingMicros: c.ceilingMicros, maxCallMicros: c.maxCallMicros },
+      signature: this.#signature,
       model: { provider: c.provider, model: c.model, effort: c.effort },
       providerCalls: 0,
       actualSpendMicros: 0,
-      state: study.stopped ? "stopped" : finished !== undefined ? "complete" : (record?.stopped ?? current?.state ?? "unavailable"),
-      usableMs: finished === undefined ? null : finished - started,
+      state: !study
+        ? "not-run"
+        : study.stopped
+          ? "stopped"
+          : overLimit
+            ? "over-limit"
+            : finished !== undefined
+              ? "complete"
+              : (record?.stopped ?? current?.state ?? "unavailable"),
+      usableMs: !study || finished === undefined ? null : finished - study.started,
       calls: calls.length,
       repairs: calls.filter((d) => d.attempt > 1).length,
       invalidAfterRepair: !exhausted && current?.state === "failed" && current.n === current.budget.attempts && !!current.errors.length,
       waiting,
       recovery: waiting ? "If the start was interrupted or lost, stop and inspect directly. Use a fresh case." : undefined,
-      overLimit: calls.some((d) => d.charge !== undefined && d.charge > c.maxCallMicros),
-      validatedPasses: [record?.first, record?.second].filter((job) => job && this.#ctx.store.readers.get(job)?.state === "applied").length,
+      overLimit,
+      hostComparison,
+      validatedPasses: [...validated].filter((job) => this.#ctx.store.readers.get(job)?.state === "applied").length,
       exhausted,
       reservedMicros: calls.length * c.maxCallMicros,
       simulatedMicros: calls.every((d) => d.charge !== undefined) ? calls.reduce((v, d) => v + d.charge!, 0) : null,
       passes: calls.map(({ role, attempt, characters, elapsedMs, charge }) => ({ role, attempt, characters, elapsedMs, charge })),
-      extraPrompts: study.human?.extraPrompts ?? null,
-      sealed: !!study.human,
-      revealed: !!study.revealed,
+      extraPrompts: study?.human?.extraPrompts ?? null,
+      sealed: !!study?.human,
+      revealed: !!study?.revealed,
     };
   }
   record(human: Labels) {
@@ -318,7 +334,7 @@ export class Study {
     });
   }
   outcome() {
-    const metrics = this.metrics();
+    const metrics = this.metrics(true);
     return { ...metrics, comparison: metrics.adjudicated ? this.report().comparison : null };
   }
   report() {
@@ -339,9 +355,9 @@ export function summarise(cases: Outcome[]) {
   if (
     !first ||
     new Set(cases.map((c) => c.caseId)).size !== cases.length ||
-    cases.some((c) => c.cohort !== first.cohort || digest(c.model) !== digest(first.model))
+    cases.some((c) => c.cohort !== first.cohort || digest([c.model, c.policy]) !== digest([first.model, first.policy]))
   )
-    throw Error("Supply distinct cases in one cohort with the same model and effort.");
+    throw Error("Supply distinct cases in one cohort with the same model, effort and limits.");
   const rated = cases.flatMap((c) => (c.comparison ? [c.comparison] : []));
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
   const latency = cases.flatMap((c) => (c.usableMs === null ? [] : [c.usableMs])).sort((a, b) => a - b);
@@ -357,6 +373,8 @@ export function summarise(cases: Outcome[]) {
     providerCalls: 0,
     actualSpendMicros: 0,
     model: first.model,
+    policy: first.policy,
+    inputs: cases.map(({ caseId, signature }) => ({ caseId, signature })),
     cohort: first.cohort,
     cases: cases.length,
     usable: latency.length,
@@ -364,6 +382,9 @@ export function summarise(cases: Outcome[]) {
     unscored: cases.filter((c) => !c.comparison).map(({ caseId, state }) => ({ caseId, state })),
     decisions: totals("decisions"),
     findings: totals("findings"),
+    discoveries: sum(rated.map((c) => c.discoveries.length)),
+    falseAlarms: sum(rated.map((c) => c.falseAlarms.length)),
+    limitations: sum(rated.map((c) => c.limitations.length)),
     clean: rated.filter((c) => c.clean).length,
     cleanWithAlarms: rated.filter((c) => c.clean && c.falseAlarms.length).length,
     unchanged: sum(rated.map((c) => c.unchanged)),
@@ -374,6 +395,7 @@ export function summarise(cases: Outcome[]) {
     calls: sum(cases.map((c) => c.calls)),
     repairs: sum(cases.map((c) => c.repairs)),
     startedPasses: sum(cases.map((c) => c.calls - c.repairs)),
+    hostComparisons: cases.filter((c) => c.hostComparison).length,
     validatedPasses: sum(cases.map((c) => c.validatedPasses)),
     overLimit: cases.filter((c) => c.overLimit).length,
     exhausted: cases.filter((c) => c.exhausted).length,

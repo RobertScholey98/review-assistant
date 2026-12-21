@@ -1,10 +1,12 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { afterEach, expect, it } from "vitest";
 import { Study, summarise, type OfflineModel, type Options } from "../src/core/assessment/study";
 import type { Labels, Adjudication } from "../src/core/assessment/retrospective";
 import { ReviewContext } from "../src/core/review/context";
 import { dbFile } from "../src/server/appData";
 import { controls, paths, readControls, compareControls } from "./assessmentFixtures";
-import { gate, rows, view } from "./httpHarness";
+import { gate, rows, view, seeded, setup, ui, good } from "./httpHarness";
 
 const config: Options = {
   caseId: "fixture",
@@ -58,7 +60,7 @@ async function fixture(options: Partial<Options> = {}, respond?: (n: number) => 
     },
   };
   const open = () => {
-    const core = new ReviewContext({ dbPath: dbFile(ctx.home) });
+    const core = new ReviewContext({ dbPath: dbFile(ctx.home), sharedCase: true });
     const study = new Study(core, id, { ...config, ...options }, model);
     const close = async () => {
       if (sessions.delete(close)) {
@@ -201,6 +203,7 @@ it("stopping from another process fences late answers and further reservations",
   const { study: other, core } = open();
   expect(other.metrics().reservedMicros).toBe(100);
   await expect(other.run(consent)).rejects.toThrow(/in progress/);
+  await holdWriter(ctx.home);
   Study.stopCase(core, id);
   pause.letGo();
   expect(await pending).toMatchObject({ state: "stopped", calls: 1 });
@@ -237,8 +240,8 @@ it("records an over-limit replay price and stops without treating it as a valid 
   const { consent } = await study.plan();
   const result = await study.run(consent);
   expect(result).toMatchObject({
-    state: "lost",
-    waiting: true,
+    state: "over-limit",
+    waiting: false,
     overLimit: true,
     simulatedMicros: 101,
     reservedMicros: 100,
@@ -248,4 +251,78 @@ it("records an over-limit replay price and stops without treating it as a valid 
   expect(summarise([study.outcome()])).toMatchObject({ overLimit: 1, validatedPasses: 0 });
   await study.run(consent);
   expect(starts).toHaveLength(1);
+});
+
+// A separate process can release the lock even while DatabaseSync is waiting.
+async function holdWriter(home: string) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import {DatabaseSync} from "node:sqlite";
+    const db=new DatabaseSync(process.argv[1]);
+    db.exec("BEGIN IMMEDIATE");
+    process.stdout.write("locked");
+    setTimeout(()=>{db.exec("COMMIT"); db.close()},350);
+  `,
+      dbFile(home),
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const [data] = await once(child.stdout, "data");
+  expect(String(data)).toBe("locked");
+}
+it("persists a just-acknowledged writer once despite a second process holding the case database", async () => {
+  const ctx = await setup(undefined, undefined, true);
+  const id = await seeded(ctx);
+  const service = ctx.server.service;
+  await good(
+    ui(ctx, "POST", "/v1/ui/reviews/" + id + "/conversation", {
+      about: { kind: "item", item: "app-constants" },
+      now: true,
+      access: "change",
+      operation: crypto.randomUUID(),
+      text: "Make the input borders lighter.",
+    }),
+  );
+  await service.idle();
+  const start = ctx.bridge.start.bind(ctx.bridge);
+  let acknowledgements = 0;
+  ctx.bridge.start = async (input) => {
+    const ack = await start(input);
+    await holdWriter(ctx.home);
+    acknowledgements++;
+    return ack;
+  };
+  ctx.bridge.finish(ctx.bridge.started[0]!.thread, false, JSON.stringify({ groups: [["1.1"]], conflicts: [] }));
+  await service.pollAsks();
+  await service.pollRounds();
+  await service.idle();
+  expect(acknowledgements).toBe(1);
+  const attempts = rows(ctx, "SELECT run_id FROM coordination_attempt");
+  expect(attempts).toEqual([{ run_id: expect.any(String) }]);
+  expect(ctx.bridge.started).toHaveLength(2);
+  expect(rows(ctx, "SELECT * FROM coordination_lease")).toHaveLength(1);
+});
+it("preserves the blind labels and counts discoveries separately from false alarms", async () => {
+  const { study } = await fixture();
+  const { consent } = await study.plan();
+  await study.run(consent);
+  study.record({ ...human, findings: [] });
+  const result = study.reveal();
+  expect(result.findings).toHaveLength(1);
+  const discoveries = [{ observed: "f1", reason: "Confirmed an omitted radius explanation after reveal" }];
+  expect(() => study.adjudicate({ ...links, discoveries })).toThrow();
+  expect(study.adjudicate({ ...links, dismissals: [], discoveries })).toMatchObject({
+    findings: { expected: 0 },
+    discoveries,
+    falseAlarms: [],
+    clean: false,
+  });
+  expect(study.reveal().human.findings).toEqual([]);
+  const outcome = study.outcome();
+  expect(summarise([outcome])).toMatchObject({ discoveries: 1, falseAlarms: 0, clean: 0 });
+  expect(() => summarise([outcome, { ...outcome, caseId: "other", policy: { ...outcome.policy, calls: 1 } }])).toThrow();
 });
