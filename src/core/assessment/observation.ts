@@ -13,8 +13,12 @@ import { permitted, snapshot, type Snapshot } from "./evidence";
 import { origins } from "./origin";
 
 const version = 4;
-type ScriptedRuntime = Pick<AgentRuntime, "start" | "answer" | "status"> & { readonly scripted: true };
-type Policy = { agent: AgentChoice; paths: readonly string[]; corrections?: 0 | 1 | 2 };
+export type ScriptedRuntime = Pick<AgentRuntime, "start" | "answer" | "status"> & {
+  readonly scripted: true;
+  /** Throw to roll back the claim. This runs in the journal transaction. */
+  reserve?(job: Job, message: string): void;
+};
+type Policy = { scope?: string; agent: AgentChoice; paths: readonly string[]; corrections?: 0 | 1 | 2 };
 export type ObservationRecord = {
   first: number;
   reused?: number;
@@ -69,6 +73,7 @@ export class Observation {
     this.#ctx = ctx;
     this.#runtime = runtime;
     this.#policy = {
+      scope: policy.scope,
       corrections: policy.corrections ?? 2,
       agent: { ...policy.agent, access: "read-only" },
       paths: [...new Set(policy.paths.filter(permitted))].sort(),
@@ -76,12 +81,14 @@ export class Observation {
     this.#reader = new Reader(ctx, isolated(runtime), {
       current: (job) => this.#matches(job),
       verify: (job) => this.#fresh(job),
-      starting: (job, message) =>
+      starting: (job, message) => {
+        runtime.reserve?.(job, message);
         ctx.store.records.set(job.review, "observationInput", job.id + "/" + (job.n + 1), {
           digest: digest(message),
           characters: message.length,
           correction: job.n ? message.slice(job.task.message.length) : undefined,
-        }),
+        });
+      },
       errors: (job, text) => validate(job.task.data as Snapshot | Accounts, text),
       finish: (job) => this.#finish(job),
     });
@@ -197,10 +204,16 @@ export class Observation {
   retryComparison(id: ReviewId, failed: number) {
     return this.#queue(id, failed);
   }
-  queue(id: ReviewId) {
-    return this.#queue(id);
+  queue(id: ReviewId, authorise?: (pin: string) => void) {
+    return this.#queue(id, undefined, authorise);
   }
-  async #queue(id: ReviewId, retry?: number) {
+  async preview(id: ReviewId) {
+    const prepared = await this.#prepare(id);
+    if (!prepared) return;
+    const { data, pin } = prepared;
+    return { pin, git: data.git, requests: data.requests.length, files: data.files.map((f) => f.path), limitations: data.limitations };
+  }
+  async #prepare(id: ReviewId) {
     const ctx = this.#ctx,
       { store } = ctx;
     if (ctx.closed || ctx.recovery.pauseRequests) return;
@@ -212,9 +225,18 @@ export class Observation {
     const data = await snapshot(ctx.git, repo, git, this.#policy.paths, requests);
     const comparison = digest(git);
     if (ctx.closed || comparison !== digest(await ctx.git.state(repo, review.base, review.tip)) || ctx.closed) return;
+    return { data, comparison, document, targets, pin: digest([id, version, document, targets, data]) };
+  }
+  async #queue(id: ReviewId, retry?: number, authorise?: (pin: string) => void) {
+    const ctx = this.#ctx,
+      { store } = ctx;
+    const prepared = await this.#prepare(id);
+    if (!prepared || ctx.closed) return;
+    const { data, comparison, document, targets, pin } = prepared;
     return store.transaction(() => {
       const current = this.#basis(id);
       if (!current || document !== current.document || targets !== current.targets) return;
+      authorise?.(pin);
       const old = this.record(id);
       const inventory = old && store.readers.get(old.first);
       const task = inventory?.task;
@@ -273,8 +295,9 @@ export class Observation {
     this.#save(id, { ...record, stopped: state, waiting });
     return waiting;
   }
-  cancel(id: ReviewId) {
+  cancel(id: ReviewId, onCancel?: () => void) {
     this.#ctx.store.transaction(() => {
+      onCancel?.();
       const record = this.record(id);
       if (record) this.#stop(id, record, "cancelled");
     });

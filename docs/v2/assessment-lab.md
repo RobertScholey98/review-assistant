@@ -1,0 +1,80 @@
+# Try the 2.1.0 observation lab
+
+Assessment is off in the app. The developer command in this checkout is the only opt-in. It operates on one generated RC case at a time, using scripted answers or matching prerecorded outputs. There is no network model adapter or real billing. The normal author, request, Activity, approval and Finish paths are unchanged. **Ordinary Send, Chat and other provider actions in the app can still cost money.** The offline exercise requires none of them.
+
+## Run a blind exercise
+
+From this checkout with dependencies installed and the renderer built, use Node 22.18 or newer. Build with `npm run build` if needed. Run the following in a terminal.
+
+```sh
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+lab() { node scripts/assessment-lab.mjs "$@"; }
+lab create blind
+```
+
+Copy the returned case ID to `id`. The command creates a fresh Git repository, a review and an options file in `~/Library/Application Support/revdoc-rc-2.1.0/cases/<id>`. It accepts no existing review path. Use `lab create guide` instead to start at the border-only change in the overlapping Send exercise. The blind case already contains a complete example diff and a deliberately incomplete review. The built-in CSS recogniser knows only the example values. An unfamiliar edit can exhaust validation.
+
+```sh
+id=REPLACE_WITH_CASE_ID
+lab plan "$id"
+```
+
+Read the selected paths, limitations, request count, comparison, model, estimated starts, maximum calls, simulated cost limits and disclosure. The first pass sees permitted committed patches and source plus delivered request words. Only the second pass sees review prose, approval scope and reports. Free text may name other files. The local SQLite journal retains prompts, answers, labels and decisions. Use only disposable, non-sensitive data. There is no writer access or automatic activation.
+
+```sh
+lab run "$id" REPLACE_WITH_CONSENT_FROM_PLAN
+lab status "$id"
+```
+
+The explicit receipt binds the exact snapshot, configuration and replay. The ledger reserves the maximum per attempt before dispatch, including each correction. The default ceiling is four attempts at 1,000 simulated micro-units each. An interrupted or lost acknowledgement keeps its reservation. If needed, run `lab stop "$id"` in another terminal from this checkout after defining the same function and ID. Stop is durable and rejects late results. It does not undo prior work. A case accepts one study. If a run is uncertain, inspect it directly. Never assume it was free or automatically rerun it. Create a fresh case for a different experiment.
+
+## Compare with your own reading
+
+Inspect the pinned diff and guide without looking at the private journal or replay. Record independently reviewable decisions, criticality, omissions, side effects and interventions before revealing the output. Label the scope you actually reviewed. Use an empty findings array for a clean control. The CLI enforces this ordering, although a developer with local file access can read the database.
+
+```sh
+lab label "$id" human.json
+lab reveal "$id"
+lab match "$id" links.json
+lab report "$id"
+lab summary "$id"
+```
+
+Example input shapes follow. Use your own labels and the actual IDs returned by reveal. Labels are sealed once, and adjudication is final. Match only equivalent claims supported by the evidence. Every unmatched observation finding requires a reason for dismissal. An unmatched human label counts as a miss. Keep a genuinely new discovery distinct in the reason and investigate it separately. Reopenings are unnecessary reopenings of unchanged decisions. Approval losses refer to cosmetic changes.
+
+`human.json`
+
+```json
+{
+  "decisions": [
+    {"id":"d1","description":"Border contrast","critical":false,"unchanged":false,"cosmetic":false}
+  ],
+  "findings": [
+    {"id":"h1","description":"A changed choice lacks an explanation","critical":true}
+  ],
+  "interventions": [],
+  "extraPrompts": 0
+}
+```
+
+`links.json`
+
+```json
+{
+  "decisions": [{"human":"d1","observed":"border"}],
+  "findings": [{"human":"h1","observed":"f1"}],
+  "dismissals": [],
+  "reopened": [],
+  "approvalLosses": []
+}
+```
+
+Use `{"observed":"f2","reason":"Covered by an adjacent explanation"}` for a dismissal. The report includes misses, additional decisions, false alarms, repairs, elapsed time, prompts, interventions, simulated charges and reservations. `lab summary ID1 ID2 ...` combines distinct IDs for the same cohort, provider, model and effort. Supply the full preselected cohort, including failures. Only adjudicated cases count towards recall and the prompt median. The p95 uses nearest rank among usable results. Count unscored and missing cases separately. Never infer a pass from a missing denominator.
+
+## Held-out rehearsal
+
+Before planning, a developer can prepare a different disposable change on the generated branch and edit the adjacent `options.json`. Keep calibration and held-out cases separate. Choose `cohort` of `development` or `held-out`, explicit permitted source `paths`, `provider` of `codex` or `claudeAgent`, `model`, `effort`, `calls` from 1 to 6, `corrections` from 0 to 2, `ceilingMicros` and `maxCallMicros`. Model names select recorded data only. The built-in `scripted-css` is development-only.
+
+For another model, supply a local `replay.json` beside the options with matching provider, model, effort and a `responses` array of objects with `promptDigest`, `text` and `simulatedMicros`. Use an existing offline recording of this exact case. The digest is the SHA-256 of the UTF-8 JSON string encoding of the exact emitted prompt. Every correction has its own input. A mismatch stops the run. This tool cannot obtain new recordings. Keep generation separate from routine updates and use a separate cohort manifest to avoid repeating the same change set under different IDs.
+
+All such runs are marked scripted, even with a held-out label. Neither simulated cost nor local elapsed time estimates provider performance. Before live use we still need an authorised provider with enforceable billing limits, explicit scope and budget, a tested stop mechanism and the real [pilot evidence](assessment.md#pilot-gate). No live pilot has been run. C.9 and C.10 remain gated.

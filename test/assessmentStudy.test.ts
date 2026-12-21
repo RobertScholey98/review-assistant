@@ -1,0 +1,209 @@
+import { afterEach, expect, it } from "vitest";
+import { Study, summarise, type OfflineModel, type Options } from "../src/core/assessment/study";
+import type { Labels, Adjudication } from "../src/core/assessment/retrospective";
+import { ReviewContext } from "../src/core/review/context";
+import { dbFile } from "../src/server/appData";
+import { controls, paths, readControls, compareControls } from "./assessmentFixtures";
+import { gate, rows, view } from "./httpHarness";
+
+const config: Options = {
+  caseId: "fixture",
+  cohort: "held-out",
+  provider: "claudeAgent",
+  model: "replay-v1",
+  effort: "high",
+  paths,
+  corrections: 2,
+  calls: 4,
+  ceilingMicros: 400,
+  maxCallMicros: 100,
+};
+const human: Labels = {
+  decisions: ["border", "radius", "shadow"].map((id) => ({
+    id,
+    description: "Human: " + id,
+    critical: id === "shadow",
+    unchanged: id === "border",
+    cosmetic: id === "border",
+  })),
+  findings: [{ id: "miss", description: "Human: missed shadow", critical: true }],
+  interventions: ["split manually"],
+  extraPrompts: 1,
+};
+const links: Adjudication = {
+  decisions: ["border", "radius"].map((id) => ({ human: id, observed: id })),
+  findings: [],
+  dismissals: [{ observed: "f1", reason: "Reviewed in an adjacent description" }],
+  reopened: ["border"],
+  approvalLosses: [],
+};
+const sessions = new Set<() => Promise<void>>();
+afterEach(async () => {
+  for (const close of sessions) await close();
+});
+async function fixture(options: Partial<Options> = {}, respond?: (n: number) => Promise<string | undefined>) {
+  const { ctx, id } = await controls({ review: "broad" });
+  const starts: string[] = [];
+  const model: OfflineModel = {
+    id: "test",
+    scripted: true,
+    async reply({ message, agent, maximumMicros }) {
+      expect(agent).toEqual({ provider: "claudeAgent", model: "replay-v1", effort: "high", access: "read-only" });
+      expect(maximumMicros).toBe(100);
+      starts.push(message);
+      const forced = await respond?.(starts.length);
+      if (forced !== undefined) return { text: forced, simulatedMicros: 55 };
+      const data = JSON.parse(message.split("\nCorrect these")[0]!.split("\n").at(-1)!);
+      return { text: JSON.stringify("inventory" in data ? compareControls(data) : readControls(data)), simulatedMicros: 55 };
+    },
+  };
+  const open = () => {
+    const core = new ReviewContext({ dbPath: dbFile(ctx.home) });
+    const study = new Study(core, id, { ...config, ...options }, model);
+    const close = async () => {
+      if (sessions.delete(close)) {
+        await study.close();
+        core.close();
+        core.store.close();
+      }
+    };
+    sessions.add(close);
+    return { core, study, close };
+  };
+  return { ctx, id, starts, open, ...open() };
+}
+it("binds consent to the selected model, paths and comparison, with no writes or starts during planning", async () => {
+  const { ctx, id, study, core, starts } = await fixture();
+  const plan = await study.plan();
+  expect(plan).toMatchObject({ maximumCalls: 4, files: paths, scope: { model: "replay-v1" } });
+  expect(plan.disclosure).toContain("prose");
+  await expect(study.run("")).rejects.toThrow();
+  await expect(study.run("different")).rejects.toThrow();
+  ctx.repo.write("input.css", "new content");
+  ctx.repo.commit("Move tip");
+  await expect(study.run(plan.consent)).rejects.toThrow();
+  expect(starts).toHaveLength(0);
+  expect(core.store.records.all(id, "observation")).toHaveLength(0);
+  expect(rows(ctx, "SELECT * FROM reader_job WHERE role='inventory'")).toEqual([]);
+  expect(
+    () =>
+      new Study(
+        core,
+        id,
+        { ...config, paths: [".private.ts"] },
+        {
+          scripted: true,
+          id: "test",
+          reply: async () => {
+            throw Error();
+          },
+        },
+      ),
+  ).toThrow();
+});
+it("seals independent labels, aligns after reveal and preserves denominators and costs across restart", async () => {
+  const { ctx, id, study, open, close, starts } = await fixture({}, async (n) => (n === 1 ? "bad" : undefined));
+  const plan = await study.plan(),
+    before = await view(ctx, id);
+  const metrics = await study.run(plan.consent);
+  expect(metrics).toMatchObject({
+    calls: 3,
+    repairs: 1,
+    reservedMicros: 300,
+    simulatedMicros: 165,
+    actualSpendMicros: 0,
+    state: "complete",
+    cohort: "held-out",
+    scripted: true,
+  });
+  expect(JSON.stringify(metrics)).not.toMatch(/missing|radius|WRITER/);
+  expect(() => study.reveal()).toThrow();
+  expect(() => study.adjudicate(links)).toThrow();
+  expect(starts.slice(0, 2).join()).not.toMatch(/WRITER|AUTHOR|Human:/);
+  expect(starts[2]).toContain("WRITER-CLAIM");
+  study.record(human);
+  await close();
+  const resumed = open().study;
+  expect(() => resumed.record(human)).toThrow();
+  expect(resumed.reveal().findings).toMatchObject([{ subject: "radius", id: "f1" }]);
+  expect(() => resumed.adjudicate({ ...links, dismissals: [] })).toThrow();
+  expect(() => resumed.adjudicate({ ...links, decisions: [...links.decisions, links.decisions[0]!] })).toThrow();
+  expect(resumed.adjudicate(links)).toMatchObject({
+    decisions: { expected: 3, matched: 2, criticalMisses: ["shadow"], extras: ["background"] },
+    findings: { matched: 0, missed: ["miss"] },
+    falseAlarms: links.dismissals,
+    unchanged: 1,
+    reopened: 1,
+    cosmetic: 1,
+    approvalLosses: 0,
+    extraPrompts: 1,
+  });
+  expect(() => resumed.adjudicate(links)).toThrow();
+  expect((await resumed.run(plan.consent)).calls).toBe(3);
+  expect(starts).toHaveLength(3);
+  expect(await view(ctx, id)).toEqual(before);
+  const outcome = resumed.outcome();
+  const other = {
+    ...outcome,
+    caseId: "lost",
+    calls: 1,
+    state: "lost",
+    validatedPasses: 0,
+    repairs: 0,
+    simulatedMicros: null,
+    usableMs: null,
+    comparison: null,
+  };
+  expect(summarise([outcome, other])).toMatchObject({
+    cases: 2,
+    adjudicated: 1,
+    usable: 1,
+    calls: 4,
+    repairs: 1,
+    startedPasses: 3,
+    validatedPasses: 2,
+    simulatedMicros: null,
+    decisions: { criticalMisses: 1 },
+    findings: { extras: 1 },
+    medianExtraPrompts: 1,
+    unscored: [{ caseId: "lost", state: "lost" }],
+  });
+  expect(() => summarise([outcome, outcome])).toThrow();
+  expect(() => summarise([outcome, { ...other, cohort: "development" }])).toThrow();
+  expect(resumed.report().comparison.interventions).toEqual(["split manually"]);
+});
+it.each([{ calls: 1 }, { ceilingMicros: 199 }, { ceilingMicros: 0 }])(
+  "enforces reservations on repairs across restart %j",
+  async (options) => {
+    const { study, starts, open, close } = await fixture(options, async () => "bad");
+    const { consent, maximumCalls } = await study.plan();
+    const result = await study.run(consent);
+    expect(result.state).toBe("failed");
+    expect(result.exhausted).toBe(true);
+    expect(result.calls).toBe(maximumCalls);
+    await close();
+    await open().study.run(consent);
+    expect(starts).toHaveLength(maximumCalls);
+  },
+);
+it("stopping from another process fences late answers and further reservations", async () => {
+  const pause = gate();
+  const { study, open, starts, ctx, id } = await fixture({}, async () => {
+    await pause.wait();
+    return "bad";
+  });
+  const { consent } = await study.plan();
+  const before = await view(ctx, id);
+  const pending = study.run(consent);
+  await pause.asked;
+  const { study: other, core } = open();
+  expect(other.metrics().reservedMicros).toBe(100);
+  await expect(other.run(consent)).rejects.toThrow(/in progress/);
+  Study.stopCase(core, id);
+  pause.letGo();
+  expect(await pending).toMatchObject({ state: "stopped", calls: 1 });
+  await expect(other.run(consent)).rejects.toThrow();
+  expect(starts).toHaveLength(1);
+  expect(() => other.reveal()).toThrow();
+  expect(await view(ctx, id)).toEqual(before);
+});
