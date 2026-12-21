@@ -948,6 +948,7 @@ export type DisposableThread =
 
 /** A chain as the window draws it: on its item, or on the overview for a chain about the whole review. */
 export type ChainExpectation = {
+  readonly comparison?: string;
   readonly seq: number;
   readonly version: string;
   readonly requests: readonly number[];
@@ -955,6 +956,7 @@ export type ChainExpectation = {
 };
 
 export type ChainView = {
+  readonly parts?: readonly import("./requests/types").RequestPart[];
   readonly expected?: ChainExpectation;
   readonly n: ChainN;
   readonly anchor: ChainAnchor;
@@ -989,7 +991,7 @@ export type ChainView = {
 };
 
 /** A chain as the Comments page lists it, which may be about an item the review no longer has. */
-export type ListedChain = Pick<ChainView, "expected" | "n" | "anchor" | "state" | "entries" | "origin"> & {
+export type ListedChain = Pick<ChainView, "parts" | "expected" | "n" | "anchor" | "state" | "entries" | "origin"> & {
   /** Match private answers to their original questions even outside the item. */
   readonly ask?: ChainView["ask"];
   /** True once the chain's item was removed from the review. Such a chain shows on no item's page. */
@@ -1074,6 +1076,7 @@ export type ItemChainStand = { readonly item: ItemId; readonly gone: boolean; re
 export type ItemStatus = "failed" | "thread" | "stale" | "approved" | "behind" | "commented" | "none";
 
 export type ItemCheck = {
+  readonly description?:string;
   readonly token: string;
   readonly tip: string;
   readonly questions: readonly string[];
@@ -1083,6 +1086,7 @@ export type ItemCheck = {
 };
 
 export type ItemListing = {
+  readonly sourceRevision?: number;
   readonly route?: string;
   readonly readingLength?: number;
   readonly decisionToken?: string;
@@ -1248,6 +1252,7 @@ export type AgentAsk = AgentDiscuss & {
  * ask about, and the sync and tighten rounds that are not over with what they ask for.
  */
 export type AgentRounds = {
+  readonly report?: { attempt:number; parts: readonly {key:string; quote:string; items:readonly ItemId[]}[] };
   /** Identifies the work being answered, even when this writer subsequently receives more work on the same chain. */
   readonly assignment?: number;
   /** The changes rounds that owe a reply, oldest first. */

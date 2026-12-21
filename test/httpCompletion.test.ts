@@ -102,7 +102,7 @@ describe("private learning and completion through the window", () => {
     await respond("The constant b is now 20.");
     const before = await itemView(ctx, id, about.item);
     const approval = { kind: "approve", item: before.id, expected: before.decisionToken, advance: true } as const;
-    const approved = await act(ctx, id, approval);
+    const approved = await act(ctx,id,approval);
     expect(approved.itemChains[0]?.state).toBe("approved");
     expect(approved.justApproved?.item).toBe(before.id);
     expect((await view(ctx, id)).justApproved).toBeUndefined();
@@ -148,7 +148,8 @@ describe("private learning and completion through the window", () => {
     const fresh = await restarted(ctx);
     const approval = await check(fresh);
     await act(fresh, id, { kind: "approve_chain", chain, expected: await displayed(fresh, id, chain) });
-    const approved = await act(fresh, id, approval);
+    expect((await refused(fresh, id, approval)).message).toMatch(/changed/);
+    const approved = await act(fresh, id, {...approval,expected:(await itemView(fresh,id,about.item)).decisionToken});
     expect(approved.itemChains[0]?.state).toBe("approved");
     expect(approved.items.find(i => i.id === about.item)?.approval.state).toBe("approved");
     expect((approved.attention ?? []).some(a => a.kind === "question")).toBe(false);
@@ -161,7 +162,8 @@ describe("private learning and completion through the window", () => {
     const approval = { kind: "approve", item: item.id, expected: item.decisionToken } as const;
     expect((await refused(ctx, id, approval)).message).toMatch(/waiting for an answer/);
     await respond("The constant b is now 20.");
-    const approved = await act(ctx, id, approval);
+    expect((await refused(ctx,id,approval)).message).toMatch(/changed/);
+    const approved = await act(ctx, id, {...approval,expected:(await itemView(ctx,id,about.item)).decisionToken});
     expect(approved.itemChains[0]?.state).toBe("approved");
   });
 
@@ -192,7 +194,7 @@ describe("private learning and completion through the window", () => {
     const question = await call({ chain, text: "Change the value to 90.", access: "read-only" });
     expect(question.route.kind).toBe("investigate");
     await respond("That would change the exported constant. Nothing has been edited.");
-    const change = await call({ chain, text: "Please change b to 42.", access: "auto" });
+    const change = await call({ chain, text: "Please change b to 42.", access: "change", operation:crypto.randomUUID() });
     expect(change.route.kind).toBe("change");
     expect(ctx.repo.sha("feature")).toBe(seen.tip);
     const item = await itemView(ctx, id, about.item);
@@ -261,6 +263,15 @@ describe("private learning and completion through the window", () => {
     await mark({ kind: "note", item: "app-constants", value: "my private reminder" });
     for (const item of state.items) await act(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken });
     for (const file of state.files) await mark({ kind: "file", path: file.path, fingerprint: file.fingerprint, value: "all", previous: file.coverage?.selection ?? [] });
+    expect((await verify()).readiness.blockers.some(b=>b.code==="unexplained")).toBe(true);
+    for(const {path} of state.files) {
+      const file=(await view(ctx,id)).files.find(f=>f.path===path)!;
+      if(!file.gap) continue;
+      const action={kind:"treatment",decision:"direct",operation:crypto.randomUUID(),expected:file.gap.expected,path,
+        reason:"Inspected the entire patch against the stated behaviour."} as const;
+      await act(ctx,id,action);
+      expect((await refused(ctx,id,{...action,operation:crypto.randomUUID()})).message).toMatch(/moved/);
+    }
     await mark({ kind: "park", item: "app-constants", value: true });
     expect((await verify()).readiness.blockers.map((b) => b.code)).toEqual(["item_parked"]);
     await mark({ kind: "park", item: "app-constants", value: false });

@@ -75,6 +75,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const cli = cliPath();
   const runtime = options.bridge ? { bridge: options.bridge, close: undefined } : createRuntime({ home });
   const service = Reviews.open({
+    recovery:{
+      pauseRequests:process.env.REVIEW_PAUSE_REQUESTS==="1",
+      disableHeadings:process.env.REVIEW_DISABLE_HEADINGS==="1",
+      classicActivity:process.env.REVIEW_CLASSIC_ACTIVITY==="1",
+    },
     dbPath: dbFile(home),
     blobsDir: blobsDir(home),
     bridge: runtime.bridge,

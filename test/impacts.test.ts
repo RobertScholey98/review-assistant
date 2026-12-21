@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Git } from "../src/core/git";
 import { possibleImpacts, scanImpacts } from "../src/core/history/impacts";
+import { Sources } from "../src/core/history/sources";
 import type { Impact } from "../src/core/history/types";
 import { Store } from "../src/core/store";
 import type { Approval, ItemId, ProjectId, ReviewId } from "../src/core/types";
@@ -10,6 +11,26 @@ import { disposeTemps, git, makeRepo, tempDir } from "./helpers";
 
 afterAll(disposeTemps);
 const review = "abcd1234" as ReviewId;
+
+it("keeps the next source readable across binary, missing, oversized and multi-batch inputs", async () => {
+  const repo = makeRepo();
+  repo.write("binary", "a\0b");
+  repo.write("small", "λ\n");
+  repo.write("large", "x".repeat(3 * 1024 * 1024));
+  for (let n = 0; n < 9; n++) repo.write("source" + n, "text" + n);
+  repo.commit("source sizes");
+  const ids = await new Git().blobs(repo.root, repo.sha("HEAD"));
+  const sources = new Sources(repo.root);
+  const read = (path: string) => sources.text(ids.get(path)!);
+  const missing = "0".repeat(ids.get("small")!.length);
+  const mixed = await Promise.allSettled([read("binary"), sources.text(missing), read("small")]);
+  expect(mixed).toMatchObject([
+    { status: "fulfilled", value: null }, { status: "rejected" }, { status: "fulfilled", value: "λ\n" },
+  ]);
+  expect(await Promise.all([read("large"), read("small")])).toEqual([null, "λ\n"]);
+  expect(await Promise.all(Array.from({length: 9}, (_, i) => read("source" + i))))
+    .toEqual(Array.from({length: 9}, (_, i) => "text" + i));
+});
 type Files = Readonly<Record<string, string | null>>;
 
 /** Items approved at one commit, each bound to the files it lists, then whatever is committed after. */
@@ -206,5 +227,36 @@ describe("decisions and limits", () => {
     const at = performance.now();
     expect((await r.impacts())[0]?.token).toBe(first[0]?.token);
     expect(performance.now() - at).toBeLessThan(2_000);
+  });
+});
+
+describe("H10 · shared colour, independent decisions",()=>{
+  it("groups changed, removed and unchanged controls and warns about the cascade",async()=>{
+    const r=await approved({
+      "tokens.css":":root { --input-border: #777; --other: blue; }",
+      "button.css":"button { border-color: var(--input-border); }",
+      "old.css":"select { color: var(--input-border); }",
+      "input.css":"input { border-color:var(--input-border); }",
+      "paper.css":"body { color: var(--other); }",
+    },{button:["button.css"],paper:["paper.css"],select:["old.css"]});
+    const later=await r.after({
+      "tokens.css":":root { --input-border: #bbb; --other: blue; }",
+      "button.css":"/* unrelated */\nbutton { border-color: var(--input-border); }",
+      "old.css":null,
+    });
+    const token=later.find(i=>i.since!==r.repo.sha("main") && i.property==="--input-border")!;
+    expect(token.groups[0]?.files).toEqual(["button.css","input.css","old.css"]);
+    expect(token.groups[0]?.items.map(i=>i.id)).toEqual(["button","select"]);
+    expect(token.notes?.join(" ")).toMatch(/cascade/);
+    expect(token.incomplete).toBe(true);
+    r.store.records.set(review,"impact",token.key+"/checked",{at:"then",reopen:false});
+    expect((await r.impacts()).some(i=>i.key===token.key)).toBe(false);
+    expect((await r.after({"button.css":"button:hover { color: var(--input-border); }"})).some(i=>i.property==="--input-border")).toBe(true);
+  });
+
+  it("checks imports on changed consumers when the approved range survived",async()=>{
+    const r=await approved({"a.ts":"export const c=2","b.ts":'import { c } from "./a"; use(c);'}, {button:["b.ts"]});
+    const later=await r.after({"a.ts":"export const c=3","b.ts":'import { c } from "./a"; use(c);\n// unrelated'});
+    expect(later.map(i=>i.path)).toContain("a.ts");
   });
 });

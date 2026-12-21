@@ -7,7 +7,7 @@ import type { Api } from "../api";
 import type { Notice } from "../notice";
 import { foldsInMargin } from "../chainPage";
 
-export type CommentIntent = { access: Access; now: boolean; seen?: Seen };
+export type CommentIntent = { shared?:number[]; surface?:"item"|"review"|"activity";revision?:number;operation?:string; access: Access; now: boolean; seen?: Seen };
 export type Context = {
   review: ReviewView;
   api: Pick<Api, "converse" | "view">;
@@ -128,38 +128,23 @@ export function leadDiscussion(chains: readonly ChainView[], selected: ChainN | 
     ?? available.at(-1))?.n;
 }
 
-export function onlyRequest(view: ReviewView, n: ChainN, text: string) {
-  const open = view.rounds.open;
-  if (view.ownership === "peer" || view.review.settledAt !== null || open.length !== 1 || open[0]?.chain !== n) return false;
-  const pending = [...view.chains, ...view.itemChains].flatMap((chain) =>
-    chain.entries.filter((e) => e.kind === "request" && e.round === null).map((e) => ({ chain: chain.n, text: e.text })));
-  return pending.length === 1 && pending[0]?.chain === n && pending[0].text === text;
-}
-
-// Keep a second composer in this window from adding words between the batch check
-// and send_round. The service still owns ordering between separate clients.
-const submissions = new Map<ReviewId, Promise<unknown>>();
+// Each submission owns an operation ID. A lost acknowledgement can be
+// retried without searching refreshed messages or issuing a second Send.
 export async function converse(host: Context, target: ChainAnchor | ChainN, text: string, intent: CommentIntent) {
-  const id = host.review.review.id;
-  const previous = submissions.get(id);
-  const run = () => submit(host, target, text, intent);
-  const task = previous ? previous.then(run, run) : run();
-  submissions.set(id, task);
-  try {
-    return await task;
-  } finally {
-    if (submissions.get(id) === task) submissions.delete(id);
-  }
-}
-
-async function submit(host: Context, target: ChainAnchor | ChainN, text: string, intent: CommentIntent) {
   const { review, api, showNotice, refresh } = host;
   const id = review.review.id;
   const peer = review.ownership === "peer";
   const access = peer ? "read-only" : intent.access;
-  const from = typeof target === "number" ? { chain: target } : { about: target, seen: intent.seen };
-  const result = await api.converse(id, { ...from, access, text });
-  if (!result.ok) return { refused: { title: "Couldn't add your comment", why: privateProblem(result.error.message) } } as const;
+  const from = typeof target === "number" ? { chain: target, seen:intent.seen } : { about: target, seen: intent.seen };
+  const now=access==="change" && intent.now;
+  const operation=intent.operation??crypto.randomUUID();
+  const result = await api.converse(id, { ...from, access, text, shared:intent.shared, surface:intent.surface,revision:intent.revision,
+    ...(access==="change" ? {now,operation} : intent.operation ? {operation} : {}) });
+  if (!result.ok) {
+    const rejected = result.error.code === "invalid_action";
+    if (rejected) refresh();
+    return { refused: { title: "Couldn't add your comment", why: privateProblem(result.error.message), ...(rejected && { rejected }) } } as const;
+  }
   const { chain, route } = result.data;
   const report = (title: string, detail: string, warning = false) => {
     refresh();
@@ -178,20 +163,6 @@ async function submit(host: Context, target: ChainAnchor | ChainN, text: string,
     return report("Checking the code", "Read-only. The answer will appear in this conversation.");
   }
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
-  if (!intent.now) return report("Added to pending", "Choose Send when you’re ready.");
-  // Once converse succeeded, never invite a second submission even if delivery fails.
-  const previous = [...review.chains, ...review.itemChains].find(c=>c.n===chain);
-  const follow = typeof target === "number" && directFollowUp(previous);
-  if (!follow && review.rounds.open.length) return report("Added to pending", "Other requests are pending. Nothing was sent.", true);
-  const fresh = await api.view(id);
-  if (!fresh.ok) return report("Couldn't check pending requests", fresh.error.message, true);
-  const updated = [...fresh.data.chains, ...fresh.data.itemChains].find(c=>c.n===chain);
-  const pending = updated?.entries.filter(e => e.kind === "request" && e.round === null);
-  const isolated = follow && pending?.length === 1 && pending[0]?.text === text &&
-    pending[0].seq === (previous?.entries.at(-1)?.seq ?? 0) + 1;
-  if (fresh.data.review.id !== id || (!isolated && !onlyRequest(fresh.data, chain, text))) return report("Check pending requests", "The batch changed. No round was sent from here.", true);
-  const entry = [...fresh.data.chains, ...fresh.data.itemChains].find(c => c.n === chain)?.entries.find(e => e.kind === "request" && e.round === null);
-  if (!entry) return report("Check pending requests", "This request has already been handled.", true);
-  const error = await host.tell({ kind: "send_round", ...(fresh.data.batchToken && { batchToken: fresh.data.batchToken }), only: { chain, seq: entry.seq } });
-  return error === null ? report("Change submitted", "Follow the request in Messages.") : report("Request saved, couldn't confirm delivery", error, true);
+  if (!now) return report("Added to pending", "Choose Send when you’re ready.");
+  return report("Change submitted", "Follow this request in Activity.");
 }

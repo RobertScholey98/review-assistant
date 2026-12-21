@@ -182,6 +182,15 @@ export async function branchHead(root: string, branch: string): Promise<string |
   return ran.code === 0 ? ran.out.trim() : null;
 }
 
+/** Names a linear attempt window. A merge or rewritten parent cannot
+ * authenticate a claim about a change made by this attempt. */
+export async function reportCommits(root:string,from:string,to:string) {
+  if((await git(root,["merge-base","--is-ancestor",from,to])).code!==0) return [];
+  const log=await must(root,["rev-list","--first-parent","--no-merges",from+".."+to]);
+  const shas=new Set(log.trim().split("\n"));
+  return (await commitsBetween(root,from,to)).filter(c=>shas.has(c.sha) && c.files.length);
+}
+
 export type Commit = {
   readonly sha: string;
   readonly author: string;

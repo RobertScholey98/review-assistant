@@ -27,7 +27,9 @@ git("commit", "-qm", (first ? "Choose green" : "Increase contrast") + "\n\nRevie
 if (!first) {
   const result = execFileSync(process.execPath, [
     config.cli, "reply", "--json", review, chain, "--assignment", assignment,
-    "--outcome", "changed", "--", "Raised contrast to 7 while keeping the new green.",
+    "--report", JSON.stringify({attempt:1,parts:[{key:chain+".1.1",outcome:"changed",items:["contrast"],
+      reason:"The new contrast value is 7.",commits:[git("rev-parse","HEAD")]}]}),
+    "--", "Raised contrast to 7 while keeping the new green.",
   ], { encoding: "utf8", timeout: 15_000 });
   assert.ok(JSON.parse(result).ok);
 }

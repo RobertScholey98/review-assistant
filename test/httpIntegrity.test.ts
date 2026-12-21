@@ -43,7 +43,7 @@ async function assigned(approved = false, unnamed = false) {
   const service = ctx.server.service;
   if (approved) await act(ctx, id, { kind: "approve", item: "app-constants" as ItemId });
   const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", root + "/chains", { about: { kind: "item", item: "app-constants" }, text: "Make borders lighter" }));
-  await act(ctx, id, { kind: "send_round", batchToken: (await view(ctx, id)).batchToken });
+  await act(ctx, id, { kind: "send_round", operation:crypto.randomUUID(), batchToken: (await view(ctx, id)).batchToken });
   await service.idle();
   const planner = ctx.bridge.started.at(-1)!.thread;
   ctx.bridge.namesRuns = !unnamed;
@@ -73,7 +73,25 @@ it.each(["answer", "delayed answer", "unnamed"])("binds the verified %s turn to 
       }
       return { ok: true, data: { action: "answer", request: "q", status: "recorded" } };
     };
-    expect((await service.control(id, n, { action: "answer", request: "q", answers: { colour: "blue" } })).ok).toBe(true);
+    const read=ctx.bridge.activity.bind(ctx.bridge);
+    let summary="Colour?";
+    ctx.bridge.activity=async t=>{
+      const response=await read(t);
+      if(!response.ok || !response.data.session || t!==writer) return response;
+      return {ok:true,data:{...response.data,session:{...response.data.session,requests:[{
+        kind:"question",id:"q",run:first.run,at:"then",answerable:true,summary,reason:null,questions:[],
+      }]}}};
+    };
+    const expected=async()=>{
+      const state=await service.activity(id,n);
+      if(!state.ok) throw Error(state.error.message);
+      return state.data.session!.requests[0]!.expected!;
+    };
+    const stale=await expected();
+    summary="Choose colour";
+    const answer={action:"answer" as const,request:"q",answers:{colour:"blue"}};
+    expect((await service.control(id,n,{...answer,expected:stale})).ok).toBe(false);
+    expect((await service.control(id,n,{...answer,expected:await expected()})).ok).toBe(true);
     if (mode === "delayed answer") await service.pollAsks();
     expect((await service.reply(id, { thread: writer, chain, text: "Old turn" }, first)).ok).toBe(false);
   } else {

@@ -1,3 +1,5 @@
+import { digest } from "../decisions/ranges";
+import { actOnPart } from "../requests/actions";
 import { advanceDocument } from "./basis";
 import {
   fail,
@@ -82,6 +84,10 @@ export class ReviewActions {
     const done = await (action.kind === "check" ? run() : this.#ctx.inTurn(id, run));
     if (!done.ok) return done;
     const view = await this.#host.views.view(id);
+    if(view.ok && action.kind==="send_round" && action.operation) {
+      const receipt=this.#ctx.store.parts.replay<import("../requests/types").Receipt>(id,action.operation,action);
+      if(receipt) return ok({...view.data,receipt});
+    }
     if (!view.ok || !done.data) return view;
     if ("restored" in done.data) return ok({ ...view.data, fixAccepted: done.data });
     const { item, expected } = done.data;
@@ -94,7 +100,7 @@ export class ReviewActions {
     if (!Object.hasOwn(this.#handlers, action.kind)) return fail("invalid_action", "Unknown review action.");
     if (review.settledAt !== null && !ALLOWED_WHEN_SETTLED[action.kind]) return fail("invalid_action", SETTLED_REFUSAL);
     if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") {
-      if (action.kind === "request_chain") return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
+      if (action.kind === "request_chain" || action.kind==="part" && "action" in action && action.action==="follow_up") return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
       if (action.kind === "send_round" || action.kind === "retry_round")
         return fail("invalid_action", "This review is read-only. Copy your proposed feedback for the author.");
     }
@@ -167,16 +173,71 @@ export class ReviewActions {
       return ok(null);
     },
 
+    treatment:async(review,project,action)=>{
+      const {id}=review,{store}=this.#ctx;
+      const replay=store.parts.replay(id,action.operation,action);
+      if(replay===false) return fail("invalid_action","That operation belongs to a different decision.");
+      if(replay) return ok(null);
+      const live=await this.#reads.liveOf(review,project,true);
+      const viewed=await this.#host.views.view(id);
+      if(!viewed.ok) return viewed;
+      const file=viewed.data.files.find(f=>f.path===action.path);
+      const gap=file?.gap;
+      if(!file || !gap || gap.expected!==action.expected || (action.decision==="undo")!==!!gap.treatment ||
+         !await this.#reads.stillCurrent(review,project,live)) return fail("invalid_action","The change or its explanation moved. Inspect it again.");
+      if(action.decision!=="undo" && !file.coverage?.approved) return fail("invalid_action","Inspect the entire change before recording a direct decision.");
+      const next=(await this.#reads.reconciliation.files(id,project.repoPath,live,[{...file,gap:undefined}]))[0]?.gap;
+      if(next?.expected!==action.expected || !await this.#reads.stillCurrent(review,project,live)) return fail("invalid_action","The inspection changed. Check the current evidence.");
+      const at=this.#ctx.at();
+      store.transaction(()=>{
+        store.records.set(id,"direct",gap.key,action.decision==="undo"?null:{
+          path:file.path,blocks:gap.blocks,metadata:gap.metadata,at,kind:action.decision,reason:action.reason,
+        });
+        store.parts.remember(id,{operation:action.operation,entries:[]},action,at);
+        store.advanceDecision(id);
+      });
+      this.#ctx.changed(id);
+      return ok(null);
+    },
+    part: async (review,project,action) => {
+      const live = await this.#reads.liveOf(review,project,true);
+      if(live.git.kind==="ok" && !await this.#reads.stillCurrent(review,project,live))
+        return fail("invalid_action","The comparison moved. Check the request against the current code.");
+      const {store}=this.#ctx;
+      const result = store.transaction(() => {
+        const previous=store.parts.get(review.id,action.key);
+        const result=actOnPart(store,review.id,action,live.git,this.#ctx.at());
+        const next=store.parts.get(review.id,action.key);
+        if(result.ok && next && next.version!==previous?.version) this.#reads.reconciliation.resolved(review.id,next,live);
+        return result;
+      });
+      if (result.ok) {
+        this.#ctx.changed(review.id);
+        if (action.action === "follow_up") await this.#host.rounds.noteRequests(review,project);
+      }
+      return result;
+    },
     request_chain: async (review, project, action) => {
       const result = await this.#host.chains.act(review, action);
       if (result.ok) await this.#host.rounds.noteRequests(review, project);
       return result;
     },
 
-    approve_chain: (review, project, action) => {
+    approve_chain: async (review, project, action) => {
       // An explicit fix token accepts the shown commits and may restore the item's approval. Without one it only resolves.
       const fix = action.fix;
-      if (fix === undefined) return this.#host.chains.act(review, action);
+      if (fix === undefined) {
+        const part=this.#ctx.store.parts.forChain(review.id,action.chain).find(p=>p.state==="open");
+        if(!part) return this.#host.chains.act(review, action);
+        const live=await this.#reads.liveOf(review,project,true);
+        if (live.git.kind !== "ok" || action.expected.comparison !== digest(live.git) ||
+            !await this.#reads.stillCurrent(review, project, live))
+          return fail("invalid_action", "The comparison changed. Check the latest code before resolving.");
+        return this.#host.chains.act(review,action,()=>{
+          const decided=this.#ctx.store.parts.get(review.id,part.key);
+          if(decided) this.#reads.reconciliation.resolved(review.id,decided,live);
+        });
+      }
       if (typeof fix !== "string" || fix === "") return fail("usage", "a fix is accepted with the token its preview gave");
       return this.#host.fixes.acceptFix(review, project, action.chain, fix);
     },
@@ -185,7 +246,12 @@ export class ReviewActions {
     ask_chain: (review, _, action) => this.#host.asks.act(review, action),
     retry_ask: (review, _, action) => this.#host.asks.act(review, action),
     send_round: (review, project, action) => this.#host.planning.planBatch(review, project, action),
-    retry_round: (review, project, action) => this.#host.rounds.act(review, project, action),
+    retry_round: (review, project, action) => {
+      const tasks = this.#ctx.store.coordination.assignments(review.id, action.round);
+      if (tasks.length && digest(tasks.flatMap(a => a.expected ?? [])) !== digest(action.expected ?? []))
+        return fail("invalid_action", "The assignment changed. Check the latest attempt in Activity.");
+      return this.#host.rounds.act(review, project, action);
+    },
     send_sync: (review, project, action) => this.#host.rounds.act(review, project, action),
     send_tighten: (review, project, action) => this.#host.rounds.act(review, project, action),
   };

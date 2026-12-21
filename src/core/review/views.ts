@@ -1,7 +1,9 @@
+import { digest } from "../decisions/ranges";
 import {
   fail,
   ok,
   type ChainN,
+  type ChainExpectation,
   type ChangedFor,
   type ChapterView,
   type FileChange,
@@ -35,11 +37,12 @@ import { verificationTarget, decisionState } from "./readiness";
 import type { ReviewSettings } from "./settings";
 import type { ChangePlanning } from "./planning";
 import { reviewAttention } from "./attention";
+import { requestBatch } from "./requests";
 
 type Host = {
   readonly asks: Pick<Asks, "clarification" | "status" | "view">;
   readonly rounds: Pick<Rounds, "chore" | "coordination" | "statuses" | "view">;
-  readonly coverage: Pick<Coverage, "citedSource" | "files">;
+  readonly coverage: Pick<Coverage, "citedSource" | "cachedSource" | "files">;
   readonly sessions: Pick<ReviewSessions, "key" | "list">;
   readonly chains: Pick<Chains, "listed" | "origin" | "views">;
   readonly learn: Pick<Learn, "chats" | "list">;
@@ -86,7 +89,9 @@ export class ReviewViews {
       ready: items.some((i) => i.content.chapter === c.n),
       files: files.filter((f) => f.items.some((item) => chapterOf.get(item) === c.n)).length,
     }));
-    return { files, chapters };
+    // Use the same part versions for file evidence and the conversation list.
+    const parts = this.#ctx.store.parts.all(id);
+    return { files: await this.#reads.reconciliation.files(id, repo, live, files, parts), chapters, parts };
   }
 
   /** One pass. Completion includes this in a larger consistent read. */
@@ -99,16 +104,19 @@ export class ReviewViews {
     const items = this.#reads.items(id);
     const threads = await this.#reads.threads(id, project.repoPath, live);
     const chains = this.#ctx.store.reviewChains(id);
-    const listings = await this.#reads.listings(id, project.repoPath, live, items, threads, commentedItems(chains.flatMap(standOf)));
+    const listings = await this.#reads.listings(id, project.repoPath, live, items, threads, commentedItems(this.#ctx.store.itemChainStands(id)));
 
-    const { files, chapters } = await this.#structure(id, project.repoPath, live, items);
+    const [{ files, chapters, parts }, { impacts, notes: impactNotes }] = await Promise.all([
+      this.#structure(id, project.repoPath, live, items),
+      scanImpacts(this.#ctx.store, this.#ctx.git, project.repoPath, id, live, listings,
+        (path, blob) => this.#host.coverage.cachedSource(project.repoPath, live, path, blob)),
+    ]);
     const toSync = syncOf(items, listings, live);
     const titles = titlesOf(items);
     const statuses = this.#host.rounds.statuses(review, chains);
     const agent = this.#host.settings.agent(id);
     const runState = review.settledAt === null && this.#host.verification.hasRuns(id)
       ? await this.#host.verification.view(verificationTarget(review, live, project)).catch(() => null) : null;
-    const { impacts, notes: impactNotes } = await scanImpacts(this.#ctx.store, this.#ctx.git, project.repoPath, id, live, listings);
     const sessions = this.#host.sessions.list(id);
     const coordination = withCurrentWriters(this.#host.rounds.coordination(id), sessions);
     const setup = !review.settledAt
@@ -120,7 +128,17 @@ export class ReviewViews {
     const whole = chains.some((chain) => chain.anchor.kind === "review") ? (await this.#reads.touched(id, project.repoPath, live, items, chains)).touched : new Map<ChainN, readonly ItemId[]>();
     const orchestrator = this.#host.settings.orchestrator(id);
     const planning = this.#ctx.store.openRequests(id) ? this.#host.planning.planningState(id) : null;
+    const batch = requestBatch(this.#ctx.store, id, chains, parts);
+    const origins = this.#ctx.store.records.all(id, "origin");
+    const comparison = digest(live.git);
+    const decorate = <T extends { n: ChainN; expected?: ChainExpectation }>(row: T) => {
+      const origin = origins.get(String(row.n));
+      return { ...row, expected: { ...row.expected!, comparison }, ...(origin && { origin }) };
+    };
     const view: ReviewView = {
+      ...(this.#ctx.recovery.classicActivity && {classicActivity:true}),
+      ...(this.#ctx.recovery.pauseRequests && {requestsPaused:true}),
+      requestBasis: comparison,
       review,
       project: { id: project.id, name: project.name, repoPath: project.repoPath },
       ...(orchestrator?.ok && { orchestrator: orchestrator.data }),
@@ -128,7 +146,7 @@ export class ReviewViews {
       privateRuntime: true,
       sessions,
       agentSetup: setup,
-      batchToken: pendingToken(id, live, chains),
+      batchToken: pendingToken(id, live, chains,this.#ctx.store),
       ...(agent.ok ? { agent: agent.data } : {}),
       learning: this.#host.learn.list(review, live),
       chats: this.#host.learn.chats(review),
@@ -164,8 +182,9 @@ export class ReviewViews {
         statuses,
         (chain) => this.#host.asks.view(review, chain),
         (chain) => (whole.get(chain) ?? []).map((item) => ({ id: item, title: titles.get(item) ?? item })),
-      ).map((c) => this.#origin(id, c)),
-      itemChains: this.#host.chains.listed(chains, statuses, (chain) => this.#host.asks.view(review, chain), contentsOf(items)).map((c) => this.#origin(id, c)),
+        batch,
+      ).map(decorate),
+      itemChains: this.#host.chains.listed(chains, statuses, (chain) => this.#host.asks.view(review, chain), contentsOf(items), batch).map(decorate),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#host.rounds.chore(review, "sync") },
       tighten: this.#host.rounds.chore(review, "tighten"),
     };
@@ -194,7 +213,7 @@ export class ReviewViews {
     const content = this.#reads.content(id, row);
     const all = await this.#reads.threads(id, project.repoPath, live);
     const chains = this.#ctx.store.reviewChains(id);
-    const [listing] = await this.#reads.listings(id, project.repoPath, live, [{ row, content }], all, commentedItems(chains.flatMap(standOf)));
+    const [listing] = await this.#reads.listings(id, project.repoPath, live, [{ row, content }], all, commentedItems(this.#ctx.store.itemChainStands(id)));
     if (listing === undefined) return fail("internal", "the item could not be read");
     const threads = this.#reads.threadViews(
       review,
@@ -242,7 +261,7 @@ export class ReviewViews {
         this.#host.rounds.statuses(review, chains),
         (chain) => this.#host.asks.view(review, chain),
         (chain) => (touched.get(chain) ?? []).map(titled),
-      ).map((c) => this.#origin(id, c)),
+      ).map((c) => this.#origin(id, { ...c, expected: { ...c.expected!, comparison: digest(live.git) } })),
       changedFor,
     });
   }

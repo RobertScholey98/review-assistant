@@ -502,14 +502,16 @@ try {
   await until(() => page.evaluate(() => !document.getAnimations().some((a) => a instanceof CSSTransition && a.playState === "running")), "the sidebar to stand still");
   await tidy("after a reload");
   assert.equal(await f("[data-chat-editor]").innerText(), "Half a question");
-  // Messages is one page and has no panes to move. Coming back finds them where they were.
-  await page.getByRole("button", { name: /Messages/ }).first().click();
+  // The saved comments route stays accessible via Activity in both layouts.
+  assert.equal(await page.getByRole("button", {name:/^Messages/}).count(),0);
+  await click("[data-activity-open]");
+  await click("[data-all-comments]");
   await f("[data-review-page=comments]").waitFor();
   assert.equal(await f("[data-pane-grip]").count(), 0);
   await click('[data-item-row="zero-threshold"]');
   // Choosing an item closes the Diff, as it always has.
   await click("[data-pane-toggle=diff]");
-  await ordered(left.order, "coming back from Messages");
+  await ordered(left.order, "returning from All comments");
   await drop(await middle(grip("browser")), "browser", "chat", "after");
   await drop(await middle(grip("review")), "review", "diff", "before");
   assert.deepEqual((await layout()).panes.map((p) => Math.round(p.width)), usual.panes.map((p) => Math.round(p.width)), "the usual order has its own widths still");

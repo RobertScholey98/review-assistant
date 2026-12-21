@@ -70,7 +70,7 @@ describe("automatic review orchestration", () => {
     await request("Update the guide for published values");
     const send = async () => {
       const view = await read(service.view(id));
-      await read(service.act(id, { kind: "send_round", batchToken: view.batchToken }));
+      await read(service.act(id, { kind: "send_round", operation:crypto.randomUUID(), batchToken: view.batchToken }));
       await service.idle();
       return bridge.started.at(-1)!;
     };
@@ -148,6 +148,8 @@ describe("automatic review orchestration", () => {
     const { service, bridge, send, complete } = await pending();
     service.setPrefs({ settings: { allowedWriters: options } });
     await send();
+    await complete("malformed");
+    await complete("malformed");
     const invalid = await complete(JSON.stringify({ ...routed, writers: ["w1", "w3"] }));
     expect(invalid.batchPlanning?.state).toBe("failed");
     expect(invalid.rounds.open).toHaveLength(3);
@@ -156,7 +158,7 @@ describe("automatic review orchestration", () => {
     const stale = await complete(JSON.stringify(routed));
     expect(stale.batchPlanning?.state).toBe("failed");
     expect(stale.rounds.open).toHaveLength(3);
-    expect(bridge.started).toHaveLength(3);
+    expect(bridge.started).toHaveLength(5);
   });
 
   it("holds only incompatible requests and plans the next send against open work", async () => {
@@ -186,43 +188,43 @@ describe("automatic review orchestration", () => {
     await request("Keep this unrelated request pending");
     const before = await read(service.view(id));
     const only = { chain, seq: 3 };
-    const action = { kind: "send_round" as const, batchToken: before.batchToken, only, plan: "Use the API names." };
+    const action = { kind: "send_round" as const, operation:crypto.randomUUID(), batchToken: before.batchToken, only, plan: "Use the API names." };
     await read(service.act(id, action));
     await service.idle();
     const prompt = bridge.started.at(-1)!.message;
     expect(prompt).toContain("Include the API documentation");
     expect(prompt).not.toContain("Keep this unrelated request pending");
+    await complete("invalid");
+    await complete("invalid");
     const failed = await complete("invalid");
     expect(failed.batchPlanning).toMatchObject({ state: "failed", batch: action });
-    await read(service.act(id, failed.batchPlanning!.batch));
+    await read(service.act(id, {...action,operation:crypto.randomUUID()}));
     await service.idle();
     expect(bridge.started.at(-1)!.message).toBe(prompt);
     const sent = await complete('{"groups":[["1.3"]],"conflicts":[]}');
     expect(sent.rounds.open.map(r => r.chain)).toEqual([4]);
   });
 
-  it("leaves requests pending on invalid plans, late edits, failed starts and restart", async () => {
+  it("keeps a failed selection pending and reattaches an accepted plan after restart", async () => {
     const { service, bridge, id, open, send, complete, request } = await pending();
     await send();
+    await complete("invalid");
+    await complete("invalid");
     const invalid = await complete('{"groups":[["1.1"]],"conflicts":[]}');
     expect(invalid.batchPlanning?.state).toBe("failed");
     expect(invalid.rounds.open).toHaveLength(3);
-    await send();
-    await request("Adjust the report title");
-    const stale = await complete('{"groups":[["1.1","2.1","3.1"]],"conflicts":[]}');
-    expect(stale.batchPlanning?.state).toBe("failed");
-    expect(stale.rounds.open).toHaveLength(4);
     bridge.startMode = "fail";
     await send();
     expect((await read(service.view(id))).batchPlanning?.state).toBe("failed");
     bridge.startMode = "deliver";
     await send();
+    await request("Adjust the report title");
     await service.close();
     services.delete(service);
     const reopened = open();
     const after = await read(reopened.view(id));
-    expect(after.batchPlanning).toMatchObject({ state: "failed", problem: expect.stringContaining("interrupted") });
-    expect(after.rounds.open).toHaveLength(4);
+    expect(after.batchPlanning?.state).toBe("planning");
+    expect(after.rounds.open.map(r=>r.chain)).toEqual([4]);
     expect(after.coordination?.assignments ?? []).toEqual([]);
     expect(bridge.started.slice(1).every(s => s.agent?.access === "read-only")).toBe(true);
   });

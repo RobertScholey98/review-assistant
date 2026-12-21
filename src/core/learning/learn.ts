@@ -37,6 +37,7 @@ import {
 import { T3Watch, type Watched } from "../watch";
 import { cite, fromDive, LEARN_MAX, leftBehind, nearQuotes, readEdits, readSuggestions, readWritten, revised, written, type At, type Change, type Draft, type Edit } from "./document";
 import { originOf, seenAt } from "./origin";
+import { digest } from "../decisions/ranges";
 import { CHAT_BYTES, CHAT_FILES, CHAT_IMAGE_BYTES, chatAnswer, chatWords, isChatImage, type ChatFile, type ChatUpload, type ChatMessage, type ChatAction, type ChatThread } from "./chat";
 import { chatPrompt, learnPrompt, suggestPrompt, type LearnJob, type Refused, type Subject } from "./prompt";
 import { answerOf, deliveredOf, NO_ANSWER, runStand, sourceFor, startReadOnly, type Starter } from "./session";
@@ -197,7 +198,8 @@ export class Learn {
       item: row.source.about.kind === "review" ? null : row.source.about.item,
       turns: row.questions.map(q => {
         const blocked = q.state.kind === "working" && q.state.thread && runStand(this.#watch.reading(`${keyOf(review.id, row.n)}:${q.n}`), null) === "blocked" ? q.state.thread : null;
-        return { ...q.chat!, n: q.n, read: q.read, state: blocked ? { kind: "blocked", thread: blocked } : q.state };
+        const promotion=q.chat?.answer && q.chat.suggestion ? digest([review.id,row.n,q.n,q.chat.key,q.chat.answer,q.chat.suggestion,q.read,q.chat.itemRevision]) : undefined;
+        return { ...q.chat!, promotion, n: q.n, read: q.read, state: blocked ? { kind: "blocked", thread: blocked } : q.state };
       }),
     }));
   }

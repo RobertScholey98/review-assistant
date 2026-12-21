@@ -137,6 +137,10 @@ export class Reviews {
     this.#blobs = new ReviewBlobs(this.#ctx, options.blobsDir);
     this.#sessions = new ReviewSessions({
       bridge: options.bridge, store: this.#ctx.store, closed: () => this.#ctx.closed, changed: (id) => this.#ctx.changed(id),
+      writerAccess:id=>{
+        const current=this.#ctx.found(id);
+        return !!current && (!this.#ctx.store.records.get(id,"settings","inheritedWrite") || this.#projects.writerAccess(current.project)==="write");
+      },
       writerSettings: () => {
         const { allowedWriters, modelGuidance } = this.#settings.current().settings;
         return { allowedWriters, modelGuidance };
@@ -173,6 +177,7 @@ export class Reviews {
       item: (review, item) => this.#reads.itemContent(review, item),
     });
     this.#rounds = new Rounds({
+      pauseRequests:this.#ctx.recovery.pauseRequests,
       guidance: id => {
         const review = this.#ctx.store.review(id);
         return review ? guidance(this.#settings.current().settings, review.projectId) : "";
@@ -282,6 +287,7 @@ export class Reviews {
       asks: this.#asks,
     });
     this.#feedback = new ReviewFeedback(this.#ctx, this.#reads, {
+      planning:this.#planning,
       rounds: this.#rounds,
       asks: this.#asks,
       chains,
@@ -444,8 +450,15 @@ export class Reviews {
     return this.#sessionActions.session(id, key);
   }
 
-  control(id: ReviewId, key: string | ThreadN, action: SessionControl) {
+  control(id: ReviewId, key: string | ThreadN, action: import("./bridge/session").DisplayedControl) {
     return this.#sessionActions.control(id, key, action);
+  }
+
+  topics(id:ReviewId, input:import("./requests/topics").TopicQuery) {
+    if (!this.#ctx.store.review(id)) return this.#ctx.missing(id);
+    const result=this.#ctx.store.inbox.query(id,input);
+    if(result.ok && input.kind==="rename") this.#ctx.changed(id);
+    return result;
   }
 
   journal(id: ReviewId, before?: number) {
@@ -648,7 +661,7 @@ export class Reviews {
     return this.#publication.context(id, asked);
   }
 
-  reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome }, grant?: MutationGrant): Promise<Result<ReplyResult>> {
+  reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome; report?:string }, grant?: MutationGrant): Promise<Result<ReplyResult>> {
     return this.#ctx.inTurn(id, () => this.#publication.reply(id, input, grant));
   }
 

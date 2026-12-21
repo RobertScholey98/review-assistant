@@ -202,7 +202,9 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
     setError("");
     setNotice("");
     try {
-      const response = await api.control(review, target, action);
+      const expected=action.action!=="interrupt" ? requests.find(r=>r.id===action.request)?.expected:undefined;
+      if(action.action!=="interrupt" && !expected) return setError("Refresh the current prompt before responding.");
+      const response = await api.control(review, target, action.action==="interrupt"?action:{...action,expected:expected!});
       if (!response.ok) return setError(response.error.message);
       const ack = response.data;
       if (ack.action === "interrupt") {

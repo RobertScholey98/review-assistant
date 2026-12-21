@@ -1,5 +1,6 @@
 import type { ReviewSessions } from "../bridge/registry";
-import type { SessionControl } from "../bridge/session";
+import {digest} from "../decisions/ranges";
+import type { DisplayedControl } from "../bridge/session";
 import { SETTLED_REFUSAL } from "../conversation";
 import type { CoordinationAction } from "../coordination/types";
 import type { Rounds } from "../rounds";
@@ -18,15 +19,43 @@ export class SessionActions {
     this.#rounds = rounds;
   }
 
-  session(id: ReviewId, key: string) { return this.#sessions.activity(id, key); }
+  async session(id: ReviewId, key: string):Promise<Result<SessionActivity>> {
+    const read=await this.#sessions.activity(id,key);
+    if(!read.ok || !read.data.session?.requests.length) return read;
+    const {session}=read.data;
+    const {store}=this.#ctx;
+    const active=session.activeRun??session.runs[0]?.id;
+    const assignments=store.coordination.assignments(id).flatMap(a=>{
+      const attempt=store.coordination.attempts(a.id).at(-1);
+      if(!attempt?.threadId || this.#sessions.key(id,attempt.threadId)!==key || (active && attempt.run && attempt.run!==active)) return [];
+      return [{assignment:a.id,attempt:attempt.n,run:attempt.run,state:a.state,
+        requests:store.coordination.requestsIn(a.id).map(r=>({chain:r.chain,seq:r.seq,
+          versions:store.parts.forChain(id,r.chain).filter(p=>p.seq===r.seq).map(p=>p.expected)}))}];
+    });
+    const topics=[...new Set(assignments.flatMap(a=>a.requests.map(r=>r.chain)))];
+    const requests=session.requests.map(r=>{
+      const run=r.run??active;
+      const answerable=r.answerable && !!run && (!active || run===active);
+      return {...r,answerable,topics,expected:digest([id,key,active,run,r,assignments,store.review(id)?.settledAt])};
+    });
+    return ok({...read.data,session:{...session,requests}});
+  }
 
-  async control(id: ReviewId, key: string | ThreadN, action: SessionControl) {
+  async control(id: ReviewId, key: string | ThreadN, action: DisplayedControl) {
     if (typeof key === "number") {
       const thread = this.#ctx.store.thread(id, key)?.threadId;
       if (!thread) return fail("not_found", "This session does not belong to this review.");
       key = this.#sessions.key(id, thread);
     }
-    return this.#sessions.control(id, key, action);
+    if(action.action==="interrupt") return this.#sessions.control(id,key,action);
+    const {expected,...control}=action;
+    const latest=await this.session(id,key);
+    if(!latest.ok) return latest;
+    const request=latest.data.session?.requests.find(r=>r.id===action.request);
+    if(!request?.answerable || request.expected!==expected ||
+      (control.action==="answer")!==(request.kind==="question"))
+      return fail("invalid_action","The run, request or affected work changed. Check the latest prompt in Activity.");
+    return this.#sessions.control(id, key, control);
   }
 
   journal(id: ReviewId, before?: number) {
@@ -46,7 +75,7 @@ export class SessionActions {
     // Look up the id on this review. A request cannot supply an arbitrary provider session.
     const row = this.#ctx.store.thread(id, n);
     if (!row?.threadId) return fail("not_found", "This review has no running or recorded session for that thread.");
-    return this.#sessions.activity(id, this.#sessions.key(id, row.threadId));
+    return this.session(id, this.#sessions.key(id, row.threadId));
   }
 
   async coordinate(id: ReviewId, action: CoordinationAction): Promise<Result<null>> {

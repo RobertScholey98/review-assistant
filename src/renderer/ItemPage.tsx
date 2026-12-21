@@ -399,9 +399,11 @@ export function ItemPage({
   const compact = (item.files.length <= 1);
   const showProvenance = false;
   const context = showProvenance || !!page.onFile.length || !!tags.length;
-  const discussion = !!(page.gone.length || item.chains.length || (inlineQuestions && page.needs));
+  const hasLinkedRequest=[...review.chains,...review.itemChains].some(c=>c.parts?.some(p=>
+    (p.state==="open" || p.state==="resolved") && p.targets.some(t=>t.item===item.id)));
+  const discussion = !!(hasLinkedRequest || page.gone.length || item.chains.length || (inlineQuestions && page.needs));
   const draft = commentDraftsOf(review.review.id).has(draftKey({ kind: "item", item: item.id }));
-  const comments = page.comments && (!continuous || active || discussion || draft);
+  const comments = (hasLinkedRequest || page.comments) && (!continuous || active || discussion || draft);
   const outline = page.outline.filter(({ target }) => {
     if (target === "[data-on-file]") return context;
     if (target === "[data-comments]") return comments;
@@ -587,6 +589,7 @@ export function ItemPage({
                 </p>
               )}
 
+              <SourceLinks section="summary" />
               <SourceLinks />
             </section>
 

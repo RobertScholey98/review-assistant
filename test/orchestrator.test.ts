@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRouting, planningInput, routingPrompt } from "../src/core/coordination/orchestrator";
+import { parseRouting, planningInput, routingPrompt, routingCurrent } from "../src/core/coordination/orchestrator";
 import { uiPrefsPatch } from "../src/core/prefs";
 import { plan } from "../src/core/coordination/plan";
 import type { PlannedRequest } from "../src/core/coordination/types";
@@ -22,6 +22,16 @@ describe("review orchestrator protocol", () => {
       expect(parseRouting(JSON.stringify({ groups: complete, conflicts: [{ ...conflict, why: "Incompatible." }] }), input, review)).toBeNull();
     expect(parseRouting(JSON.stringify({ groups: complete, conflicts: [], command: "do more" }), input, review)).toBeNull();
     expect(parseRouting("looks good", input, review)).toBeNull();
+  });
+
+  it("accepts only unrelated departures while a plan is pending", () => {
+    const route = (extra = {}) => parseRouting(JSON.stringify({groups,conflicts:[],...extra}), input, review)!;
+    const smaller = planningInput(review,outgoing,[]);
+    expect(routingCurrent(review,route(),smaller)).toBe(true);
+    expect(routingCurrent(review,route(),planningInput(review,outgoing,[...open,request(5)]))).toBe(false);
+    expect(routingCurrent(review,route(),planningInput(review,[request(1,1,"Changed")],[]))).toBe(false);
+    expect(routingCurrent(review,route({conflicts:[{a:"1.1",b:"4.1",why:"Incompatible."}]}),smaller)).toBe(false);
+    expect(routingCurrent(review,route({dependencies:[{after:"2.1",before:"4.1"}]}),smaller)).toBe(false);
   });
 
   const low = { provider: "codex", model: "test", effort: "low" } as const;

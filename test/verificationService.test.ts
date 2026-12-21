@@ -90,6 +90,9 @@ it("finishes a review only with the suites it requires now, and ties the receipt
     const view = read(await service.view(review));
     for (const { id, decisionToken } of view.items) read(await service.act(review, { kind: "approve", item: id, expected: decisionToken }));
     for (const file of read(await service.view(review)).files) read(await service.mark(review, { kind: "file", path: file.path, fingerprint: file.fingerprint!, previous: file.coverage!.selection, value: "all" }));
+    const file=read(await service.view(review)).files[0]!;
+    read(await service.act(review,{kind:"treatment",decision:"direct",operation:crypto.randomUUID(),path:file.path,
+      expected:file.gap!.expected,reason:"Checked the constant is 12."}));
     expect((await verify()).readiness).toEqual({ ready: true, blockers: [] });
 
     await verify({ kind: "require_tests", plan: "test:unit", required: true });

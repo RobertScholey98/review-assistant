@@ -100,6 +100,7 @@ export const SETTLED_TO_AUTHOR = "This review is settled, so it takes no reply. 
 
 /** What the rounds need of the service they are part of. */
 export type RoundsHost = {
+  readonly pauseRequests?:boolean;
   readonly guidance?: (review: ReviewId) => string;
   readonly managed: import("./bridge/registry").WriterSessions;
   readonly store: Store;
@@ -157,6 +158,8 @@ export class Rounds {
     this.#lanes = new Lanes(host.track);
     this.#coordination = host.store.coordination;
     this.#delivery = new Delivery({
+      at: () => this.#at(),
+      pauseRequests:host.pauseRequests,
       store: host.store,
       bridge: host.bridge,
       managed: host.managed,
@@ -172,7 +175,6 @@ export class Rounds {
       ].filter(Boolean).join("\n\n"),
       started: (review, round, title, thread) => this.#writerStarted(review, round, title, thread),
       reached: (review, round, thread) => this.#handTo(review, round, thread),
-      recovered: (review, chain, thread, text) => this.#recovered(review, chain, thread, text),
     });
   }
 
@@ -219,17 +221,17 @@ export class Rounds {
     const assigned = this.#coordination.assignments(review.id).flatMap((assignment) => assignment.requests);
     const owed = ({ n, facts }: ChainRow, round: RoundN): boolean => {
       const mine = assigned.filter((request) => request.chain === n && request.round === round);
-      return mine.length === 0 ? chainReply(facts, new Set([round])) === "owed" : facts.approvedAt === null && mine.some(owesReply);
+      return mine.length === 0 ? chainReply(facts, new Set([round])) === "owed" : facts.approvedAt === null && mine.some(this.#owes);
     };
     const rows = (round: RoundN | null): RoundChain[] =>
       chains.flatMap((chain): RoundChain[] => {
-        const request = chain.facts.entries.findLast((entry) => entry.kind === "request" && entry.round === round);
+        const request = chain.facts.entries.findLast((entry) => entry.kind === "request" && entry.round === round && (round!==null || !this.#store.parts.selected(review.id,{chain:chain.n,seq:entry.seq})));
         if (request === undefined) return [];
         const { anchor } = chain;
         const latest = chainRound(chain.facts.entries);
         const item = anchor.kind === "review" ? null : { id: anchor.item, title: chain.goneAt === null ? (titles.get(anchor.item) ?? null) : null };
         const state = round === null ? "open" : chainState(chain.facts, latest === null ? null : (statuses.get(latest) ?? null), ask(chain));
-        return [{ chain: chain.n, item, words: roundWords(request.text), state, owed: round !== null && owed(chain, round) }];
+        return [{ chain: chain.n, item, words: roundWords(this.#store.parts.publicWords(review.id,chain.n,request.seq,request.text)), state, owed: round !== null && owed(chain, round) }];
       });
     const changes = new Set(this.#store.rounds(review.id).flatMap((round) => (round.kind === "changes" ? [round.n] : [])));
     return {
@@ -246,6 +248,9 @@ export class Rounds {
   }
 
   /** The requests a thread was assigned and no later ones, so that a chain's newer words wait for their own turn. */
+  #owes = (r:CoordinatedRequest) => owesReply(r) ||
+    (r.assignment !== null && this.#coordination.ledger.owesOnRetry(r.assignment,r.chain,r.seq));
+
   #assignedTo(review: ReviewId, thread: ThreadN, assignment: number | null = null): readonly CoordinatedRequest[] {
     const approved = new Set(this.#store.reviewChains(review).flatMap((chain) => (chain.facts.approvedAt === null ? [] : [chain.n])));
     return this.#coordination.requestsOf(review, thread, assignment).filter((request) => !approved.has(request.chain));
@@ -278,7 +283,7 @@ export class Rounds {
     if (review.settledAt !== null || !this.#answers(review.id, thread, all)) return { changes: false, sync: false, tighten: false };
     const facts = this.#store.reviewChains(review.id).map((chain) => chain.facts);
     return {
-      changes: this.#assignedTo(review.id, thread).some(owesReply) || [...this.#sentTo(review.id, thread)].some((n) => unanswered(facts, n) > 0),
+      changes: this.#assignedTo(review.id, thread).some(this.#owes) || [...this.#sentTo(review.id, thread)].some((n) => unanswered(facts, n) > 0),
       sync: Rounds.#choresOwed(all, thread, "sync").length > 0,
       tighten: Rounds.#choresOwed(all, thread, "tighten").length > 0,
     };
@@ -297,7 +302,7 @@ export class Rounds {
     const facts = chains.map((chain) => chain.facts);
     const whole = this.#sentTo(review.id, thread);
     const assigned = this.#assignedTo(review.id, thread);
-    const owedNow = assigned.filter(owesReply);
+    const owedNow = assigned.filter(this.#owes);
     const rounds = [
       ...new Set([...all.flatMap((round) => (round.kind === "changes" && whole.has(round.n) && unanswered(facts, round.n) > 0 ? [round.n] : [])), ...owedNow.flatMap((request) => request.round ?? [])]),
     ];
@@ -306,9 +311,12 @@ export class Rounds {
     if (rounds.length === 0 && sync.length === 0 && tighten.length === 0) return null;
     const owing = new Set(rounds);
     const [given] = assigned;
+    const parts = given?.assignment == null ? [] : this.#coordination.ledger.outstanding(given.assignment);
+    const attempt = given?.assignment == null ? undefined : this.#coordination.attempts(given.assignment).at(-1)?.n;
     const withheld = new Set(given?.assignment == null ? [] : this.#coordination.withheld(review.id, given.assignment).map(requestKey));
     return {
       ...(given?.assignment == null ? {} : { assignment: given.assignment }),
+      ...(parts.length && attempt ? {report:{attempt,parts:parts.map(({key,quote,items})=>({key,quote,items}))}} : {}),
       rounds,
       sync: sync.length === 0 ? null : { rounds: sync, ...work.sync },
       tighten: tighten.length === 0 ? null : { rounds: tighten, ...work.tighten() },
@@ -320,13 +328,17 @@ export class Rounds {
           about: anchor,
           itemTitle: item?.title ?? null,
           sectionHeading: anchorHeading(anchor, item),
-          // The explicit change carries its preceding conversation. Leave private imported notes,
-          // later unsent messages, answers to subsequent questions and the requests that are
-          // set aside or wait for another writer out of the assignment.
-          entries: assigned.length > 0
-            ? facts.entries.filter(entry => entry.kind !== "comment" && !withheld.has(requestKey({ review: review.id, chain: n, seq: entry.seq })) && (entry.seq <= last ||
-                (entry.kind === "reply" && entry.by.kind === "author" && entry.by.thread === thread)))
-            : facts.entries,
+          // Include the preceding questions disclosed in the Send preview.
+          // Drafts, imported notes and answers arriving later stay private.
+          entries: facts.entries.flatMap<typeof facts.entries[number]>(entry => {
+            if (entry.kind === "reply" && entry.by.kind === "author")
+              return !assigned.length || entry.seq <= last || entry.by.thread === thread ? [entry] : [];
+            if (entry.kind === "ask" || entry.kind === "reply")
+              return entry.seq < last ? [entry] : [];
+            if (entry.kind !== "request" || entry.round === null || (assigned.length && entry.seq > last) ||
+              withheld.has(requestKey({review:review.id,chain:n,seq:entry.seq}))) return [];
+            return [{...entry,text:this.#store.parts.publicWords(review.id,n,entry.seq,entry.text)}];
+          }),
           reply: assigned.length > 0 ? "owed" : chainReply(facts, owing),
           trailer: commentTrailer(review.id, n),
         })),
@@ -345,6 +357,8 @@ export class Rounds {
   reply(
     id: ReviewId,
     input: { readonly thread: ThreadId | null; readonly chain: ChainN; readonly text: string; readonly outcome?: ReplyOutcome | null; readonly assignment?: number | null },
+    report?:import("./requests/ledger").Submission,
+    accepted?:(warnings:readonly Issue[])=>void,
   ): Result<{ readonly review: ReviewSummary; readonly warnings: readonly Issue[]; readonly owed: readonly ChainN[]; readonly assignment?: number }> {
     if (input.thread === null) return fail("usage", outsideThread("review reply", "the review's author thread"));
     const review = this.#store.review(id);
@@ -365,23 +379,30 @@ export class Rounds {
     if (!mine && !asksAbout(chain.facts, sent)) return fail("invalid_action", `No round sent to this thread asks about chain ${chain.n}, so it takes no reply from here.`);
     const text = wordsOf(input.text);
     if (text === null) return fail("usage", WORDS_USAGE);
+    const warnings = replyIssues(text);
     const took = this.#store.transaction(() => {
       this.#store.insertChainEntry(id, chain.n, { kind: "reply", text, by: { kind: "author", thread: caller.n } }, this.#at());
+      if(report) {
+        const seq=this.#store.chain(id,chain.n)!.facts.entries.at(-1)!.seq;
+        this.#coordination.ledger.save(report,seq,this.#at());
+        this.#coordination.reported(report,seq);
+        accepted?.(warnings);
+        return report.assignment;
+      }
       return mine ? (this.#coordination.reply(id, caller.n, chain.n, this.#store.chain(id, chain.n)?.facts.entries.at(-1)?.seq ?? 0, text, input.outcome ?? null, assignment) ?? null) : null;
     });
     if (took !== null) this.#delivery.replied(took);
     this.#host.changed(id);
     // A chain-level reply cannot identify multiple entries. Preserve its words,
     // leave credit open in Activity and avoid asking the writer to repeat it.
-    const warnings = replyIssues(text);
-    if (assigned.filter(r => r.chain === chain.n).length > 1) warnings.push(issue("ambiguous_reply",
+    if (!report && (assigned.filter(r => r.chain === chain.n).length > 1 || assigned.some(r=>r.chain===chain.n && this.#coordination.ledger.forRequest(r).length>1))) warnings.push(issue("ambiguous_reply",
       "Saved the reply. Several requests share this conversation. Leave them for the reviewer to reconcile in Activity.", { severity: "warning" }));
-    const owed = chains.flatMap(({ n, facts }) => (n !== chain.n && (chainReply(facts, sent) === "owed" || assigned.some((request) => request.chain === n && owesReply(request))) ? [n] : []));
+    const owed = report?[]:chains.flatMap(({ n, facts }) => (n !== chain.n && (chainReply(facts, sent) === "owed" || assigned.some((request) => request.chain === n && this.#owes(request))) ? [n] : []));
     return ok({ review, warnings, owed, ...(assigned[0]?.assignment == null ? {} : { assignment: assigned[0].assignment }) });
   }
 
-  planningInput(id: ReviewId, only: SendBatch["only"]) {
-    return this.#delivery.planningInput(id, only);
+  planningInput(id: ReviewId, only: SendBatch["only"],send?:{ entries: import("./requests/types").Address[] }) {
+    return this.#delivery.planningInput(id, only,send);
   }
 
   // ---- what the user does ----
@@ -400,7 +421,7 @@ export class Rounds {
       if (!routing) return fail("invalid_action", "Plan the requests before assigning them.");
       const { only, batchToken } = action;
       const plan = action.plan;
-      return this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only), only, batchToken, plan, routing);
+      return this.#delivery.enrol(review, project, null, () => this.#store.takeOpenRound(id, this.#at(), only,routing.send?.id), only, batchToken, plan, routing);
     }
     if (action.kind === "retry_round" && this.#delivery.planned(id, action.round)) return this.#delivery.retryRound(review, project, action.round);
     if (action.kind === "retry_round") {
@@ -476,15 +497,6 @@ export class Rounds {
     this.#store.setAuthor(id, thread);
     this.#store.resendRound(id, n);
     this.#store.markRoundSent(id, n, thread, this.#at());
-  }
-
-  /**
-   * Stores a reply the app made from a commit. It counts as the author's, since it answers a request, and its words say
-   * where it came from. With no session known to have written the commit it takes the author's number, or 0 for none.
-   */
-  #recovered(id: ReviewId, n: ChainN, thread: ThreadN | null, text: string): number {
-    this.#store.insertChainEntry(id, n, { kind: "reply", text, by: { kind: "author", thread: thread ?? this.#store.author(id) ?? (0 as ThreadN) } }, this.#at());
-    return this.#store.chain(id, n)?.facts.entries.at(-1)?.seq ?? 0;
   }
 
   #writerStarted(id: ReviewId, n: RoundN, title: string, thread: ThreadId): ThreadN | null {

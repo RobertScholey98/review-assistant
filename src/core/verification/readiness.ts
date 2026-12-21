@@ -45,7 +45,8 @@ function decisions({ review, marks }: ReadinessFacts): Blocker[] {
     else if (approval.state === "none") blockers.push({ key: `item:${id}`, code: "item_unapproved", item: id, message: `"${title}" isn't approved.` });
     if (parked.get(id) === true) blockers.push({ key: `park:${id}`, code: "item_parked", item: id, message: `"${title}" is parked.` });
   }
-  for (const { path, fingerprint, coverage } of review.files) {
+  for (const { path, fingerprint, coverage,gap } of review.files) {
+    if(gap && !gap.treatment) blockers.push({key:"explain:"+gap.key,code:"unexplained",path,message:path+" · "+gap.reason+" Inspect it and record a decision, or update the explanation."});
     // Coverage already counts the marks. A server that sends none leaves only an exact whole-file mark to go by.
     if (coverage === undefined ? fingerprint !== undefined && whole.get(path) === fingerprint : coverage.approved) continue;
     blockers.push(

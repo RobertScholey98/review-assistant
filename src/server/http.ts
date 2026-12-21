@@ -107,13 +107,15 @@ const threadN = zBranded(z.number(), parseThreadN, "thread number");
 const diveN = zBranded(z.number(), parseDiveN, "dive number");
 const assignment = z.number().int().positive();
 const resolutionText = z.string().trim().min(1).max(8000);
+const assignmentVersion = z.string().min(1);
 const coordinationAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("release_session"), operation: assignment, confirmedStopped: z.literal(true) }),
   z.strictObject({ kind: z.literal("check"), assignment }),
-  z.strictObject({ kind: z.literal("cancel"), assignment }),
-  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, attempt: assignment.optional(), confirmedStopped: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("cancel"), assignment, expected: assignmentVersion }),
+  z.strictObject({ kind: z.enum(["retry", "restart"]), assignment, expected: assignmentVersion,
+    destination: z.strictObject({ branch: z.string().min(1), checkout: z.string().min(1) }).optional(), attempt: assignment.optional(), scopeToken: z.string().optional(), confirmedStopped: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("account_for_edits"), hold: assignment, note: resolutionText }),
-  z.strictObject({ kind: z.literal("acknowledge"), assignment, note: resolutionText }),
+  z.strictObject({ kind: z.literal("acknowledge"), assignment, expected: assignmentVersion, note: resolutionText }),
   z.strictObject({ kind: z.literal("resolve_conflict"), hold: assignment, resolution: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("both"), guidance: resolutionText }),
     z.strictObject({ kind: z.literal("keep"), request: z.strictObject({ review: zBranded(z.string(), parseReviewId, "review id"), chain: chainN, seq: assignment }) }),
@@ -122,6 +124,7 @@ const coordinationAction = z.discriminatedUnion("kind", [
 const roundN = zBranded(z.number(), parseRoundN, "round number");
 const sectionId = zBranded(z.string(), parseSectionId, "section of an item page");
 const chainExpectation = z.strictObject({
+  comparison: z.string().length(64).optional(),
   seq: z.number().int().positive(), version: z.string().length(64),
   requests: z.array(z.number().int().positive()), pending: z.array(z.number().int().positive()),
 });
@@ -149,6 +152,7 @@ const replyBody = z.strictObject({
   thread: callingThread, chain: chainN, text: z.string(),
   assignment: z.number().int().positive().optional(),
   outcome: z.enum(REPLY_OUTCOMES).optional(),
+  report:z.string().min(1).max(64000).optional(),
 });
 const missingBody = z.strictObject({ hashes: z.array(z.string()).max(10_000) });
 const importBody = z.strictObject({
@@ -200,10 +204,11 @@ const workspaceMark = z.discriminatedUnion("kind", [
   }),
 ]);
 const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
-const words = { text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
+const operation = z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/);
+const words = { shared:z.array(z.number().int().positive()).optional(), surface:z.enum(["item","review","activity"]).optional(),revision:z.number().int().positive().optional(), operation:operation.optional(), now:z.boolean().optional(), text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
 const conversation = z.union([
   z.strictObject({ ...words, about: chainAnchor, seen }),
-  z.strictObject({ ...words, chain: chainN }),
+  z.strictObject({ ...words, chain: chainN, seen }),
 ]);
 const chatPart = z.union([z.strictObject({ text: z.string().max(32000) }), z.strictObject({
   source: z.enum(["review","diff","chat"]), quote: z.string().min(1).max(8000), note: z.string().max(4000),
@@ -222,7 +227,7 @@ const chatAction: z.ZodType<import("../core/learning/chat").ChatAction> = z.disc
     files: z.array(z.uuid()).max(CHAT_FILES).optional(),
   }),
   z.strictObject({ kind: z.enum(["retry", "stop"]), item: itemId.nullable(), turn: z.number().int().positive() }),
-  z.strictObject({ kind: z.literal("comment"), item: itemId.nullable(), turn: z.number().int().positive(), target: itemId, text: z.string().trim().min(1).max(4000) }),
+  z.strictObject({ kind: z.literal("comment"), expected:z.string().regex(/^[0-9a-f]{64}$/),revision:z.number().int().positive(), item: itemId.nullable(), turn: z.number().int().positive(), target: itemId, text: z.string().trim().min(1).max(4000) }),
 ]);
 const learnStart = z.union([z.strictObject({ about: chainAnchor, seen }), z.strictObject({ dive: diveN })]);
 const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.discriminatedUnion("kind", [
@@ -238,7 +243,12 @@ const learnAction: z.ZodType<import("../core/learning/types").LearnAction> = z.d
 ]);
 /** The window makes one key for each click, so a click posted twice is one turn. */
 
+const partRef = { key: z.string().regex(/^[1-9]\d*\.[1-9]\d*\.[1-9]\d*$/), expected: sourceVersion };
+const partBase = { kind: z.literal("part"), operation, comparison: sourceVersion, ...partRef };
+const fragment = z.strictObject({label:z.string().trim().min(1).max(100),quote:z.string().min(1).max(4000)});
 const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserAction, { kind: K }>> } = {
+  treatment:z.strictObject({kind:z.literal("treatment"),operation,expected:sourceVersion,path:z.string().min(1).max(4096),
+    decision:z.enum(["direct","support","accepted","limited","undo"]),reason:z.string().trim().min(1).max(1200)}),
   approve: z.strictObject({ kind: z.literal("approve"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), confirmed: z.string().regex(/^[a-f0-9]{64}$/).optional(), advance: z.literal(true).optional() }),
   unapprove: z.strictObject({ kind: z.literal("unapprove"), item: itemId, expected: z.string().regex(/^[a-f0-9]{64}$/).optional(), restore: z.literal(true).optional() }),
   retry_start: z.strictObject({ kind: z.literal("retry_start"), thread: threadN }),
@@ -248,14 +258,21 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   set_refs: z.strictObject({ kind: z.literal("set_refs"), base: z.string(), tip: z.string() }),
   rename: z.strictObject({ kind: z.literal("rename"), title: z.string() }),
   settle: z.strictObject({ kind: z.literal("settle"), settled: z.boolean() }),
+  part: z.union([
+    z.strictObject({...partBase,action:z.enum(["resolve","reopen","withdraw","undo"]),reason:z.string().trim().max(1000).optional()}),
+    z.strictObject({...partBase,action:z.literal("follow_up"),text:z.string().trim().min(1).max(4000),item:itemId.optional(),seen}),
+    z.strictObject({...partBase,action:z.literal("target"),items:z.array(z.strictObject({item:itemId,revision:z.number().int().positive()})).max(100)}),
+    z.strictObject({...partBase,action:z.literal("split"),parts:z.array(fragment).min(2).max(16)}),
+    z.strictObject({...partBase,action:z.literal("merge"),others:z.array(z.strictObject(partRef)).min(1).max(16)}),
+  ]),
   request_chain: z.strictObject({ kind: z.literal("request_chain"), chain: chainN, text: z.string() }),
   approve_chain: z.union([
     z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, expected: chainExpectation }),
     z.strictObject({ kind: z.literal("approve_chain"), chain: chainN, fix: sourceVersion }),
   ]),
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN, expected: chainExpectation }),
-  send_round: z.strictObject({ kind: z.literal("send_round"), plan: z.string().trim().min(1).max(8000).optional(), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
-  retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN }),
+  send_round: z.strictObject({ kind: z.literal("send_round"), operation:operation.optional(), plan: z.string().trim().min(1).max(8000).optional(), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
+  retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN, expected: z.array(assignmentVersion).optional() }),
   send_sync: z.strictObject({ kind: z.literal("send_sync") }),
   send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
   ask_chain: z.strictObject({ kind: z.literal("ask_chain"), chain: chainN, text: z.string() }),
@@ -559,8 +576,24 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const control = params.control;
         const key = control.length === 64 ? control : parseThreadN(Number(control));
         if (key === null) return usage("Invalid session.");
-        const action = parseBody(sessionControlShape, body);
-        return action.ok ? service.control(id, key, action.data) : action;
+        const parsed=parseBody(z.object({expected:sourceVersion.optional()}).passthrough(),body);
+        if(!parsed.ok) return parsed;
+        const {expected,...input}=parsed.data;
+        const action=parseBody(sessionControlShape,input);
+        if(!action.ok) return action;
+        if(action.data.action==="interrupt") return service.control(id,key,action.data);
+        if(!expected) return usage("Check the current prompt before responding.");
+        return service.control(id,key,{...action.data,expected});
+      }),
+      topics: withReview(async(id,{body})=>{
+        const before=z.strictObject({at:z.string().max(80),id:z.string().max(80),priority:z.number().int().min(0).max(3).optional()}).optional();
+        const parsed=parseBody(z.discriminatedUnion("kind",[
+          z.strictObject({kind:z.literal("list"),recent:z.boolean().optional(),search:z.string().max(200).optional(),focus:chainN.optional(),before}),
+          z.strictObject({kind:z.literal("history"),chain:chainN,before}),
+          z.strictObject({kind:z.literal("revision"),item:itemId,revision:z.number().int().positive()}),
+          z.strictObject({kind:z.literal("rename"),chain:chainN,expected:z.string().max(90),title:z.string().trim().min(1).max(90).regex(/^[^<>\r\n]+$/)}),
+        ]),body);
+        return parsed.ok ? service.topics(id,parsed.data):parsed;
       }),
       journal: withReview(async (id, { query }) => {
         if (!query.has("before")) return service.journal(id);

@@ -630,6 +630,13 @@ export function Viewer({
           data-chat-source={state.thread === null && item === null ? result.diff.path : undefined} data-dive-file={state.thread === null && item !== null && review.review.settledAt === null && result.diff.text !== null ? result.diff.path : undefined}>
           <FullFile
             footer={fileFooter}
+            direct={state.thread===null && !review.review.settledAt && file?.gap && file.fingerprint===fingerprint ? {
+              gap:file.gap,inspected:!!file.coverage?.approved,save:async action=>{
+                const saved=await api.act(id,action);
+                if(!saved.ok) throw Error(saved.error.message);
+                onSaved?.();
+              }
+            }:undefined}
             key={viewKey} {...result.diff} fingerprint={fingerprint} focusBlock={carry ?? result.diff.focusBlock} focusLine={focusLine}
             metadata={result.diff.metadata ?? metadataFor(change, file?.coverage)}
             retained={file?.fingerprint === fingerprint ? file?.coverage?.selection : undefined}

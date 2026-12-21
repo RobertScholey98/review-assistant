@@ -271,7 +271,7 @@ describe("a writer's brief", () => {
     expect(related.every((x) => x.assignment !== first!.id)).toBe(true);
     expect(message).toContain("Related requests of this review that other assignments have. They are context, not work:");
     for (const rel of related.slice(0, 8)) expect(message).toContain(`- Chain ${rel.chain}, `);
-    for (const rule of ["even one that says exactly what to do", "--outcome question and the choice the user has to make", "The mechanical fallout of a change you make is part of it", "go on with the others that don't depend on it", "each on its own"]) {
+    for (const rule of ["even one that says exactly what to do", "report a question explaining the choice", "The mechanical fallout of a change you make is part of it", "go on with the others that don't depend on it", "Submit one structured report on this attempt","Never repeat an edit to correct reporting."]) {
       expect(message).toContain(rule);
     }
     // The checkout rules are kept as they were.

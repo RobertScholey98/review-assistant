@@ -7,6 +7,8 @@
  * write outside one, or a write the app makes through `withCheckout`. An assignment's and a session's lease outlive the
  * app, and go only once the writer is known to have stopped, or the user says so.
  */
+import { digest } from "../decisions/ranges";
+import { Ledger } from "../requests/ledger";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChainN, ReviewId, RoundN, ThreadId, ThreadN } from "../types";
@@ -127,11 +129,13 @@ export type Ending = {
 };
 
 export class Coordinator {
+  readonly ledger:Ledger;
   readonly #db: DatabaseSync;
   readonly #now: () => Date;
 
   constructor(db: DatabaseSync, now: () => Date = () => new Date()) {
     this.#db = db;
+    this.ledger=new Ledger(db);
     this.#now = now;
   }
 
@@ -143,7 +147,7 @@ export class Coordinator {
    * another one for the same checkout is refused too. What `fn` left on disk is recorded with `reason`, and a throw from
    * it still releases the checkout.
    */
-  async withCheckout<T>(folder: string, reason: string, fn: () => Promise<T>): Promise<T> {
+  async withCheckout<T>(folder: string, reason: string, fn: () => Promise<T>, review: ReviewId | null = null): Promise<T> {
     const checkout = await checkoutOf(folder);
     const held = this.lease(checkout);
     if (held?.state === "interrupted") await this.#settleInterrupted(held);
@@ -167,7 +171,7 @@ export class Coordinator {
       } catch (error) {
         threw = { error };
       }
-      await this.#recordOperation(id, checkout, reason, before, threw === null ? null : String(threw.error));
+      await this.#recordOperation(id, checkout, reason, before, threw === null ? null : String(threw.error), review);
       if (threw !== null) throw threw.error;
       return out as T;
     } finally {
@@ -208,7 +212,7 @@ export class Coordinator {
   }
 
   /** Stores what an app write did: its commits, and the files it left changed, which are then accounted for. */
-  async #recordOperation(id: number, checkout: string, reason: string, before: CheckoutState, error: string | null): Promise<void> {
+  async #recordOperation(id: number, checkout: string, reason: string, before: CheckoutState, error: string | null, review: ReviewId | null): Promise<void> {
     let after: CheckoutState;
     let commits: readonly Commit[];
     try {
@@ -220,7 +224,7 @@ export class Coordinator {
     }
     this.#tx(() => {
       const at = this.#at();
-      const source = { checkout, operation: id, assignment: null, attempt: null, review: null, at };
+      const source = { checkout, operation: id, assignment: null, attempt: null, review, at };
       for (const commit of commits) for (const file of commit.files) this.#effect({ ...source, ...file, commit: commit.sha, requests: [] });
       for (const path of new Set([...Object.keys(before.dirty), ...Object.keys(after.dirty)])) {
         const [was, now] = [before.dirty[path], after.dirty[path]];
@@ -357,6 +361,9 @@ export class Coordinator {
         );
         const id = this.#lastId();
         for (const r of group.requests) {
+          this.ledger.freeze(id,r);
+          this.#run("UPDATE coordination_request SET anchor_json=?,files_json=?,text=? WHERE review_id=? AND chain_n=? AND seq=?",
+            JSON.stringify(r.anchor),r.files===null?null:JSON.stringify(r.files),r.text,r.review,r.chain,r.seq);
           const duplicate = duplicates.get(requestKey(r));
           this.#run(
             "UPDATE coordination_request SET assignment_id = ?, round_n = ?, duplicate_json = ? WHERE review_id = ? AND chain_n = ? AND seq = ?",
@@ -372,16 +379,52 @@ export class Coordinator {
         });
         if (held) this.#hold(id, "conflict", conflictMessage(group.conflicts), conflictDetail(group.conflicts));
       }
+      // Resolve edges after regrouping. Only the exact outgoing messages can
+      // introduce dependencies. No inferred ordering across unrelated groups.
+      const groupOf=(r:RequestRef)=>numOrNull(this.#get("SELECT assignment_id FROM coordination_request WHERE review_id=? AND chain_n=? AND seq=?",r.review,r.chain,r.seq)?.assignment_id);
+      for(const edge of input.routing?.dependencies??[]) {
+        const a=groupOf(edge.after),b=groupOf(edge.before);
+        if(a===null || b===null || a===b) throw Error("The proposed prerequisites do not identify distinct assignments.");
+        this.#run("INSERT OR IGNORE INTO assignment_dependency VALUES(?,?,?,?,?)",a,b,input.review,edge.before.chain,edge.before.seq);
+        if(this.#get(`WITH RECURSIVE predecessors(id) AS (VALUES(?) UNION SELECT prerequisite FROM assignment_dependency d
+          JOIN predecessors p ON p.id=d.assignment) SELECT 1 FROM predecessors WHERE id=?`,b,a))
+          throw Error("Regrouping created a circular prerequisite. Check the plan.");
+      }
     });
   }
 
   // ---- an assignment's way through ----
 
-  /** Gives the checkout to its oldest queued assignment, or null when it has none or something holds it. */
+  // The chosen alternative may share the prerequisite's assignment.
+  // Only a result for the named request establishes the prerequisite.
+  #unmet(id: number) {
+    return this.#all(`SELECT DISTINCT d.prerequisite,a.state FROM assignment_dependency d
+      LEFT JOIN coordination_assignment a ON a.id=d.prerequisite
+      LEFT JOIN coordination_request q ON q.assignment_id=d.prerequisite AND q.review_id=d.review_id
+        AND q.chain_n=d.before_chain AND q.seq=d.before_seq
+      WHERE d.assignment=? AND (a.state IS NOT 'done' OR q.passed_over IS NOT 0
+        OR coalesce(q.outcome,'') NOT IN ('changed','unchanged')
+        OR EXISTS (SELECT 1 FROM assignment_part f JOIN request_part p USING(review_id,key)
+          WHERE f.assignment=d.prerequisite AND p.chain_n=d.before_chain AND p.seq=d.before_seq
+            AND (SELECT x.outcome FROM part_result x WHERE x.assignment=f.assignment AND x.key=f.key
+                 ORDER BY x.attempt DESC LIMIT 1)='unchanged'))`, id);
+  }
+
+  waitsFor(id: number) {
+    return this.#unmet(id).map(row => Number(row.prerequisite));
+  }
+
+  /** Gives the checkout to its oldest ready assignment. Unrelated work
+   * can pass a failed prerequisite, but dependent work needs a decision. */
   take(checkout: string): Assignment | null {
     return this.#tx(() => {
       if (this.lease(checkout) !== null) return null;
-      const next = this.#assignments("checkout = ? AND state = 'queued' ORDER BY id LIMIT 1", checkout)[0];
+      const next = this.#assignments("checkout = ? AND state = 'queued' ORDER BY id", checkout).find(a => {
+        const unmet = this.#unmet(a.id);
+        const stopped = unmet.find(p => !p.state || ["done", "cancelled", "attention", "unsent"].includes(String(p.state)));
+        if (stopped) this.hold(a.id, "checkout", `Prerequisite ${stopped.prerequisite} did not complete the requested work. Check it before retrying, or cancel this work and send a revised request.`);
+        return !unmet.length;
+      });
       if (next === undefined) return null;
       this.#run("INSERT INTO coordination_lease(checkout, assignment_id, reason, since) VALUES (?, ?, ?, ?)", checkout, next.id, `round ${next.round} of review ${next.review}`, this.#at());
       this.#move(next.id, "preparing");
@@ -411,6 +454,7 @@ export class Coordinator {
         id, n, dispatch.thread, dispatch.threadId, dispatch.head, JSON.stringify(dispatch.versions), JSON.stringify(dispatch.sinceRequest), JSON.stringify(dispatch.sinceAssignment),
         dispatch.prompt, known === undefined ? 0 : 1, known ?? null, this.#at(), JSON.stringify(dispatch.protectedWork),
       );
+      this.ledger.bind(id,n);
       this.#run("UPDATE coordination_assignment SET sent_head = COALESCE(sent_head, ?) WHERE id = ?", dispatch.head, id);
       this.#move(id, "dispatching", null, { attempt: n, head: dispatch.head, sinceRequest: dispatch.sinceRequest, sinceAssignment: dispatch.sinceAssignment });
       return n;
@@ -470,11 +514,24 @@ export class Coordinator {
    * says it did, and `assignment` the one it answers for, each null when it doesn't say. Answers the assignment that took
    * the reply, or null for a thread that was given no such request.
    */
+  reported(report:import("../requests/ledger").Submission,seq:number|null) {
+    const {assignment,attempt,review,chain,valid}=report;
+    this.#event(seq?"report_received":"report_repaired",{review,assignment,attempt},{chain,seq,keys:valid.map(r=>r.key)});
+    // Keep attribution explicit. Final credit waits for an independent Git
+    // reading at the end of the writer turn.
+    if(seq) for(const r of this.requestsIn(assignment)) {
+      const own=valid.filter(p=>p.key.startsWith(r.chain+"."+r.seq+"."));
+      if(!own.length || r.chain!==chain) continue;
+      this.#run("UPDATE coordination_request SET reply_seq=?,claim=? WHERE assignment_id=? AND chain_n=? AND seq=?",seq,
+        own.some(p=>p.outcome==="question")?"question":own.some(p=>p.commits.length)?"change":"none",assignment,r.chain,r.seq);
+    }
+  }
+
   reply(review: ReviewId, thread: ThreadN, chain: ChainN, seq: number, text: string, outcome: ReplyOutcome | null = null, assignment: number | null = null): number | null {
     const mine = this.requestsOf(review, thread, assignment).filter((r) => r.chain === chain);
     const to = mine[0]?.assignment ?? null;
     if (to === null) return null;
-    if (mine.length !== 1) {
+    if (mine.length !== 1 || this.ledger.forRequest(mine[0]!).length>1) {
       this.#event("reply_ambiguous", { review, assignment: to, attempt: this.deliveryState(to)?.attempt }, { chain, seq, thread });
       return to;
     }
@@ -571,44 +628,34 @@ export class Coordinator {
   #tally(id: number, commits: readonly Commit[], approved: ReadonlySet<ChainN>): void {
     const credited = this.#credit(id, commits);
     for (const r of this.requestsIn(id)) {
+      if(closedByUser(r.outcome)) continue;
+      if(this.ledger.account(r,new Set(commits.map(c=>c.sha)))) continue;
+      const own=this.ledger.forRequest(r);
       const mine = credited(r).map((commit) => commit.sha);
+      if(mine.length && !r.replySeq && r.outcome!=="committed") this.#event("commit_observed",{review:r.review,assignment:id,attempt:this.attempts(id).at(-1)?.n??null},
+        {chain:r.chain,entry:r.seq,commits:mine,confidence:"trailer only",report:"missing"});
       if (closedByUser(r.outcome) || (accountedFor(r.outcome) && (r.replySeq === null || r.recovered || mine.length <= r.commits.length))) continue;
-      this.#run("UPDATE coordination_request SET outcome = ?, commits_json = ? WHERE review_id = ? AND chain_n = ? AND seq = ?", outcomeOf(r, mine, approved.has(r.chain)), JSON.stringify(mine), r.review, r.chain, r.seq);
+      this.#run("UPDATE coordination_request SET outcome = ?, commits_json = ? WHERE review_id = ? AND chain_n = ? AND seq = ?", outcomeOf(r, mine, own.length ? own.every(p=>p.state!=="open") : approved.has(r.chain)), JSON.stringify(mine), r.review, r.chain, r.seq);
     }
   }
 
   /** Its writer has stopped, so what the user passed over and it didn't do is done with. A commit still gets its reply. */
   #dropPassedOver(id: number): void {
-    this.#run("UPDATE coordination_request SET outcome = 'superseded' WHERE assignment_id = ? AND passed_over = 1 AND (outcome IS NULL OR outcome IN ('unanswered','unverified'))", id);
+    const changed=this.#all("UPDATE coordination_request SET outcome = 'superseded' WHERE assignment_id = ? AND passed_over = 1 AND (outcome IS NULL OR outcome IN ('unanswered','unverified')) RETURNING review_id,chain_n,seq", id);
+    for(const row of changed) this.ledger.setAside({review:row.review_id as ReviewId,chain:Number(row.chain_n) as ChainN,seq:Number(row.seq)},this.#at());
   }
 
-  /**
-   * Brings a stopped assignment's requests up to date with the branch's history, which needs no checkout. `answer` writes
-   * the missing reply of a chain whose commit is there and gives its entry, so a writer is never sent for it. Answers what
-   * is still to be done.
-   */
-  reconcile(id: number, commits: readonly Commit[], approved: ReadonlySet<ChainN>, answer: ((chain: ChainN, commits: readonly Commit[]) => number) | null): readonly CoordinatedRequest[] {
+  /** Re-read Git facts. Only a real writer message can supply a reply. */
+  reconcile(id:number,commits:readonly Commit[],approved:ReadonlySet<ChainN>, _legacy?:null):readonly CoordinatedRequest[] {
     return this.#tx(() => {
       const found = this.assignment(id);
       if (found === null) return [];
       this.#tally(id, commits, approved);
-      if (answer !== null) {
-        const committed = this.requestsIn(id).filter((r) => r.outcome === "committed");
-        const credited = this.#credit(id, commits);
-        for (const chain of new Set(committed.map((r) => r.chain))) {
-          const mine = credited({ review: found.review, chain });
-          const seq = answer(chain, mine);
-          for (const r of committed.filter((request) => request.chain === chain)) {
-            this.#run("UPDATE coordination_request SET outcome = 'changed', reply_seq = ?, claim = 'change', recovered = 1 WHERE review_id = ? AND chain_n = ? AND seq = ?", seq, r.review, r.chain, r.seq);
-          }
-          this.#event("reply_recovered", { checkout: found.checkout, review: found.review, assignment: id, attempt: this.attempts(id).at(-1)?.n ?? null }, { chain, seq, commits: mine.map((commit) => commit.sha) });
-        }
-      }
       if (found.state === "attention") {
         const problem = this.#remainingProblem(id, this.requestsIn(id));
         if (problem !== found.problem) this.#move(id, problem === null ? "done" : "attention", problem);
       } else this.#run("UPDATE coordination_request SET outcome = NULL WHERE assignment_id = ? AND outcome = 'unanswered'", id);
-      return this.requestsIn(id).filter((r) => !accountedFor(r.outcome));
+      return this.requestsIn(id).filter((r) => !accountedFor(r.outcome) && r.outcome!=="committed");
     });
   }
 
@@ -616,6 +663,13 @@ export class Coordinator {
   cancelTaken(id: number): void {
     this.#tx(() => {
       this.#move(id, "cancelled");
+      this.#release(id);
+    });
+  }
+
+  missingReport(id:number) {
+    this.#tx(()=>{
+      this.#move(id,"attention",this.#remainingProblem(id,this.requestsIn(id))??"A commit has no report. Inspect the change.");
       this.#release(id);
     });
   }
@@ -634,13 +688,17 @@ export class Coordinator {
   }
 
   /** Puts a stopped assignment back in the queue. `fresh` gives it a new session. A conflict is the user's to settle first. */
-  requeue(id: number, fresh: boolean): void {
-    this.#tx(() => {
+  requeue(id: number, fresh: boolean, scopeToken?: string): boolean {
+    return this.#tx(() => {
+      const change = this.ledger.scopeChange(id);
+      if (this.waitsFor(id).length || change?.token !== scopeToken || change?.blocked) return false;
+      if (change) this.ledger.confirm(id, change);
       this.#settleHold(id, "checked again");
       this.#run("UPDATE coordination_assignment SET fresh = ? WHERE id = ?", fresh ? 1 : 0, id);
       // What nobody answered waits for a writer again.
       this.#run("UPDATE coordination_request SET outcome = NULL WHERE assignment_id = ? AND outcome = 'unanswered'", id);
-      this.#move(id, "queued", null, { fresh });
+      this.#move(id, "queued", null, { fresh, ...(change && { confirmedScope: change.items }) });
+      return true;
     });
   }
 
@@ -752,25 +810,28 @@ export class Coordinator {
       if (touching.length > 0) return touching;
       for (const file of files) this.#account(hold.checkout, file.path, file.version, note, this.#at());
       this.#event("edits_accounted", { checkout: hold.checkout, review: hold.review, assignment: hold.assignment }, { fileCount: files.length, note });
-      this.requeue(hold.assignment, this.assignment(hold.assignment)?.fresh ?? false);
+      if (!this.requeue(hold.assignment, this.assignment(hold.assignment)?.fresh ?? false)) {
+        this.#settleHold(hold.assignment, "edits accounted for");
+        this.hold(hold.assignment, "checkout", "The edits are accounted for. Check the updated scope and prerequisites before continuing.");
+      }
       return [];
     });
   }
 
   /** The user takes what a stopped writer left as it is. Its requests are closed, and nothing is sent. */
-  acknowledge(id: number, note: string): boolean {
-    return this.#closeRequests(id, ["attention"], "acknowledged", "done", note);
+  acknowledge(id: number, note: string, expected: string): boolean {
+    return this.#closeRequests(id, ["attention"], "acknowledged", "done", note, expected);
   }
 
   /** Takes an assignment no writer has out of the queue. */
-  cancel(id: number): boolean {
-    return this.#closeRequests(id, ["queued", "held", "unsent", "attention"], "cancelled", "cancelled", null);
+  cancel(id: number, expected: string): boolean {
+    return this.#closeRequests(id, ["queued", "held", "unsent", "attention"], "cancelled", "cancelled", null, expected);
   }
 
-  #closeRequests(id: number, from: readonly AssignmentState[], outcome: Outcome, state: AssignmentState, note: string | null): boolean {
+  #closeRequests(id: number, from: readonly AssignmentState[], outcome: Outcome, state: AssignmentState, note: string | null, expected: string): boolean {
     return this.#tx(() => {
       const found = this.assignment(id);
-      if (found === null || !from.includes(found.state)) return false;
+      if (found === null || !from.includes(found.state) || !expected || this.#view(found).expected !== expected) return false;
       for (const r of this.requestsIn(id)) {
         if (!accountedFor(r.outcome)) this.#run("UPDATE coordination_request SET outcome = ? WHERE review_id = ? AND chain_n = ? AND seq = ?", outcome, r.review, r.chain, r.seq);
       }
@@ -813,10 +874,33 @@ export class Coordinator {
 
   assignments(review: ReviewId, round: RoundN | null = null): AssignmentView[] {
     const found = round === null ? this.#assignments("review_id = ? ORDER BY id", review) : this.#assignments("review_id = ? AND round_n = ? ORDER BY id", review, round);
-    return found.map((a) => {
-      const hold = this.#holds("assignment_id = ? AND resolved_at IS NULL", a.id)[0];
-      return { ...a, requests: this.requestsIn(a.id), attempts: this.attempts(a.id), hold: hold ? { ...hold, detail: holdSummary(hold.detail) } : null };
-    });
+    return found.map((a) => this.#view(a));
+  }
+
+  current(id: number, expected: string) {
+    const a = this.assignment(id);
+    return !!a && !!expected && this.#view(a).expected === expected;
+  }
+
+  #view(a: Assignment): AssignmentView {
+    const hold = this.#holds("assignment_id = ? AND resolved_at IS NULL", a.id)[0];
+    const waitsFor = this.waitsFor(a.id);
+    const scope = ["held", "attention", "unsent"].includes(a.state) ? this.ledger.scopeChange(a.id) : undefined;
+    const requests = this.requestsIn(a.id);
+    const inspect = a.state === "attention" && requests.some(r => r.outcome === "unanswered") && this.ledger.nothingToRepeat(a.id);
+    const attempts = this.attempts(a.id);
+    const last = attempts.at(-1);
+    const expected = a.state === "done" || a.state === "cancelled" ? undefined : digest([
+      a, hold?.id, waitsFor, scope?.token, requests, last?.n, last?.threadId, last?.run, last?.result,
+      last?.head, last?.leftovers, requests.map(r => this.ledger.forRequest(r).map(p => p.expected)),
+    ]);
+    return {
+      ...a, expected, requests, attempts,
+      ...(scope && { scopeChange: { token: scope.token, items: scope.items, blocked: scope.blocked } }),
+      ...(inspect && { inspectionOnly: true }),
+      ...(waitsFor.length ? { waitsFor } : {}),
+      hold: hold ? { ...hold, detail: holdSummary(hold.detail) } : null,
+    };
   }
 
   assignment(id: number): Assignment | null {
@@ -829,6 +913,15 @@ export class Coordinator {
       LEFT JOIN coordination_attempt t ON t.assignment_id = a.id
       WHERE a.id = ? ORDER BY t.n DESC LIMIT 1`, assignment);
     return row && { state: str(row.state), attempt: numOrNull(row.n), run: strOrNull(row.run_id) };
+  }
+
+  /** Same guard fields for every assignment on the overview, without loading prompts or inventories. */
+  deliveryStates(review: ReviewId) {
+    const rows = this.#all(`SELECT a.id, a.state, t.n, t.run_id FROM coordination_assignment a
+      LEFT JOIN coordination_attempt t ON t.assignment_id=a.id AND t.n=(
+        SELECT max(n) FROM coordination_attempt WHERE assignment_id=a.id)
+      WHERE a.review_id=?`, review);
+    return new Map(rows.map(r => [Number(r.id), { state: str(r.state), attempt: numOrNull(r.n), run: strOrNull(r.run_id) }]));
   }
 
   attempts(assignment: number): Attempt[] {
@@ -850,6 +943,10 @@ export class Coordinator {
        WHERE review_id = ? AND assignment_id <> ? AND passed_over = 0 AND outcome = 'changed'
        ORDER BY assignment_id DESC, seq DESC LIMIT 8`, review, assignment,
     ).map(row => ({ chain: Number(row.chain_n), commits: json<string[]>(row.commits_json).slice(-3) }));
+  }
+
+  requestsInReview(review: ReviewId): CoordinatedRequest[] {
+    return this.#requests("review_id = ?", review);
   }
 
   requestsFor(review: ReviewId, chain: ChainN): CoordinatedRequest[] {
@@ -875,6 +972,8 @@ export class Coordinator {
     const found = at >= 0 || assignment !== null ? at : given.findIndex(owes);
     const mine = given[found];
     if (mine === undefined) return [];
+    const report = this.ledger.previous(mine.id, mine.attempt);
+    if (report && report.status !== "invalid") return [];
     const since = new Set(assignment !== null || WRITING.has(mine.state) ? [] : given.slice(0, found).flatMap((a) => this.requestsIn(a.id).map((r) => r.chain)));
     // A chain-only report is saved once per attempt. It gives no request
     // credit, but the writer should not be prompted to submit it again.
@@ -982,8 +1081,8 @@ export class Coordinator {
   }
 
   /** Who made a commit and why, as far as the journal knows. */
-  explain(checkout: string, commit: Pick<Commit, "sha" | "author">): { readonly who: string; readonly why: string | null } {
-    const row = this.#get("SELECT * FROM coordination_effect WHERE checkout = ? AND commit_sha = ? ORDER BY requests_json DESC LIMIT 1", checkout, commit.sha);
+  explain(review: ReviewId, checkout: string, commit: Pick<Commit, "sha" | "author">): { readonly who: string; readonly why: string | null } {
+    const row = this.#get("SELECT * FROM coordination_effect WHERE review_id = ? AND checkout = ? AND commit_sha = ? ORDER BY requests_json DESC LIMIT 1", review, checkout, commit.sha);
     if (row === undefined) return { who: commit.author, why: null };
     if (row.operation_id !== null) return { who: "the app", why: strOrNull(this.#get("SELECT reason FROM coordination_operation WHERE id = ?", Number(row.operation_id))?.reason) };
     const refs = new Set(json<RequestRef[]>(row.requests_json).map(requestKey));

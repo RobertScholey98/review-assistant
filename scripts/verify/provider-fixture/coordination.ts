@@ -82,11 +82,12 @@ export async function exerciseFixes({ server, page, id, repo, tip, script, mock,
   const command = (name: string, chain: number, assignment: number) => ["node fix.mjs", name, id, chain, assignment, tip].join(" ");
   const green = command("palette", colour, 1);
   const darker = command("contrast", contrast, 2);
-  const start = requests.length;
+  const plan = JSON.stringify({groups:[[colour+".1"],[contrast+".1"]],conflicts:[]});
+  const start = requests.length + 1;
   // Codex distinguishes authorising the command from allowing it to write in this checkout.
   const edit = (await view()).agent?.provider === "codex" ? "MOCK escalate " : "MOCK shell ";
-  script.splice(start, script.length, edit + green, "MOCK hang", edit + darker, "MOCK say Both colours are ready.");
-  await ui.act(id, { kind: "send_round", batchToken: (await view()).batchToken });
+  script.splice(start-1, script.length, "MOCK tool " + Buffer.from(JSON.stringify({say:plan})).toString("base64url"), edit + green, "MOCK hang", edit + darker, "MOCK say Both colours are ready.");
+  await ui.act(id, { kind: "send_round", operation:crypto.randomUUID(), batchToken: (await view()).batchToken });
   const grant = async (number: number, expected: string, parent: string) => {
     const { assignments, sessions, leases } = await until("Wait for a permission on assignment " + number, v =>
       !!v.sessions?.find(s => s.role === "fix" && s.pending > 0));
@@ -108,6 +109,8 @@ export async function exerciseFixes({ server, page, id, repo, tip, script, mock,
     if (await find("[data-review-status]").isVisible()) await page.keyboard.press("Escape");
     await find("[data-review-status]").waitFor({ state: "hidden" });
     await find("[data-activity-open]").click();
+    await find("[data-work-details], [data-review-activity]").first().waitFor();
+    if(await find("[data-work-details]").isVisible()) await find("[data-work-details]").click();
     await find('[data-review-status] [aria-label="Refresh review"]').click();
     await find('[data-activity-session="' + writer.key + '"]').click();
     const panel = find('[data-session-panel="' + writer.thread + '"]');
@@ -151,19 +154,22 @@ export async function exerciseFixes({ server, page, id, repo, tip, script, mock,
   }, { parent: saved, changed: "contrast.ts", kept: "// Contrast for the green palette.\nexport const contrast = 7;", clean: "", outcome: "changed", commits: [last], reply: 2, recovered: false, calls: 4 });
   await find('[data-review-status] [aria-label="Refresh review"]').click();
   await find('[data-activity-assignment="1"]').click();
-  const recover = find('[data-assignment-detail="1"] [data-assignment-action="retry"]');
-  await recover.waitFor();
+  const recover = find('[data-assignment-detail="1"] details:has([data-assignment-acknowledge])');
+  await recover.locator("summary").waitFor();
   await capture("reply-missing", "The first commit is linked to the stopped writer while the second writer has already replied");
-  await recover.click();
+  await recover.locator("summary").click();
+  await recover.locator("textarea").fill("I inspected the interrupted change and will review the request separately.");
+  await recover.locator("[data-assignment-acknowledge]").click();
   const done = await until("Recover locally", v => v.assignments.every(a => a.state === "done"));
   await ui.act(id, { kind: "check" });
   const after = await view();
-  verify("Recovery writes just the missing reply and leaves both approvals out of date", {
-    attempts: done.assignments.map(a => a.attempts.length), replied: done.assignments.every(a => a.requests[0]?.replySeq === 2),
+  verify("Inspection records no invented reply and leaves both approvals out of date", {
+    attempts: done.assignments.map(a => a.attempts.length), replied: done.assignments.map(a => a.requests[0]?.replySeq),
+    manual: done.assignments.find(a=>a.id===1)?.requests[0]?.outcome,
     recovered: done.assignments.filter(a => a.requests[0]?.recovered).map(a => a.id),
     states: after.items.map(i => i.approval.state), count: git(repo, "rev-list", "--count", tip + "..HEAD"),
     same: head() === last, calls: requests.length - start, leases: done.leases.length,
-  }, { attempts: [1, 1], replied: true, recovered: [1], states: ["stale", "stale"], count: "2", same: true, calls: 4, leases: 0 });
+  }, { attempts: [1, 1], replied: [null,2], manual: "acknowledged", recovered: [], states: ["stale", "stale"], count: "2", same: true, calls: 4, leases: 0 });
   await recover.waitFor({ state: "hidden" });
   await capture("recovered", "Recovered evidence links the first request to its original commit");
 }

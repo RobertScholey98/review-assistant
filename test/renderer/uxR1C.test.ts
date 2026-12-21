@@ -29,11 +29,11 @@ describe("reviewing a file", () => {
   it.each(["file", "unified", "split"] as const)("keeps block approval, scope and the return target in %s", layout => {
     const html = render(layout);
     expect(html).toContain("Go to change 2 of 2");
-    expect(html).toContain("Block approved");
+    expect(html).toContain("Block inspected");
     expect(html).toContain("2 items");
-    expect(html).toContain("Approve block 2");
-    expect(html).toContain("Approve file");
-    expect(html).not.toContain("File approved");
+    expect(html).toContain("Mark block inspected 2");
+    expect(html).toContain("Mark file inspected");
+    expect(html).not.toContain("File inspected");
     expect(html).toMatch(/<mark [^>]*>15<\/mark>/);
     expect(html).toContain("😃");
     expect(html.match(/data-approve-block=/g)).toHaveLength(2);

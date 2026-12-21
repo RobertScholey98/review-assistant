@@ -199,8 +199,10 @@ export async function reverseChange(ctx: Inspection, input: { path: string; comm
   const title = "Revert reviewed change " + short(input.commit);
   const sha = await checkoutGit(folder, ["commit-tree", tree, "-p", head, "-m", title, "-m", "Reverts " + input.commit + " in " + review.id + "."]);
   if (!await current()) throw new Error("The comparison moved. Reopen the preview before reverting.");
+  db.records.set(review.id,"proposed",sha,{kind:"revert",paths:preview.files.map(f=>f.path),parent:head});
   await advanceCheckout(folder, review.tip, title, head, sha);
   db.records.set(review.id, "edits", sha, { kind: "revert", paths: preview.files.map((f) => f.path), parent: head } satisfies LocalEdit);
+  db.records.set(review.id,"proposed",sha,null);
   return { sha };
 }
 

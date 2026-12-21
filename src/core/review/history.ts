@@ -43,7 +43,7 @@ export class ReviewHistory {
       try {
         return ok(await this.#ctx.store.coordination.withCheckout(live.tipCheckout, "Revert " + input.commit.slice(0, 9), () =>
           reverseChange({ db: this.#ctx.store, git: this.#ctx.git, repo: project.repoPath, review, live }, input,
-            () => this.#reads.stillCurrent(review, project, live))));
+            () => this.#reads.stillCurrent(review, project, live)), id));
       } catch (e) {
         return fail("invalid_action", reason(e));
       } finally {
@@ -70,6 +70,8 @@ export class ReviewHistory {
       const approved = this.#ctx.store.decisions.latest(id, "item");
       const at = this.#ctx.at();
       this.#ctx.store.transaction(() => {
+        this.#ctx.store.advanceDecision(id);
+        if(impact.property) this.#ctx.store.records.set(id,"impact",impact.key+"/checked",{at,reopen:false});
         for (const item of consumers) {
           this.#ctx.store.records.set(id, "impact", impact.key + "/" + item, { at, reopen: reopen.includes(item) });
           const previous = approved.get(item);
@@ -113,8 +115,10 @@ export class ReviewHistory {
       try {
         const result = await this.#ctx.store.coordination.withCheckout(folder, `Edit ${path} in ${id}`, () =>
           commitSource({ folder, review: id, branch: review.tip, path, live }, revision, text,
-            () => this.#reads.stillCurrent(review, project, live), subject));
+            () => this.#reads.stillCurrent(review, project, live), subject,
+            (sha,parent)=>this.#ctx.store.records.set(id,"proposed",sha,{kind:"editor",paths:[path],parent})), id);
         this.#ctx.store.records.set(id, "edits", result.sha, { kind: "editor", paths: [path], parent: live.git.kind === "ok" ? live.git.tipSha : null });
+        this.#ctx.store.records.set(id,"proposed",result.sha,null);
         return ok(result);
       } catch (e) {
         return fail("invalid_action", reason(e));

@@ -2,10 +2,12 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
+import { reviewMigrations } from "../src/core/storage/reviewSchema";
+import { requestState } from "../src/core/review/requests";
 import { Reviews } from "../src/core/reviews";
 import { migrate } from "../src/core/storage/migrate";
 import { Store } from "../src/core/store";
-import type { ProjectId, ReviewId } from "../src/core/types";
+import type { ChainN, ProjectId, ReviewId } from "../src/core/types";
 import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, tempDir } from "./helpers";
 
@@ -43,7 +45,7 @@ const oldReview = "DROP TABLE v1_resolution; PRAGMA user_version = 16;";
 const oldJournal = "ALTER TABLE coordination_request DROP COLUMN passed_over; UPDATE coordination_version SET version = 3;";
 const noIndex = "DROP INDEX verification_run_by_review;";
 const copies = (path: string) => readdirSync(dirname(path)).filter(file => file.startsWith("review.v"));
-const current = { review: 18, journal: 5, resolutions: true, passedOver: true, verification: true };
+const current = { review: 19, journal: 5, resolutions: true, passedOver: true, verification: true };
 
 // Commit from a second connection at the exact boundary between preflight and BEGIN.
 function writeBeforeLock(path: string, change: string): void {
@@ -68,9 +70,43 @@ function writeBeforeLock(path: string, change: string): void {
   }
 }
 
+it("W4 · rechecks v18 dispositions against their exact delivery records on upgrade", () => {
+  const historical = (disposition?: string) => {
+    const path = join(tempDir("review-v18-"), "review.db");
+    const db = new DatabaseSync(path);
+    try {
+      for (const migration of reviewMigrations) db.exec(migration);
+      db.exec(`PRAGMA user_version=18;
+        INSERT INTO project VALUES ('project','/example/repo/.git','/example/repo','Demo','then');
+        INSERT INTO review(id,project_id,title,base,tip,created_at) VALUES ('r_example1','project','Review','main','feature','then');
+        INSERT INTO round(review_id,n,created_at,sent_at) VALUES ('r_example1',1,'then','now');
+        INSERT INTO chain(review_id,n,created_at,approved_at) VALUES ('r_example1',1,'then','now');
+        INSERT INTO chain_entry(review_id,chain_n,seq,who,kind,text,round_n,created_at)
+          VALUES ('r_example1',1,1,'user','request','Inspect the change',1,'then')`);
+      if (disposition) db.prepare("INSERT INTO review_private VALUES(?,'disposition','1',?)").run(id,JSON.stringify(disposition));
+    } finally { db.close(); }
+    return path;
+  };
+  const reference = new Store(historical());
+  const exact = requestState(reference,reference.chain(id,1 as ChainN)!).disposition;
+  reference.close();
+  for (const disposition of [exact, "superseded"]) {
+    const path = historical(disposition);
+    for (let i=0;i<2;i++) {
+      const upgraded = new Store(path);
+      try {
+        const facts = requestState(upgraded,upgraded.chain(id,1 as ChainN)!);
+        expect(facts.parts.map(p=>p.state)).toEqual([disposition === exact ? "resolved" : "open"]);
+        expect(!!facts.outstanding).toBe(disposition !== exact);
+      } finally { upgraded.close(); }
+    }
+  }
+});
+
 describe("one migration transaction for the review database", () => {
   it.each([
     ["writer protection", "ALTER TABLE coordination_attempt DROP COLUMN protected_json; ALTER TABLE coordination_attempt DROP COLUMN checkout_problem; UPDATE coordination_version SET version = 4;"],
+    ["independent requests", "PRAGMA user_version = 18;"],
     ["withdrawal events", "PRAGMA user_version = 17;"],
     ["coordination only", oldJournal],
     ["incomplete verification", noIndex],
@@ -115,13 +151,13 @@ describe("one migration transaction for the review database", () => {
       expect(() => new Store(path)).toThrow("journal refuses update");
       expect(state(path)).toEqual(before);
     }
-    expect(copies(path).sort()).toEqual(["review.v18-1.db", "review.v18.db"]);
+    expect(copies(path).sort()).toEqual(["review.v19-1.db", "review.v19.db"]);
   });
 
   it("backs up data written between preflight and obtaining the migration lock", () => {
     const path = prepare(noIndex);
     writeBeforeLock(path, "INSERT INTO ui_pref VALUES ('late', 'true')");
-    const copy = new DatabaseSync(join(dirname(path), "review.v18.db"), { readOnly: true });
+    const copy = new DatabaseSync(join(dirname(path), "review.v19.db"), { readOnly: true });
     try {
       expect(copy.prepare("SELECT value_json FROM ui_pref WHERE key = 'late'").get()?.value_json).toBe("true");
     } finally {
@@ -159,7 +195,7 @@ describe("one migration transaction for the review database", () => {
   it("leaves an old journal alone when its backup cannot be made", () => {
     const path = prepare(oldJournal);
     const before = state(path);
-    mkdirSync(join(dirname(path), "review.v18.db.tmp"));
+    mkdirSync(join(dirname(path), "review.v19.db.tmp"));
     expect(() => new Store(path)).toThrow(/couldn't save a copy/);
     expect(state(path)).toEqual(before);
   });

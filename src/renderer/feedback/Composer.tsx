@@ -43,9 +43,9 @@ export function PendingComment({ id, text, sending, add, conversation }: {
 }
 
 const choices = [
-  { value: "auto", label: "Auto", hint: "Ask for clarification before making uncertain changes" },
-  { value: "read-only", label: "Read-only", hint: "Only investigate, even if the comment asks for a change" },
-  { value: "change", label: "Change", hint: "Treat this comment as an explicit request to edit code" },
+  { value: "auto", label: "Clarify", hint: "Ask privately without authorising any changes" },
+  { value: "read-only", label: "Ask privately", hint: "Only investigate, even if the comment asks for a change" },
+  { value: "change", label: "Request change", hint: "Treat this comment as an explicit request to edit code" },
 ] as const;
 
 export function CommentActions({ review, access, select, text, conversation, sending, send, id, shortcuts }: {
@@ -62,24 +62,24 @@ export function CommentActions({ review, access, select, text, conversation, sen
 }) {
   const peer = review.ownership === "peer";
   const followsReply = conversation?.entries.some((e) => e.kind === "reply");
-  const route = routeWords(text, peer ? "read-only" : access, followsReply);
+  const inferred = routeWords(text, peer ? "read-only" : access, followsReply);
+  const route = inferred.kind==="change" && access!=="change" ? {kind:"clarify"} : inferred;
   const change = route.kind === "change";
   const direct = directFollowUp(conversation);
-  const pending = !direct && review.rounds.open.length > 0;
+
   const disabled = sending || !text.trim();
   const writer = review.agent?.access === "write" ? "Full access" : review.agent?.access === "read-only" ? "Read-only" : review.agent ? "Ask first" : "Access unknown";
   const provider = review.agent ? providerName(review.agent.provider) : "Review";
   const audience = change ? provider + " writer · " + writer : provider + " · Private · Read-only";
   const scope = change
     ? [conversation && "Sending shares earlier messages and private answers.",
-        pending ? "Use Send to send them together."
-          : direct ? "Start work sends only this request. Other requests wait."
+        direct ? "Send now sends only this request. Other requests wait."
           : "Save for later or start work now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
     : [route.kind === "clarify" && "Clarify first.",
         conversation && "Includes earlier messages.",
         "Sending a change later shares this conversation with the writer."].filter(Boolean).join(" ");
-  const action = change ? "Start work" : route.kind === "clarify" && text.trim() ? "Clarify" : review.agent ? "Ask " + provider : "Ask privately";
+  const action = change ? "Send now" : route.kind === "clarify" && text.trim() ? "Clarify" : review.agent ? "Ask " + provider : "Ask privately";
   const addFirst = change && !direct;
   const key = shortcuts ? confirmShortcut : undefined;
   const keys = shortcuts ? "Control+Enter Meta+Enter" : undefined;
@@ -102,12 +102,12 @@ export function CommentActions({ review, access, select, text, conversation, sen
         {addFirst && key && <Kbd disabled={disabled}>{key}</Kbd>}
         {change && <Hint side="bottom" label="Add to the next batch without starting work" shortcut={addFirst ? key : undefined}>
           <Button variant={direct ? "ghost" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? keys : undefined}
-            disabled={disabled} onClick={() => send({ access, now: false })} data-add-pending>Add to pending</Button>
+            disabled={disabled} onClick={() => send({ access, now: false })} data-chain-confirm data-add-pending>Add to pending</Button>
         </Hint>}
         {!addFirst && key && <Kbd disabled={disabled}>{key}</Kbd>}
         <Hint side="bottom" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
           <Button variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
-            disabled={disabled || (change && pending)} onClick={() => send({ access, now: change })} data-send-now>
+            disabled={disabled} onClick={() => send({ access, now: change })} data-send-now>
             {!change && <ArrowUp aria-hidden />}{action}
           </Button>
         </Hint>

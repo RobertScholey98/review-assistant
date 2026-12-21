@@ -370,7 +370,7 @@ describe("a private question", () => {
     expect(shown(r)[0]?.state).toBe("approved");
 
     const started = r.bridge.started.length;
-    expect((await say(r, chain, "Yes, do that")).route.kind).toBe("change");
+    expect((await say(r, chain, "Yes, do that", "change")).route.kind).toBe("change");
     expect(log(r)).toEqual(["ask: Can you rename this to total?", "reply: Do you want `b` renamed everywhere?", "request: Yes, do that"]);
     expect(shown(r)[0]).toMatchObject({ state: "open", anchor: { quote: "b is now 20" } });
     // Nothing went to any agent: the request waits for the user to send the round.
@@ -434,7 +434,7 @@ describe("a private question", () => {
       expect([pending(r)[0], ask(r)?.status.kind]).toEqual([null, "working"]);
       await replies(r, "Change `b` to 60?\n[needs decision]");
       expect([pending(r)[0], ask(r)?.clarifying]).toEqual([{ question: 3, reply: 4 }, [1, 3]]);
-      expect((await say(r, chain, "Yes, do that")).route.kind).toBe("change");
+      expect((await say(r, chain, "Yes, do that", "change")).route.kind).toBe("change");
       expect(pending(r)[0]).toBeNull();
       // Taking the request back leaves the user's words in the log, so they are not asked again.
       good(r.chains.act(r.review(), { kind: "withdraw_chain", chain, expected: shown(r)[0]!.expected! }));

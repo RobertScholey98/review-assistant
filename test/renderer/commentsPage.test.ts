@@ -122,7 +122,7 @@ describe("a row of the Comments page", () => {
 
   it("of a removed item's chain names a removed item, which says it opens nowhere", () => {
     expect(rows.get(5)).toMatchObject({ name: "the comment on a removed item: Is this banner still needed?", about: "About the whole item", first: { who: "You commented", words: "Is this banner still needed?" } });
-    expect(GONE_LINE).toBe("Its item was removed, so this comment opens nowhere.");
+    expect(GONE_LINE).toBe("The original item was removed. Its conversation is still available in Activity.");
   });
 });
 

@@ -254,4 +254,4 @@ export type Route =
   | { readonly kind: "change"; readonly why: string };
 
 /** One message in a conversation. */
-export type Words = { readonly text: string; readonly access: Access };
+export type Words = { readonly shared?: readonly number[]; readonly surface?:"item"|"review"|"activity"; readonly seen?:Seen; readonly revision?:number; readonly text: string; readonly access: Access; readonly operation?:string; readonly now?:boolean };

@@ -235,7 +235,17 @@ describe("private planning, session ownership and review guides", () => {
     await bad(ui(ctx, "POST", endpoint + "/control", { ...command, thread }));
     expect(controls).toHaveLength(0);
     expect(await good(ui(ctx, "GET", endpoint))).toMatchObject({ thread: { model: "example" } });
-    await good(ui(ctx, "POST", endpoint + "/control", command));
+    await bad(ui(ctx, "POST", endpoint + "/control", command));
+    ctx.bridge.activity = async t => {
+      const read = await FakeRuntime.prototype.activity.call(ctx.bridge, t);
+      if (!read.ok || !read.data.session) return read;
+      return { ok: true, data: { ...read.data, session: { ...read.data.session, activeRun:"acknowledged-one", requests: [{
+        id:"owned", run:"acknowledged-one", kind:"command", at:"then", answerable:true, summary:"Run checks?", reason:null, questions:[],
+      }] } } };
+    };
+    const visible=await good(ui<import("../src/core/types").SessionActivity>(ctx, "GET", endpoint));
+    const expected=visible.session!.requests[0]!.expected;
+    await good(ui(ctx, "POST", endpoint + "/control", { ...command,expected }));
     expect(controls).toEqual([{ thread, input: command }]);
     for (let i = 0; i < 2; i++) {
       if (i) await ask({ chain, text: "Explain it one more time." });
@@ -265,7 +275,7 @@ describe("private planning, session ownership and review guides", () => {
     const seq = before.itemChains[0]!.entries[0]!.seq;
     expect(before.batchToken).toMatch(/^[0-9a-f]{64}$/);
     await say("Also change the default.", { chain });
-    const batch = await refused(ctx, id, { kind: "send_round", batchToken: before.batchToken });
+    const batch = await refused(ctx, id, { kind: "send_round", operation:crypto.randomUUID(), batchToken: before.batchToken });
     expect(batch.message).toContain("pending requests changed");
     const failed = await refused(ctx, id, { kind: "send_round", only: { chain, seq } });
     expect(failed.message).toContain("pending requests changed");

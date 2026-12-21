@@ -8,6 +8,8 @@ import { DECISION_SCHEMA, DecisionHistory } from "../src/core/decisions/history"
 import { openSource, commitSource } from "../src/core/decisions/editor";
 import { fileIdentity, mapChanges, verifiedBlocks, type Comparison } from "../src/core/decisions/ranges";
 import { Git } from "../src/core/git";
+import { properties } from "../src/core/history/properties";
+import { Sources } from "../src/core/history/sources";
 import type { Excerpt, FileChange, ItemId, ReviewId } from "../src/core/types";
 import { disposeTemps, git, makeRepo, type TestRepo } from "./helpers";
 
@@ -48,6 +50,28 @@ function fixture() {
 }
 
 describe("evidence-backed coverage", () => {
+  it("finds a shared style using both verified diff sides and reads only uncached consumers", async () => {
+    const { repo, coverage } = fixture();
+    repo.write("palette.css", ":root { --coverage-accent: red; }\n");
+    repo.write("button.css", "button { color: var(--coverage-accent); }\n");
+    repo.commit("initial palette");
+    git(repo.root, "branch", "-f", "main", "HEAD");
+    repo.write("palette.css", ":root { --coverage-accent: blue; }");
+    repo.commit("change accent");
+    const live = await read(repo);
+    await coverage.proof(repo.root, live, live.files.find(f => f.path === "palette.css")!);
+    const sources = new Sources(repo.root);
+    const calls: string[] = [];
+    const original = sources.text.bind(sources);
+    sources.text = sha => { calls.push(sha); return original(sha); };
+    const result = await properties(sources, live.baseBlobs, live.tipBlobs, live.git.mergeBase, live.git.tipSha,
+      new Map(), new Map(), (path, sha) => coverage.cachedSource(repo.root, live, path, sha));
+    expect(result.impacts).toMatchObject([{ property: "--coverage-accent", groups: [{ files: ["button.css"] }] }]);
+    expect(calls).toContain(live.tipBlobs.get("button.css"));
+    expect(calls).not.toContain(live.baseBlobs.get("palette.css"));
+    expect(calls).not.toContain(live.tipBlobs.get("palette.css"));
+  });
+
   it("uses the full comparison for citations only when the reconstructed Git blob matches exactly", async () => {
     const { repo, history, text } = fixture();
     const noEnd = "no-ending.ts";
@@ -78,6 +102,8 @@ describe("evidence-backed coverage", () => {
     // Normalised diff rows cannot restore CRLF exactly.
     expect(fallback.splice(0)).toEqual([live.tipBlobs.get(dos)]);
     const earlier = live.baseBlobs.get(path)!;
+    expect(coverage.cachedSource(repo.root, live, path, earlier)).toBe(text.replaceAll("changed", "field"));
+    expect(coverage.cachedSource(repo.root, live, dos, live.tipBlobs.get(dos)!)).toBeNull();
     expect(await coverage.citedSource(repo.root, live, path, earlier)).toBe(text.replaceAll("changed", "field"));
     expect(fallback.splice(0)).toEqual([earlier]);
     // A truncated diff can make a repeated quote look unique. Always return
@@ -85,6 +111,7 @@ describe("evidence-backed coverage", () => {
     const partial = new Coverage(git, history);
     git.diff = async () => "@@ -1 +1 @@\n-field 3\n+changed 3\n";
     await partial.proof(repo.root, live, live.files.find(f => f.path === path)!);
+    expect(partial.cachedSource(repo.root, live, path, earlier)).toBeNull();
     expect(await partial.citedSource(repo.root, live, path, live.tipBlobs.get(path)!)).toBe(text);
     expect(fallback).toEqual([live.tipBlobs.get(path)]);
   });

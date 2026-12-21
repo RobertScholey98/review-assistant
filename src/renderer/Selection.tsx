@@ -258,7 +258,7 @@ function SelectionAction({ icon: Icon, label, shortcut, suggests, ...props }: Co
       <span className={suggests ? "@max-sm:sr-only" : "@max-md:sr-only"}>
         {label}{suggests && <span aria-hidden className="text-xs font-normal"> · Suggest questions</span>}
       </span>
-      <Kbd tone="inverse">{shortcut}</Kbd>
+      {shortcut && <Kbd tone="inverse">{shortcut}</Kbd>}
     </TooltipAction>
   );
 }
@@ -267,11 +267,12 @@ function SelectionAction({ icon: Icon, label, shortcut, suggests, ...props }: Co
  * Selection actions use the tooltip surface.
  * They take no focus, so the selection stays painted while the user reaches for them.
  */
-function SelectionPill({ picked, onStart, onComment, onNote, onRate }: {
+function SelectionPill({ picked, onStart, onLearn, onComment, onNote, onRate }: {
   onRate?: (vote: "up" | "down") => void;
   picked: Picked;
   onNote: () => void;
   onStart: () => void;
+  onLearn: () => void;
   onComment: () => void;
 }) {
   const chat = useContext(ItemChat);
@@ -371,10 +372,10 @@ function SelectionPill({ picked, onStart, onComment, onNote, onRate }: {
             <Hint label="Comment on this selection" side={side}>
               <SelectionAction first icon={MessageSquare} label="Comment" shortcut="C" aria-keyshortcuts="C" onClick={onComment} data-pill-comment />
             </Hint>
-            {chat ? <SelectionAction icon={Quote} label="Cite" shortcut="D" aria-keyshortcuts="D" onClick={onStart} data-pill-cite />
-              : <Hint label={learnHint} side={side}>
-              <SelectionAction icon={GraduationCap} label="Learn" suggests shortcut="D" aria-keyshortcuts="D" aria-description={learnHint} onClick={onStart} data-pill-dive />
-            </Hint>}
+            {chat && <SelectionAction icon={Quote} label="Cite" shortcut="D" aria-keyshortcuts="D" onClick={onStart} data-pill-cite />}
+            <Hint label={learnHint} side={side}>
+              <SelectionAction icon={GraduationCap} label="Learn" suggests={!chat} shortcut={chat?"":"D"} aria-keyshortcuts={chat?undefined:"D"} aria-description={learnHint} onClick={onLearn} data-pill-dive />
+            </Hint>
             <span className="flex gap-0.5">
               <Hint label="Add a private note" side={side}>
                 <SelectionAction icon={StickyNote} label="Note" shortcut={noteShortcut} aria-keyshortcuts="Alt+N" onClick={onNote} data-pill-note />
@@ -496,8 +497,8 @@ export function SelectionLayer({
     setPicked(null);
     setNote(selectionAnchor(from));
   };
-  const begin = (from: Picked) => {
-    if (paneChat?.current) {
+  const begin = (from: Picked, learn=false) => {
+    if (!learn && paneChat?.current) {
       paneChat.current.cite({ source: from.diff ? "diff" : "review", quote: from.quote, note: "",
         file: from.diff?.file, line: from.diff?.lines?.from }, from.range, from.words);
       setPicked(null);
@@ -630,7 +631,7 @@ export function SelectionLayer({
         selection.current = picked.words;
         unselect(picked);
         setPicked(null);
-      } : undefined} picked={picked} onStart={() => begin(picked)} onNote={() => takeNote(picked)} onComment={() => comment(picked)} />, picked.surface)}
+      } : undefined} picked={picked} onStart={() => begin(picked)} onLearn={()=>begin(picked,true)} onNote={() => takeNote(picked)} onComment={() => comment(picked)} />, picked.surface)}
       {live}
     </div>
   );

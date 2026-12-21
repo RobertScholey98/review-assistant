@@ -40,7 +40,7 @@ export type ChapterView = Chapter & {
 };
 
 /** A changed file, and the items that cover it. No items means nothing in the review describes it. */
-export type FileView = FileChange & { readonly items: readonly ItemId[]; readonly fingerprint?: string; readonly coverage?: FileCoverage };
+export type FileView = FileChange & { readonly gap?:import("./treatments").Gap; readonly items: readonly ItemId[]; readonly fingerprint?: string; readonly coverage?: FileCoverage };
 
 export type Tally = {
   readonly total: number;
@@ -74,6 +74,8 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly classicActivity?:boolean;
+  readonly requestsPaused?:boolean;
   readonly fixAccepted?: import("../decisions/fixTypes").FixAccepted;
   /** Returned to the window that approved and advanced. Never restored into a different workspace. */
   readonly justApproved?: { readonly item: ItemId; readonly expected: string };
@@ -83,6 +85,8 @@ export type ReviewView = {
   /** Snapshot of the pending requests and comparison the reviewer can send. */
   readonly batchToken?: string;
   readonly orchestrator?: AgentChoice;
+  readonly requestBasis?: string;
+  readonly receipt?:import("../requests/types").Receipt;
   readonly batchPlanning?: PlanningState;
   readonly chats?: readonly import("../learning/chat").ChatThread[];
   readonly learning?: readonly import("../learning/types").LearnView[];
@@ -186,6 +190,8 @@ export type ItemView = {
 // ---- what the user does ----
 
 export type UserAction =
+  | import("../requests/types").PartAction
+  | import("./treatments").TreatmentAction
   | { readonly kind: "approve"; readonly item: ItemId; readonly expected?: string; readonly confirmed?: string; readonly advance?: true }
   | { readonly kind: "unapprove"; readonly item: ItemId; readonly expected?: string; readonly restore?: true }
   /** Tries a start that failed again, with the same message. */
@@ -210,9 +216,9 @@ export type UserAction =
   /** Sends a chain's latest Ask again when it was not sent, stopped, failed or was lost. A lost thread or a failed start gets a new thread. */
   | { readonly kind: "retry_ask"; readonly chain: ChainN }
   /** Sends the open round to the review's author as one message, or starts an author with it. */
-  | { readonly kind: "send_round"; readonly plan?: string; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
+  | { readonly kind: "send_round"; readonly operation?: string; readonly plan?: string; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
-  | { readonly kind: "retry_round"; readonly round: RoundN }
+  | { readonly kind: "retry_round"; readonly round: RoundN; readonly expected?: readonly string[] }
   /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */
   | { readonly kind: "send_sync" }
   /** Sends the author a tighten round: rewrite each item whose words draw a warning, and write or complete the reading order. */

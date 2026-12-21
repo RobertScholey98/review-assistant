@@ -271,6 +271,9 @@ function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
     {preview && !current && <p role="status" className="text-warning">The comparison changed. Check the latest fix before accepting.</p>}
     {current && <>
       <p className="font-medium">Changes for {commentLabel(work.request)}</p>
+      {preview.request && <blockquote className="border-l-2 border-border pl-2 wrap-anywhere">
+        Resolve {preview.request.key} · {preview.request.quote}
+      </blockquote>}
       <ul className="grid min-w-0 gap-1">
         {preview.commits.map(commit => {
           const path = commit.files.find(pathInReview) ?? commit.files[0];

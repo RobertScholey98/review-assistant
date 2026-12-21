@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronRight, Quote, Reply, X } from "lucide-react";
+import { LinkedRequests } from "./TopicLink";
 import { ItemChat } from "../chat/context";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -230,7 +231,13 @@ function WholeComments({ about, chains: all, shown, questions }: {
     return () => el.removeEventListener(COMMENT_ON_WHOLE, fresh);
   }, []);
   if (chains === null) return null;
-  const whole = all.filter((chain) => aboutWhole(chain.anchor));
+  const whole = all.filter(chain=>{
+    if(!aboutWhole(chain.anchor)) return false;
+    if (about.kind === "review" || asked === chain.n || pointed.to === chain.n) return true;
+    const open=chain.parts?.filter(p=>p.state==="open")??[];
+    return !open.length || open.some(p=>p.targets.some(t=>t.item===about.item)) ||
+      chain.entries.some(e=>e.kind==="ask" || e.kind==="comment");
+  });
   if (!(shown ?? (!chains.settled || whole.length > 0))) return null;
   const words = WHOLE[about.kind];
 
@@ -306,7 +313,7 @@ function WholeComments({ about, chains: all, shown, questions }: {
       ];
     });
   };
-  const rows = rowsFor(said, whole.length > 1);
+  const rows = rowsFor(said, true);
   const prompts = questions?.item.content.open.map((text, i) => {
     const { item } = questions;
     const replies = chainsOnQuestion(item, text);
@@ -414,6 +421,7 @@ function WholeComments({ about, chains: all, shown, questions }: {
   );
   return about.kind === "item" ? (
     <PageSection heading="Comments" data-comments={about.kind} data-no-dive>
+      <LinkedRequests item={about.item}/>
       {body}
     </PageSection>
   ) : (

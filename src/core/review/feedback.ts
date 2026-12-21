@@ -1,3 +1,4 @@
+import { originOf, seenAt } from "../learning/origin";
 import type { Asks } from "../asks";
 import type { Conversations, Said } from "../learning/conversation";
 import type { ChatAction } from "../learning/chat";
@@ -11,6 +12,7 @@ import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
 
 type Host = {
+  readonly planning:Pick<import("./planning").ChangePlanning,"prepare"|"wake"|"sizeProblem">;
   readonly rounds: Pick<Rounds, "noteRequests">;
   readonly asks: Pick<Asks, "deliver">;
   readonly chains: Pick<Chains, "start">;
@@ -36,12 +38,71 @@ export class ReviewFeedback {
       if (!found) return this.#ctx.missing(id);
       const { review, project } = found;
 
+      const {store}=this.#ctx;
+      if (from.now && (from.access!=="change" || !from.operation))
+        return fail("invalid_action","Send now needs an explicit change request and a submission ID.");
+      if (from.operation) {
+        const previous=store.parts.replay<Said>(id,from.operation,from);
+        if(previous===false) return fail("invalid_action","That submission ID was used for different words.");
+        if(previous) return ok(previous);
+      }
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
-      const peer = this.#ctx.store.records.get(id, "settings", "ownership") === "peer";
+      const peer = store.records.get(id, "settings", "ownership") === "peer";
       if (peer && from.access === "change") return fail("invalid_action", "Draft feedback for the author instead of editing this branch.");
       const words = peer ? { ...from, access: "read-only" as const } : from;
-      const result = "chain" in words ? this.#host.conversations.say(review, words) : await this.#host.conversations.start(review, project, words);
-      if (result.ok && result.data.route.kind === "change") await this.#host.rounds.noteRequests(review, project);
+      const policy=from.now ? await this.#host.planning.prepare(review,project) : undefined;
+      if(policy && !policy.ok) return policy;
+      const anchor="chain" in from ? store.chain(id,from.chain)?.anchor : from.about;
+      const item=anchor && anchor.kind!=="review" ? store.item(id,anchor.item):null;
+      if(from.revision!=null && item?.revision!==from.revision)
+        return fail("invalid_action","This item changed. Review the current text before sending.");
+      // The entries themselves are immutable. Only the private prefix the
+      // reviewer saw may be disclosed by an immediate Send. Replay above
+      // still returns the original receipt after another answer arrives.
+      if (from.now && "chain" in from) {
+        const shared = store.chain(id,from.chain)?.facts.entries.filter(e => e.kind === "ask" ||
+          (e.kind === "reply" && e.by.kind === "ask")).map(e => e.seq);
+        if (shared && shared.join() !== (from.shared ?? []).join())
+          return fail("invalid_action","Private messages changed. Review what will be shared before sending.");
+      }
+      let saved:Said|undefined;
+      // Check the actual inserted entry inside the conversation transaction.
+      // An oversized immediate Send must roll back the entry and its receipt.
+      let oversized: Error | undefined;
+      const inserted=(result:Said)=>{
+        const chain=result.chain;
+        const seq=store.chain(id,chain)!.facts.entries.at(-1)!.seq;
+        const at=this.#ctx.at();
+        if("chain" in from && anchor) {
+          const about=from.surface==="activity" || !item ? {kind:"review" as const} : {kind:"item" as const,item:item.id};
+          const origin=originOf({about,seen:seenAt(from.seen),tip:null,itemRevision:about.kind==="item" ? item!.revision:null,at});
+          store.parts.source({review:id,chain,seq},{...origin,about,surface:from.surface??"activity"});
+        }
+        if(!from.operation) return;
+        const receipt={operation:from.operation,entries:[{chain,seq}]};
+        if(policy?.ok) {
+          const problem = this.#host.planning.sizeProblem(review, receipt.entries);
+          if (problem) {
+            oversized = new Error(problem);
+            throw oversized;
+          }
+          store.sends.accept(id,from.operation,receipt.entries,policy.data,{kind:"send_round",operation:from.operation,only:{chain,seq}},at);
+        }
+        saved={...result,receipt};
+        store.parts.remember(id,receipt,from,at,saved);
+      };
+      let result: Result<Said>;
+      try {
+        result = "chain" in words ? this.#host.conversations.say(review, words,inserted) : await this.#host.conversations.start(review, project, words,inserted);
+      } catch (error) {
+        if (oversized && error === oversized) return fail("invalid_action", oversized.message);
+        throw error;
+      }
+      if (result.ok && result.data.route.kind === "change") {
+        await this.#host.rounds.noteRequests(review, project);
+        if (policy) this.#host.planning.wake(id);
+      }
+      if(saved) return ok(saved);
       return result;
     });
   }
@@ -63,16 +124,20 @@ export class ReviewFeedback {
       if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can request changes here.");
       const { item, target, text } = action;
       const last = this.#host.learn.chats(review).find(thread => thread.item === item)?.turns.at(-1);
-      if (!last?.answer || last.n !== action.turn || (item !== null && item !== target)) return fail("invalid_action", "Check the latest answer before adding a comment.");
+      if (!last?.answer || !last.promotion || last.promotion!==action.expected || last.n !== action.turn || (item !== null && item !== target)) return fail("invalid_action", "Check the latest answer before adding a comment.");
       if (last.comment) return last.comment.item === target && last.comment.text === text
         ? ok(null) : fail("invalid_action", "That answer already has a comment.");
-      const { git } = await this.#reads.liveOf(review, project, true);
+      const live = await this.#reads.liveOf(review, project, true);
+      const {git}=live;
       if (git.kind !== "ok" || git.tipSha !== last.read?.tip || git.mergeBase !== last.read.base ||
+          !await this.#reads.stillCurrent(review,project,live) ||
+          this.#host.learn.chats(review).find(t=>t.item===item)?.turns.at(-1)?.promotion!==action.expected ||
+          this.#ctx.store.item(id,target)?.revision!==action.revision ||
           (item !== null && this.#ctx.store.item(id, item)?.revision !== last.itemRevision)) {
         return fail("invalid_action", "The comparison changed. Ask Chat to recheck the suggestion before adding it.");
       }
       const added = await this.#host.chains.start(review, project, {
-        about: { kind: "item", item: target }, text, seen: { tip: git.tipSha, base: git.mergeBase },
+        about: { kind: "item", item: target }, text, surface:"chat", seen: { tip: git.tipSha, base: git.mergeBase },
       }, "request", chain => this.#host.learn.recordComment(id, item, last.n, { chain, text, item: target }));
       if (!added.ok) return added;
       await this.#host.rounds.noteRequests(review, project);

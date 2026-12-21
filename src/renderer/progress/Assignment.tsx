@@ -143,7 +143,7 @@ function Controls({ progress: p, assignment: a, busy, submit, plan }: WorkProps 
   const attempt = a.attempts.at(-1);
   const evidence = attempt && attempt.thread != null ? p.review.sessions?.find(s => s.thread === attempt.thread) : undefined;
   const replies = plan ? replyCount(plan.recovery.replies) : 0;
-  const retryLabel = plan?.send ? "Retry" : replies === 0 ? "Confirm and check" : replies === 1 ? "Recover reply" : "Recover replies";
+  const retryLabel = plan?.destination ? "Retry at new destination" : plan?.scope ? "Continue with updated scope" : plan?.send ? "Retry" : replies === 0 ? "Confirm and check" : "Check commits";
   const mayCancel = ["held", "queued", "unsent", "attention"].includes(a.state);
   const check = p.review.review.settledAt === null && ["working", "unknown", "attention"].includes(a.state);
   const cancelButton = mayCancel && !readOnly && <Button variant="ghost" disabled={busy} onClick={() => setCancel(!cancel)} aria-expanded={cancel}>
@@ -160,6 +160,13 @@ function Controls({ progress: p, assignment: a, busy, submit, plan }: WorkProps 
       {a.hold && !readOnly && <Resolve progress={p} assignment={a} hold={a.hold} busy={busy} submit={submit} cancel={cancelButton} />}
       {!plan && !a.hold && (mayCancel || a.state === "unknown") && <p>Refresh to check which requests can resume.</p>}
       {plan?.available && <>
+        {!plan.blocked && plan.destination && <p>Retry will move work from <code>{a.branch}</code> in <code>{a.checkout}</code> to <code>{plan.destination.branch}</code> in <code>{plan.destination.checkout}</code>.</p>}
+        {!plan.blocked && plan.scope && <div className="grid min-w-0 gap-1">
+          <p>Check the updated targets before sending.</p>
+          {plan.scope.items.map(({ item, revision }) => <Button key={item} size="choice" variant="ghost" onClick={() => p.item(item)}>
+            {p.review.items.find(i => i.id === item)?.title ?? item} · revision {revision}<ArrowRight aria-hidden />
+          </Button>)}
+        </div>}
         {!plan.blocked && <p>{retryDescription(plan.recovery)}</p>}
         {!plan.blocked && <ul className="grid min-w-0 divide-y divide-border empty:hidden" data-recovery-plan>
           {a.requests.map(r => {
@@ -201,7 +208,7 @@ function Controls({ progress: p, assignment: a, busy, submit, plan }: WorkProps 
             <RefreshCw aria-hidden />Check again
           </Button>}
           {plan?.available && <>
-            {plan.send && <Button disabled={busy || !retryAction(plan, "restart", confirmed)}
+            {plan.send && !plan.scope && !plan.destination && <Button disabled={busy || !retryAction(plan, "restart", confirmed)}
               data-assignment-action="restart" onClick={() => send("restart")}>Restart</Button>}
             <Button variant={canRetry ? "accent" : "outline"} disabled={busy || !canRetry}
               data-assignment-action="retry" onClick={() => send("retry")}>{retryLabel}</Button>
@@ -211,7 +218,7 @@ function Controls({ progress: p, assignment: a, busy, submit, plan }: WorkProps 
       {cancel && mayCancel && !readOnly && <div className="grid gap-2">
         <p>Close the outstanding requests in this group? Existing changes will remain.</p>
         <div className="flex flex-wrap gap-2">
-          <Button variant="destructive" disabled={busy} onClick={() => submit({ kind: "cancel", assignment })} data-assignment-cancel>Confirm cancellation</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => submit({ kind: "cancel", assignment, expected: a.expected! })} data-assignment-cancel>Confirm cancellation</Button>
           <Button variant="ghost" disabled={busy} onClick={() => setCancel(false)}>Keep working</Button>
         </div>
       </div>}
@@ -220,7 +227,7 @@ function Controls({ progress: p, assignment: a, busy, submit, plan }: WorkProps 
         <label>Why close the remaining requests without another attempt?
           <Textarea value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} /></label>
         <Button className="mt-2" disabled={busy || !note.trim()} data-assignment-acknowledge
-          onClick={() => submit({ kind: "acknowledge", assignment, note: note.trim() })}>Acknowledge and close</Button>
+          onClick={() => submit({ kind: "acknowledge", assignment, expected: a.expected!, note: note.trim() })}>Acknowledge and close</Button>
       </details>}
     </div>
   );
@@ -253,7 +260,7 @@ export function Assignment({ progress: p, assignment: a, sessions, busy, submit 
   const fixes = (rows: AssignmentView["requests"]) => <FilteredList rows={rows} name="requested fixes" label="request, outcome or file" match={matchesRequest} threshold={4}>
     {r => <RequestRecord key={requestKey(r)} progress={p} request={r} />}
   </FilteredList>;
-  const identity = JSON.stringify([a.id, a.state, a.hold?.id, latest?.n, latest?.thread, latest?.run, latest?.startedAt, writer,
+  const identity = JSON.stringify([a.id, a.expected, p.review.review.tip, a.state, a.hold?.id, latest?.n, latest?.thread, latest?.run, latest?.startedAt, writer,
     a.branch, a.checkout, p.review.tipCheckout, recovery, latest?.head, latest?.leftovers,
     linked?.key, linked?.pending, linked?.last?.state, linked?.last?.run, linked?.last?.connection,
     a.requests.map(r => [requestKey(r), r.outcome, r.commits, r.replySeq])]);

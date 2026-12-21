@@ -11,25 +11,33 @@ import { useJournal, type Progress } from "./Changes";
 import { Conversations, Pending } from "./Conversations";
 import { Attention, FileStatus, ReadingList, ReviewWork, type Verify } from "./Status";
 import { fileApproved, mayRelease, type Target } from "./model";
+import { Topics, RequestList } from "./Topics";
+import type { ChainN } from "../../core/types";
 import { Activity } from "./Activity";
 import type { StatusProps, Tab } from "../ReviewStatus";
 
 export default function ReviewProgress({ review, checkpoint, next, onClose, onItem, onFile, onComments, onOverview,
-  api, initialTab, initialTarget, onRefresh, onVerify, onReturnToTests, onChain, onLearn, onChangeAgent, noteHost, onOrigin, revisit }: StatusProps) {
+  api, initialTab, initialTarget, initialTopic, leavingTopic, onRefresh, onVerify, onReturnToTests, onChain, onLearn, onChangeAgent, noteHost, onOrigin, revisit }: StatusProps) {
   const dialog = useRef<HTMLDivElement>(null);
   const activeTab = () => dialog.current?.querySelector<HTMLElement>('[data-progress-tab][aria-selected="true"]') ?? true;
   const [tab, setTab] = useState<Tab>(initialTab ?? "status");
   const [target, setTarget] = useState<Target | undefined>(initialTarget);
+  const [details,showDetails]=useState(!!initialTarget || (!review.itemChains.length && !review.chains.length));
+  const [topic,choose]=useState<ChainN|undefined>(initialTopic);
   const [turn, reload] = useState(0);
   const { parked, read, ready, decisions } = useReading();
   const compact = !!checkpoint && tab === "status";
   const releasePending = review.coordination?.leases.some(lease => mayRelease(review, lease));
-  const journal = useJournal(compact ? undefined : api, review, turn);
+  const journal = useJournal(compact || (tab==="activity" && !details) ? undefined : api, review, turn);
   const items = checkpoint?.items ?? review.items;
   const approved = items.filter((i) => i.approval.state === "approved").length;
   const first = next?.items[0];
   const chapter = next?.kind === "chapter" ? review.chapters.find((c) => c.n === next.n) : null;
-  const visit = (action: () => void) => { onClose(); action(); };
+  const visit = (action: () => void) => {
+    onClose();
+    action();
+    if(tab==="activity" && !details && topic) leavingTopic?.(topic);
+  };
   const verify: Verify | undefined = onVerify && review.review.settledAt === null ? (destination) => visit(() => onVerify(destination)) : undefined;
   const p: Progress = {
     api, review, journal,
@@ -46,7 +54,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
       if (review.chains.some((chain) => chain.n === n)) return onChain(null, n, seq);
       onComments("all", n);
     }),
-    activity: (nextTarget) => { setTarget(nextTarget); setTab("activity"); },
+    activity: (nextTarget) => { setTarget(nextTarget); showDetails(true); setTab("activity"); },
   };
   const finishLabel = (approved === items.length)
     ? review.completedAt ? "View decision" : "Go to Finish"
@@ -74,7 +82,18 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
         </DialogHeader>
         {tab === "activity" ? <>
           <DialogDescription className="sr-only">Sessions, requests and changes for {progressLabel(review.review.title)}</DialogDescription>
-          <Activity progress={p} selected={target} turn={turn} refreshView={onRefresh}>{links}</Activity>
+          {review.requestsPaused && <p className="px-3 py-1 text-sm text-warning">Request delivery is paused. Saved requests stay pending.</p>}
+          {details || !api?.topics ? <>
+            <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-1">
+              {api?.topics && <Button size="xs" variant="ghost" onClick={()=>showDetails(false)} data-show-topics><ArrowLeft/>{review.classicActivity?"Requests":"Topics"}</Button>}
+              <Button size="xs" variant="ghost" onClick={()=>visit(()=>onComments("questions"))}>Questions</Button>
+              <Button size="xs" variant="ghost" onClick={()=>visit(()=>onComments("all"))} data-all-comments>All comments &amp; copy</Button>
+            </div>
+            <Activity progress={p} selected={target} turn={turn} refreshView={onRefresh}>{links}</Activity>
+          </> : <>
+            {review.classicActivity?<RequestList p={p} details={()=>showDetails(true)} all={filter=>visit(()=>onComments(filter))}/>:<Topics p={p} details={()=>showDetails(true)} focus={topic} choose={choose} turn={turn} all={filter=>visit(()=>onComments(filter))}/>}
+            <DialogFooter>{links}</DialogFooter>
+          </>}
         </> : <DialogBody className="min-w-0 flex-1 content-start">
           <div className="mx-auto grid w-full max-w-sheet min-w-0 gap-4 wrap-anywhere">
             <div className="grid min-w-0 gap-1">
@@ -82,7 +101,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
               <DialogDescription className="text-fg-muted tabular-nums">
                 {items.length ? approved + " of " + items.length + " approved" : "No review items yet"}
                 {ready && !!items.length && <> · {items.filter((i) => !read.has(i.id)).length} unread · {items.filter((i) => parked.has(i.id)).length} parked</>}
-                {!compact && review.git.kind === "ok" && <> · {review.files.filter((f) => fileApproved(f, decisions.get(f.path))).length} of {review.files.length} files approved</>}
+                {!compact && review.git.kind === "ok" && <> · {review.files.filter((f) => fileApproved(f, decisions.get(f.path))).length} of {review.files.length} files inspected</>}
               </DialogDescription>
             </div>
             {!compact && <Attention progress={p} verify={verify} />}

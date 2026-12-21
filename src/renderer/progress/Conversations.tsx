@@ -32,7 +32,7 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
         setError(progressLabel(blocked));
         return false;
       }
-      const r = await api.act(review.review.id, { kind: "send_round", batchToken: review.batchToken });
+      const r = await api.act(review.review.id, { kind: "send_round", operation:crypto.randomUUID(),batchToken: review.batchToken });
       if (!r.ok) { setError(progressLabel(r.error.message)); return false; }
       setNotice("Follow the requests in Activity.");
       return true;

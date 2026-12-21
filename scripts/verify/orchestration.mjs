@@ -81,7 +81,7 @@ const act = action => fixture.ui.act(id, action);
 const assignments = async () => (await view()).coordination.assignments;
 const request = async (item, text) => (await call("conversation", { about: { kind: "item", item }, text, access: "change" })).chain;
 const send = async () => {
-  await act({ kind: "send_round", batchToken: (await view()).batchToken });
+  await act({ kind: "send_round", operation:crypto.randomUUID(), batchToken: (await view()).batchToken });
   await tick();
 };
 async function tick() {
@@ -108,6 +108,8 @@ const open = async () => {
 };
 const activity = async () => {
   await click("[data-activity-open]");
+  await page.locator("[data-work-details], [data-review-activity]").first().waitFor();
+  if(await find("[data-work-details]").isVisible()) await click("[data-work-details]");
   await wait("[data-review-activity]");
 };
 const close = async () => {
@@ -180,14 +182,14 @@ try {
   await wait("[data-planning-error]");
   await wait("[data-batch-writers]:has-text('Codex or Claude')");
   check("Invalid planning leaves the full batch pending, with no writer started",
-    plans.size === 1 && writerCount() === 1 && (await view()).rounds.open.length === 4 && !(await assignments()).length);
+    plans.size === 3 && writerCount() === 1 && (await view()).rounds.open.length === 4 && !(await assignments()).length);
   await shot("planning-failed", "Planning failed safely and the exact batch can be retried");
   await page.keyboard.press("Escape");
   bridge.answer = answer;
   await click("[data-send-changes]");
   await until(async () => (await assignments()).some(a => a.state === "working"), "Planning retry did not dispatch");
   await tick();
-  check("Every Send first plans the exact batch without write access", plans.size === 2 &&
+  check("Every Send first plans the exact batch without write access", plans.size === 4 &&
     bridge.started[1]?.agent?.access === "read-only" && JSON.parse(bridge.started[1].message.split("\n").at(-1)).outgoing.length === 4);
   const first = current();
   const groups = await assignments();
@@ -202,7 +204,7 @@ try {
     running.requests.find(r => r.chain === duplicate)?.duplicateOf?.chain === one && bridge.started.at(-1).message.includes("It repeats chain " + one));
   check("Held requests remain out of the writer's prompt", !bridge.started.at(-1).message.includes("Remove the constant"));
   let replay;
-  try { await act({ kind: "send_round", batchToken: batch }); } catch (e) { replay = e.message; }
+  try { await act({ kind: "send_round", operation:crypto.randomUUID(), batchToken: batch }); } catch (e) { replay = e.message; }
   check("A stale send is rejected without another writer", replay?.includes("invalid_action") && writerCount() === 2, replay);
   await record("After dispatch");
   await ask(first, "check-install", "command", "npm install");
@@ -256,23 +258,29 @@ try {
     interrupted.requests.every(r => r.outcome === "committed" && r.replySeq == null), interrupted.problem);
   await click('[data-review-status] [aria-label="Refresh review"]');
   await assignment(running.id);
-  await wait('[data-assignment-action="retry"]');
-  await shot("04", "Recovered after restart with both unanswered requests linked to the existing commit");
-  await click('[data-assignment-action="retry"]');
-  await until(async () => (await assignments()).find(a => a.id === running.id).state === "done", "No reply was recovered");
+  await wait("[data-assignment-detail] details:has([data-assignment-acknowledge]) summary");
+  await shot("04", "Existing commit with two unanswered requests after restart");
+  const inspectionForm=find("[data-assignment-detail] details:has([data-assignment-acknowledge])");
+  await inspectionForm.locator("summary").click();
+  await inspectionForm.locator("textarea").fill("Checked the commit. I will decide the two requests separately.");
+  await click("[data-assignment-acknowledge]");
+  await until(async () => (await assignments()).find(a => a.id === running.id).state === "done", "The manual inspection was not recorded");
   await tick();
-  await record("After reply recovery");
+  await record("After inspection");
   const done = (await assignments()).find(a => a.id === running.id);
   check("Recovery sends no session anything", bridge.sent.length === 0 && writerCount() === 2 && done.attempts.length === 1,
     [bridge.sent.length, writerCount(), done.attempts.length]);
-  check("One commit, two linked replies and no duplicate implementation", head() === firstSha &&
-    done.requests.every(r => r.outcome === "changed" && r.recovered && r.replySeq === 2), done.requests);
-  const answered = (await view()).itemChains.filter(c => [one, duplicate].includes(c.n));
-  check("Each recovered reply is labelled, names the commit and approves nothing", answered.length === 2 && answered.every(c => c.state === "waiting" &&
-    c.entries.at(-1).text.startsWith("Recovered by revdoc") && c.entries.at(-1).text.includes(firstSha)), answered);
-  const late = await fixture.server.service.reply(id, { thread: first, chain: one, text: "Unrequested late reply." });
-  check("The interrupted writer cannot replace a recovered reply", !late.ok && late.error.code === "invalid_action");
-  check("Both recovered replies identify their commit's actual file", done.requests.every(r => r.commitFiles?.[firstSha]?.includes(file)));
+  check("One commit, no invented replies and no duplicate implementation", head() === firstSha &&
+    done.requests.every(r=>r.outcome==="acknowledged" && !r.recovered && !r.replySeq && r.commits.includes(firstSha)),done.requests);
+  const unanswered=(await view()).itemChains.filter(c=>[one,duplicate].includes(c.n));
+  check("Each decision remains open and attributed only to its author",unanswered.length===2 &&
+    unanswered.every(c=>c.state!=="approved" && c.entries.length===1 && c.parts[0].state==="open"),unanswered);
+  const observed=(await fixture.server.service.journal(id)).data.events.filter(e=>e.kind==="commit_observed");
+  check("System observations identify the commit without supplying a report",observed.length===2 &&
+    observed.every(e=>e.detail.commits.includes(firstSha) && e.detail.report==="missing"),observed);
+  const late=await fixture.server.service.reply(id,{thread:first,chain:one,text:"Unrequested late reply."});
+  check("A stopped writer cannot replace the observation",!late.ok && late.error.code==="invalid_action");
+  check("Both entries identify the actual changed file",done.requests.every(r=>r.commitFiles?.[firstSha]?.includes(file)));
   await assignment(blocked.id);
   await click('[data-conflict] [data-conflict-keep="' + keep + '.1"]');
   await click("[data-resolve-conflict]");
@@ -285,7 +293,7 @@ try {
   const context = await invokeWriter(second, "context", id);
   const assigned = context.data?.rounds?.assignment;
   check("Writer prompt and context both give the exact reply number", assigned === blocked.id &&
-    prompt.includes("--assignment " + assigned + " --outcome") && context.data.next.some(command => command.includes("--assignment " + assigned)), context.error);
+    prompt.includes("--assignment " + assigned + " --report") && context.data.next.some(command => command.includes("--assignment " + assigned)), context.error);
   const respond = (n, answer) => invokeWriter(second, "reply", id, keep, "--assignment", n, "--outcome", answer, "--", "The constant remains exported.");
   check("The CLI refuses a fractional assignment", (await respond(assigned + 0.5, "unchanged")).error?.code === "usage");
   check("The CLI refuses unknown outcomes", (await respond(assigned, "maybe")).error?.code === "usage");
@@ -297,6 +305,8 @@ try {
   bridge.finish(second);
   await tick();
   await record("After conflict resolution");
+  const settled=(await view()).itemChains.find(c=>c.n===remove);
+  check("Choosing a conflicting request once settles only the one set aside",settled.state==="approved" && settled.parts.every(p=>p.state==="resolved"));
   const superseded = (await assignments()).flatMap(a => a.requests).find(r => r.chain === remove);
   check("Superseded work remains traceable and unapplied", superseded.outcome === "superseded" && git(repo, "show", "HEAD:" + limit).includes("export const limit = 600;"));
   await close();
@@ -328,8 +338,8 @@ try {
     await row(keep).locator('[data-request-outcome="unchanged"]').count() === 1 &&
     await row(remove).locator('[data-request-outcome="superseded"]').count() === 1 &&
     await row(remove).locator("[data-journal-commit],[data-journal-reply]").count() === 0);
-  check("Only the original requests show the recovered reply",
-    (await row(one).innerText()).includes("Reply recovered by revdoc") &&
+  check("Only the follow-up has an actual reply",
+    await row(one).locator("[data-journal-reply]").count()===0 &&
     (await row(duplicate).innerText()).includes("Repeated request") &&
     (await row(follow).innerText()).includes("The reporting interval is now 45 seconds.") &&
     !(await row(follow).innerText()).includes("Recovered"));
@@ -340,7 +350,7 @@ try {
     await writerKey(one) === sessionKey(done) && await writerKey(follow) === sessionKey(thirdJob) &&
     await row(one).locator('[data-journal-commit="' + firstSha + '"]').count() === 1 &&
     await row(follow).locator('[data-journal-commit="' + nextSha + '"]').count() === 1, [sessionKey(done), sessionKey(thirdJob)]);
-  await shot("04b", "The requests behind each commit, with separate writer and recovered replies");
+  await shot("04b", "The requests behind each commit, with writer replies separate from system observations");
   const search = page.locator("[data-journal] input[type=search]");
   await search.fill(firstSha.slice(0, 12));
   check("Searching by commit includes only its two linked requests",
@@ -364,15 +374,11 @@ try {
     journal.includes(nextSha.slice(0, 8)) && [one, duplicate, follow].every(n => references.includes(n + ".1")), { journal: journal.slice(0, 500), references });
   await shot("05", "File effects link both changes to their assignments and each originating conversation");
   await click('[data-journal-group="requests"]');
-  await row(duplicate).locator("[data-journal-reply]").click();
+  await row(duplicate).locator("[data-request-ref]").click();
   await find("[data-review-status]").waitFor({ state: "hidden" });
-  await wait('[data-chain-seq="' + duplicate + '-2"]:focus');
-  const recoveredEntry = find("[data-chain-seq]:focus");
-  check("A recovered reply opens at the exact entry in the right conversation",
-    (await recoveredEntry.locator("[data-chain-head]").innerText()).includes("Recovered by revdoc") &&
-    (await recoveredEntry.locator("[data-reply-impact]").innerText()).includes("Recovered commit") &&
-    await recoveredEntry.locator('[data-changed-in="' + firstSha + '"]').count() === 1);
-  await shot("05b", "Revisit the exact recovered reply, even for a repeated request");
+  await wait('[data-chain-seq="' + duplicate + '-1"]:focus');
+  check("The original entry opens without an invented answer",await page.locator('[data-chain-seq="' + duplicate + '-2"]').count()===0);
+  await shot("05b","Original request with a missing writer report");
   const decision = '[data-fix-decision="' + duplicate + '"]';
   check("Fixes can be revisited in this review", await page.locator("[data-next-change]").isVisible());
   check("Recovered evidence offers inspection without automatic credit", await page.locator(decision + " [data-preview-fix]").count() === 0);
@@ -383,7 +389,7 @@ try {
   const accepted = await view();
   check("Explicit resolution applies to the displayed conversation only",
     accepted.itemChains.find(c => c.n === duplicate)?.state === "approved" &&
-    accepted.itemChains.find(c => c.n === one)?.state === "waiting");
+    accepted.itemChains.find(c => c.n === one)?.state !== "approved");
   check("Other changes keep the item stale", accepted.items.find(i => i.id === "frequency").approval.state === "stale");
   await click("[data-next-change]");
   await wait("[data-chain-seq]:focus");
@@ -469,7 +475,7 @@ try {
   await assignment(active.id);
   await shot("09", "A clean committed change still waits for the missing writer to be confirmed stopped.");
   const recovery = (await view()).coordination.recovery[active.id];
-  const retry = { kind: "retry", assignment: active.id, attempt: recovery.attempt };
+  const retry = { kind: "retry", assignment: active.id, attempt: recovery.attempt, expected: (await assignments()).find(a => a.id === active.id).expected };
   const refused = async body => {
     try { await call("assignments", body); } catch (e) { return e.message.includes("invalid_action"); }
     return false;

@@ -333,6 +333,8 @@ export const latestOfKind = (round: { readonly kind: RoundKind; readonly n: Roun
  * branches waits until they bring it back. `check` stays, and reads no git for it.
  */
 export const ALLOWED_WHEN_SETTLED: Readonly<Record<UserAction["kind"], boolean>> = {
+  part: false,
+  treatment:false,
   approve: false,
   unapprove: false,
   retry_start: false,
@@ -1420,7 +1422,9 @@ function roundsNext(id: ReviewId, rounds: AgentRounds): string[] {
     ...pulls,
     ...(tighten === null ? [] : [`review validate ${id}`]),
     ...(pulls.length === 0 ? [] : [`review commit ${id} --note "<what changed>"`]),
-    ...rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => replyCommand(id, chain.n, rounds.assignment)),
+    ...(rounds.report && rounds.chains.length
+      ? [`review reply ${id} ${rounds.chains[0]!.n} --assignment ${rounds.assignment} --report '<JSON>' -- "<summary>"`]
+      : rounds.chains.filter((chain) => chain.reply === "owed").map((chain) => replyCommand(id, chain.n, rounds.assignment))),
     ...(sync?.unread == null ? [] : [`review context ${id}`]),
   ];
 }

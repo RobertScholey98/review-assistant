@@ -662,15 +662,17 @@ describe("a review whose words need tightening", () => {
     expect(await good(ui(ctx, "GET", url))).toEqual([file]);
   });
 
-  it("keeps the user's approval of an item rewritten in new words with the same files", async () => {
+  it("retains approval on a display title edit, then reopens changed claims on the same files", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     await act(ctx, id, { kind: "approve", item: "rename-helper" as never });
+    await commit(ctx,id,{"review.json":manifest(id),"items/rename-helper/item.json":itemJson({...RENAME,title:"Display only"})});
+    expect((await itemView(ctx,id,"rename-helper")).approval.state).toBe("approved");
     const done = await commit(ctx, id, { "review.json": manifest(id), "items/rename-helper/item.json": itemJson({ ...RENAME, title: "The helper has a clearer name", summary: "Its file is src/new-name.ts now." }) });
     expect(done).toMatchObject({ created: [], changed: ["rename-helper"] });
     const after = await itemView(ctx, id, "rename-helper");
-    expect([after.content.title, after.revision.n, after.approval.state, after.freshness]).toEqual(["The helper has a clearer name", 2, "approved", "current"]);
-    expect((await view(ctx, id)).tally).toMatchObject({ total: 2, approved: 1, stale: 0 });
+    expect([after.content.title, after.revision.n, after.approval.state, after.freshness]).toEqual(["The helper has a clearer name", 3, "stale", "current"]);
+    expect((await view(ctx, id)).tally).toMatchObject({ total: 2, approved: 0, stale: 1 });
   });
 
 });

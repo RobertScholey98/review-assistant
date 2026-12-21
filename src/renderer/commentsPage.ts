@@ -80,7 +80,7 @@ export type CommentRow = {
 export type CommentGroup = GroupHead & { readonly rows: readonly CommentRow[] };
 
 /** What a row of a chain whose item was removed says in place of Open. */
-export const GONE_LINE = "Its item was removed, so this comment opens nowhere.";
+export const GONE_LINE = "The original item was removed. Its conversation is still available in Activity.";
 
 /** What a chain is about, as one line. A diff's file names its code between backticks, as the chain's card shows it. */
 function aboutOf(chain: ListedChain): string {
@@ -193,7 +193,12 @@ type Waits = Pick<ReviewView, "review" | "chains" | "itemChains">;
 /** The items with a chain that waits on the user, which the sidebar marks. A removed item's chain marks nothing, and on a settled review nothing waits. */
 export function waitingItems(review: Waits): ReadonlySet<ItemId> {
   if (review.review.settledAt !== null) return new Set();
-  return new Set(review.itemChains.flatMap((chain) => (!chain.gone && chain.state === "waiting" && chain.anchor.kind !== "review" ? [chain.anchor.item] : [])));
+  return new Set([...review.itemChains,...review.chains].flatMap(chain=>{
+    if(chain.state!=="waiting") return [];
+    const open=chain.parts?.filter(p=>p.state==="open");
+    if(open?.length) return open.flatMap(p=>p.targets.map(t=>t.item));
+    return !("gone" in chain && chain.gone) && chain.anchor.kind!=="review"?[chain.anchor.item]:[];
+  }));
 }
 
 /** How many chains wait on the user, which the Comments entry counts. A removed item's chain counts, since the page can approve it. On a settled review nothing waits. */

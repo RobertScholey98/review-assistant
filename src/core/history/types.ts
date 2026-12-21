@@ -73,6 +73,7 @@ export type ConsumerGroup = {
   via?: readonly string[];
 };
 export type Impact = {
+  property?:string;
   /** Identity of the pair of file versions across unrelated commits. */
   key: string;
   token: string;

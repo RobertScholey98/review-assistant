@@ -6,6 +6,7 @@ import { Hint } from "@/components/ui/tooltip";
 import type { FileChange, ItemView, ReviewId } from "../core/types";
 import { DIFF_CAP, type DiffRow } from "./diff";
 import { Split, Unified } from "./DiffView";
+import { GapDecision, type DirectReview } from "./inspection/GapDecision";
 import { FileDetails } from "./inspection/FileDetails";
 import { FileName } from "./inspection/FileName";
 import { modifier } from "./inspection/identity";
@@ -21,6 +22,7 @@ type Props = Pick<InspectionDiff, "path" | "text" | "objects" | "metadata" | "fi
   item: ItemView | null;
   wrap: boolean;
   /** The live pane owns a fixed footer. Read-only history keeps navigation above its patch. */
+  direct?:DirectReview;
   footer?: HTMLDivElement | null;
   positions: Positions;
   positionKey: string;
@@ -49,7 +51,7 @@ function NoText({ change }: { change?: FileChange | null }) {
 
 /** The comparison owns its decisions and position. Only the rows below the controls vary by layout. */
 export function FullFile({
-  text, path, objects, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, footer, positions, positionKey,
+  text, path, objects, fingerprint, annotations, changedSinceApproval, focusBlock, focusLine, retained, item, wrap, direct, footer, positions, positionKey,
   layout = "file", from = "", to = "", change, metadata = metadataFor(change), reviewId, onItem, describeItem, onApproveItem, onEdit, onCompare, onConflict, draft,
 }: Props) {
   const reading = useReading();
@@ -191,21 +193,21 @@ export function FullFile({
       <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
         {fingerprint && !marks.all && !metadata.length && !stale && marks.approved > 0 && (
           <span className="mr-1 flex items-center gap-1 text-fg-muted tabular-nums" data-block-count
-            role="status" aria-label={`${marks.approved} of ${blocks.length} blocks approved`}>
+            role="status" aria-label={`${marks.approved} of ${blocks.length} blocks inspected`}>
             <Check className="size-3.5 text-success" aria-hidden />
-            <span>{marks.approved}/{blocks.length} <span data-block-unit>blocks </span><span data-block-state>approved</span></span>
+            <span>{marks.approved}/{blocks.length} <span data-block-unit>blocks </span><span data-block-state>inspected</span></span>
           </span>
         )}
         {onEdit && <Button variant="ghost" size="xs" disabled={busy} onClick={() => onEdit(editLine(model, index))} data-edit-source><Pencil aria-hidden />{draft ? "Resume draft" : "Edit"}</Button>}
         {fingerprint && (
-          <Hint side={hintSide} label={marks.all ? "Undo approval for this file" :
-            metadata.length ? "Approve all changes, including file metadata" : "Approve all changes in this file"}>
+          <Hint side={hintSide} label={marks.all ? "Undo inspection for this file" :
+            metadata.length ? "Mark all changes inspected, including file metadata" : "Mark all changes inspected in this file"}>
             <Button
               size="xs" variant="outline" disabled={busy || (!complete && !marks.all)} aria-pressed={marks.all}
               aria-description={metadata.length ? "Covers text and file metadata" : undefined}
-              aria-label={marks.all ? "Undo file approval" : "Approve file"} onClick={() => toggle()} data-approve-file
+              aria-label={marks.all ? "Undo file inspection" : "Mark file inspected"} onClick={() => toggle()} data-approve-file
             >
-              <Check aria-hidden />{marks.all ? "File approved" : "Approve file"}
+              <Check aria-hidden />{marks.all ? "File inspected" : "Mark file inspected"}
             </Button>
           </Hint>
         )}
@@ -222,14 +224,14 @@ export function FullFile({
           <div className="flex flex-wrap items-center gap-x-2 px-3 py-1" role="status" data-file-stale>
             <FileName path={path} />
             <span className="text-warning">This file changed. Review it again.</span>
-            {!metadata.length && marks.approved > 0 && <span>{marks.approved} of {blocks.length} text blocks approved.</span>}
+            {!metadata.length && marks.approved > 0 && <span>{marks.approved} of {blocks.length} text blocks inspected.</span>}
             {onCompare && <Button size="xs" variant="outline" onClick={onCompare} data-changes-since>Changes since approval</Button>}
           </div>
         )}
         {metadata.length > 0 && fingerprint && !marks.all && (
           <p data-metadata-pending className="px-3 py-1 text-fg-muted">
-            {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} approved · </>}
-            <span className="text-warning">Metadata pending</span>{!blocks.length && " · Approve file to include it"}
+            {blocks.length > 0 && <>{marks.approved}/{blocks.length} text {blocks.length === 1 ? "block" : "blocks"} inspected · </>}
+            <span className="text-warning">Metadata pending</span>{!blocks.length && " · Mark file inspected to include it"}
           </p>
         )}
         {error && <p className="px-3 py-1 text-danger" role="alert">{error}</p>}
@@ -240,6 +242,7 @@ export function FullFile({
           </div>
         )}
       </div>
+      {direct && <GapDecision key={direct.gap.key} review={direct} path={path}/>}
       <FileDetails path={path} change={change} objects={objects} metadata={metadata} />
       {note && <details className="sticky left-0 border-b border-border px-3 py-2 text-sm" data-no-dive><summary className="cursor-pointer font-medium text-accent">Why this file changed</summary><Prose text={note} /></details>}
       {text === null || rows.length === 0 ? <NoText change={change} /> : (

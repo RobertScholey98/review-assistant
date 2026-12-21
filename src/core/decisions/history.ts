@@ -14,6 +14,7 @@ export type Binding = {
 };
 
 export type ItemDecision = {
+  scope?:import("./scope").ApprovalScope;
   kind: "item";
   item: ItemId;
   revision: number;

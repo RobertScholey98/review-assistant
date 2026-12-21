@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { routeWords } from "../../src/core/learning/intent";
 import type { ChainEntry, ChainN, ItemId, ReviewView } from "../../src/core/types";
-import { clarificationPair, converse, entryLabel, exactQuestions, onlyRequest, outcome, seenIn, type Context } from "../../src/renderer/feedback/conversation";
+import { clarificationPair, converse, entryLabel, exactQuestions, outcome, seenIn, type Context } from "../../src/renderer/feedback/conversation";
 
 const n = 3 as ChainN;
 const text = "Fix the empty path";
@@ -26,48 +26,38 @@ function context(fresh = view([request])) {
 }
 
 describe("private comments", () => {
-  it("sends only a single verified request on the existing conversation", async () => {
+  it("keeps automatic routing private on the existing conversation", async () => {
     const host = context();
     await converse(host, n, text, { access: "auto", now: true });
     expect(host.api.converse).toHaveBeenCalledWith("example", { text, chain: n, access: "auto" });
-    expect(host.tell).toHaveBeenCalledExactlyOnceWith({ kind: "send_round", only: { chain: n, seq: 5 } });
+    expect(host.tell).not.toHaveBeenCalled();
   });
   it("saves the actual comparison and untrimmed selection with the first message", async () => {
     const host = context();
     const about = { kind: "section", item: "cache" as ItemId, section: "summary", quote: "  the cache  " } as const;
     await converse(host, about, text, { access: "change", now: false, seen: seenIn(host.review) });
-    expect(host.api.converse).toHaveBeenCalledWith("example", { text, about, access: "change", seen: { tip: "tip", base: "merge" } });
+    expect(host.api.converse).toHaveBeenCalledWith("example", { text, about, access: "change", now:false, operation:expect.any(String),seen: { tip: "tip", base: "merge" } });
     expect(host.tell).not.toHaveBeenCalled();
   });
   it("never sends a batch that grew, even within one chain", async () => {
     const host = context(view([request, { ...request, seq: 6 }]));
     await converse(host, n, text, { access: "change", now: true });
     expect(host.tell).not.toHaveBeenCalled();
-    expect(onlyRequest(view([request]), n, "another")).toBe(false);
-    expect(onlyRequest(view([request]), 4 as ChainN, text)).toBe(false);
-    expect(onlyRequest(view(), n, text)).toBe(false);
-    expect(onlyRequest({ ...view([request]), ownership: "peer" }, n, text)).toBe(false);
+    expect(host.api.view).not.toHaveBeenCalled();
+    expect(host.api.converse).toHaveBeenCalledExactlyOnceWith("example",{text,chain:n,access:"change",now:true,operation:expect.any(String)});
   });
-  it("keeps a later draft out of a send in progress in this window", async () => {
-    const host = context();
-    let release!: () => void;
-    const held = new Promise<void>((ok) => { release = ok; });
-    host.tell.mockImplementation(async () => { await held; return null; });
-    const first = converse(host, n, text, { access: "change", now: true });
-    const second = converse(host, n, "A later draft", { access: "change", now: false });
-    await vi.waitFor(() => expect(host.tell).toHaveBeenCalledTimes(1));
-    expect(host.api.converse).toHaveBeenCalledTimes(1);
-    release();
-    await Promise.all([first, second]);
-    expect(host.api.converse).toHaveBeenCalledTimes(2);
-    expect(host.tell).toHaveBeenCalledTimes(1);
-  });
-  it("doesn't re-submit accepted words when a round fails", async () => {
-    const host = context();
-    host.tell.mockResolvedValue("Checkout unavailable");
-    expect(await converse(host, n, text, { access: "change", now: true })).toEqual({ chain: n });
-    expect(host.showNotice).toHaveBeenCalledWith(expect.objectContaining({ detail: "Checkout unavailable" }));
-    expect(host.api.converse).toHaveBeenCalledTimes(1);
+  it("uses the draft's submission key after disconnect and another key for a later identical message",async()=>{
+    const host=context();
+    const intent={access:"change" as const,now:true,operation:crypto.randomUUID()};
+    host.api.converse.mockResolvedValueOnce({ok:false,error:{code:"unavailable",message:"Disconnected"}});
+    expect(await converse(host,n,text,intent)).toHaveProperty("refused");
+    await converse(host,n,text,intent);
+    await converse(host,n,text,{access:"change",now:false});
+    const submits=host.api.converse.mock.calls.map(([,input])=>input);
+    expect(submits[0]).toEqual(submits[1]);
+    expect(submits[2]?.operation).not.toBe(intent.operation);
+    expect(submits[2]?.now).toBe(false);
+    expect(host.tell).not.toHaveBeenCalled();
   });
   it("never requests changes for a peer or a read-only message", async () => {
     for (const peer of [true, false]) {

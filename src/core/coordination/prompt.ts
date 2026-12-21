@@ -2,6 +2,7 @@
  * The words a writer is sent after the round's own first lines: its rules, its requests, what else in the review is
  * under way near them, the user's plan for the batch, and what changed since the requests were made.
  */
+import { REPORT_FORMAT } from "../requests/report";
 import { commentTrailer, quoted } from "../machines";
 import { LAUNCH_MESSAGE_LIMIT } from "../bridge/threads";
 import type { Assignment, CoordinatedRequest, Intervening, RelatedRequest } from "./types";
@@ -44,12 +45,13 @@ function requestLines(request: CoordinatedRequest, changed: ReadonlySet<string>)
     ...(moved.length === 0 ? [] : [`Changed since: ${listed(moved)}. Check the request still applies before you edit.`]),
     ...(first === null
       ? []
-      : [`It repeats chain ${first.chain}${first.review === request.review ? "" : ` of review ${first.review}`}. Make the change once, name every chain it answers in the commit, and reply on each. If a commit already made it, reply "Not changed" with that commit.`]),
+      : [`It repeats chain ${first.chain}${first.review === request.review ? "" : ` of review ${first.review}`}. Make the change once, name every chain it answers in the commit and account for every result. If an earlier commit already made it, explain why it is satisfied.`]),
     ...(left === null ? [] : [left]),
   ];
 }
 
 export function writerPrompt(input: {
+  readonly parts?:readonly {key:string;quote:string;items:string[]}[];
   readonly assignment: Assignment;
   readonly attempt: number;
   readonly head: string;
@@ -77,14 +79,19 @@ export function writerPrompt(input: {
     `- Work on chain ${chains} alone. Other requests are queued and reach a writer later. Any listed below as related are there so you know what else is under way: don't make them or reply on them.`,
     "- Before editing, check `git rev-parse HEAD` and `git status --short --untracked-files=normal`. Stop and report a different commit or branch, staged changes, or local work in a file you need, except your own unfinished files explicitly named below.",
     "- Leave all other local edits and untracked files alone, including whole untracked directories. Never clean, overwrite, delete, stage or commit them. Check each path before writing it and commit only your changes with `git commit --only -- <paths>`.",
-    "- Check each request against the code before you act on it, even one that says exactly what to do. If it would break behaviour that works, contradict another request, or rests on something the code doesn't bear out, don't carry it out as written: reply on its chain with what you found, use --outcome question, and still do any part of it that stands on its own.",
-    "- If two requests can't both be done, or one no longer applies, don't choose for the user. Reply on that chain with the question or the reason. Only where a later entry of a chain says itself that it corrects or narrows an earlier one, follow the later one.",
-    "- Keep each change to what its request asks. Where doing it well would take behaviour the request doesn't ask for, such as another user-visible change, a new option, or a changed API, format or stored shape, don't make it: reply with --outcome question and the choice the user has to make.",
+    "- Check each request against the code before you act on it, even one that says exactly what to do. If it would break behaviour that works, contradict another request, or rests on something the code doesn't bear out, don't carry it out as written: report a question with what you found, and still do any part of it that stands on its own.",
+    "- If two requests can't both be done, or one no longer applies, don't choose for the user. Report the question or the reason for that request. Only where a later entry of a chain says itself that it corrects or narrows an earlier one, follow the later one.",
+    "- Keep each change to what its request asks. Where doing it well would take behaviour the request doesn't ask for, such as another user-visible change, a new option, or a changed API, format or stored shape, don't make it: report a question explaining the choice.",
     "- The mechanical fallout of a change you make is part of it: call sites, types, imports, tests and fixtures it breaks, even in files the request doesn't name. Keep to what the change forces, leave files with uncommitted edits that are not yours alone, and name those files in the reply.",
-    "- When one request waits on the user's answer, go on with the others that don't depend on it. Commit them and reply on each.",
+    "- When one request waits on the user's answer, go on with the others that don't depend on it. Commit those changes and account for each outcome.",
     `- Commit on ${assignment.branch} in this checkout before you reply. Stage the files you changed by path. Don't push, amend, rebase, stash, reset, switch branches or add a worktree.`,
-    '- Reply on every chain, each on its own: about that chain\'s request and the place it is anchored, never one reply that covers several. A reply that claims a change needs a commit that names its chain. Start with "Not changed" when you made none.',
-    `- Use review reply ${assignment.review} <chain> --assignment ${assignment.id} --outcome changed -- "<what changed and why>" for each committed fix. Replace changed with unchanged if you made no change or question if you need a decision. Use this assignment number only, even if another assignment is waiting.`,
+    ...(input.parts?.length ? [
+      "- Implement only the active parts below. Original messages are context for shared qualifications. Never repeat completed or withdrawn parts.",
+      JSON.stringify(input.parts.map(({key,quote,items})=>({key,quote,items}))),
+      `- Submit one structured report on this attempt using review reply ${assignment.review} ${requests[0]!.chain} --assignment ${assignment.id} --report '<JSON>' -- "<summary>".`,
+      "- Use "+REPORT_FORMAT+" with the actual attempt and every active key exactly once. Use changed, satisfied, unchanged, partial, question or unable and give a reason. Use satisfied when the requirement already holds. Use unchanged when it was declined and dependent work must stay on hold. For changed include full commit SHAs from this attempt. Supply current review item IDs for the actual targets, or [] for an unplaced change.",
+      "- If the report fails validation, correct the report in this turn. Never repeat an edit to correct reporting.",
+    ] : [`- Use review reply ${assignment.review} <chain> --assignment ${assignment.id} --outcome changed -- "<what changed and why>" for a single fix. Use unchanged or question otherwise.`]),
     "- Leave nothing you wrote uncommitted when you stop.",
     ...(assignment.guidance === null ? [] : ["", "The user settled a conflict between these requests:", ...quoted(assignment.guidance)]),
     ...(plan === null

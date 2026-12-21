@@ -1,3 +1,4 @@
+import { sharedWords } from "../../core/requests/types";
 import type { SessionControl, SessionQuestion } from "../../core/bridge/session";
 import type { AssignmentView, Lease, WriterReading } from "../../core/coordination/types";
 import type { FileView, ReviewSession, ReviewView, RoundChain, ThreadN, WorkspaceMark } from "../../core/types";
@@ -55,7 +56,7 @@ export function activityWaiting(
   groups = activityGroups(review, sessionsOf(review), [...(review.coordination?.assignments ?? [])]),
 ) {
   const releases = review.coordination?.leases.filter((lease) => mayRelease(review, lease)) ?? [];
-  return groups.waiting.length + groups.urgent.length + releases.length;
+  return groups.waiting.reduce((sum,s)=>sum+pendingNow(s),0) + groups.urgent.length + releases.length;
 }
 
 export function leaseText(lease: Lease, review?: ReviewView) {
@@ -88,9 +89,9 @@ export function retryPlanning(review: ReviewView) {
 }
 
 export function batchBlocked(review: ReviewView) {
-  if (review.batchPlanning?.state === "planning") return "Planning is in progress. Writers will start once the plan is ready.";
+
   if (!review.review.settledAt && !review.rounds.open.length) {
-    return review.ownership === "peer" ? "Feedback stays in this review. Copy it from Messages when ready." : "No pending changes. Choose Add to pending in a comment to start a batch.";
+    return review.ownership === "peer" ? "Feedback stays in this review. Copy it from Activity when ready." : "No pending changes. Choose Add to pending in a comment to start a batch.";
   }
   if ((review.tipCheckout === null) && review.review.settledAt === null && review.ownership !== "peer")
     return "Check out " + review.review.tip + " to send changes.";
@@ -101,16 +102,18 @@ export function batchBlocked(review: ReviewView) {
 // A row only quotes the beginning of the latest request. Compare all the pending entries,
 // including a second request in the same conversation and a new revision of the tip.
 export function pendingEntries(review: ReviewView) {
-  const logs = new Map([...review.chains, ...review.itemChains].map((chain) => [chain.n, chain.entries]));
+  const logs = new Map([...review.chains, ...review.itemChains].map((chain) => [chain.n, chain]));
   return review.rounds.open.flatMap<RoundChain & { seq: number | null }>((row) => {
-    const entries = logs.get(row.chain)?.filter((e) => e.kind === "request" && e.round === null);
-    return entries?.length ? entries.map((e) => ({ ...row, seq: e.seq, words: e.text })) : [{ ...row, seq: null }];
+    const chain=logs.get(row.chain);
+    const entries = chain?.entries.filter((e) => e.kind === "request" && e.round === null &&
+      !chain.parts?.some(p=>p.seq===e.seq && p.batch!=null));
+    return entries?.length ? entries.map((e) => ({ ...row, seq: e.seq, words: sharedWords(e.text,chain?.parts?.filter(p=>p.seq===e.seq && p.state!=='superseded')??[]) })) : [{ ...row, seq: null }];
   });
 }
 
 export function batchKey(review: ReviewView) {
   return JSON.stringify([
-    review.review.id, review.review.tip, review.tipCheckout, review.git.kind === "ok" && [review.git.tipSha, review.git.mergeBase],
+    review.review.id, review.batchToken, review.review.tip, review.tipCheckout, review.git.kind === "ok" && [review.git.tipSha, review.git.mergeBase],
     pendingEntries(review).map(({ chain, seq, words }) => [chain, seq, words]),
   ]);
 }

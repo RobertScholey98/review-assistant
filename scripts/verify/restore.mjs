@@ -227,11 +227,13 @@ try {
   const waiting = await page.locator("[data-status-chain]").count();
   check("Status keeps all three waiting conversations", waiting === 3, waiting);
   await click('[data-progress-tab="activity"]');
+  await click("[data-work-details]");
   await wait("[data-activity-session]");
   check("Activity lists the writer and the three individual question sessions",
     await page.locator("[data-activity-session]").count() === 4 && (await app.ui.view(north)).sessions.filter(s => s.role === "question").length === 3);
   await esc();
   await click("[data-activity-open]");
+  await click("[data-work-details]");
   await wait("[data-activity-session]");
   const completed = (await app.ui.view(north)).sessions.find(s => s.role === "question" && s.last?.state === "finished");
   check("A completed question retains its last confirmed result after restart", !!completed, completed?.last);
@@ -340,6 +342,7 @@ async function delayedResponses() {
       await route.fulfill({ status: 400, json: { ok: false, error: { code: "invalid_action", message: "Delayed test rejection" } } });
     });
     await find(draft).fill(text);
+    if (accept) await click('[data-comments-new] [data-comment-access="change"]');
     const sent = page.waitForRequest("**/conversation");
     await find(draft).press("Control+Enter");
     await sent;

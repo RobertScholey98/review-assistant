@@ -4,7 +4,7 @@
  * hands them in. Nothing here talks to T3: a request goes in a round (`rounds.ts`), and an Ask to the chain's own thread
  * (`asks.ts`), and Discuss in T3 starts a disposable thread (`disposables.ts`). A chain's rows store facts only, and `chainState` derives its state on each read.
  */
-import { requestState } from "./review/requests";
+import { requestState, type RequestBatch } from "./review/requests";
 import { SETTLED_REFUSAL, WORDS_MAX } from "./conversation";
 import { readInOf, type TipReading } from "./tip";
 import { originOf, seenAt } from "./learning/origin";
@@ -121,18 +121,19 @@ export class Chains {
     rounds: ReadonlyMap<RoundN, RoundStatus>,
     ask: (chain: ChainRow) => ChainView["ask"],
     alsoChanged: (chain: ChainN) => ChainView["alsoChanged"],
+    batch?: RequestBatch,
   ): ChainView[] {
     const shown = rows.filter(({ anchor, goneAt }) => (item === null ? anchor.kind === "review" : anchor.kind !== "review" && anchor.item === item && goneAt === null));
     return shown.map((chain): ChainView => {
       const { n, anchor, facts, createdAt } = chain;
       const round = roundOf(chain, rounds);
       const asked = ask(chain);
-      const { expected, outstanding } = requestState(this.#store, chain);
+      const { expected, outstanding, parts } = requestState(this.#store, chain, undefined, batch);
       const visible = outstanding ? { ...facts, approvedAt: null } : facts;
       return {
         n,
         anchor,
-        expected,
+        expected, ...(parts.length && {parts}),
         state: stateOf(visible, round?.status ?? null, asked?.status ?? null),
         entries: facts.entries,
         round,
@@ -148,15 +149,15 @@ export class Chains {
    * Every chain about an item as the Comments page lists it, by number, picked from `rows`, every chain of the review.
    * A chain whose item was removed is listed too, and says so. Each state is read as `views` reads it.
    */
-  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => ChainView["ask"], items: ReadonlyMap<ItemId, ItemContent<unknown>>): ListedChain[] {
+  listed(rows: readonly ChainRow[], rounds: ReadonlyMap<RoundN, RoundStatus>, ask: (chain: ChainRow) => ChainView["ask"], items: ReadonlyMap<ItemId, ItemContent<unknown>>, batch?: RequestBatch): ListedChain[] {
     return rows.flatMap((chain): ListedChain[] => {
       const { n, anchor, facts, goneAt } = chain;
       if (anchor.kind === "review") return [];
       const asked = ask(chain);
-      const { expected, outstanding } = requestState(this.#store, chain);
+      const { expected, outstanding, parts } = requestState(this.#store, chain, undefined, batch);
       const visible = outstanding ? { ...facts, approvedAt: null } : facts;
       return [{
-        n, anchor, expected, state: stateOf(visible, roundOf(chain, rounds)?.status ?? null, asked?.status ?? null),
+        n, anchor, expected, ...(parts.length && {parts}), state: stateOf(visible, roundOf(chain, rounds)?.status ?? null, asked?.status ?? null),
         entries: facts.entries, gone: goneAt !== null, sectionHeading: anchorHeading(anchor, chainItem(chain, items)),
         ...(asked?.answers ? { ask: asked } : {}),
       }];
@@ -168,7 +169,7 @@ export class Chains {
    * sends, or as a plain comment that a disposable thread then discusses. `Reviews` runs it in the review's queue. A
    * start posted twice makes two chains. The exact selection and the commit it was made at are kept beside the chain.
    */
-  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom & { readonly seen?: Seen }, kind: "request" | "ask" | "comment", onInsert?: (chain: ChainN) => void): Promise<Result<{ readonly chain: ChainN }>> {
+  async start(review: ReviewSummary, project: ProjectRow, from: ChainFrom & { readonly seen?: Seen; readonly surface?: import("./requests/types").EntrySource["surface"] }, kind: "request" | "ask" | "comment", onInsert?: (chain: ChainN) => void): Promise<Result<{ readonly chain: ChainN }>> {
     const id = review.id;
     if (review.settledAt !== null) return fail("invalid_action", SETTLED_REFUSAL);
     const text = wordsOf(from.text);
@@ -185,6 +186,7 @@ export class Chains {
     const n = this.#store.transaction(() => {
       const made = this.#store.insertChain(id, anchor.data, { kind, text }, at);
       this.#store.records.set(id, ORIGIN, String(made), origin);
+      this.#store.parts.source({review:id,chain:made,seq:1},{...origin,about,surface:from.surface ?? (about.kind==="review"?"review":"item")});
       onInsert?.(made);
       return made;
     });
@@ -217,7 +219,7 @@ export class Chains {
   }
 
   /** One of the user's actions on a chain. `Reviews` runs it in the review's queue, and has refused a settled review. */
-  act(review: ReviewSummary, action: ChainAction): Result<null> {
+  act(review: ReviewSummary, action: ChainAction, inserted?:(chain: ChainN)=>void): Result<null> {
     const id = review.id;
     const row = this.#store.chain(id, action.chain);
     if (row === null) return fail("not_found", `review ${id} has no chain ${action.chain}`);
@@ -229,6 +231,7 @@ export class Chains {
         const at = this.#at();
         this.#store.transaction(() => {
           this.#store.insertChainEntry(id, row.n, { kind: "request", text }, at);
+          inserted?.(row.n);
           this.#store.setChainApproved(id, row.n, null);
         });
         break;
@@ -237,7 +240,7 @@ export class Chains {
       case "withdraw_chain": {
         const result = this.#store.transaction(() => {
           const current = this.#store.chain(id, row.n)!;
-          const { expected, blocked, outstanding, disposition } = requestState(this.#store, current, this.#host.askStatus?.(review, current));
+          const { expected, blocked, outstanding, disposition, open } = requestState(this.#store, current, this.#host.askStatus?.(review, current));
           const seen = action.expected;
           if (!seen || seen.seq !== expected.seq || seen.version !== expected.version ||
               seen.requests.join() !== expected.requests.join() || seen.pending.join() !== expected.pending.join())
@@ -247,6 +250,9 @@ export class Chains {
             this.#store.withdrawChain(id, row.n, expected.pending, this.#at());
           } else {
             if (blocked) return fail("invalid_action", blocked);
+            if (open.length > 1) return fail("invalid_action","Choose one request to resolve. Other requests will stay open.");
+            this.#store.parts.resolve(id,row.n,this.#at());
+            inserted?.(row.n);
             if (current.facts.approvedAt !== null && !outstanding) return ok(null);
             if (outstanding) this.#store.records.set(id, "disposition", String(row.n), disposition);
             this.#store.setChainApproved(id, row.n, this.#at());

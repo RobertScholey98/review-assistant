@@ -8,7 +8,7 @@ import { routesFor } from "./route";
 
 type Comparison = { path: string; title: string; base: string; tip: string };
 type Caller = { thread: ThreadId | null };
-type Reply = Caller & { chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome };
+type Reply = Caller & { chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome; report?:string };
 
 const { query, post, bytes, upload } = routesFor("agent");
 export const agent = {

@@ -59,13 +59,13 @@ export function Block({
           <span className="text-danger">−{removed}</span>
         </span>
         {onToggle && (
-          <Hint side="bottom" label={approved ? `Undo approval of block ${index + 1}` : `Approve only block ${index + 1}`}>
+          <Hint side="bottom" label={approved ? `Undo inspection of block ${index + 1}` : `Inspect only block ${index + 1}`}>
             <Button
               className="ml-auto" size="xs" variant="ghost" disabled={busy} aria-pressed={approved}
-              aria-label={approved ? `Undo approval of block ${index + 1}` : `Approve block ${index + 1}`}
+              aria-label={approved ? `Undo inspection of block ${index + 1}` : `Mark block inspected ${index + 1}`}
               onClick={onToggle} data-approve-block={index}
             >
-              <Check aria-hidden />{approved ? "Block approved" : "Approve block"}
+              <Check aria-hidden />{approved ? "Block inspected" : "Mark block inspected"}
             </Button>
           </Hint>
         )}

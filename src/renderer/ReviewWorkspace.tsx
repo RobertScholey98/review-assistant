@@ -52,6 +52,7 @@ import { ReadingContext, useReviewReading } from "./readingState";
 import { ChapterCheckpoint, ChapterLayout } from "./chapter/Chapter";
 import { activeArticle, canApprove, useChapter, useItemWindow } from "./chapter/useChapter";
 import { contentsGroups } from "./contents";
+import { OpenTopic } from "./feedback/TopicLink";
 import { ReviewStatus } from "./ReviewStatus";
 import { useItemContext } from "./navigation/ItemContext";
 import { ReviewPanel, type SidebarTab } from "./ReviewSidebar";
@@ -265,6 +266,7 @@ export function ReviewWorkspace({
   // The panel never takes more than leaves the page readable, however wide the user left it in a wider window.
   const { open: guideOpen, isMobile, setOpenMobile, setOpen, temporary } = useSidebar();
   const [verifying, setVerifying] = useState<RunTab | null>(null);
+  const [topic,selectTopic]=useState<ChainN>();
   const [status, setStatus] = useState<"review" | "checkpoint" | "revisit" | "activity" | ActivityTarget | null>(null);
   const sheet = !!view && !!(status || verifying || origin);
   // The window the sheet is over. The others carry on as they were.
@@ -396,6 +398,8 @@ export function ReviewWorkspace({
   // The items in the order the user walks them: the review's own, or its reading order with In order on.
   const items = useMemo(() => (view === null ? [] : walkOrder(view.items, view.path, prefs.inOrder)), [view, prefs.inOrder]);
   const [writerSettings, setWriterSettings] = useState(false);
+  const openTopic=(n:ChainN)=>{selectTopic(n);setStatus("activity");};
+  useEffect(()=>{if(route.restored?.topic) openTopic(route.restored.topic);},[route.restored]);
   const [testsReturn, setTestsReturn] = useState<"local" | "previous" | null>(null);
   const [learn, setLearn] = useState<Target["learn"]>();
   const windowControls = useContext(WindowControls);
@@ -722,7 +726,7 @@ export function ReviewWorkspace({
 
   // The workspace provides its own item controls below the panes.
   // Other layouts reserve space above the scroller for the item bar.
-  const pageTitle = checkpoint ? current?.title ?? "Reading checkpoint" : page.kind === "comments" ? ((view != null) ? "Messages" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
+  const pageTitle = checkpoint ? current?.title ?? "Reading checkpoint" : page.kind === "comments" ? ((view != null) ? "Conversations" : "Comments") : (shown?.content.title ?? (itemId !== null ? (items[position]?.title ?? null) : null));
   const scroll = (children: ReactNode, head?: boolean) => (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollPane
@@ -1014,9 +1018,10 @@ export function ReviewWorkspace({
           const chain = margin && shown?.chains.find(c => String(c.n) === margin);
           if (chain) openChain(itemId, chain.n);
         }
-        citeSource(path, line, revision, itemId, from ? "Messages" : "Learn", from);
+        citeSource(path, line, revision, itemId, from ? "Conversations" : "Learn", from);
       },
     }}>
+    <OpenTopic.Provider value={{ topic: openTopic, activity: setStatus }}>
     <ReadingContext.Provider value={reading}>
       {sidebar(panel)}
       <SidebarInset
@@ -1167,6 +1172,11 @@ export function ReviewWorkspace({
         }}
         onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
         initialTab={status === "activity" || typeof status === "object" ? "activity" : "status"}
+        initialTopic={topic}
+        leavingTopic={n=>onRoute(at=>{
+          const next=at.back===route.back ? visit(at,at.page,false,heldTop,true):at;
+          return {...next,back:next.back.map((s,i)=>i===next.back.length-1?{...s,topic:n}:s)};
+        })}
         initialTarget={typeof status === "object" ? status : undefined}
         onRefresh={refreshView}
         onChain={(item, n, seq) => { if (maximised) maximise(false); openChain(item, n, seq); }}
@@ -1177,7 +1187,7 @@ export function ReviewWorkspace({
         review={view}
         checkpoint={status === "checkpoint" ? current ?? null : null}
         next={groups[atGroup + 1] ?? null}
-        onClose={() => { setStatus(null); setTestsReturn(null); }}
+        onClose={() => { setStatus(null); selectTopic(undefined); setTestsReturn(null); }}
         onItem={go}
         onFile={(path) => {
           const top = heldTop ?? scroller.current?.scrollTop;
@@ -1190,6 +1200,7 @@ export function ReviewWorkspace({
         onComments={(filter, at) => onPage({ kind: "comments", filter, at })}
       />}
     </ReadingContext.Provider>
+    </OpenTopic.Provider>
     </LearnIntegration.Provider>
     </ReadingSelection.Provider>
     </WritingPanel.Provider>

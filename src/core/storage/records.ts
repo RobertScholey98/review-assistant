@@ -19,6 +19,7 @@ type Settings = {
   documentVersion: number;
   publicationKey: string;
   authorityEpoch: number;
+  inheritedWrite:boolean;
   agent: AgentChoice;
   agentVersion: string;
   generationComparison: string;
@@ -31,6 +32,10 @@ type Settings = {
 };
 
 type Collections = {
+  archivedMarks:import("../types").WorkspaceMark[];
+  direct:import("../review/treatments").Treatment;
+  resolvedEvidence:import("../review/reconcile").Resolution;
+  proposed:LocalEdit;
   disposition: string;
   withdrawal: { at: string };
   chainVersion: number;

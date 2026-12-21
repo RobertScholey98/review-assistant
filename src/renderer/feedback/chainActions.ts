@@ -115,7 +115,8 @@ export function chainActions(host: ChainHost): Chains {
       say("Conversation resolved.");
       return true;
     },
-    retry: (round) => act({ kind: "retry_round", round }),
+    retry: (round) => act({ kind: "retry_round", round,
+      expected: review.coordination?.assignments.filter(a => a.round === round).flatMap(a => a.expected ?? []) }),
     retryBlocked: roundBlocked(review.review.tip, review.tipCheckout),
     retryAsk: (n) => act({ kind: "retry_ask", chain: n }),
     openItem: host.openItem,

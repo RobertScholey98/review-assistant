@@ -1,4 +1,4 @@
-import { ArrowRight, Bookmark, Eye, StickyNote, ChevronRight, LayoutDashboard, ListOrdered, MessagesSquare, RefreshCw, TriangleAlert } from "lucide-react";
+import { ArrowRight, Bookmark, Eye, StickyNote, ChevronRight, LayoutDashboard, ListOrdered, RefreshCw, TriangleAlert } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -29,7 +29,7 @@ import { GuideTrack } from "./navigation/GuideTrack";
 import { guideCautions, guideProgress, guideSelection } from "./navigation/progress";
 import { guideReminder, outlineNames, repeatedTitles, revealGuideItem } from "./navigation/guideRows";
 import { syncRow } from "./chainPage";
-import { waitingCount, waitingItems, waitingWords } from "./commentsPage";
+import { waitingItems } from "./commentsPage";
 import { contentsGroups, type ContentsGroup } from "./contents";
 import { FileTree } from "./FileTree";
 import { FilterChips } from "./FilterChips";
@@ -146,46 +146,6 @@ function SyncButton({ review, onSync }: { review: ReviewView; onSync: () => Prom
       <span id={why} className="sr-only" data-sync-hint>{sync.hint}</span>
       {live}
     </div>
-  );
-}
-
-/**
- * The row that opens the Comments page, after the review's groups. While replies wait on the user it counts them, and
- * a screen reader hears the count in words alone.
- */
-function CommentsRow({ review, active, onComments }: { review: ReviewView; active: boolean; onComments: () => void }) {
-  const waiting = waitingCount(review);
-  const words = waitingWords(waiting);
-  const button = (
-    <SidebarMenuButton isActive={active} aria-current={active ? "page" : undefined} onClick={onComments} data-comments-entry>
-      <MessagesSquare aria-hidden />
-      <span>{"Messages"}</span>
-      {waiting > 0 && (
-        <>
-          <span aria-hidden className="ml-auto">
-            <Count className="text-xs" data-comments-waiting>
-              {waiting}
-            </Count>
-          </span>
-          <span className="sr-only">{words}</span>
-        </>
-      )}
-    </SidebarMenuButton>
-  );
-  return (
-    <SidebarGroup className="bottom-0 z-sticky shrink-0 bg-app py-1" data-comments-group>
-      <SidebarMenu>
-        <SidebarMenuItem>
-          {waiting > 0 ? (
-            <Hint label={words} side="right">
-              {button}
-            </Hint>
-          ) : (
-            button
-          )}
-        </SidebarMenuItem>
-      </SidebarMenu>
-    </SidebarGroup>
   );
 }
 
@@ -391,7 +351,7 @@ export function ReviewPanel({
           const head = row.closest("[data-chapter], [data-path-group]")?.querySelector("[data-chapter-head], [data-path-group-head]");
           if (head && !head.contains(row)) revealGuideItem(e.currentTarget, head, row);
         }}
-        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-file-item], [data-tree-dir], [data-chapter-label], [data-path-group-label], [data-comments-entry]")}
+        onKeyDown={(e) => arrowFocus(e, "[data-item-row], [data-tree-file], [data-file-item], [data-tree-dir], [data-chapter-label], [data-path-group-label]")}
       >
         {review === null && failed ? (
           <p className="px-4 py-3 text-sm/relaxed text-fg-muted">The review didn't load. Use Try again on the right.</p>
@@ -420,7 +380,7 @@ export function ReviewPanel({
             <p className="px-4 py-3 text-sm/relaxed text-fg-muted" data-no-chapters>
               No chapters yet. They appear here as the agent writes them.
             </p>
-            <CommentsRow review={review} active={comments} onComments={onComments} />
+
           </>
         ) : (
           <>
@@ -454,6 +414,7 @@ export function ReviewPanel({
                   const direct = (all.length === 1) ? all[0] : null;
                   if (direct) {
                     const title = plainLabel(direct.title);
+                    const reminder=parked.has(direct.id) && reminders.get(direct.id);
                     const details = [name !== title && title, STATUS_LABEL[direct.status], flag, parked.has(direct.id) && "Parked"].filter(Boolean);
                     return (
                       <SidebarMenuItem key={group.key} {...hook(group)}>
@@ -464,6 +425,7 @@ export function ReviewPanel({
                               onClick={() => onItem(direct.id)}>
                               <span className="shrink-0 text-right text-xs text-fg-muted tabular-nums" data-group-number>{group.n}</span>
                               <span data-group-title data-item-row-title className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{name}</span>
+                              {reminder && <span data-row-reminder className="shrink-0 text-xs text-fg-muted">{guideReminder(reminder,review)}</span>}
                               {flag && <TriangleAlert className="text-warning" data-row-caution aria-label={flag} />}
                               {direct.status !== "none" && <StatusMark status={direct.status} />}
                               {marksFor(direct)}
@@ -489,7 +451,7 @@ export function ReviewPanel({
                                   {name}
                                 </span>
                                 {!expanded && <>
-                                  {flag && <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" data-group-cautions={flagged} aria-label={flag} />}
+                              {flag && <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" data-group-cautions={flagged} aria-label={flag} />}
                                   {threads && <StatusMark status={threads} />}
                                   {diving && <DiveMark mark={diving} />}
                                   {replied && <ReplyMark />}
@@ -577,7 +539,7 @@ export function ReviewPanel({
                 })}
               </SidebarMenu>
             </SidebarGroup>
-            <CommentsRow review={review} active={comments} onComments={onComments} />
+
           </>
         )}
       </SidebarContent>

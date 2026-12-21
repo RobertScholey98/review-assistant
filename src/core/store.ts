@@ -1,3 +1,8 @@
+import { requestState } from "./review/requests";
+import { Inbox } from "./requests/inbox";
+import { ReaderJournal } from "./requests/journal";
+import { SendQueue } from "./requests/queue";
+import { RequestBook } from "./requests/book";
 /** SQL only. The `Reviews` service is the one caller; nothing here knows a rule. */
 import { projectEnvironment } from "./verification/projects";
 import { ReviewRecords } from "./storage/records";
@@ -340,6 +345,10 @@ const itemOf = (r: Row): ItemRow => ({
 });
 
 export class Store {
+  readonly inbox:Inbox;
+  readonly parts: RequestBook;
+  readonly sends: SendQueue;
+  readonly readers: ReaderJournal;
   readonly #db: DatabaseSync;
   readonly records: ReviewRecords;
   readonly decisions: DecisionHistory;
@@ -354,11 +363,22 @@ export class Store {
   constructor(path: string) {
     this.#db = new DatabaseSync(path);
     try {
-      migrate(this.#db, path);
+      this.parts = new RequestBook(this.#db);
+      this.inbox=new Inbox(this.#db,this.parts);
+      this.sends = new SendQueue(this.#db,this.parts);
+      this.readers = new ReaderJournal(this.#db);
       this.records = new ReviewRecords(this.#db);
       this.decisions = new DecisionHistory(this.#db);
       this.coordination = new Coordinator(this.#db);
       this.runHistory = new RunHistory(this.#db);
+      // A v18 disposition covers a specific delivery journal. Reuse the
+      // original comparison before committing the migration, while locked.
+      migrate(this.#db, path, () => {
+        this.parts.verifyDispositions((id, n) => {
+          const chain = this.chain(id, n);
+          return !!chain && this.records.get(id, "disposition", String(n)) === requestState(this, chain).disposition;
+        });
+      });
     } catch (e) {
       this.#db.close();
       throw e;
@@ -564,6 +584,9 @@ export class Store {
   }
   /** The item goes; its revisions stay as its record. */
   deleteItem(review: ReviewId, item: ItemId): void {
+    const revision=this.item(review,item)?.revision;
+    const prior=this.workspace(review).filter(m=>"item" in m && m.item===item);
+    if(revision && prior.length) this.records.set(review,"archivedMarks",item+"/"+revision,prior);
     for (const kind of ["read", "park", "note"]) this.#run("DELETE FROM ui_pref WHERE key = ?", `workspace:${review}:${kind}:${item}`);
     this.#run("DELETE FROM item WHERE review_id = ? AND id = ?", review, item);
     this.#run("DELETE FROM verdict WHERE review_id = ? AND item_id = ?", review, item);
@@ -893,7 +916,12 @@ export class Store {
   }
   /** Each chain about an item, without its log: all a review's listing needs to know which items were commented on. */
   itemChainStands(review: ReviewId): ItemChainStand[] {
-    return this.#all("SELECT item_id, item_gone_at IS NOT NULL AS gone, approved_at IS NOT NULL AS approved FROM chain WHERE review_id = ? AND item_id IS NOT NULL", review).map((r) => ({
+    return this.#all(`SELECT c.item_id,c.item_gone_at IS NOT NULL AS gone,c.approved_at IS NOT NULL AS approved FROM chain c
+        WHERE c.review_id=? AND c.item_id IS NOT NULL AND
+          (NOT EXISTS (SELECT 1 FROM request_part p WHERE p.review_id=c.review_id AND p.chain_n=c.n)
+           OR EXISTS (SELECT 1 FROM chain_entry e WHERE e.review_id=c.review_id AND e.chain_n=c.n AND e.kind='ask'))
+        UNION ALL SELECT l.item_id,0,0 FROM part_item l JOIN request_part p USING(review_id,key)
+          WHERE l.review_id=? AND l.active=1 AND l.purpose='target' AND p.state='open'`,review,review).map((r) => ({
       item: str(r.item_id) as ItemId,
       gone: num(r.gone) === 1,
       approved: num(r.approved) === 1,
@@ -902,7 +930,7 @@ export class Store {
   /** The chains `where` picks, by number, each with its log. `where` names the chain table `c`. */
   #chains(where: string, ...args: string[]): ChainRow[] {
     const entries = new Map<number, Row[]>();
-    for (const r of this.#all(`SELECT e.*, ${withdrawn("e")} AS withdrawn FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n WHERE ${where} ORDER BY e.chain_n, e.seq`, ...args)) {
+    for (const r of this.#all(`SELECT e.*, CASE WHEN e.kind='request' THEN ${withdrawn("e")} END AS withdrawn FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n WHERE ${where} ORDER BY e.chain_n, e.seq`, ...args)) {
       const log = entries.get(num(r.chain_n)) ?? [];
       log.push(r);
       entries.set(num(r.chain_n), log);
@@ -936,11 +964,20 @@ export class Store {
 
   /** Preserve the original request. Every legacy selector sees a comment after withdrawal. */
   withdrawChain(review: ReviewId, n: ChainN, entries: readonly number[], at: string): void {
+    for (const seq of entries) this.sends.cancel(review,{chain:n,seq});
+    this.parts.withdraw(review, n, entries, at);
     for (const seq of entries) this.records.set(review, "withdrawal", n + "/" + seq, { at });
     this.setChainApproved(review, n, null);
   }
   /** An item was removed from the review. Nothing takes the stamp off its chains. */
   setChainsItemGone(review: ReviewId, item: ItemId, at: string): void {
+    for (const part of this.parts.removed(review,item,at)) {
+      if (part.state !== "resolved") continue;
+      const saved = this.records.get(review, "resolvedEvidence", part.key);
+      if (saved?.version === part.version) this.records.set(review, "resolvedEvidence", part.key, {
+        ...saved, version: part.version + 1, claims: saved.claims.filter(([key]) => key !== item),
+      });
+    }
     this.#run("UPDATE chain SET item_gone_at = ? WHERE review_id = ? AND item_id = ? AND item_gone_at IS NULL", at, review, item);
   }
 
@@ -1085,9 +1122,11 @@ export class Store {
    * Writes the next changes round, waiting to be sent, and stamps every request in the open round with it, or only the
    * one `only` names, which the caller has checked may go alone. Answers its number.
    */
-  takeOpenRound(review: ReviewId, at: string, only?: { readonly chain: ChainN; readonly seq: number }): RoundN {
+  takeOpenRound(review: ReviewId, at: string, only?: { readonly chain: ChainN; readonly seq: number }, batch?: number): RoundN {
     const n = this.addRound(review, "changes", at);
-    if (only === undefined) this.#run(`UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND ${pendingRequest}`, n, review);
+    if (batch!==undefined) this.#run(`UPDATE chain_entry SET round_n=? WHERE review_id=? AND ${pendingRequest} AND
+      (chain_n,seq) IN (SELECT chain_n,seq FROM selected_entry WHERE batch=? AND review_id=?)`,n,review,batch,review);
+    else if (only === undefined) this.#run(`UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND ${pendingRequest}`, n, review);
     else this.#run(`UPDATE chain_entry SET round_n = ? WHERE review_id = ? AND chain_n = ? AND seq = ? AND ${pendingRequest}`, n, review, only.chain, only.seq);
     // Older clients could leave an approved chain with unsent work. Once
     // explicitly sent, that approval must not suppress dispatch or the reply.

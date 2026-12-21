@@ -20,6 +20,7 @@ function eventKey(event: ReviewsEvent): string {
 export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId } | { readonly kind: "reviews" } | { readonly kind: "worktree"; readonly thread: UnaskedThread };
 
 export type ReviewsOptions = {
+  readonly recovery?:{pauseRequests?:boolean;disableHeadings?:boolean;classicActivity?:boolean};
   readonly dbPath: string;
   /** The folder images are kept in, one file per hash. */
   readonly blobsDir: string;
@@ -48,6 +49,7 @@ export class ReviewContext {
    * waits for the next one.
    */
   readonly #unasked = new Map<UnaskedClass, { readonly thread: UnaskedThread; said: boolean }>();
+  readonly recovery:NonNullable<ReviewsOptions["recovery"]>;
   readonly store: Store;
   readonly git: Git;
   readonly now: () => Date;
@@ -58,7 +60,8 @@ export class ReviewContext {
     return this.#closed;
   }
 
-  constructor(options: Pick<ReviewsOptions, "dbPath" | "git" | "now" | "log">) {
+  constructor(options: Pick<ReviewsOptions, "dbPath" | "git" | "now" | "log" | "recovery">) {
+    this.recovery=options.recovery??{};
     this.store = new Store(options.dbPath);
     this.git = options.git ?? new Git();
     this.now = options.now ?? (() => new Date());

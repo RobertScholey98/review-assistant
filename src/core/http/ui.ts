@@ -2,7 +2,7 @@ import type { AppAbout } from "../about";
 import type { AdaptStand } from "../adaptation/types";
 import type { AppUpdateState } from "../appUpdate";
 import type { ModelCatalog } from "../bridge/models";
-import type { ControlAck, SessionControl } from "../bridge/session";
+import type { ControlAck, DisplayedControl } from "../bridge/session";
 import type { CoordinationAction, FileEffect, JournalEntry } from "../coordination/types";
 import type { FixPreview } from "../decisions/fixTypes";
 import type { ChangeHistory, HistoryQuery, ImportIndex } from "../history/types";
@@ -49,13 +49,14 @@ export const ui = {
   changeAgent: post<null, AgentChange>()("/reviews/:review/agent"),
   activity: get<SessionActivity>()("/reviews/:review/threads/:thread/activity"),
   session: get<SessionActivity>()("/reviews/:review/session/:session"),
-  control: post<ControlAck, SessionControl>()("/reviews/:review/session/:control/control"),
+  control: post<ControlAck, DisplayedControl>()("/reviews/:review/session/:control/control"),
+  topics: post<import("../requests/topics").TopicPage,import("../requests/topics").TopicQuery>()("/reviews/:review/topics"),
   journal: query<Journal, { before?: number }>()("/reviews/:review/journal"),
   coordinate: post<null, CoordinationAction>()("/reviews/:review/assignments"),
 
   chatFile: get<string>()("/reviews/:review/chat-files/:chatFile"),
   chat: post<null, ChatAction>()("/reviews/:review/chat"),
-  converse: post<Chain & { route: ConversationRoute }, Words & (ChainFrom | Chain)>()("/reviews/:review/conversation"),
+  converse: post<Chain & { route: ConversationRoute; receipt?:import("../requests/types").Receipt }, Words & (ChainFrom | Chain)>()("/reviews/:review/conversation"),
   openLearn: post<{ learn: LearnN }, LearnStart>()("/reviews/:review/learn"),
   learnList: get<LearnView[]>()("/reviews/:review/learn"),
   learn: get<LearnView>()("/reviews/:review/learn/:learn"),

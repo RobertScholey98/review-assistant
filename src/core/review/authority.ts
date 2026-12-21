@@ -25,7 +25,7 @@ export function publicationRefusal(store: Store, id: ReviewId, thread: ThreadId 
 
 /** Re-read the durable run and attempt inside the publishing transaction. */
 export function permits(store: Store, id: ReviewId, thread: ThreadId | null, grant: MutationGrant | undefined,
-  operation: "commit" | "remove" | "validate" | "reply" | "upload", reply?: { chain: ChainN; assignment?: number }) {
+  operation: "commit" | "remove" | "validate" | "reply" | "upload", reply?: { chain: ChainN; assignment?: number; report?: string }) {
   if (!grant || grant.thread !== thread || store.review(id)?.settledAt !== null) return false;
   if (grant.thread === null) return operation !== "reply";
   if (grant.current && !grant.current()) return false;
@@ -47,8 +47,15 @@ export function permits(store: Store, id: ReviewId, thread: ThreadId | null, gra
   if (active) {
     const lease = store.coordination.lease(active.checkout);
     if (lease?.state !== "active" || lease.holder.kind !== "assignment" || lease.holder.id !== active.id) return false;
-    if (operation === "reply") return !!reply && (reply.assignment === undefined || reply.assignment === active.id) &&
+    if (operation === "reply") {
+      const report = store.coordination.ledger.previous(active.id, active.attempts.at(-1)!.n);
+      if (report && report.status !== "invalid") return reply?.report !== undefined && reply.assignment === active.id &&
+        reply.chain === report.chain_n && grant.run === report.run;
+      if (reply?.report !== undefined && reply.assignment === active.id &&
+          active.requests.some(r => r.chain === reply.chain && store.coordination.ledger.owesOnRetry(active.id, r.chain, r.seq))) return true;
+      return !!reply && (reply.assignment === undefined || reply.assignment === active.id) &&
       active.requests.some(r => r.chain === reply.chain && !accountedFor(r.outcome) && (!r.replySeq || r.outcome === "unverified"));
+    }
     return operation !== "remove" && store.author(id) === row.n;
   }
   if (operation === "reply" || store.author(id) !== row.n) return false;

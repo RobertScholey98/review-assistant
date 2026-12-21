@@ -37,6 +37,13 @@ const approve = async (id) => {
   const view = await ui.view(id);
   for (const item of view.items) await ui.act(id, { kind: "approve", item: item.id, expected: item.decisionToken, confirmed: item.reviewCheck?.token });
   for (const f of (await ui.view(id)).files) await mark(id, { kind: "file", path: f.path, fingerprint: f.fingerprint, previous: f.coverage.selection, value: "all" });
+  for (const {path} of view.files) {
+    const file=(await ui.view(id)).files.find(f=>f.path===path);
+    if (!file.gap || file.gap.treatment) continue;
+    check("Marking a file as inspected leaves unexplained changes visible", file.coverage.approved && (await statuses(id)).includes("unexplained"));
+    await ui.act(id, {kind:"treatment", decision:"direct", path, operation:crypto.randomUUID(), expected:file.gap.expected,
+      reason:"Checked the fixture changes against the intended interval and test configuration."});
+  }
 };
 const visit = async (id) => {
   await page.goto(server.url);
@@ -341,7 +348,7 @@ try {
   const changeRequest = await ask("Set the interval to 90 seconds", "change");
   await blockedBy(id, "The unsent request alone blocks the review", ["conversation_open"]);
   await refusal("An unsent request blocks completion", afterUnit.token);
-  await ui.act(id, { kind: "send_round", batchToken: (await ui.view(id)).batchToken });
+  await ui.act(id, { kind: "send_round", operation:crypto.randomUUID(), batchToken: (await ui.view(id)).batchToken });
   await tick();
   const writer = bridge.started.at(-1);
   const ack = await server.service.reply(id, { thread: writer.thread, chain: changeRequest.chain, text: "Not changed. It already uses 90 seconds." }, bridge.grant(writer.thread));

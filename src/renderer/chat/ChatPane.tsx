@@ -58,7 +58,7 @@ function revealQuote(cite: ChatCitation) {
   return true;
 }
 
-type PendingDraft = { turn: number; text: string; target: ItemId | null; fromCommand: boolean };
+type PendingDraft = { expected?:string; revision?:number; turn: number; text: string; target: ItemId | null; fromCommand: boolean };
 
 type Props = {
   handle: RefObject<ChatHandle | null>;
@@ -243,7 +243,11 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
   }
   const request = (target: ItemId, text: string) => {
     if (!last || !text.trim() || !owner) return;
-    void run({ kind: "comment", item, target, turn: last.n, text: text.trim() });
+    if(!draft?.expected || !draft.revision || draft.expected!==last.promotion) {
+      setFailure("Review the latest suggestion and item before adding a request.");
+      return;
+    }
+    void run({ kind: "comment", item, target, turn: last.n, text: text.trim(), expected:draft.expected,revision:draft.revision });
   };
   const send = (parts: ChatPart[]) => {
     if (closed || busy || uploads.loading || voice.active || (!chatWords(parts) && !uploads.files.length)) return;
@@ -252,8 +256,8 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
       if (!owner) { setFailure("Only the author can request a change. You can still ask a question."); return; }
       if (last?.comment) { setFailure("This suggestion already has a comment. Open it below the answer."); return; }
       if (last?.suggestion) {
-        if (item !== null) request(item, last.suggestion);
-        else setDraft({ turn: last.n, text: last.suggestion, target: null, fromCommand: true });
+        setDraft({ turn: last.n, text: last.suggestion, target:item, fromCommand:true,
+          expected:last.promotion,revision:review.items.find(i=>i.id===item)?.sourceRevision });
         return;
       }
     }
@@ -323,7 +327,7 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
           {turns.map(turn => {
             const receipt = turn.comment;
             const chain = receipt && review.itemChains.find(c => c.n === receipt.chain);
-            const pending = chain?.entries.some(e => e.kind === "request" && e.round === null);
+            const pending = !!chain?.expected?.pending.length;
             const stale = !!turn.read && turn.read.tip !== tip;
             return <Fragment key={turn.key}>
               <div className="ml-auto max-w-full min-w-0 rounded-xl rounded-br-sm bg-selected px-3 py-2 text-base/relaxed whitespace-pre-wrap wrap-anywhere" data-chat-user data-tint>
@@ -342,7 +346,7 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
                 {turn.suggestion && owner && !receipt && turn === last && !closed && !draft && <div className="mt-2 grid gap-2 border-t border-border pt-2">
                   <span className="text-xs font-medium text-fg-muted">Suggested comment</span>
                   <p className="text-sm/relaxed wrap-anywhere">{turn.suggestion}</p>
-                  <Button className="justify-self-start" size="xs" disabled={busy} onClick={() => setDraft({ turn: turn.n, text: turn.suggestion!, target: item, fromCommand: false })}><Pencil />Review comment</Button>
+                  <Button className="justify-self-start" size="xs" disabled={busy} onClick={() => setDraft({ turn: turn.n, text: turn.suggestion!, target:item, expected:turn.promotion,revision:review.items.find(i=>i.id===item)?.sourceRevision,fromCommand:false })}><Pencil />Review comment</Button>
                 </div>}
               </div>}
               {receipt && <div className="flex flex-wrap items-center gap-1 rounded-lg bg-canvas p-2 text-xs text-fg-muted" data-chat-receipt>
@@ -443,7 +447,7 @@ function CommentDraft({ draft, edit, review, item, busy, cancel, add }: {
 }) {
   const { target, text: words } = draft;
   return <div className="mx-auto grid max-w-measure gap-2">
-    {item === null && <Select value={target} disabled={busy} onValueChange={value => edit({ ...draft, target: value as ItemId })}>
+    {item === null && <Select value={target} disabled={busy} onValueChange={value => edit({ ...draft, target:value as ItemId,revision:review.items.find(i=>i.id===value)?.sourceRevision })}>
       <SelectTrigger aria-label="Which item should get this comment?"><SelectValue placeholder="Choose a review item">
         {target && plainProse(review.items.find(i => i.id === target)?.title ?? "")}
       </SelectValue></SelectTrigger>

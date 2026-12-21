@@ -11,11 +11,14 @@ type Pending = { id: ItemId; title: string; check?: ItemCheck };
 /** Mirror the server's distinction between a delivered answer and a decision the user still owes. */
 function blockers(view: ReviewView | null, id: ItemId) {
   if (!(view != null)) return [];
-  return view.itemChains.flatMap(({ n, ask, entries, anchor, state, gone }) => {
-    if (gone || state === "approved" || anchor.kind === "review" || anchor.item !== id) return [];
-    const clarify = ask?.clarification;
-    const request = entries.findLast(e => e.kind === "request");
-    const question = entries.findLast(e => e.kind === "ask");
+  const linked=[...view.itemChains,...view.chains.map(c=>({...c,gone:false}))];
+  return linked.flatMap(({ n, ask, entries, anchor, state, gone,parts }) => {
+    const here=!gone && anchor.kind!=="review" && anchor.item===id;
+    const active=parts?.find(p=>p.state==="open" && p.targets.some(t=>t.item===id));
+    if (!active && (!here || state==="approved")) return [];
+    const clarify = here && ask?.clarification;
+    const request = entries.findLast(e => e.kind === "request" && (!parts || e.seq===active?.seq));
+    const question = here ? entries.findLast(e => e.kind === "ask") : undefined;
     const reply = entries.at(-1);
     const reason = clarify ? "Needs your reply" : request ? "Unresolved change request" :
       question && (ask?.status.kind !== "answered" || reply?.kind !== "reply" || reply.by.kind !== "ask") ? "Awaiting an answer" : null;
@@ -99,7 +102,7 @@ export function DecisionCheck({ pending, current, answer, inspect, blocked, conv
         <DialogBody>
           <p className="font-medium wrap-anywhere">{plainProse(pending.title)}</p>
           <DialogDescription>
-            {!current ? "Open the latest version to review it." : outdated
+            {!current ? "Open the latest version to review it." : check.description ? check.description : outdated
               ? "The explanation was written for different code. Check the current implementation before accepting it."
               : changed ? "The implementation has changed since your last approval."
               : "The writer left a decision for you. You can respond on the item or accept the current approach."}

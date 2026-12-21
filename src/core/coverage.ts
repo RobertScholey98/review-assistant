@@ -1,3 +1,4 @@
+import { scopeOf,scopeChange } from "./decisions/scope";
 import { exactBlobText, type Git } from "./git";
 import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
 import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, metadataFor, relatedBlock, retainedBlocks, treeChange, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
@@ -48,9 +49,9 @@ class DerivedCache<T> {
   }
 }
 
-export function decisionToken(live: Comparison, item: Item["row"], sequence = 0): string | undefined {
+export function decisionToken(live: Comparison, item: Item["row"], sequence = 0, feedback?:string): string | undefined {
   if (live.git.kind !== "ok") return undefined;
-  return digest([item.id, item.revision, item.hash, live.git.baseSha, live.git.mergeBase, live.git.tipSha, sequence]);
+  return digest([item.id, item.revision, item.hash, live.git.baseSha, live.git.mergeBase, live.git.tipSha, sequence,feedback]);
 }
 
 function selection(proof: FileProof, prior: Previous): Selected {
@@ -121,21 +122,24 @@ export class Coverage {
     return this.#proof(repo, live, file);
   }
 
-  /** The open item often quotes dozens of files already mapped for approval.
-   * Keep ambiguous and incomplete diffs on the ordinary Git reader. */
-  async citedSource(repo: string, live: Comparison, path: string, blob: string): Promise<string | null> {
+  /** Diff rows lose line endings. Only use a reconstructed side when its exact
+   * bytes match the requested Git object, including in older comparisons. */
+  cachedSource(repo: string, live: Comparison, path: string, blob: string): string | null {
     const file = changeFor(live, path);
-    if (file && !file.binary && file.path === path && live.tipBlobs?.get(path) === blob) {
-      const map = this.#maps.get(digest([repo, fileIdentity(file, live), file.binary]));
-      if (map?.blocks.length) {
-        // mapChanges pads each side with LF for matching whole lines. The
-        // committed file may or may not include a newline after its last line.
-        const source = map.after.slice(1);
-        const text = exactBlobText(blob, source) ?? exactBlobText(blob, source.slice(0, -1));
-        if (text !== null) return text;
-      }
-    }
-    return this.#git.text(repo, blob);
+    if (!file || file.binary) return null;
+    const side = file.path === path && live.tipBlobs?.get(path) === blob ? "after"
+      : (file.from ?? file.path) === path && live.baseBlobs.get(path) === blob ? "before" : null;
+    if (!side) return null;
+    const map = this.#maps.get(digest([repo, fileIdentity(file, live), file.binary]));
+    if (!map?.blocks.length) return null;
+    // mapChanges pads both sides with LF for whole-line matching.
+    const source = map[side].slice(1);
+    return exactBlobText(blob, source) ?? exactBlobText(blob, source.slice(0, -1));
+  }
+
+  async citedSource(repo: string, live: Comparison, path: string, blob: string): Promise<string | null> {
+    const cached = live.tipBlobs?.get(path) === blob ? this.cachedSource(repo, live, path, blob) : null;
+    return cached ?? this.#git.text(repo, blob);
   }
 
   async #proof(repo: string, live: Comparison, file: FileChange, full?: string): Promise<FileProof> {
@@ -159,6 +163,7 @@ export class Coverage {
   }
 
   async stillApproved(repo: string, live: Comparison, item: Item, previous: ItemDecision, sameTipFiles: boolean): Promise<boolean> {
+    if(previous.scope && scopeChange(previous.scope,item.content)) return false;
     const paths = new Set(item.content.files);
     if (paths.size !== previous.bindings.length || !previous.approved) return false;
     for (const binding of previous.bindings) {
@@ -193,7 +198,7 @@ export class Coverage {
       }
       return { path, fingerprint, tree: treeChange(file), anchors: anchorKeys(proof.map, verified) };
     });
-    const decision: ItemDecision = { kind: "item", revision: item.row.revision, item: item.row.id, approved: true, bindings };
+    const decision: ItemDecision = { kind: "item",scope:scopeOf(item.content), revision: item.row.revision, item: item.row.id, approved: true, bindings };
     return { files, decision };
   }
 

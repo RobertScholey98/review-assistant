@@ -1,4 +1,4 @@
-import { FOLD_SECTIONS, parseChainN, parseItemId, type ItemId, type ReviewView } from "../../core/types";
+import { FOLD_SECTIONS, parseChainN, parseItemId, type ChainN, type ItemId, type ReviewView } from "../../core/types";
 import type { UiPrefs } from "../../core/prefs";
 import type { Page } from "../ReviewWorkspace";
 import { CHAIN_FILTERS } from "../commentsPage";
@@ -7,7 +7,7 @@ import type { Fields } from "./storage";
 
 const BACK_MAX = 50;
 export const overview = { kind: "overview" } as const;
-type Stop = { page: Page; tabs: ViewerTabs; top?: number };
+type Stop = { topic?:ChainN; page: Page; tabs: ViewerTabs; top?: number };
 export type Route = { page: Page; tabs: ViewerTabs; back: readonly Stop[]; restored?: Stop };
 
 export function record(value: unknown): Fields {
@@ -39,7 +39,8 @@ export function readRoute({ page, tabs, back }: Fields): Route {
     back: Array.isArray(back) ? back.slice(-BACK_MAX).flatMap((value): Stop[] => {
       const row = record(value);
       const page = readPage(row.page);
-      return page ? [{ page, tabs: readTabs(row.tabs), top: offset(row.top) ? row.top : undefined }] : [];
+      const topic=typeof row.topic==="number" && parseChainN(row.topic);
+      return page ? [{ page,...(topic && {topic}), tabs: readTabs(row.tabs), top: offset(row.top) ? row.top : undefined }] : [];
     }) : [],
   };
 }

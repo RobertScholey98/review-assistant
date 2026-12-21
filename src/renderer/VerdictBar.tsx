@@ -90,7 +90,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
               </Action>
               <Action text="Note" label="Private note" disabled={!ready} data-item-note onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>
               {!settled && <>
-
+                <Action text="Learn" label="Learn about this item" hint="Ask for suggested questions about this item" data-learn-new onClick={onLearn}><CircleHelp /></Action>
                 <Action text="Comment" label="Comment" shortcut="C" onClick={onComment}><MessageSquare /></Action>
               </>}
             </div>

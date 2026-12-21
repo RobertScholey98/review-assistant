@@ -71,6 +71,7 @@ POST ui json /v1/ui/reviews/([^/]+)/navigation
 POST ui json /v1/ui/reviews/([^/]+)/session/([a-f0-9]{64}|[0-9]{1,10})/control
 POST ui json /v1/ui/reviews/([^/]+)/source
 POST ui json /v1/ui/reviews/([^/]+)/source/commit
+POST ui json /v1/ui/reviews/([^/]+)/topics
 POST ui json /v1/ui/reviews/([^/]+)/verify
 POST ui json /v1/ui/reviews/([^/]+)/workspace
 POST ui json /v1/ui/update/check

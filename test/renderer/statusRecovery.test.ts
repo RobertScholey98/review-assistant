@@ -9,7 +9,7 @@ const ref = { review: "r_abc123", chain: 7, seq: 1 } as RequestRef;
 const other = { ...ref, seq: 3 };
 const past = { ...ref, seq: 5 };
 const task = {
-  id: 17, review: ref.review, state: "attention", branch: "feature", checkout: "/repo", hold: null,
+  id: 17, expected: "displayed", review: ref.review, state: "attention", branch: "feature", checkout: "/repo", hold: null,
   requests: [{ ...ref, text: "Keep **the timer**", outcome: "committed" }, { ...other, text: "Fix the tests" }, { ...past, text: "Done", outcome: "changed" }],
   attempts: [{ n: 4, run: "exact-run", thread: 3 }],
 } as unknown as AssignmentView;
@@ -35,7 +35,7 @@ describe("recovery at the selected attempt", () => {
     expect(workTitle(current, task)).toMatch(/Committed/);
     expect(plan?.send).toBe(false);
     expect(retryDescription(recovery)).toContain("No writer");
-    expect(retryAction(plan, "retry", false)).toEqual({ kind: "retry", assignment: task.id, attempt: 4 });
+    expect(retryAction(plan, "retry", false)).toEqual({ kind: "retry", assignment: task.id, expected: task.expected, attempt: 4 });
     expect(retryAction(plan, "restart", false)).toBeNull();
   });
 
@@ -45,7 +45,7 @@ describe("recovery at the selected attempt", () => {
     expect(workSummary(current, task)).toBe("Fix the tests");
     expect(retryDescription(mixed)).toContain("one unfinished request");
     expect(retryDescription(mixed)).toContain("Committed requests won’t be sent again");
-    expect(retryAction(retryPlan(current, task), "restart", true)).toEqual({ kind: "restart", assignment: task.id, attempt: 4 });
+    expect(retryAction(retryPlan(current, task), "restart", true)).toEqual({ kind: "restart", assignment: task.id, expected: task.expected, attempt: 4 });
     expect(retryPlan({ ...current, tipCheckout: null }, task)?.blocked).toContain("feature");
   });
 
@@ -54,7 +54,7 @@ describe("recovery at the selected attempt", () => {
     const first = { ...recovery, retry: "confirm_first", writer: "unconfirmed", work: [other] } as const;
     const plan = retryPlan(view(first, "gone", unknown), unknown);
     expect(retryAction(plan, "retry", false)).toBeNull();
-    expect(retryAction(plan, "restart", true)).toEqual({ kind: "restart", assignment: task.id, attempt: 4, confirmedStopped: true });
+    expect(retryAction(plan, "restart", true)).toEqual({ kind: "restart", assignment: task.id, expected: task.expected, attempt: 4, confirmedStopped: true });
     for (const writer of ["working", "blocked"] as const) {
       expect(retryAction(retryPlan(view(first, writer, unknown), unknown), "retry", true)).toBeNull();
     }
@@ -169,7 +169,7 @@ describe("individual decisions and linked conversations", () => {
 
   it("identifies separate work, recovered replies, and completed requests on one chain", () => {
     const mixed = { ...recovery, retry: "reply_and_send", work: [other] } as const;
-    expect([ref, other, past].map(r => retryStep(mixed, r))).toEqual(["Rebuild reply from commit", "Send to writer", undefined]);
+    expect([ref, other, past].map(r => retryStep(mixed, r))).toEqual(["Inspect commit without a report", "Send to writer", undefined]);
     const request = { ...task.requests[0]!, outcome: "changed", claim: "question", replySeq: 2, commits: ["cafe1234"], commitFiles: { cafe1234: ["report.ts"] } } as const;
     expect(requestOutcome(request)).toMatch(/Committed locally.*asked a question/);
     expect(requestOutcome({ ...request, claim: "none" })).toMatch(/reported no change/);

@@ -75,6 +75,7 @@ export class ReviewWriters {
       if (retry && live.git.kind !== "ok") return fail("git_unavailable", live.git.reason);
       const queued = this.#ctx.store.transaction(() => {
         this.#ctx.store.records.set(id, "settings", "agent", { access: "ask", ...choice.data });
+        this.#ctx.store.records.set(id,"settings","inheritedWrite",null);
         this.#ctx.store.records.set(id, "settings", "agentVersion", randomBytes(16).toString("hex"));
         if (!retry || live.git.kind !== "ok") return null;
         this.#ctx.store.updateThread(id, retry.n, { state: "closed", closedAt: this.#ctx.at() });
@@ -144,6 +145,7 @@ export class ReviewWriters {
       this.#ctx.store.insertReview(review);
       if (source) this.#ctx.store.resolveV1(source, review.createdAt, review.id);
       this.#ctx.store.records.set(review.id, "settings", "agent", { ...agent.data, access });
+      if(access==="write" && !settings?.agent?.access) this.#ctx.store.records.set(review.id,"settings","inheritedWrite",true);
       this.#ctx.store.records.set(review.id, "settings", "generationComparison", comparisonKey(live.git));
       if (settings) {
         this.#ctx.store.records.set(review.id, "settings", "ownership", settings.ownership);

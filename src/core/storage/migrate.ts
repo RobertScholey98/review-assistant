@@ -3,6 +3,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { coordinationMigrations } from "../coordination/schema";
 import { VERIFICATION_SCHEMA } from "../verification/schema";
+import { REQUEST_SCHEMA } from "../requests/schema";
 import { reviewMigrations } from "./reviewSchema";
 
 type Migration = string | ((db: DatabaseSync) => void);
@@ -12,6 +13,7 @@ const updates: readonly Migration[] = [
   // 18. Withdrawal events preserve the original request. Older builds would
   // dispatch it again, so they must refuse to open this database.
   "-- Withdrawal events in review_private",
+  REQUEST_SCHEMA,
 ];
 const latest = reviewMigrations.length + updates.length;
 
@@ -76,14 +78,14 @@ function pendingUpgrade(db: DatabaseSync, path: string) {
 }
 
 /** Check every published version before writing. One backup and one transaction cover the whole file. */
-export function migrate(db: DatabaseSync, path: string): void {
+export function migrate(db: DatabaseSync, path: string, verifyDispositions?: () => void): void {
   const pending = pendingUpgrade(db, path);
   db.exec("PRAGMA foreign_keys = ON;");
-  if (pending) upgrade(db, path);
+  if (pending) upgrade(db, path, verifyDispositions);
   db.exec("PRAGMA journal_mode = WAL;");
 }
 
-function upgrade(db: DatabaseSync, path: string): void {
+function upgrade(db: DatabaseSync, path: string, verifyDispositions?: () => void): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     // Another opener may have finished the upgrade since preflight. Plan the actual work under the lock.
@@ -107,6 +109,7 @@ function upgrade(db: DatabaseSync, path: string): void {
       if (!hasVerification(db)) throw new Error("Could not create the verification tables and index.");
     }
     apply(db, updates.slice(Math.max(0, version - reviewMigrations.length)));
+    if (version < 19) verifyDispositions?.();
     db.exec(`PRAGMA user_version = ${latest}`);
     db.exec("COMMIT");
   } catch (e) {

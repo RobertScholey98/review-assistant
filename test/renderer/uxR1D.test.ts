@@ -31,7 +31,7 @@ it("links a manual restore warning to the exact open comment on the same item", 
 function controls(current: ReviewView) {
   return renderToStaticMarkup(createElement(CommentActions, {
     id: "audience", review: current, conversation: comment, text: "Change the interval to 45 seconds.",
-    access: "auto", sending: false, send: vi.fn(), select: vi.fn(), shortcuts: true,
+    access: "change", sending: false, send: vi.fn(), select: vi.fn(), shortcuts: true,
   }));
 }
 
@@ -40,7 +40,7 @@ it("shows the writer and history before a change and protects the existing batch
   expect(html).toContain("Codex writer · Ask first");
   expect(html.indexOf("earlier messages and private answers")).toBeGreaterThan(0);
   expect(html.indexOf("earlier messages and private answers")).toBeLessThan(html.indexOf("Add to pending"));
-  expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*data-send-now)[^>]*>/);
+  expect(html).not.toMatch(/<button(?=[^>]*disabled="")(?=[^>]*data-send-now)[^>]*>/);
   expect(html).toMatch(/<button(?=[^>]*aria-keyshortcuts="Control\+Enter Meta\+Enter")(?=[^>]*data-add-pending)[^>]*>/);
 });
 

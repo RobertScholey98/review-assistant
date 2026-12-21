@@ -1,9 +1,9 @@
 import { ArrowRight, Check } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import type { ChainN, ItemId, ReviewView } from "../core/types";
-import { chainCounts, commentGroups, GONE_LINE, writerQuestions, type MessageFilter, type CommentGroup, type CommentRow } from "./commentsPage";
+import { copyText, chainCounts, commentGroups, GONE_LINE, writerQuestions, type MessageFilter, type CommentGroup, type CommentRow } from "./commentsPage";
 import type { Api } from "./api";
 import { DismissClarification } from "./feedback/Clarification";
 import { clarificationPair, outcome, targetName } from "./feedback/conversation";
@@ -15,7 +15,8 @@ import type { Notice } from "./notice";
 import { Prose, Section } from "./page";
 import { ChainStateTag } from "./status";
 import type { Act } from "./api";
-import { adrift } from "./panes/windows";
+import { OpenTopic } from "./feedback/TopicLink";
+import { adrift, copyText as writeClipboard } from "./panes/windows";
 
 /** How long Copy all reads Copied after a copy. */
 const COPIED_MS = 2000;
@@ -114,7 +115,9 @@ export function CommentsPage({
 }) {
   const [say, live] = useSay("data-comments-live");
   const page = useRef<HTMLDivElement>(null);
+  const openTopic=useContext(OpenTopic)?.topic;
   const [copied, setCopied] = useState(false);
+  const [preview, showPreview] = useState<string>();
   const [refused, setRefused] = useState<ChainN>();
   const settled = review.review.settledAt !== null;
 
@@ -135,6 +138,25 @@ export function CommentsPage({
       ...group, rows: [...group.rows].sort((a, b) => Number(needsReply(b)) - Number(needsReply(a))),
     })).sort((a, b) => Number(b.rows.some(needsReply)) - Number(a.rows.some(needsReply)));
   }, [review, filter, chains, onlyQuestions]);
+
+  const prepareCopy=()=>{
+    const numbers=new Set(questions.flatMap(q=>q.chain?[q.chain]:[]));
+    const transcript=copyText(onlyQuestions ? {...review,chains:[],itemChains:review.itemChains.filter(c=>numbers.has(c.n))} : review,filter);
+    const prompts=questions.filter(q=>!q.chain).map(q=>q.title+"\n"+q.text);
+    showPreview([...prompts,transcript].filter(Boolean).join("\n\n"));
+  };
+  const copy=async()=>{
+    if(!preview) return;
+    try {
+      await writeClipboard(preview);
+      setCopied(true);
+      showPreview(undefined);
+      say("Copied the preview to the clipboard.");
+    } catch {
+      showNotice({title:"Couldn’t copy these words",detail:"Select the preview to copy it manually.",tone:"warning"});
+    }
+  };
+  useEffect(()=>{showPreview(undefined);setCopied(false);},[review.review.id,selected]);
 
   // The page arrives with the focus on the row it was left by, or with the focus lost, as when the overview's count that
   // opened it went, on the filter that shows. A press in the sidebar keeps its focus there.
@@ -178,13 +200,22 @@ export function CommentsPage({
     <div ref={page} className="grid min-w-0 gap-4" data-comments-page={selected}>
       <header className="flex min-w-0 items-start gap-4">
         <div className="min-w-0 flex-1">
-          {<PageHeader heading="Messages" description={review.ownership === "peer" ? "Private conversations. Preview a message to copy feedback for the author." : undefined} />}
+          {<PageHeader heading="Conversations" description={review.ownership === "peer" ? "Private conversations. Preview a message to copy feedback for the author." : undefined} />}
         </div>
+        {totals[selected]>0 && <Button variant="outline" onClick={prepareCopy} data-copy-all>{copied?"Copied":"Copy all"}</Button>}
         {api && <Learning api={api} review={review} refresh={refresh ?? (() => {})}>
           <LibraryButton />
         </Learning>}
 
       </header>
+      {preview && <section className="grid gap-2 rounded-md border border-border p-3 text-sm" data-copy-preview>
+        <p>Review before copying. This includes private questions, answers and unsent feedback in the selected conversations.</p>
+        <textarea aria-label="Copy preview" readOnly value={preview} rows={8} className="w-full rounded bg-app p-2"/>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={()=>void copy()}>Copy preview</Button>
+          <Button variant="ghost" onClick={()=>showPreview(undefined)}>Cancel</Button>
+        </div>
+      </section>}
       {<FilterChips label="Which conversations to show" labels={MESSAGE_FILTERS} counts={totals} keep={["all"]} value={selected} onChange={pick} />}
       {filter === "all" && questions.length > 0 && <Section heading="Questions from the writer">
         <ul className="grid min-w-0 gap-1">
@@ -221,6 +252,7 @@ export function CommentsPage({
                 const pending = !settled && chain ? clarificationPair(chain) : undefined;
                 return <Row key={row.n} row={message} clarification={pending?.seq} gone={group.gone} onOpen={() => onOpen(group.item, row.n)} onApprove={group.gone && !pending && !settled && row.state !== "approved" ? approve(row.n) : null}>
                   {chain ? <>
+                    {group.gone && openTopic && <div><Button variant="outline" size="xs" onClick={()=>openTopic(row.n)}>View history and requests</Button></div>}
                     <Message review={review} chain={chain} api={api} refresh={refresh} />
                     {refused === row.n && row.state !== "approved" && <p role="alert" className="text-sm text-danger">
                       Could not resolve this conversation. Check the latest messages and any pending work.

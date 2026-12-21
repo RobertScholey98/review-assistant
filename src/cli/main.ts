@@ -563,7 +563,7 @@ const COMMANDS: Record<string, Command> = {
     },
   },
   reply: {
-    options: { ...threadOption, assignment: { type: "string" }, outcome: { type: "string" } },
+    options: { ...threadOption, assignment: { type: "string" }, outcome: { type: "string" }, report:{type:"string"} },
     // A reply often opens with a list, so its text comes after `--`, which ends the options.
     unknownOption: "review reply reads a reply that starts with a dash as an option. Put -- before the reply: review reply <review> <chain> [--thread <id>] -- <text>",
     positionals: { names: "<review> <chain> <text>", min: 3, max: 3 },
@@ -583,7 +583,9 @@ const COMMANDS: Record<string, Command> = {
       if (requestedOutcome !== undefined && outcome === undefined) {
         return failed(usage("--outcome must be changed, unchanged or question."));
       }
-      const result = await call(agent.reply(review, {
+      const report=str(flags,"report");
+      if(report!==undefined && (n===undefined || outcome)) return failed(usage("--report needs --assignment and replaces --outcome. Supply the JSON directly."));
+      const result = await call(agent.reply(review, {report,
         thread, chain, text: positionals[2] ?? "", assignment: n === undefined ? undefined : Number(n), outcome,
       }));
       return { result, lines: result.ok ? replyLines(result.data, review) : [] };

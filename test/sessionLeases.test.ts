@@ -653,7 +653,7 @@ describe("the whole service", () => {
       expect(chain).toBe(1);
       const model = { provider: "claudeAgent", model: "other", effort: "max" } as const;
       if (revoked) good(service.setPrefs({ settings: { allowedWriters: [model] } }));
-      good(await service.act(review, { kind: "send_round" }));
+      good(await service.act(review, { kind: "send_round", operation:crypto.randomUUID(),batchToken:good(await service.view(review)).batchToken }));
       await service.idle();
       const before = good(await service.view(review));
       expect(bridge.started).toHaveLength(2);
@@ -671,10 +671,10 @@ describe("the whole service", () => {
       if (revoked) {
         expect(bridge.started).toHaveLength(2);
         const blocked = good(await service.view(review)).coordination!;
-        expect(blocked.assignments[0]).toMatchObject({ state: "unsent", problem: expect.stringContaining("no longer allowed") });
+        expect(blocked.assignments[0]).toMatchObject({ state: "held", problem: expect.stringContaining("no longer allowed") });
         expect(blocked.leases).toHaveLength(0);
         good(service.setPrefs({ settings: { allowedWriters: [model] } }));
-        good(await service.act(review, { kind: "retry_round", round: blocked.assignments[0]!.round }));
+        good(await service.act(review, { kind: "retry_round", round: blocked.assignments[0]!.round, expected: [blocked.assignments[0]!.expected!] }));
         await service.idle();
         expect(bridge.started[2]?.agent).toMatchObject(model);
       }
@@ -711,7 +711,7 @@ describe("the whole service", () => {
       expect([freed.coordination?.leases, (freed.attention ?? []).filter((a) => a.id.startsWith("session/"))]).toEqual([[], []]);
       expect(await service.coordinate(review, action)).toMatchObject({ ok: false, error: { code: "not_found" } });
       good(await service.startChain(review, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
-      good(await service.act(review, { kind: "send_round" }));
+      good(await service.act(review, { kind: "send_round", operation:crypto.randomUUID(),batchToken:good(await service.view(review)).batchToken }));
       await service.idle();
       await service.pollRounds();
       await service.idle();

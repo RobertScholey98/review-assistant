@@ -27,6 +27,17 @@ describe("review progress", () => {
     expect(batchBlocked({ ...current, review: { ...current.review, settledAt: "today" } })).toMatch(/settled/);
   });
 
+  it("leaves withdrawn phrases out of a partly withdrawn message", () => {
+    const current = review();
+    const chain = current.itemChains[0]!;
+    const parts = [{ seq: 1, quote: "Repeated words", state: "withdrawn" }, { seq: 1, quote: "a new ending", state: "open" }];
+    const next = { ...current, itemChains: [{ ...chain, parts }] } as unknown as ReviewView;
+    const words = pendingEntries(next)[0]!.words;
+    expect(words).not.toContain("Repeated words");
+    expect(words).toContain("a new ending");
+    expect(batchKey(next)).not.toBe(batchKey(current));
+  });
+
   it("previews every unsent request even when several belong to one conversation", () => {
     const current = review();
     const chain = current.itemChains[0]!;

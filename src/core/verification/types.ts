@@ -239,6 +239,7 @@ export type BlockerCode =
   | "item_check"
   | "dependency_check"
   | "item_parked"
+  | "unexplained"
   | "file_unapproved"
   | "file_changed"
   | "conversation_open"

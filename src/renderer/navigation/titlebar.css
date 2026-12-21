@@ -114,15 +114,6 @@
 /* Leave space for the sticky chapter and Messages when focus scrolls a row into view. */
 [data-sidebar-panel=review] { scroll-padding-block: 4rem var(--spacing-12); }
 [data-sidebar-panel=review][data-more] { scroll-padding-bottom: calc(var(--spacing-12) + var(--spacing-6)); }
-[data-sidebar-panel=review] [data-comments-group] { position: sticky; margin-top: auto; border-top: 1px solid var(--border-strong); }
-[data-sidebar-panel=review][data-more] [data-comments-group]::before {
-  content: "";
-  position: absolute;
-  inset: auto 0 100%;
-  height: var(--spacing-6);
-  background: linear-gradient(transparent, var(--app));
-  pointer-events: none;
-}
 [data-sidebar-panel=review] [data-slot=sidebar-menu-sub] {
   margin-inline: var(--spacing-1) 0;
   padding-inline: var(--spacing-1) 0;

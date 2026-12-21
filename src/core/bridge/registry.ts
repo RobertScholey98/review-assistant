@@ -38,6 +38,7 @@ type Host = {
   bridge: AgentRuntime;
   store: Store;
   agent(id: ReviewId): Result<AgentChoice>;
+  writerAccess?(id:ReviewId):boolean;
   writerSettings?(): Pick<AppSettings, "allowedWriters" | "modelGuidance">;
   closed(): boolean;
   changed(id: ReviewId): void;
@@ -159,6 +160,15 @@ export class ReviewSessions {
     return { status: "unreachable", error: `${view.error ?? (lease.run === null ? "The app can't tell whether this session took its last message." : LOST)} ${CHECK}` };
   }
 
+  dispatchReason(id:ReviewId,fix:Covered,previous:AgentChoice|undefined) {
+    const chosen=this.#writer(id,fix);
+    if(!chosen.ok) return chosen.error.message;
+    if(chosen.data.access==="read-only" || previous &&
+      ((previous.access??"ask")!==(chosen.data.access??"ask") || (!fix.writerModel && writerKey(previous)!==writerKey(chosen.data))))
+      return "The writer or its permissions changed after Send. Check the assignment before continuing.";
+    return null;
+  }
+
   writerSettings() {
     return this.#host.writerSettings?.() ?? {};
   }
@@ -167,7 +177,10 @@ export class ReviewSessions {
   // assigned model can never grant itself different access or switch providers.
   #writer(id: ReviewId, fix?: Covered): Result<AgentChoice> {
     const review = this.#host.agent(id);
-    if (!fix || !review.ok) return review;
+    if (!review.ok) return review;
+    if (review.data.access === "write" && this.#host.writerAccess?.(id) === false)
+      return fail("invalid_action","This agent cannot be started. Check project write access or choose Ask first for this review.");
+    if (!fix) return review;
     const allowed = this.writerSettings().allowedWriters ?? [];
     const model = fix.writerModel ?? review.data;
     const choices = allowed.length ? allowed : [review.data];
@@ -178,6 +191,8 @@ export class ReviewSessions {
 
   /** `fix` is the assignment this is sent for. Any other session that may write is refused while its checkout has a writer. */
   async start(id: ReviewId, input: StartInput & { threadEpoch?: number; roundKind?: RoundKind }, fix?: Covered): Promise<StartResult> {
+    if (input.agent?.access === "write" && this.#host.writerAccess?.(id) === false)
+      return { kind: "failed", error: "This agent cannot be started. Check project write access or choose Ask first." };
     const chosen = !fix && input.agent ? { ok: true as const, data: input.agent } : this.#writer(id, fix);
     if (!chosen.ok) return { kind: "failed", error: chosen.error.message };
     const { source, threadEpoch, roundKind, ...command } = input;
@@ -229,7 +244,7 @@ export class ReviewSessions {
     // A read-only session keeps the agent it was asked with. Its owner decides when to start another.
     if (fix || this.#writes(before.view.agent)) {
       const chosen = this.#writer(id, fix);
-      if (!chosen.ok && fix) return { kind: "failed", error: chosen.error.message };
+      if (!chosen.ok && (fix || before.view.agent?.access === "write")) return { kind: "failed", error: chosen.error.message };
       const prior = before.view.agent;
       if (chosen.ok && (!prior || writerKey(prior) !== writerKey(chosen.data) || prior.access !== (chosen.data.access ?? "ask"))) {
         return { kind: "gone", error: "The review's provider, model, effort or access changed since this session started. Start a new session to use them." };
@@ -513,7 +528,9 @@ export class ReviewSessions {
   }
 
   /** A short, single-turn writing task. Never use a later run's answer after a restart. */
-  async result(id: ReviewId, thread: ThreadId): Promise<FinalAnswer | null> {
+  recordedRun(id:ReviewId, thread:ThreadId) { return this.#read(id,sessionKey(id,thread))?.run; }
+
+  async result(id: ReviewId, thread: ThreadId, expected?:string): Promise<FinalAnswer | null> {
     const saved = this.#read(id, sessionKey(id, thread));
     if (!saved) return { kind: "failed", error: "The writing session is unavailable." };
     if (saved.watching) return null;
@@ -522,6 +539,7 @@ export class ReviewSessions {
     if (status.kind === "unreachable") return null;
     if (status.kind === "gone") return { kind: "failed", error: "The writing session is no longer available." };
     if (status.status.pending) return null;
+    if(expected && this.recordedRun(id,thread)!==expected) return {kind:"failed",error:"This answer belongs to another run."};
     return this.final(id, thread);
   }
 
@@ -745,4 +763,4 @@ export class ReviewSessions {
 }
 
 /** Rounds and assignments always start and send through the session registry. */
-export type WriterSessions = Pick<ReviewSessions, "start" | "send" | "writerSettings">;
+export type WriterSessions = Pick<ReviewSessions, "start" | "send" | "writerSettings"> & Partial<Pick<ReviewSessions,"dispatchReason">>;

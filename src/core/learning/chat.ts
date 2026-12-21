@@ -29,6 +29,7 @@ export type ChatMessage = {
   comment?: { item: ItemId; chain: ChainN; text: string };
 };
 export type ChatTurn = ChatMessage & {
+  promotion?:string;
   n: number;
   state: QuestionState;
   read?: Delivered | null;
@@ -39,7 +40,7 @@ export type ChatAction = { item: ItemId | null } & (
   | { kind: "detach"; id: string }
   | { kind: "send"; key: string; parts: ChatPart[]; model?: ChatModel; files?: string[] }
   | { kind: "stop" | "retry"; turn: number }
-  | { kind: "comment"; turn: number; target: ItemId; text: string }
+  | { kind: "comment"; expected:string; revision:number; turn: number; target: ItemId; text: string }
 );
 
 export function chatWords(parts: ChatPart[]): string {

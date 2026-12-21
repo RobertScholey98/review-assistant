@@ -104,6 +104,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
 }) {
   const menu = useRef<HTMLButtonElement>(null);
   const [planning, plan] = useState<string>();
+  const operation=useRef<{key:string;id:string}|null>(null);
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState("");
   const { busy: sending, blocked, send: run } = useBatch(review);
@@ -138,7 +139,12 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const failed = routing?.state === "failed";
   const retry = retryPlanning(review);
   const retryAll = retry && !retry.only && !retry.plan;
-  const waiting = activity && !settled ? activityWaiting(review) : 0;
+  const decisions = [...review.chains,...review.itemChains].reduce((sum,c)=>{
+    const active=c.parts?.filter(p=>p.state==="open")??[];
+    if(active.length) return sum+active.filter(p=>["done","legacy","cancelled"].includes(p.delivery)).length;
+    return sum+Number(c.state==="waiting" || !!c.ask?.clarification);
+  },0);
+  const waiting = activity && !settled ? activityWaiting(review)+decisions : 0;
   const running = activity ? review.sessions?.filter(appearsActive).length ?? 0 : 0;
   const detail = waiting ? waiting + (waiting === 1 ? " needs input" : " need input") : running ? running + " running" : "";
   const recovery = underway.some(round => roundRetries(round.status) && !review.coordination?.assignments.some(a => a.round === round.n));
@@ -173,7 +179,11 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           return false;
         }
       }
-      const accepted = await act(original ?? { kind: "send_round", batchToken: review.batchToken, ...(guidance ? {plan:guidance} : {}) });
+      const draft=JSON.stringify([key,guidance,original]);
+      if(operation.current?.key!==draft) operation.current={key:draft,id:crypto.randomUUID()};
+      const accepted = await act({...(original ?? {kind:"send_round",...(guidance ? {plan:guidance} : {})}),
+        batchToken:review.batchToken,operation:operation.current.id});
+      if(accepted) operation.current=null;
       if (accepted) say("Planning requests. Follow progress in Activity.");
       return accepted;
     });
@@ -181,14 +191,14 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const label = (
     <>
       {!activity && !sharing && <Send aria-hidden />}
-      {routing?.state === "planning" ? <span>Planning…</span> : retryAll ? <span>Retry</span> : sending ? <span>Sending…</span> : <span>Send{!activity && !sharing && <span data-send-detail> changes</span>}</span>}
+      {retryAll ? <span>Retry</span> : sending ? <span>Sending…</span> : <span>Send{!activity && !sharing && <span data-send-detail> changes</span>}</span>}
       <Count className="text-accent-fg" data-send-count>
         {requests}
       </Count>
       {sharing && <span data-send-private className="tabular-nums">+ {shared.length} private</span>}
     </>
   );
-  const sendName = routing?.state === "planning" ? "Planning requests" : retryAll ? "Retry planning" + (sharing ? " and share " + sharing + " with writers" : "") : sharing
+  const sendName = retryAll ? "Retry planning" + (sharing ? " and share " + sharing + " with writers" : "") : sharing
     ? `${sending ? "Sending" : "Send"} ${requests} pending ${requests === 1 ? "request" : "requests"} and share ${sharing} with writers`
     : `${sending ? "Sending" : "Send changes"} ${requests}`;
   const sendButton = blocked === null ? (
@@ -234,7 +244,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           {!activity && sendButton}
         </div>
         <PopoverContent size={activity && requests ? "lg" : "md"} align="end" data-rounds-popup>
-          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={(review.ownership === "peer" ? "Feedback stays private. Copy it from Messages when ready."
+          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={(review.ownership === "peer" ? "Feedback stays private. Copy it from Activity when ready."
               : sharing ? `Writers can commit locally and read ${sharing}.`
               : requests ? "The orchestrator checks requests against open work. Writers can commit locally."
                 : "Writers can commit fixes locally. Open Activity to follow their work.")} />

@@ -5,6 +5,7 @@ import type { Store } from "../store";
 import type { ItemId, ItemListing, ReviewId } from "../types";
 import { SOURCE, type Link, type Module, type Name } from "./imports";
 import { NOTES, Tree, type Note, type Resolved } from "./resolve";
+import { properties, type CachedSource } from "./properties";
 import { Sources } from "./sources";
 import type { ConsumerGroup, Impact, ImpactScan } from "./types";
 
@@ -51,7 +52,7 @@ async function onlyTypes({ before, after }: Pair, sides: Sides, wanted: Wanted):
   return wanted.every(([name]) => modules.every((m) => m?.types.has(name) && !m.values.has(name)));
 }
 
-/** What one unchanged file's imports lead to at both revisions, through files that only pass names on. */
+/** What one file's imports lead to at both revisions, through files that only pass names on. */
 async function examine(pair: Pair, file: string): Promise<Found> {
   const { before, after } = pair;
   const hits = new Map<string, Hit>();
@@ -144,7 +145,7 @@ type Candidate = Pick<Hit, "path" | "previousPath"> & { since: string; reasons: 
 
 /** Compare from each still-approved consumer's own decision, even after the shared file is approved again. */
 export async function scanImpacts(db: Store, git: Git, repo: string, review: ReviewId, live: Comparison,
-  listings: readonly Pick<ItemListing, "id" | "title" | "approval">[]): Promise<ImpactScan> {
+  listings: readonly Pick<ItemListing, "id" | "title" | "approval">[], cached?: CachedSource): Promise<ImpactScan> {
   if (live.git.kind !== "ok" || !live.tipBlobs) return { impacts: [], notes: [] };
   const { tipSha } = live.git;
   const { tipBlobs } = live;
@@ -175,8 +176,8 @@ export async function scanImpacts(db: Store, git: Git, repo: string, review: Rev
     if (!pair) return [];
     return decided.bindings.flatMap(({ path: file }) => {
       const sha = tipBlobs.get(file);
-      // A changed consumer has already withdrawn its own approval.
-      if (!SOURCE.test(file) || !sha || sha !== pair.before.blobs.get(file)) return [];
+      // A consumer can retain approved ranges across an unrelated edit.
+      if (!SOURCE.test(file) || !sha) return [];
       const key = since + "\0" + file;
       if (!found.has(key)) {
         if (found.size >= MAX_CONSUMERS) { notes.add("limit"); return []; }
@@ -201,7 +202,7 @@ export async function scanImpacts(db: Store, git: Git, repo: string, review: Rev
       value.reasons.set(reason, group);
     }
   }
-  const said = [...notes].sort().map((note) => NOTES[note]);
+  const said:string[] = [...notes].sort().map((note) => NOTES[note]);
   const impacts = [...candidates].map(([key, { path, previousPath, since, reasons }]): Impact => {
     const groups: ConsumerGroup[] = [...reasons].map(([reason, group]) => ({
       reason, files: [...group.files].sort(),
@@ -213,7 +214,23 @@ export async function scanImpacts(db: Store, git: Git, repo: string, review: Rev
       ...(previousPath ? { previousPath } : {}), ...(said.length ? { notes: said } : {}),
     };
   }).sort((a, b) => a.path.localeCompare(b.path) || a.key.localeCompare(b.key));
-  return { impacts, notes: said };
+  const consumersByItem=new Map(listings.flatMap(item=>{
+    const decision=approvals.get(item.id);
+    return item.approval.state==="approved" && decision?.approved ?
+      [[item.id,{title:item.title,files:decision.bindings.map(b=>b.path)}] as const]:[];
+  }));
+  const scopes=new Map([[live.git.mergeBase,live.baseBlobs]]);
+  for(const [since,pair] of baselines) if(pair) scopes.set(since,pair.before.blobs);
+  const seen=new Set<string>();
+  for(const [since,before] of scopes) {
+    const css=await properties(sources,before,tipBlobs,since,tipSha,consumersByItem,acknowledged,cached);
+    for(const impact of css.impacts) if(!seen.has(impact.key)) {
+      seen.add(impact.key);
+      impacts.push(impact);
+    }
+    said.push(...css.notes);
+  }
+  return { impacts, notes:[...new Set(said)] };
 }
 
 /** The impacts alone. `scanImpacts` also says when an empty answer is an incomplete one. */

@@ -31,15 +31,17 @@ import {
 import { readingOf, type Since } from "../watch";
 import { branchHead, checkoutOf, commitsBetween, headWhen, readCheckout, versionsAt, type CheckoutState, type Commit } from "./checkout";
 import type { Coordinator, Ending } from "./coordinator";
-import { planningInput, type Routing, type SendBatch } from "./orchestrator";
+import { sharedWords, ref, type Address } from "../requests/types";
+import { planningInput, routingCurrent, type Routing, type SendBatch } from "./orchestrator";
 import { WRITER_MESSAGE_LIMIT, writerPrompt } from "./prompt";
-import { recoveredReply, recoveryOf } from "./recovery";
+import { recoveryOf } from "./recovery";
 import { accountedFor, neverSent, requestKey, type Assignment, type AssignmentAction, type CoordinationView, type WriterReading, type Intervening, type PlannedRequest, type RequestBasis, type Versions } from "./types";
 
 /** A Send button applies only to the exact changes and checkout that were displayed. */
-export function pendingToken(id: ReviewId, tip: TipReading, chains: readonly ChainRow[]): string {
+export function pendingToken(id: ReviewId, tip: TipReading, chains: readonly ChainRow[], store?:Store): string {
   const pending = chains.flatMap(c => c.facts.entries.flatMap(e =>
-    e.kind === "request" && e.round === null ? [[c.n, e.seq, e.text]] : []));
+    e.kind === "request" && e.round === null && !store?.parts.selected(id,{chain:c.n,seq:e.seq}) ?
+      [[c.n, e.seq, e.text,store?.sends.version(id,{chain:c.n,seq:e.seq}).version]] : []));
   return digest([id, tip.git, tip.tipCheckout, pending]);
 }
 
@@ -73,6 +75,8 @@ export function sendAloneRefusal(chains: readonly ChainRow[], only: { readonly c
 }
 
 export type DeliveryHost = {
+  readonly at: () => string;
+  readonly pauseRequests?:boolean;
   readonly managed: import("../bridge/registry").WriterSessions;
   readonly store: Store;
   readonly bridge: Pick<AgentRuntime, "status" | "answer">;
@@ -90,7 +94,6 @@ export type DeliveryHost = {
   /** The round reached a session the review already has, which is its author now. */
   readonly reached: (review: ReviewId, round: RoundN, thread: ThreadN) => void;
   /** Writes a reply the app made up from a commit, inside the caller's transaction, and gives its entry. `thread` is null when the app never learned which session wrote. */
-  readonly recovered: (review: ReviewId, chain: ChainN, thread: ThreadN | null, text: string) => number;
 };
 
 /** How often a checkout that moves while a message is being written is read again before its assignment is held. */
@@ -158,16 +161,30 @@ export class Delivery {
   // ---- taking requests ----
 
   #requests(review: ReviewId, round: RoundN | null, chains: readonly ChainRow[]): (PlannedRequest & { readonly requestedAt: string })[] {
-    return chains.flatMap((chain) =>
-      chain.facts.entries.flatMap((entry) =>
-        entry.kind === "request" && entry.round === round ? [{ review, chain: chain.n, seq: entry.seq, anchor: chain.anchor, files: this.#filesOf(chain), text: entry.text, requestedAt: entry.at }] : [],
-      ),
-    );
+    return chains.flatMap(chain=>{
+      const parts=this.#store.parts.forChain(review,chain.n);
+      return chain.facts.entries.flatMap(entry=>{
+        if(entry.kind!=="request" || entry.round!==round) return [];
+        const current=parts.filter(p=>p.seq===entry.seq && p.state!=="superseded");
+        const active=current.filter(p=>p.state==="open");
+        const targets=[...new Set(active.flatMap(p=>p.targets.map(t=>t.item)))];
+        const moved=active.length>0 && (targets.length!==1 || chain.anchor.kind==="review" || chain.anchor.item!==targets[0]);
+        const anchor=!moved?chain.anchor:targets.length===1?{kind:"item" as const,item:targets[0]!}:{kind:"review" as const};
+        const paths=targets.flatMap(item=>{
+          const row=this.#store.item(review,item);
+          return row?this.#store.content(review,item,row.revision)?.files??[]:[];
+        });
+        const files=moved?(paths.length?[...new Set(paths)]:null):this.#filesOf(chain);
+        const text=sharedWords(entry.text,current);
+        return [{review,chain:chain.n,seq:entry.seq,anchor,files,text,requestedAt:entry.at}];
+      });
+    });
   }
 
-  planningInput(id: ReviewId, only: SendBatch["only"]) {
+  planningInput(id: ReviewId, only: SendBatch["only"], send?: { entries: Address[] }) {
     const pending = this.#requests(id, null, this.#store.reviewChains(id));
-    const outgoing = only ? pending.filter(r => r.chain === only.chain && r.seq === only.seq) : pending;
+    const selected=send && new Set(send.entries.map(ref));
+    const outgoing = selected ? pending.filter(r=>selected.has(ref(r))) : only ? pending.filter(r => r.chain === only.chain && r.seq === only.seq) : pending;
     return planningInput(id, outgoing, this.#book.openForPlanning(id), this.#host.managed.writerSettings());
   }
 
@@ -211,6 +228,8 @@ export class Delivery {
     const tip = await this.#host.tip(review, project);
     if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
     if (tip.tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then send the round again.`);
+    const send=routing?.send;
+    if(send && (tip.tipCheckout!==send.policy.checkout || send.policy.branch!==review.tip)) return fail("invalid_action",CHANGED);
     const head = tip.git.tipSha;
     let checkout: string;
     let versions: Versions;
@@ -218,7 +237,7 @@ export class Delivery {
     const key = (r: PlannedRequest): string => `${r.chain}#${r.seq}`;
     try {
       checkout = await checkoutOf(tip.tipCheckout);
-      const requests = this.#requests(id, from, this.#store.reviewChains(id)).filter((r) => only === undefined || (r.chain === only.chain && r.seq === only.seq));
+      const requests = this.#requests(id, from, this.#store.reviewChains(id)).filter((r) => send ? send.entries.some(e=>ref(e)===ref(r)) : only === undefined || (r.chain === only.chain && r.seq === only.seq));
       versions = await versionsAt(checkout, head, requests.flatMap((r) => r.files ?? []));
       for (const r of requests) {
         if (this.#book.basis(r) !== null) continue;
@@ -231,13 +250,21 @@ export class Delivery {
     if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
     const refused = this.#store.transaction((): string | null => {
       const chains = this.#store.reviewChains(id);
-      if (batchToken && batchToken !== pendingToken(id, tip, chains)) return CHANGED;
+      if (send && !this.#store.sends.valid(send)) return CHANGED;
+      if (!send && batchToken && batchToken !== pendingToken(id, tip, chains,this.#store)) return CHANGED;
       // Git reads above can yield to another window. Compare the actual request identities where
       // we assign the round, including any extra request subsequently made on the same chain.
-      const alone = only === undefined ? null : sendAloneRefusal(chains, only);
+      const alone = send || only === undefined ? null : sendAloneRefusal(chains, only);
       if (alone !== null) return alone;
-      if (routing && this.planningInput(id, only).snapshot !== routing.snapshot)
+      if (routing && !routingCurrent(id, routing, this.planningInput(id, only, send)))
         return "The requests, open work or writer settings changed during planning. Check the batch and send again.";
+      if(send) for(const entry of send.entries) {
+        const fragments=routing?.fragments?.get(ref(entry));
+        if(!fragments) continue;
+        const part=this.#store.parts.get(id,ref(entry)+".1");
+        if(part && part.state==="open" && part.version===1 && part.origin==="message")
+          this.#store.parts.replace(id,[part],fragments,this.#host.at(),"planner");
+      }
       const round = take();
       const requests = this.#requests(id, round, this.#store.reviewChains(id)).map((r) => ({
         ...r,
@@ -247,6 +274,12 @@ export class Delivery {
       // Send now never carries another request along. The transaction undoes the round if `take` took more.
       if (only !== undefined && requests.some((r) => r.chain !== only.chain || r.seq !== only.seq)) throw new Error("Send now took more than the one request it was given.");
       this.#book.enrol({ review: id, round, checkout, branch: review.tip, head, versions, requests, routing, plan: guidance });
+      if(send) {
+        const job=send.job && this.#store.readers.get(send.job);
+        if(requests.length!==send.entries.length || !job || job.state!=="answered" ||
+          !this.#store.sends.finish(send.id,round,null) || !this.#store.readers.set(job,"applied",this.#host.at(),null,job.result))
+          throw Error("The send changed before it could be assigned.");
+      }
       return null;
     });
     if (refused !== null) return fail("invalid_action", refused);
@@ -269,6 +302,7 @@ export class Delivery {
 
   /** Sends the checkout's next assignment once nothing holds it, and the one after when that one is held or refused. */
   #pump(checkout: string): void {
+    if(this.#host.pauseRequests) return;
     const sending = this.#inLane(checkout, async () => {
       for (;;) {
         if (this.#host.closed()) return;
@@ -301,10 +335,12 @@ export class Delivery {
       if (review.tip !== a.branch || tip.tipCheckout === null || (await checkoutOf(tip.tipCheckout)) !== a.checkout) {
         return this.#book.hold(a.id, "checkout", `${a.checkout} no longer has ${review.tip} out. Check it out there, or retry to use the checkout that has it.`);
       }
-      // A retry can recover a reply from a commit without ever asking for access to local edits.
+      // A tagged commit is evidence, never permission to repeat the work.
       const done = a.sentHead === null ? [] : await commitsBetween(a.checkout, a.sentHead, tip.git.tipSha);
       if (this.#host.closed()) return;
       const requests = this.#reconcile(a, done);
+      if (requests.length===0 && this.#book.requestsIn(a.id).some(r=>r.outcome==="committed"))
+        return this.#book.missingReport(a.id);
       if (requests.length === 0) return this.#book.close(a.id);
 
       const files = [...new Set(requests.flatMap(r => r.files ?? []))];
@@ -336,13 +372,19 @@ export class Delivery {
       // The user may have settled a conflict, or approved a chain, while git and T3 answered. Only what is still to do is sent.
       const due = this.#reconcile(a, done);
       if (due.map(requestKey).join() !== requests.map(requestKey).join()) continue;
+      const policy=this.#store.sends.policy(a.review,a.round);
+      const denied=this.#host.managed.dispatchReason?.(a.review,a,policy?.writer);
+      if(denied || this.#store.records.get(a.review,"settings","ownership")==="peer")
+        return this.#book.hold(a.id,"checkout",denied??"Only the author can send changes.");
+      if(this.#book.waitsFor(a.id).length || this.#book.ledger.scopeChange(a.id))
+        return this.#book.hold(a.id,"checkout","The requested work or a prerequisite changed. Check the updated scope in Activity before continuing.");
       const accounted = this.#book.accounted(a.id, last.dirty);
       const own = new Set(accounted.filter(f => f.own).map(f => f.path));
       const prompt = [
         this.#host.opening(a.review, a.round, new Set(requests.map((r) => r.chain)).size),
         "",
         writerPrompt({
-          assignment: a, attempt: this.#book.attempts(a.id).length + 1, head: state.head, requests, sinceRequest, intervening, untraced,
+          parts:this.#book.ledger.outstanding(a.id),assignment: a, attempt: this.#book.attempts(a.id).length + 1, head: state.head, requests, sinceRequest, intervening, untraced,
           recentFixes: this.#book.recentFixes(a.review, a.id),
           accounted, related: this.#book.related(a.id),
         }),
@@ -369,12 +411,8 @@ export class Delivery {
     return new Set(this.#store.reviewChains(review).flatMap((chain) => (chain.facts.approvedAt === null ? [] : [chain.n])));
   }
 
-  /** Brings an assignment up to date with its commits, and replies itself to every chain that only misses its reply. */
-  #reconcile(a: Assignment, commits: readonly Commit[]): ReturnType<Coordinator["reconcile"]> {
-    const thread = this.#book.attempts(a.id).at(-1)?.thread ?? null;
-    return this.#store.transaction(() =>
-      this.#book.reconcile(a.id, commits, this.#approved(a.review), (chain, mine) => this.#host.recovered(a.review, chain, thread, recoveredReply(a.review, chain, mine))),
-    );
+  #reconcile(a:Assignment,commits:readonly Commit[]) {
+    return this.#store.transaction(()=>this.#book.reconcile(a.id,commits,this.#approved(a.review)));
   }
 
   /** The commits on an assignment's branch since it was first sent. Any folder of the repo can say. */
@@ -396,7 +434,7 @@ export class Delivery {
     const order = [...found.values()].filter((commit) => all || commit.files.some((file) => scope.has(file.path)));
     return {
       untraced,
-      intervening: order.map((commit) => ({ sha: commit.sha, subject: commit.subject, files: commit.files.map((f) => f.path).filter((path) => all || scope.has(path)), ...this.#book.explain(a.checkout, commit) })),
+      intervening: order.map((commit) => ({ sha: commit.sha, subject: commit.subject, files: commit.files.map((f) => f.path).filter((path) => all || scope.has(path)), ...this.#book.explain(a.review, a.checkout, commit) })),
     };
   }
 
@@ -564,7 +602,9 @@ export class Delivery {
       if (this.#book.lease(a.checkout) === null) await this.#finish(a, (this.#book.attempts(id).at(-1)?.result ?? "stopped") as Ending["result"], true);
       else {
         try {
-          const commits = await this.#history(a.checkout, a);
+          const review = this.#store.review(a.review);
+          const project = review && this.#store.project(review.projectId);
+          const commits = await this.#history(project?.repoPath ?? a.checkout, a);
           if (!this.#host.closed()) this.#book.reconcile(id, commits, this.#approved(a.review), null);
         } catch (e) {
           this.#host.log(`the commits of assignment ${id} couldn't be read again: ${reason(e)}`);
@@ -602,9 +642,9 @@ export class Delivery {
     if (a === null || a.review !== review.id) return fail("not_found", `review ${review.id} has no assignment ${action.assignment}`);
     switch (action.kind) {
       case "acknowledge":
-        return this.#book.acknowledge(a.id, action.note) ? this.#after(a.checkout, a.review) : fail("invalid_action", "Only an assignment whose writer stopped can be closed as it is.");
+        return this.#book.acknowledge(a.id, action.note, action.expected) ? this.#after(a.checkout, a.review) : fail("invalid_action", "Only the current assignment whose writer stopped can be closed as it is. Refresh Activity.");
       case "cancel":
-        return this.#book.cancel(a.id) ? this.#after(a.checkout, a.review) : fail("invalid_action", "This assignment has a writer, may have one, or is over, so it can't be taken out of the queue.");
+        return this.#book.cancel(a.id, action.expected) ? this.#after(a.checkout, a.review) : fail("invalid_action", "This assignment changed, has a writer, may have one, or is over. Refresh Activity.");
       case "check":
         await this.#inLane(a.checkout, () => this.#check(a.id));
         return this.#after(a.checkout, a.review);
@@ -620,10 +660,12 @@ export class Delivery {
     return ok(null);
   }
 
-  async #retry(review: ReviewSummary, project: ProjectRow, { id, checkout }: Assignment, fresh: boolean, word: { readonly confirmedStopped?: boolean; readonly attempt?: number }): Promise<Result<null>> {
+  async #retry(review: ReviewSummary, project: ProjectRow, { id, checkout }: Assignment, fresh: boolean, word: Omit<Extract<AssignmentAction,{kind:"retry"|"restart"}>,"kind"|"assignment">): Promise<Result<null>> {
     if (review.settledAt !== null) return fail("invalid_action", "This review is settled. Bring it back first.");
     const done = await this.#inLane(checkout, async (): Promise<Result<null>> => {
       if (word.attempt !== undefined && word.attempt !== this.#book.attempts(id).at(-1)?.n) return fail("invalid_action", "This assignment was sent again since you looked. Check it once more.");
+      if (!this.#book.current(id, word.expected))
+        return fail("invalid_action", "The assignment changed. Check the latest attempt in Activity.");
       let now = this.#book.assignment(id);
       if (now?.state === "unknown" || now?.state === "attention") now = await this.#check(id);
       if (now?.state === "unknown") {
@@ -642,10 +684,12 @@ export class Delivery {
           try {
             commits = await this.#history(project.repoPath, now);
           } catch (e) {
-            return fail("git_unavailable", `Git can't read the branch, so no reply was written: ${reason(e)}`);
+            return fail("git_unavailable", `Git can't read the branch, so no recovery was recorded: ${reason(e)}`);
           }
           if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
-          this.#reconcile(now, commits);
+          const remaining=this.#reconcile(now, commits);
+          if(!remaining.length && this.#book.requestsIn(id).some(r=>r.outcome==="committed"))
+            return ok(null);
           now = this.#book.assignment(id);
           if (now === null) return fail("not_found", `there is no assignment ${id}`);
         }
@@ -656,13 +700,22 @@ export class Delivery {
       if (now.state === "done" || now.state === "queued") return ok(null);
       if (now.state !== "held" && now.state !== "unsent" && now.state !== "attention") return fail("invalid_action", "Its writer is still at work, or it was cancelled.");
       if (this.#book.assignments(review.id).find((a) => a.id === id)?.hold?.kind === "conflict") return fail("invalid_action", "These requests conflict. Choose between them first.");
+      const checked = this.#book.assignments(review.id, now.round).find(a => a.id === id)?.expected;
       const tip = await this.#host.tip(review, project);
       if (tip.git.kind !== "ok") return fail("git_unavailable", tip.git.reason);
       if (tip.tipCheckout === null) return fail("invalid_action", `${noTipCheckout(review.tip)} Check it out, then retry.`);
       const home = await checkoutOf(tip.tipCheckout);
       if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
-      this.#book.rehome(id, home, review.tip);
-      this.#book.requeue(id, fresh);
+      const destination = word.destination ?? now;
+      if (destination.branch !== review.tip || destination.checkout !== home || this.#store.review(review.id)?.tip !== review.tip)
+        return fail("invalid_action", "The destination changed. Check the branch and checkout in Activity before retrying.");
+      if (this.#book.ledger.nothingToRepeat(id))
+        return fail("invalid_action", "There is no outstanding part to send. Inspect the report and acknowledge the result.");
+      if (!this.#store.transaction(() => {
+        if (!checked || !this.#book.current(id, checked) || !this.#book.requeue(id, fresh, word.scopeToken)) return false;
+        this.#book.rehome(id, home, review.tip);
+        return true;
+      })) return fail("invalid_action", "The scope or prerequisite changed. Review the assignment in Activity before continuing.");
       return ok(null);
     });
     if (done.ok) this.#after(this.#book.assignment(id)?.checkout ?? checkout, review.id);
@@ -676,7 +729,7 @@ export class Delivery {
     let went = false;
     for (const a of this.#book.assignments(review.id, round)) {
       if (a.state !== "held" && a.state !== "unsent" && a.state !== "attention" && a.state !== "unknown") continue;
-      const done = await this.#retry(review, project, a, false, {});
+      const done = await this.#retry(review, project, a, false, { expected: a.expected! });
       if (done.ok) went = true;
       else refused ??= done;
     }

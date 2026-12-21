@@ -332,6 +332,7 @@ async function startExplanation(text, answer) {
 async function learnWholeItem() {
   at("Learn from the whole item without highlighting text");
   await page.evaluate(() => document.getSelection()?.removeAllRanges());
+  await wait("[data-verdict-bar] [data-learn-new]");
   check("One Note action and one Learn action are available beside the reading controls",
     [await find("[data-item-note]").count(), await find("[data-learn-new]").count(),
       await find("[data-verdict-bar] [data-item-note], [data-verdict-bar] [data-learn-new]").count()], [1, 1, 2]);
@@ -592,10 +593,11 @@ const later = "Add a test for intervals above four minutes.";
 async function comment(scope, text, route, { readOnly = false, screenshot } = {}) {
   await find(scope + " [data-chain-words]").fill(text);
   if (readOnly) await click(scope + ' [data-comment-access="read-only"]');
+  if (route==="change") await click(scope + ' [data-comment-access="change"]');
   const controls = find(scope + " [data-private-comment]");
   await controls.evaluate((el) => el.scrollIntoView({ block: "center" }));
   check("Composer intent for “" + text + "”", [await controls.getAttribute("data-private-comment"), await controls.getAttribute("data-route")],
-    [readOnly ? "read-only" : "auto", route]);
+    [readOnly ? "read-only" : route==="change"?"change":"auto", route]);
   if (screenshot) await shot(...screenshot);
   const button = route === "change" ? "[data-add-pending]" : "[data-send-now]";
   const result = await mutate("/conversation", () => click(scope + " " + button));
@@ -698,7 +700,8 @@ async function citedQuestion(diff) {
 
 async function messages(text, diff) {
   at("Compare Messages with the two inline conversations");
-  await click("[data-comments-entry]");
+  await click("[data-activity-open]");
+  await click("[data-all-comments]");
   await click('[data-filter-chip="all"]');
   for (const { n, quote, question, answer, outcome, first } of [text, diff]) {
     const message = find(row(n));
@@ -833,8 +836,12 @@ async function clarificationApproval() {
   await target.locator("[data-chain-words]").fill(words);
   await target.evaluate(el => el.scrollIntoView({ block: "center" }));
   await focusedShot("reply", "The reply composer names the exact decision being answered", quote, target.locator("[data-chain-words]"));
-  const sent = await mutate("/conversation", () => target.locator("[data-send-now]").click(), body =>
-    check("Reply submits only the new words to the selected conversation", body, { chain: n, access: "auto", text: words }));
+  const sent = await mutate("/conversation", () => target.locator("[data-send-now]").click(), ({operation,...body}) => {
+    check("Reply carries an independent operation ID", /^[a-f0-9-]{36}$/.test(operation),true);
+    check("Reply submits only the new words to the selected conversation", body, {
+      chain: n, access: "auto", text: words, revision: 1, surface: "item", seen: {tip: review.tip, base: review.base},
+    });
+  });
   await server.service.idle();
   const { started, sent: messages } = server.bridge;
   check("A precise reply reuses the original private session exactly once", [
@@ -911,7 +918,7 @@ async function boundaries(diff) {
   await confirmation.evaluate(el => el.scrollIntoView({ block: "center" }));
   await focusedShot("dismiss", "Resolving without a reply requires confirmation", confirmation, confirmation.locator("[data-clarification-confirm]"));
   await mutate("/actions", () => confirmation.locator("[data-clarification-confirm]").click(), body =>
-    check("Confirmation resolves only this conversation", body, { kind: "approve_chain", chain: decision.n }));
+    check("Confirmation resolves only this conversation", body, { kind: "approve_chain", chain: decision.n, expected: decision.expected }));
   await control.getByText("Resolved", { exact: true }).waitFor();
   const resolved = await details(decision.n);
   check("Dismissal adds no reply and preserves the unrelated pending change", [
@@ -1034,9 +1041,10 @@ async function rounds(text, diff, promoted) {
   const reply = card(diff.n);
   const words = find(reply + " [data-chain-words]");
   await words.fill(later);
+  await click(reply + ' [data-comment-access="change"]');
   await wait(reply + " [data-add-pending]");
   await words.evaluate((el) => el.scrollIntoView({ block: "center" }));
-  check("Send now cannot sweep in the existing batch", await find(reply + " [data-send-now]").isDisabled(), true);
+  check("Send now is available independently of the pending batch", await find(reply + " [data-send-now]").isEnabled(), true);
   await click("[data-rounds-menu]");
   await wait("[data-rounds-popup]");
   check("Only the pending request appears in the send menu", await find("[data-round-words]").allInnerTexts(), [change]);
@@ -1201,7 +1209,8 @@ async function inspectFix({ writer, pinned }) {
   await page.keyboard.press("Escape");
   await hidden("[data-history]");
   await changed.locator("[data-file-history]:focus").waitFor();
-  check("Returning to View patch leaves Review fix unobstructed", await author.locator("[data-preview-fix]").evaluate(button => {
+  check("A later pending request prevents a blanket fix decision", await author.locator("[data-preview-fix]").count(), 0);
+  check("Returning to View patch leaves the action unobstructed", await changed.locator("[data-file-history]").evaluate(button => {
     const r = button.getBoundingClientRect();
     return [...document.querySelectorAll('[role="tooltip"]')].every(hint => {
       const h = hint.getBoundingClientRect();

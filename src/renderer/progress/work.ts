@@ -33,7 +33,7 @@ export function workTitle(review: ReviewView, a: AssignmentView) {
     case "unsent": return "Requests weren’t sent";
     case "unknown": return writer === "blocked" ? "Writer needs a response" : writer === "working" ? "Writer still active" : "Confirm the writer stopped";
     case "attention":
-      if (recovery?.retry === "reply") {
+      if (recovery?.replies.length && !recovery.work.length) {
         const count = replyCount(recovery.replies);
         return count > 1 ? "Committed · " + count + " missing replies" : "Committed · missing reply";
       }
@@ -134,7 +134,7 @@ export function requestOutcome(r: CoordinatedRequest) {
 export function retryStep(recovery: Recovery | undefined, r: RequestRef) {
   if (!recovery || recovery.retry === "none") return;
   const match = (ref: RequestRef) => requestKey(r) === requestKey(ref);
-  if (recovery.replies.some(match)) return "Rebuild reply from commit";
+  if (recovery.replies.some(match)) return "Inspect commit without a report";
   if (recovery.work.some(match)) return "Send to writer";
 }
 
@@ -156,15 +156,19 @@ export function retryPlan(review: ReviewView, a: AssignmentView) {
     blocked = "Refresh to check which attempt needs your attention.";
   else if (writer === "working" || writer === "blocked" || recovery.writer === "active" || (confirm && session && appearsActive(session)))
     blocked = "The writer is still active. Open its session to respond or interrupt the run, then check again.";
+  else if (a.waitsFor?.length) blocked = "Check the prerequisite or cancel and send a revised request.";
+  else if (a.scopeChange?.blocked) blocked = "A target is no longer available. Cancel and send a revised request.";
   else if (send && review.git.kind !== "ok") blocked = progressLabel(review.git.reason);
   else if (send && review.tipCheckout === null) blocked = "Check out " + review.review.tip + " before sending more work.";
-  return { assignment: a.id, recovery, confirm, send, available, blocked };
+  const destination = send && review.tipCheckout && (a.branch !== review.review.tip || a.checkout !== review.tipCheckout)
+    ? { branch: review.review.tip, checkout: review.tipCheckout } : undefined;
+  return { assignment: a.id, expected: a.expected, destination, recovery, confirm, send, available, blocked, scope: a.scopeChange };
 }
 
 export function retryAction(plan: ReturnType<typeof retryPlan>, kind: "retry" | "restart", confirmed: boolean): CoordinationAction | null {
-  if (!plan?.available || plan.blocked || (plan.confirm && !confirmed) || (kind === "restart" && !plan.send)) return null;
+  if (!plan?.available || !plan.expected || plan.blocked || (plan.confirm && !confirmed) || (kind === "restart" && !plan.send)) return null;
   const attempt = plan.recovery.attempt;
-  return { kind, assignment: plan.assignment, ...(attempt === null ? {} : { attempt }), ...(plan.confirm ? { confirmedStopped: true } : {}) };
+  return { kind, assignment: plan.assignment, expected: plan.expected, ...(plan.destination && {destination: plan.destination}), ...(plan.scope && {scopeToken: plan.scope.token}), ...(attempt === null ? {} : { attempt }), ...(plan.confirm ? { confirmedStopped: true } : {}) };
 }
 
 export function replyCount(replies: Recovery["replies"]) {
@@ -175,8 +179,8 @@ export function retryDescription({ replies, work, retry }: Recovery) {
   const parts: string[] = [];
   if (replies.length) {
     const count = replyCount(replies);
-    parts.push("revdoc will rebuild " + (count === 1 ? "one missing reply" : count + " missing replies") +
-      " from existing commits. " + (work.length ? "Committed requests won’t be sent again." : "No writer will run or change code."));
+    parts.push((count === 1 ? "One report is missing." : count + " reports are missing.") +
+      " Check the recorded commits before acknowledging. " + (work.length ? "Committed requests won’t be sent again." : "No writer will run or change code."));
   }
   if (work.length) parts.push("Only " + (work.length === 1 ? "one unfinished request goes" : work.length + " unfinished requests go") +
     " to the writer. Retry reuses a session if available. Restart opens a new one.");

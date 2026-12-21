@@ -1,3 +1,4 @@
+import { Reconciliation } from "./reconcile";
 import { existsSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { type Coverage, decisionToken } from "../coverage";
@@ -5,6 +6,7 @@ import { importIndex } from "../history/definitions";
 import type { ImportIndex } from "../history/types";
 import { digest, metadataFor } from "../decisions/ranges";
 import { fingerprint } from "../git";
+import { scopeOf as approvalScope,scopeChange } from "../decisions/scope";
 import { approvalOf, freshnessOf, touchedItems, isOpen, itemStatus, readingPath, syncWork, threadPhase } from "../machines";
 import type { ChainRow, ItemRow, ProjectRow, ThreadRow } from "../store";
 import {
@@ -89,6 +91,7 @@ export const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { k
 
 /** Owns live comparisons, revision caches and the Git watcher shared by review reads and writes. */
 export class ReviewReadings {
+  readonly reconciliation:Reconciliation;
   readonly #ctx: ReviewContext;
   readonly #coverage: Coverage;
   readonly #live = new Map<ReviewId, { readonly at: number; readonly key: string; readonly value: Promise<Live> }>();
@@ -99,6 +102,7 @@ export class ReviewReadings {
 
   constructor(ctx: ReviewContext, coverage: Coverage) {
     this.#ctx = ctx;
+    this.reconciliation=new Reconciliation(ctx.store, ctx.git, coverage);
     this.#coverage = coverage;
   }
 
@@ -106,7 +110,19 @@ export class ReviewReadings {
     const key = `${project.repoPath}\0${review.base}\0${review.tip}`;
     const hit = this.#live.get(review.id);
     if (!fresh && hit !== undefined && hit.key === key && Date.now() - hit.at < LIVE_TTL_MS) return hit.value;
-    const value = this.readLive(review, project);
+    const value = this.readLive(review, project).then(async live=>{
+      const {id}=review;
+      if(this.#ctx.closed || this.#ctx.store.review(id)?.settledAt!==null) return live;
+      const changes=await this.reconciliation.changes(id,project.repoPath,live);
+      if((changes.edits.length || changes.lost.length) && !this.#ctx.closed && await this.stillCurrent(review,project,live) && !this.#ctx.closed) {
+        const current=this.#ctx.store.review(id);
+        if(current && !current.settledAt && current.base===review.base && current.tip===review.tip) {
+          this.reconciliation.apply(id,changes,this.#ctx.at());
+          this.#ctx.changed(id);
+        }
+      }
+      return live;
+    });
     this.#live.set(review.id, { at: Date.now(), key, value });
     return value;
   }
@@ -272,21 +288,25 @@ export class ReviewReadings {
       const verdict = verdicts.get(row.id);
       let approval = approvalOf(verdict ?? null, tipRev);
       const decision = decisions.get(row.id);
+      let description:string|undefined;
       if (verdict && decision?.approved && live.git.kind === "ok") {
+        const earlier=!decision.scope && decision.revision!==row.revision ? this.#ctx.store.content(id,row.id,decision.revision):null;
+        const scope=decision.scope??(earlier && approvalScope(earlier));
+        description=scope ? scopeChange(scope,content):decision.revision!==row.revision?"The previously approved explanation is unavailable.":undefined;
         const valid = await this.#coverage.stillApproved(repo, live, item, decision, approval.state === "approved").catch(() => false);
-        approval = { state: valid ? "approved" : "stale", at: verdict.at };
+        approval = { state: valid && !description ? "approved" : "stale", at: verdict.at };
       }
       const freshness = await this.#freshness(repo, live, rows, item, tipRev);
-      const expected = decisionToken(live, row, decision?.seq);
+      const expected = decisionToken(live, row, decision?.seq,this.#ctx.store.parts.decisionBasis(id,row.id));
       const outdated = freshness === "behind" || freshness === "pending";
       // No extra prompt when a still-approved item has retained all of its verified lines.
       // An edit to the wording invalidates a prior acknowledgement of the writer's questions.
-      const checked = approval.state === "approved" && decision?.revision === row.revision && !!decision.confirmed;
+      const checked = approval.state === "approved" && !description && !!decision?.confirmed;
       const checkWords = !checked && (content.open.length > 0 || (outdated && (approval.state !== "approved" || !decision)));
       const reviewCheck = (live.git.kind === "ok") && expected && (approval.state === "stale" || checkWords) ? {
         token: digest([expected, "review", content.open, outdated, approval]),
         tip: live.git.tipSha,
-        questions: content.open,
+        questions: content.open,...(description && {description}),
         outdated, changed: approval.state === "stale", files: content.files,
       } : undefined;
       if (reviewCheck && approval.state === "approved") approval = { ...approval, state: "stale" };
@@ -295,7 +315,7 @@ export class ReviewReadings {
         return t.row.item === row.id && isOpen(phase) ? [{ n: t.row.n, phase }] : [];
       });
       listings.push({
-        id: row.id,
+        id: row.id, sourceRevision: row.revision,
         decisionToken: expected,
         ...(reviewCheck && { reviewCheck }),
         ...(content.route && { route: content.route }),

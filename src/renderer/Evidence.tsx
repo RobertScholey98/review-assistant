@@ -269,7 +269,7 @@ function FileLine({ row, earlier, sharedRevision, changed, quiet, grouped, compa
         <div className={cn("ml-auto flex min-w-0 flex-wrap items-center justify-end gap-y-1", quiet ? "gap-x-1 text-fg-muted" : "gap-x-3")} data-file-aside>
           {row.change !== null ? !details && <Lines change={row.change} /> : available ? <span className="text-xs text-fg-muted">Unchanged</span> : row.listed && gitLine && <span className="shrink-0 text-xs text-fg-muted">No longer changed</span>}
           {changed && <span className="text-xs font-medium text-warning">Changed since approval</span>}
-          {mapped?.approved && <span className="text-xs text-success">File approved</span>}
+          {mapped?.approved && <span className="text-xs text-success">File inspected</span>}
           {!details && counts}
           {single && open && <LineLink excerpt={single} rows={examples[0]!} links={links} />}
           {(row.change !== null || available) && (

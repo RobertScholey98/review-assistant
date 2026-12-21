@@ -1,3 +1,7 @@
+import { reportCommits,branchHead } from "../coordination/checkout";
+import { validateReport } from "../requests/report";
+import { sessionKey } from "../bridge/registry";
+import type { Submission } from "../requests/ledger";
 import { advanceDocument, currentBasis, publicationBasis, staleDraft } from "./basis";
 import { authorTurn, publicationRefusal, permits, denied, type MutationGrant } from "./authority";
 import { evidenceIssues } from "./evidence";
@@ -5,6 +9,7 @@ import type { Coverage } from "../coverage";
 import type { Asks } from "../asks";
 import type { Chains } from "../chains";
 import type { ReplyOutcome } from "../coordination/types";
+import { scopeChange,scopeOf as approvedScope } from "../decisions/scope";
 import { digest } from "../decisions/ranges";
 import { WORDS_MAX } from "../conversation";
 import { fingerprint } from "../git";
@@ -196,7 +201,7 @@ export class ReviewPublication {
    * `review reply`: the author answers a chain, and learns what the round still needs. Git is read for the items behind
    * the code only once no chain owes a reply, since until then the replies come first.
    */
-  async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome }, grant?: MutationGrant): Promise<Result<ReplyResult>> {
+  async reply(id: ReviewId, input: { thread: ThreadId | null; chain: ChainN; text: string; assignment?: number; outcome?: ReplyOutcome; report?:string }, grant?: MutationGrant): Promise<Result<ReplyResult>> {
     const caller = this.#caller(id, input.thread);
     const refused = this.#refused("reply", caller, true);
     if (refused !== null) return refused;
@@ -205,6 +210,46 @@ export class ReviewPublication {
       return this.#host.asks.refuseReply(id);
     }
     if (!grant || !await this.#host.active(grant) || !permits(this.#ctx.store, id, input.thread, grant, "reply", input)) return fail("invalid_action", denied);
+    const {store}=this.#ctx;
+    if(input.report!==undefined) {
+      if(input.outcome || !input.assignment || !grant.thread) return fail("usage","Use --report with --assignment and without --outcome.");
+      const ledger=store.coordination.ledger;
+      const assignment=store.coordination.assignment(input.assignment);
+      const attempt=store.coordination.attempts(input.assignment).at(-1);
+      const agent=store.records.get(id,"sessions",sessionKey(id,grant.thread))?.view.agent;
+      if(!agent || !assignment || assignment.review!==id || !attempt || attempt.run!==grant.run || attempt.threadId!==grant.thread) return fail("invalid_action",denied);
+      const previous=ledger.previous(assignment.id,attempt.n);
+      const operation="report/"+assignment.id+"/"+attempt.n;
+      if(previous && previous.status!=="invalid") {
+        const receipt=store.parts.replay<ReplyResult>(id,operation,input);
+        return receipt ? ok(receipt) : fail("invalid_action","This attempt already has a report.");
+      }
+      const head=await branchHead(assignment.checkout,assignment.branch).catch(()=>null);
+      if(!head) return fail("git_unavailable","Cannot verify the branch for this report.");
+      const commits=await reportCommits(assignment.checkout,attempt.head,head).catch(()=>null);
+      if(!commits) return fail("git_unavailable","Cannot verify this attempt’s commits.");
+      const facts=ledger.input(assignment.id,attempt.n,store.items(id).map(i=>i.id),commits.map(c=>c.sha));
+      if(!facts.keys.length || !facts.keys.some(k=>k.startsWith(input.chain+"."))) return fail("invalid_action","This attempt has no such part. Use the original reply command for a legacy request.");
+      const {valid,errors}=validateReport(input.report,facts);
+      const found=this.#ctx.found(id);
+      if(!found) return this.#ctx.missing(id);
+      const listed=errors.length ? [] : await this.#reads.agentItems(id,found.project,
+        await this.#reads.liveUnlessSettled(found.review,found.project,true),this.#reads.items(id));
+      if(await branchHead(assignment.checkout,assignment.branch)!==head || !await this.#host.active(grant) || !permits(store,id,input.thread,grant,"reply",input))
+        return fail("invalid_action",denied);
+      const submission:Submission={review:id,assignment:assignment.id,attempt:attempt.n,chain:input.chain,run:grant.run,raw:input.report,agent,head,errors,valid};
+      if(errors.length) {
+        store.transaction(()=>ledger.save(submission,null,this.#ctx.at()));
+        this.#ctx.changed(id);
+        return fail("invalid_action",errors.join(" ").slice(0,2500)+" Valid rows retained. Correct the report in this turn without repeating work.");
+      }
+      const behind=listed.flatMap(item=>item.freshness==="behind"?[item.id]:[]);
+      const result=(warnings:ReplyResult["warnings"]):ReplyResult=>({chain:input.chain,warnings,
+        left:behind.length ? {kind:"behind",items:behind}:{kind:"finished"}});
+      const replied=this.#host.rounds.reply(id,input,submission,warnings=>
+        store.parts.remember(id,{operation,entries:[]},input,this.#ctx.at(),result(warnings)));
+      return replied.ok ? ok(result(replied.data.warnings)) : replied;
+    }
     const replied = this.#host.rounds.reply(id, input);
     if (!replied.ok) return replied;
     const { review, warnings, owed } = replied.data;
@@ -459,6 +504,11 @@ export class ReviewPublication {
         if (copy.guide !== null) this.#ctx.store.records.set(id, "settings", "guide", copy.guide);
         for (const item of copy.items) {
           if (!created.includes(item.id) && !changed.includes(item.id)) continue;
+          // Imported and legacy verdicts can predate decision history. Never
+          // transfer one to new claims just because the blobs still match.
+          const prior=byId.get(item.id);
+          if(prior && !this.#ctx.store.decisions.item(id,item.id) && scopeChange(approvedScope(prior.content),item.content))
+            this.#ctx.store.clearVerdict(id,item.id);
           this.#ctx.store.writeRevision({
             review: id,
             item: item.id,

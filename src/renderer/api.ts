@@ -92,6 +92,7 @@ export function createApi(token: string) {
     home: bind(ui.home),
     session: bind(ui.session),
     control: bind(ui.control),
+    topics: (id:ReviewId,input:import("../core/requests/topics").TopicQuery)=>call(ui.topics(id,input)),
     journal: (id: ReviewId, before?: number) => call(ui.journal(id, { before })),
     activity: bind(ui.activity),
     chat: bind(ui.chat),

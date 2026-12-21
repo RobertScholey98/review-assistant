@@ -6,7 +6,7 @@ export function scriptPlanner(bridge) {
     const result = await start(input);
     if (result.kind === "started" && input.title === "Plan change requests") {
       if (input.agent?.access !== "read-only" || input.worktree) throw Error("Expected a read-only planner");
-      const { outgoing, allowedWriters } = JSON.parse(input.message.split("\n").at(-1));
+      const { outgoing, allowedWriters } = JSON.parse(input.message.split("\n").find(line=>line.startsWith('{"title":')));
       const groups = new Map();
       for (const row of outgoing) {
         const target = row.item ?? row.comment;

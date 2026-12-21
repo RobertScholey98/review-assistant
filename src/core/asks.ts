@@ -147,7 +147,7 @@ export class Asks {
   // ---- what the user does ----
 
   /** The user's Ask in a chain they have, and Retry. `Reviews` runs them in the review's queue, and has refused a settled review. `clarify` asks a private session what the words mean. */
-  act(review: ReviewSummary, action: AskAction, clarify = false): Result<null> {
+  act(review: ReviewSummary, action: AskAction, clarify = false, inserted?:()=>void): Result<null> {
     const id = review.id;
     const row = this.#store.chain(id, action.chain);
     if (row === null) return fail("not_found", `review ${id} has no chain ${action.chain}`);
@@ -159,6 +159,7 @@ export class Asks {
       this.#store.transaction(() => {
         if (row.facts.approvedAt !== null) this.#private.dismiss(row);
         this.#store.insertChainEntry(id, row.n, { kind: "ask", text }, this.#at());
+        inserted?.();
         this.#store.setChainApproved(id, row.n, null);
         if (clarify) this.#clarify(id, row.n);
         // A new Ask goes whatever became of the last one, so an Ask at rest is taken up again first.

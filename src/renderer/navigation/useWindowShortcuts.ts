@@ -8,7 +8,7 @@ const before: readonly Stop[] = [
   ["[data-slot=toast-stack]", "[data-toast-action]", "[data-toast-close]"],
   [
     "[data-slot=sidebar][data-state=expanded]",
-    "[data-item-row][aria-current]", "[data-comments-entry][aria-current]",
+    "[data-item-row][aria-current]",
     "[data-tree-file][aria-pressed=true]", "[data-sidebar-tab=files][aria-pressed=true]",
     "[data-current-group] button", "[data-overview-entry]",
   ],

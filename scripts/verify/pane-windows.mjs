@@ -213,9 +213,9 @@ try {
   await chats.locator("[data-chat-user] button").filter({ hasText: "Imagine" }).click();
   await until(() => page.evaluate(() => document.querySelector("#pane-review [data-page-scroll]").scrollTop < 400), "a citation pressed in Chat to show its words in Review");
   const approval = f("#pane-review [data-file-aside]").filter({ has: page.locator('[data-diff-open="config/alerts.example.json"]') });
-  assert.doesNotMatch(await approval.innerText(), /File approved/);
+  assert.doesNotMatch(await approval.innerText(), /File inspected/);
   await diffs.locator("[data-approve-file]").click();
-  await until(async () => /File approved/.test(await approval.innerText()), "a file approved in the Diff's window to show it in Review");
+  await until(async () => /File inspected/.test(await approval.innerText()), "a file approved in the Diff's window to show it in Review");
   await diffs.keyboard.press("j");
   await until(async () => (await f("[data-item-row][aria-current]").getAttribute("data-item-row")) !== "zero-threshold", "J in the Diff's window to turn the page");
   assert.doesNotMatch(await chatTitle(), new RegExp(first.title.split("\n")[0]), "in every window");
@@ -576,7 +576,8 @@ try {
   await until(() => saved(seed.review).paneWindows?.[1]?.bounds?.width === 560, "where the window was put to be saved");
   const put = saved(seed.review).paneWindows;
   const shows = (w) => native(w, (window) => window.isVisible());
-  await page.getByRole("button", { name: /Messages/ }).first().click();
+  await click("[data-activity-open]");
+  await click("[data-all-comments]");
   await until(async () => !(await shows(chatWindow)), "the window to hide with the workspace");
   await item("zero-threshold");
   await until(() => shows(chatWindow), "and to show with it");
@@ -591,7 +592,7 @@ try {
     await page.locator("[data-review-panel-head], " + card).first().waitFor();
     if (await page.locator(card).count()) await page.locator(card).click();
   };
-  // Choosing an item from Messages closed the Diff, as it always has.
+  // Choosing an item from All comments closed the Diff, as it always has.
   await spreads([["review", "browser"], ["chat"]], "opening the review again");
   await click("[data-pane-toggle=diff]");
   await spreads([["review", "browser", "diff"], ["chat"]], "the Diff opening where it was");

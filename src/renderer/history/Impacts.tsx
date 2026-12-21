@@ -54,14 +54,14 @@ export function ImpactButton({ api, impact, review, onSaved, onItem }: {
   return (
     <>
       <Button size="xs" variant="outline" data-impact onClick={() => { setError(""); setOpen(true); }}>
-        Check {total} related {total === 1 ? "approval" : "approvals"}
+        {impact.property ? "Check " + impact.property : "Check " + total + " related " + (total===1?"approval":"approvals")}
       </Button>
       <Dialog open={open} onOpenChange={(v) => { if (!busy) setOpen(v); }}>
         <DialogContent size="form" data-impact-decisions>
           <DialogHeader heading="Check related approvals" />
           <DialogBody>
             <DialogDescription className="leading-relaxed">
-              {impact.previousPath ? <>
+              {impact.property ? <>Check every possible use of <code>{impact.property}</code> in this comparison.</> : impact.previousPath ? <>
                 An import that used to resolve to <span className="font-mono wrap-anywhere">{impact.previousPath}</span>
                 {" now resolves to "}<span className="font-mono wrap-anywhere">{impact.path}</span>.
               </> : <>
@@ -74,8 +74,8 @@ export function ImpactButton({ api, impact, review, onSaved, onItem }: {
               return (
                 <section className="grid gap-1 border-t border-border pt-3" key={g.reason}>
                   <label className="flex min-h-7 items-center gap-2 font-medium">
-                    <Checkbox disabled={busy} checked={checked === ids.length} indeterminate={checked > 0 && checked < ids.length}
-                      onCheckedChange={(v) => toggle(ids, v)} />
+                    {!!ids.length && <Checkbox disabled={busy} checked={checked === ids.length} indeterminate={checked > 0 && checked < ids.length}
+                      onCheckedChange={(v) => toggle(ids, v)} />}
                     <span className="wrap-anywhere">{g.via?.length ? g.reason.replace(" through " + g.via.join(" and "), "") : g.reason}</span>
                   </label>
                   {g.via?.length ? <p className="ml-4 text-xs text-fg-muted" data-impact-via>
@@ -98,15 +98,15 @@ export function ImpactButton({ api, impact, review, onSaved, onItem }: {
               );
             })}
             <ScanLimits notes={impact.notes} />
-            <p className="text-xs text-fg-muted">
+            {!impact.property && <p className="text-xs text-fg-muted">
               Checked local imports, aliases and re-exports. A caller that passes data to another component can affect it without an import.
-            </p>
+            </p>}
             {error && <p role="alert" className="text-danger">{error}</p>}
           </DialogBody>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setOpen(false)} disabled={busy}>Later</Button>
             <Button variant="accent" onClick={() => void confirm()} disabled={busy} data-impact-apply>
-              {busy ? "Saving…" : selected.size ? "Reopen " + selected.size + (selected.size < total ? " and keep the rest" : "") : "Keep all approvals"}
+              {busy ? "Saving…" : selected.size ? "Reopen " + selected.size + (selected.size < total ? " and keep the rest" : "") : impact.property ? "Accept these effects" : "Keep all approvals"}
             </Button>
           </DialogFooter>
         </DialogContent>

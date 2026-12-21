@@ -52,7 +52,7 @@ it("distinguishes recovery and a new send in one conversation, keeping prior att
     { ...request, chain: 9, recovered: true, replySeq: 2, outcome: "changed" }],
     { ...local, retry: "reply_and_send", work: [followUp] },
     [{ n: 9, entries: [{ kind: "reply", seq: 2, text: "Recovered from the original commit" }] }]);
-  expect(html).toContain("Comment 4 · Rebuild reply from commit");
+  expect(html).toContain("Comment 4 · Inspect commit without a report");
   expect(html).toContain("Comment 4 · entry 3 · Send to writer");
   expect(html).toContain("Reply recovered by revdoc");
   expect(html).toContain("Open recovered reply");

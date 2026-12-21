@@ -54,9 +54,8 @@ export class ReviewFixes {
   #chainOpen(review: ReviewSummary, chain: ChainRow, accepting: boolean): string | null {
     if (this.#host.asks.clarification(chain)) return "it has a clarification to answer.";
     const entries = chain.facts.entries;
-    const last = entries.at(-1);
     if (entries.some((e) => e.kind === "ask")) {
-      if (this.#host.asks.status(review, chain)?.kind !== "answered" || last?.kind !== "reply" || last.by.kind !== "ask") return "a question on it is waiting for an answer.";
+      if (this.#host.asks.status(review, chain)?.kind !== "answered") return "a question on it is waiting for an answer.";
       if (!accepting) return "it has an answered question to resolve.";
     }
     let request = -1;
@@ -106,16 +105,19 @@ export class ReviewFixes {
       commitRange(repo, prior.comparison.tipSha, git.tipSha),
     ]).then(([ancestor, commits]) => ({ ancestor, commits }), () => null);
     const requests = reviewRequests(this.#ctx.store, id);
-    const { delivery, outstanding } = requestState(this.#ctx.store, chain);
+    const { delivery, outstanding, open: parts } = requestState(this.#ctx.store, chain);
     const record = delivery[0]?.record;
     // A retry can retain a previous reply and add a later commit. The legacy
     // journal cannot prove they came from the same attempt.
-    const verified = delivery.length === 1 && delivery[0]?.attempt === 1 && record?.outcome === "changed" && record.claim === "change" &&
+    const unique = this.#ctx.store.parts.forChain(id,n).length===1 &&
+      !this.#ctx.store.parts.all(id).some(p=>p.key!==parts[0]?.key && p.evidenceCommits?.some(sha=>shown.some(c=>c.sha===sha)));
+    const verified = unique && parts.length === 1 && parts[0]!.targets.length === 1 && parts[0]!.targets[0]!.item === item &&
+      delivery.length === 1 && delivery[0]?.attempt === 1 && record?.outcome === "changed" && record.claim === "change" &&
       !record.recovered && record.replySeq === seq && delivery[0]?.state === "done" &&
       shown.length > 0 && shown.length === record.commits.length &&
       shown.every(c => c.parents.length === 1 && c.files.length && c.trailers.length === 1 && record.commits.includes(c.sha));
     const competing = busy || threads.some(t => t.row.item === item && isOpen(t.phase.kind)) ||
-      chains.some(c => !c.approved) || requests.outstanding.length > 0;
+      chains.some(c => !c.approved) || requests.outstanding.some(r=>r.chain!==n);
     const blocked = outstanding ?? (chain.facts.approvedAt || !verified || competing
       ? "Inspect the changes directly and settle outstanding work before resolving this conversation." : undefined);
     const restore = blocked ? { kind: "manual" as const, reason: blocked } : restoreDecision({
@@ -133,6 +135,7 @@ export class ReviewFixes {
     const later = laterFixChanges(branch, shown, git.tipSha);
     const preview: FixPreview = {
       token, item, seq, tip: git.tipSha, restore, blocked,
+      ...(!blocked && {request:{key:parts[0]!.key,quote:parts[0]!.quote}}),
       commits: shown.map(({ sha, subject, files }) => ({ sha, subject, files })),
       ...(later && { later }),
     };
@@ -166,6 +169,8 @@ export class ReviewFixes {
           reviewRequests(this.#ctx.store, id).version !== read.data.requests.version ||
           this.#ctx.store.item(id, row.id)?.revision !== row.revision ||
           this.#ctx.store.decisions.sequence(id, "item", row.id) !== sequence) return false;
+      this.#ctx.store.parts.resolve(id,n,at);
+      for(const part of this.#ctx.store.parts.forChain(id,n)) if(part.state==="resolved" && part.at===at) this.#reads.reconciliation.resolved(id,part,live);
       if (chain.facts.approvedAt === null) this.#ctx.store.setChainApproved(id, n, at);
       this.#ctx.store.records.set(id, FIX_NAMESPACE, String(n), { ...accepted, at });
       if (reason !== null || !evidence) return true;

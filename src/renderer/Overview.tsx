@@ -60,7 +60,7 @@ function CommentCounts({ review, onComments }: { review: ReviewView; onComments:
   const counts = stateCounts(review);
   return (
     <div role="group" aria-label={"Conversations by state"} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm" data-comment-counts>
-      <span className="text-xs text-fg-muted">{"Messages"}</span>
+      <span className="text-xs text-fg-muted">{"Conversations"}</span>
       {counts.filter(({ count }) => (count > 0)).map(({ state, count, label }) =>
         count === 0 ? (
           <span key={state} className="flex items-center gap-1.5 text-fg-muted tabular-nums" data-comment-count={state}>

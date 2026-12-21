@@ -259,7 +259,11 @@ export type RelatedRequest = RequestRef & { readonly anchor: ChainAnchor; readon
 /** A commit made between a request and its dispatch, with the reason the journal has for it. */
 export type Intervening = { readonly sha: string; readonly subject: string; readonly files: readonly string[]; readonly who: string; readonly why: string | null };
 
-export type AssignmentView = Assignment & { readonly requests: readonly CoordinatedRequest[]; readonly attempts: readonly Attempt[]; readonly hold: Hold | null };
+export type AssignmentView = Assignment & {
+  readonly expected?: string;
+  readonly scopeChange?: { token: string; items: { item: ItemId; revision: number | null }[]; blocked: boolean };
+  readonly inspectionOnly?: boolean;
+  readonly waitsFor?:readonly number[]; readonly requests: readonly CoordinatedRequest[]; readonly attempts: readonly Attempt[]; readonly hold: Hold | null };
 
 /** Everything a review's Status needs: its work, and who holds each checkout it is queued for. */
 export type ReviewCoordination = { readonly assignments: readonly AssignmentView[]; readonly leases: readonly Lease[] };
@@ -299,14 +303,14 @@ export type AssignmentAction =
   /**
    * Checks again and sends what is still open, to the same session, or with `restart` to a new one. An assignment whose
    * writer may be running needs `confirmedStopped`, and is refused even then while T3 shows it at work. `attempt` is the
-   * one the user looked at, so that their word never covers a later one. A request that only misses its reply gets one
-   * from the app, and no writer is sent for it.
+   * one the user looked at. Changing checkout or branch requires an explicit destination.
    */
-  | { readonly kind: "retry" | "restart"; readonly assignment: number; readonly confirmedStopped?: boolean; readonly attempt?: number }
+  | { readonly kind: "retry" | "restart"; readonly assignment: number; readonly expected: string;
+      readonly destination?: { branch: string; checkout: string }; readonly confirmedStopped?: boolean; readonly attempt?: number; readonly scopeToken?: string }
   | { readonly kind: "resolve_conflict"; readonly hold: number; readonly resolution: ConflictResolution }
   | { readonly kind: "account_for_edits"; readonly hold: number; readonly note: string }
-  | { readonly kind: "acknowledge"; readonly assignment: number; readonly note: string }
-  | { readonly kind: "cancel"; readonly assignment: number };
+  | { readonly kind: "acknowledge"; readonly expected: string; readonly assignment: number; readonly note: string }
+  | { readonly kind: "cancel"; readonly expected: string; readonly assignment: number };
 
 /** How the app last found a writer. `blocked` waits on the user for a permission. */
 export type WriterReading = "unread" | "working" | "blocked" | "idle" | "unreachable" | "gone";

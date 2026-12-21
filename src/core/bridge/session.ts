@@ -42,6 +42,8 @@ export const sessionControlShape = z.discriminatedUnion("action", [
 ]);
 /** Each names the request or run the person was looking at, so a late click never lands on a newer one. */
 export type SessionControl = z.infer<typeof sessionControlShape>;
+export type DisplayedControl=Extract<SessionControl,{action:"interrupt"}> |
+  (Exclude<SessionControl,{action:"interrupt"}> & {expected:string});
 
 export type ControlAck =
   /** The runtime saved the decision for the agent. A delivery failure shows up later as a failed run. */
@@ -70,6 +72,8 @@ export type SessionQuestion = {
 };
 
 export type SessionRequest = {
+  readonly expected?:string;
+  readonly topics?:readonly number[];
   readonly id: string;
   readonly run: string | null;
   readonly kind: "command" | "file_change" | "file_read" | "permission" | "question" | "other";

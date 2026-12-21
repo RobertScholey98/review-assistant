@@ -1,6 +1,6 @@
 import { parseDiveN, type ItemId } from "../../core/types";
 import { resumeSourceDrafts } from "../inspection/draft";
-import { commentDraftsOf } from "../chainDrafts";
+import { commentDraftsOf, submissions, type Attempt } from "../chainDrafts";
 import { draftsOf, openDiveDraft, setOpenDiveDraft } from "../diveDrafts";
 import { itemId, record } from "./state";
 import { isHTMLElement } from "../panes/windows";
@@ -20,6 +20,13 @@ export function resumeDrafts(memory: ReviewMemory): string | null {
   if (Array.isArray(fields.comments)) for (const row of fields.comments) {
     if (Array.isArray(row) && typeof row[0] === "string" && typeof row[1] === "string" && row[1]) comments.set(row[0], row[1]);
   }
+  const operations=submissions.of(id);
+  if(Array.isArray(fields.submissions)) for(const pair of fields.submissions){
+    if(!Array.isArray(pair) || !comments.has(pair[0])) continue;
+    const previous=record(pair[1]);
+    if(typeof previous.operation==="string" && typeof previous.action==="string") operations.set(pair[0],previous as Attempt);
+  }
+  operations.changed=()=>memory.patch({submissions:[...operations]});
   if (Array.isArray(fields.dives)) for (const row of fields.dives) {
     if (!Array.isArray(row)) continue;
     const n = parseDiveN(row[0]);
@@ -40,7 +47,8 @@ export function resumeDrafts(memory: ReviewMemory): string | null {
     memory.patch({ dives: [...saved], startingDive: active?.n === null ? active.text : null });
   };
   memory.onClose(() => {
-    comments.changed = dives.changed = undefined;
+    comments.changed = dives.changed = operations.changed = undefined;
+    operations.clear();
     const active = openDiveDraft(id);
     if (active) setOpenDiveDraft(id, active.item, active.n, "");
     comments.clear();

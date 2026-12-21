@@ -43,9 +43,9 @@ it("names the action and keeps the shortcut on the safe default for a new reques
   }));
   const change = render("change");
   expect(change).toMatch(/<button(?=[^>]*aria-keyshortcuts="Control\+Enter Meta\+Enter")(?=[^>]*data-add-pending)[^>]*>Add to pending/);
-  expect(change).toMatch(/data-send-now[^>]*>Start work/);
+  expect(change).toMatch(/data-send-now[^>]*>Send now/);
   const question = render("read-only");
   expect(question).toContain("Ask Codex");
-  expect(question).not.toContain("Start work");
+  expect(question).not.toContain("Send now");
   expect(question).not.toContain("data-add-pending");
 });

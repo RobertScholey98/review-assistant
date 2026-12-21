@@ -25,12 +25,21 @@ class Kept<V> {
 const modules = new Kept<Module | null>();
 const documents = new Kept<unknown>();
 
-function batch(repo: string, mode: "--batch" | "--batch-check", shas: readonly string[]): Promise<Buffer> {
+function batch(repo: string, mode: "--batch" | "--batch-check", shas: readonly string[], limit = BATCH_BYTES): Promise<Buffer> {
   return new Promise((done, fail) => {
     const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
     const child = spawn("git", ["cat-file", mode], { cwd: repo, env, windowsHide: true, timeout: TIMEOUT_MS, stdio: ["pipe", "pipe", "ignore"] });
     const chunks: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let bytes = 0;
+    child.stdout.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > limit + 128 * shas.length) {
+        child.kill();
+        fail(new RangeError("Git returned more than the source batch limit."));
+        return;
+      }
+      chunks.push(chunk);
+    });
     child.on("error", fail);
     child.on("close", (code) => code === 0 ? done(Buffer.concat(chunks)) : fail(new Error("Git couldn't read the source files.")));
     child.stdin.on("error", () => {}); // A refused command can close the pipe first.
@@ -39,6 +48,27 @@ function batch(repo: string, mode: "--batch" | "--batch-check", shas: readonly s
 }
 
 type Wait = { done: (text: string | null) => void; fail: (error: unknown) => void };
+
+function deliver(out: Buffer, part: readonly string[], queue: Map<string, Wait>) {
+  let at = 0;
+  for (const sha of part) {
+    const line = out.indexOf(10, at);
+    if (line < 0) throw new Error("Git returned an incomplete source header.");
+    const [oid, type, length] = out.toString("latin1", at, line).split(" ");
+    at = line + 1;
+    if (oid === sha && type === "missing") {
+      queue.get(sha)!.fail(new Error("A source file is missing from the repository."));
+      continue;
+    }
+    const size = Number(length);
+    if (oid !== sha || !Number.isSafeInteger(size) || size < 0 || out[at + size] !== 10)
+      throw new Error("Git returned an invalid source record.");
+    const body = out.subarray(at, at + size);
+    at += size + 1;
+    if (type !== "blob") queue.get(sha)!.fail(new Error("A source file is missing from the repository."));
+    else queue.get(sha)!.done(size > MAX_BYTES || body.includes(0) ? null : body.toString("utf8"));
+  }
+}
 
 /** One scan's view of the repo. Requests made together are read together. */
 export class Sources {
@@ -69,20 +99,23 @@ export class Sources {
 
   async #flush(queue: Map<string, Wait>) {
     try {
-      const sizes = (await batch(this.#repo, "--batch-check", [...queue.keys()])).toString("latin1").split("\n");
+      const keys = [...queue.keys()];
+      // A small comparison fits in one bounded read. On overflow, ask for
+      // sizes first so the other files still get read without the large one.
+      if (keys.length <= 8) {
+        const out = await batch(this.#repo, "--batch", keys, keys.length * MAX_BYTES).catch(error => {
+          if (error instanceof RangeError) return null;
+          throw error;
+        });
+        if (out) return deliver(out, keys, queue);
+      }
+      const sizes = (await batch(this.#repo, "--batch-check", keys)).toString("latin1").split("\n");
       let part: string[] = [];
       let bytes = 0;
       const read = async () => {
         if (!part.length) return;
         const out = await batch(this.#repo, "--batch", part);
-        let at = 0;
-        for (const sha of part) {
-          const line = out.indexOf(10, at);
-          const size = Number(out.toString("latin1", at, line).split(" ")[2]);
-          const body = out.subarray(line + 1, line + 1 + size);
-          at = line + 1 + size + 1;
-          queue.get(sha)!.done(body.includes(0) ? null : body.toString("utf8"));
-        }
+        deliver(out, part, queue);
         part = [];
         bytes = 0;
       };

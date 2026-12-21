@@ -37,6 +37,7 @@ export function Request({ actor, request, visible, disabled, control }: {
       <h4><DecisionHeading icon={question ? MessageCircleQuestion : Shield}>
         {actor} {question ? "has a question" : "wants to " + effects[request.kind]}
       </DecisionHeading></h4>
+      {!!request.topics?.length && <p className="text-xs text-fg-muted">Applies once to {request.topics.map(n=>"Comment "+n).join(", ")}</p>}
       <div id={description} className="grid min-w-0 gap-1.5 empty:hidden">
         {request.summary && (question ? <p className="whitespace-pre-wrap">{request.summary}</p> :
           <div className="flex min-w-0 items-start gap-2 rounded-md border border-border bg-card px-2 py-2">

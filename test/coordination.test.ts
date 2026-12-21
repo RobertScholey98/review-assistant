@@ -3,9 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, onTestFinished } from "vitest";
-import { CheckoutBusyError, Coordinator, RECOVERED, type AssignmentView, type AssignmentAction, type Recovery, type ReplyOutcome } from "../src/core/coordination";
+import { CheckoutBusyError, Coordinator, type AssignmentView, type AssignmentAction, type Recovery, type ReplyOutcome } from "../src/core/coordination";
 import { Git } from "../src/core/git";
 import { Reviews } from "../src/core/reviews";
+import { requestBatch, requestState } from "../src/core/review/requests";
 import { Rounds } from "../src/core/rounds";
 import { Store, type ProjectRow } from "../src/core/store";
 import { NOT_WRITTEN, ok, type ChainAnchor, type ChainEntry, type ChainN, type ItemContent, type ItemId, type ProjectId, type ReviewId, type ReviewSummary, type RoundN, type StoredImage, type ThreadId, type ThreadStatus } from "../src/core/types";
@@ -31,6 +32,7 @@ const FILES = { a: ["src/a.ts"], b: ["src/b.ts"], c: ["src/c.ts"] } as const;
 const item = (id: keyof typeof FILES): ChainAnchor => ({ kind: "item", item: id as string as ItemId });
 
 /** The app's rounds over a real store, real git in a scratch repo and a T3 that only remembers what it was sent. */
+type DisplayedAction<A> = A extends { expected: string } ? Omit<A, "expected"> : A;
 class App {
   readonly repo: TestRepo;
   readonly bridge: CoordinationRuntime;
@@ -115,8 +117,11 @@ class App {
     good(await this.rounds.act(this.summary(review), this.project, { kind: "send_round" }, testRouting(this.rounds, review)));
     await this.idle();
   }
-  async coordinate(review: ReviewId, action: AssignmentAction): Promise<string> {
-    const done = await this.rounds.coordinate(this.summary(review), this.project, action);
+  async coordinate(review: ReviewId, action: DisplayedAction<AssignmentAction>): Promise<string> {
+    const displayed = "assignment" in action && action.kind !== "check"
+      ? { ...action, expected: this.assignments(review).find(a => a.id === action.assignment)?.expected! }
+      : action;
+    const done = await this.rounds.coordinate(this.summary(review), this.project, displayed);
     await this.idle();
     return done.ok ? "ok" : done.error.message;
   }
@@ -232,6 +237,33 @@ describe("a private round", () => {
     expect(app.book.journal({ assignment: app.assignments(r)[0]!.id }).map((e) => e.kind)).toEqual(["assigned", "preparing", "dispatching", "working", "replied", "replied", "done"]);
   });
 
+  it("batched topic decisions match individual reads before, during and after delivery", async () => {
+    const app = new App();
+    const id = app.review("r1");
+    const other = app.review("r2");
+    const one = app.ask(id, item("a"), "Rename the constant");
+    app.ask(other, item("a"), "An independent review");
+    app.store.insertChain(id, { kind: "review" }, { kind: "comment", text: "Looks good" }, "now");
+    const check = () => {
+      const rows = app.store.reviewChains(id);
+      const batch = requestBatch(app.store, id, rows);
+      expect(batch).toBeDefined();
+      const together = rows.map(row => requestState(app.store, row, undefined, batch));
+      expect(together).toStrictEqual(rows.map(row => requestState(app.store, row)));
+      expect(() => requestState(app.store, app.store.chain(other, one)!, undefined, batch)).toThrow(/another review/);
+      return together[0]!.expected.version;
+    };
+    const pending = check();
+    await app.send(id);
+    const working = check();
+    expect(working).not.toBe(pending);
+    app.reply(id, one, "Not changed. The current name is clearer.");
+    expect(check()).not.toBe(working);
+    app.bridge.finish(app.writer());
+    await app.poll();
+    check();
+  });
+
   it("stores the assignment, its commit, its file versions and its whole message before T3 answers", async () => {
     const app = new App();
     const r = app.review("r1");
@@ -285,6 +317,7 @@ describe("a private round", () => {
     app.ask(r, item("a"), "Rename the constant");
     const two = app.ask(r, item("b"), "Log the value");
     await app.send(r);
+    app.store.parts.resolve(r,two,new Date().toISOString());
     app.store.setChainApproved(r, two, new Date().toISOString());
     app.reply(r, 1 as ChainN, "Not changed.");
     app.bridge.finish(app.writer());
@@ -698,6 +731,7 @@ describe("what changes while a message is on its way", () => {
     app.bridge.statusHangs = true;
     good(await app.rounds.act(app.summary(r), app.project, { kind: "send_round" }, testRouting(app.rounds, r)));
     await until(() => app.bridge.held === 1, "the reading before the send");
+    app.store.parts.transition(r,app.store.parts.forChain(r,one).at(-1)!,"resolved",new Date().toISOString(),"resolve");
     app.store.setChainApproved(r, one, new Date().toISOString());
     app.bridge.statusHangs = false;
     app.bridge.release();
@@ -742,7 +776,7 @@ describe("a journal from the version before", () => {
 });
 
 describe("two reviews in one checkout", () => {
-  it("have one writer between them, and the second hears what the first changed and why", async () => {
+  it("share Git context without passing another review's request to the next writer", async () => {
     const app = new App();
     const [r, q] = [app.review("r1"), app.review("r2")];
     const one = app.ask(r, item("a"), "Rename the constant");
@@ -759,8 +793,9 @@ describe("two reviews in one checkout", () => {
     await app.poll();
     expect(app.states(q)).toEqual(["working"]);
     const { message } = app.bridge.started.at(-1)!;
-    expect(message).toContain(`- ${sha.slice(0, 12)} by thread 1 of review r1: Change src/a.ts. Files: src/a.ts`);
-    expect(message).toContain("Made for chain 1: Rename the constant");
+    expect(message).toContain(sha.slice(0, 12));
+    expect(message).toContain("Change src/a.ts. Files: src/a.ts");
+    expect(message).not.toContain("Rename the constant");
     expect(message).toContain("Changed since: src/a.ts");
     expect(app.assignments(q)[0]?.attempts[0]).toMatchObject({ head: sha, sinceRequest: ["src/a.ts"], sinceAssignment: ["src/a.ts"] });
     app.reply(q, two, "Not changed.");
@@ -805,7 +840,7 @@ describe("many comments", () => {
 });
 
 describe("a crash", () => {
-  it("after the commit and before the reply writes that reply itself, and sends a writer only what is left", async () => {
+  it("after the commit and before the reply records only Git evidence, and sends a writer only what is left", async () => {
     let app = new App();
     const r = app.review("r1");
     const [one, two] = [app.ask(r, item("a"), "Rename the constant"), app.ask(r, item("a"), "Explain the number")];
@@ -824,12 +859,10 @@ describe("a crash", () => {
 
     good(await app.rounds.act(app.summary(r), app.project, { kind: "retry_round", round: 1 as RoundN }));
     await app.idle();
-    const recovered = app.entries(r, one).at(-1)!;
-    expect(recovered).toMatchObject({ kind: "reply", seq: 2, by: { kind: "author", thread: 1 } });
-    expect(recovered.text.startsWith(`${RECOVERED}.`)).toBe(true);
-    for (const fact of [sha, "Change src/a.ts", "`src/a.ts` (modified)", `Review-Comment: r1/${one}`, "hasn't checked"]) expect(recovered.text).toContain(fact);
+    expect(app.entries(r,one)).toHaveLength(1);
+    expect(app.book.journal({assignment:1}).filter(e=>e.kind==="commit_observed")).toMatchObject([{detail:{chain:one,commits:[sha],report:"missing"}}]);
     expect(app.store.chain(r, one)?.facts.approvedAt).toBeNull();
-    expect(app.assignments(r)[0]?.requests).toMatchObject([{ chain: one, outcome: "changed", recovered: true, replySeq: 2, commits: [sha] }, { chain: two, outcome: null, recovered: false, replySeq: null }]);
+    expect(app.assignments(r)[0]?.requests).toMatchObject([{ chain: one, outcome: "committed", recovered: false, replySeq: null, commits: [sha] }, { chain: two, outcome: null, recovered: false, replySeq: null }]);
 
     expect(app.bridge.started).toHaveLength(1);
     expect(app.bridge.sent).toHaveLength(1);
@@ -843,10 +876,10 @@ describe("a crash", () => {
     app.reply(r, two, "Not changed. It is plain.", writer);
     app.bridge.finish(writer);
     await app.poll();
-    expect(app.states(r)).toEqual(["done"]);
-    expect(app.outcomes(r)).toEqual({ "1#1": "changed", "2#1": "unchanged" });
+    expect(app.states(r)).toEqual(["attention"]);
+    expect(app.outcomes(r)).toEqual({ "1#1": "committed", "2#1": "unchanged" });
     expect(log(app)).toEqual(["Change src/a.ts", "feature work"]);
-    expect(app.entries(r, one).map((e) => e.kind)).toEqual(["request", "reply"]);
+    expect(app.entries(r, one).map((e) => e.kind)).toEqual(["request"]);
   });
 
   it("while a run ends shows its end once the app is back", async () => {
@@ -888,8 +921,9 @@ describe("a crash", () => {
     expect(app.states(r)).toEqual(["unknown"]);
     expect(app.bridge.started).toHaveLength(before);
     expect(await app.coordinate(r, { kind: "retry", assignment: 1, confirmedStopped: true })).toBe("ok");
-    expect(app.states(r)).toEqual(["done"]);
-    expect(app.entries(r, one).at(-1)).toMatchObject({ kind: "reply", by: { kind: "author" }, text: expect.stringContaining(sha) });
+    expect(app.states(r)).toEqual(["attention"]);
+    expect(app.entries(r, one)).toHaveLength(1);
+    expect(app.assignments(r)[0]?.requests[0]?.commits).toEqual([sha]);
     // The freed checkout goes to the review that waited, and nothing is sent for the commit that was there.
     expect(app.states(q)).toEqual(["working"]);
     expect(app.bridge.started).toHaveLength(before + 1);
@@ -1294,26 +1328,27 @@ describe("a commit with no reply", () => {
     await app.poll();
   };
 
-  it.each(["retry", "restart"] as const)("gets one from the app on %s, with no session, once and for good", async (kind) => {
+  it.each(["retry", "restart"] as const)("records one system event on %s, with no fabricated author message or new session", async (kind) => {
     const made = await unreplied();
     const { r, one, sha } = made;
     let { app } = made;
     await end(app);
-    expect(app.recovery(r)).toMatchObject({ writer: "stopped", work: [], replies: [{ chain: one }], retry: "reply" });
+    expect(app.recovery(r)).toMatchObject({ writer: "stopped", work: [], replies: [{ chain: one }], retry: "none" });
     expect(app.entries(r, one)).toHaveLength(1);
     expect(await app.coordinate(r, { kind, assignment: 1 })).toBe("ok");
     expect(await app.coordinate(r, { kind, assignment: 1 })).toBe("ok");
     app = app.restart();
     expect(await app.coordinate(r, { kind, assignment: 1 })).toBe("ok");
-    expect(app.states(r)).toEqual(["done"]);
-    expect([app.bridge.started.length, app.bridge.sent.length, app.assignments(r)[0]?.attempts.length]).toEqual([1, 0, 1]);
-    expect(app.entries(r, one).map((e) => e.kind)).toEqual(["request", "reply"]);
-    expect(app.assignments(r)[0]?.requests).toMatchObject([{ outcome: "changed", recovered: true, commits: [sha] }]);
-    expect(app.book.journal({ assignment: 1 }).filter((e) => e.kind === "reply_recovered").map((e) => e.detail)).toEqual([{ chain: one, seq: 2, commits: [sha] }]);
-    expect(app.store.chain(r, one)?.facts.approvedAt).toBeNull();
-    expect(app.round(r)).toBe("answered");
+    expect(app.states(r)).toEqual(["attention"]);
+    expect([app.bridge.started.length, app.bridge.sent.length, app.assignments(r)[0]?.attempts.length]).toEqual([1,0,1]);
+    expect(app.entries(r,one)).toHaveLength(1);
+    expect(app.assignments(r)[0]?.requests).toMatchObject([{ outcome:"committed", recovered:false, commits:[sha], replySeq:null }]);
+    expect(app.book.journal({ assignment:1 }).filter(e=>e.kind==="commit_observed")).toMatchObject([{detail:{chain:one,commits:[sha]}}]);
+    expect(app.store.chain(r,one)?.facts.approvedAt).toBeNull();
+    expect(app.round(r)).toBe("stopped");
     expect(app.repo.sha("feature")).toBe(sha);
-    expect(() => app.reply(r, one, "I've renamed it.")).toThrow();
+    expect(await app.coordinate(r,{kind:"acknowledge",assignment:1,note:"Inspected the commit"})).toBe("ok");
+    expect(app.states(r)).toEqual(["done"]);
   });
 
   it("gets none while its writer may be running, or once the writer's own reply is in", async () => {
@@ -1339,8 +1374,8 @@ describe("a commit with no reply", () => {
     expect([app.states(r), app.states(q)]).toEqual([["attention"], ["working"]]);
     app.repo.write("src/b.ts", "half done by the other writer\n");
     expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
-    expect(app.entries(r, one).at(-1)?.text).toContain(RECOVERED);
-    expect([app.states(r), app.states(q), app.outcomes(r)]).toEqual([["queued"], ["working"], { "1#1": "changed", "2#1": null }]);
+    expect(app.entries(r,one)).toHaveLength(1);
+    expect([app.states(r), app.states(q), app.outcomes(r)]).toEqual([["queued"], ["working"], { "1#1": "committed", "2#1": null }]);
     expect([app.bridge.started.length, app.bridge.sent.length]).toEqual([2, 0]);
     app.repo.commit(`Log it\n\nReview-Comment: r2/1`);
     app.reply(q, 1 as ChainN, "I've logged it.", other);
@@ -1365,8 +1400,9 @@ describe("a commit with no reply", () => {
     expect(await app.coordinate(r, { kind: "check", assignment: 1 })).toBe("ok");
     expect(app.states(r)).toEqual(["attention"]);
     expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
-    expect(app.entries(r, one).at(-1)?.text).toContain(sha);
-    expect(app.states(r)).toEqual(["done"]);
+    expect(app.entries(r,one)).toHaveLength(1);
+    expect(app.assignments(r)[0]?.requests[0]?.commits).toEqual([sha]);
+    expect(app.states(r)).toEqual(["attention"]);
     expect(app.bridge.sent).toEqual([]);
   });
 
@@ -1385,15 +1421,16 @@ describe("a commit with no reply", () => {
     app.repo.write("src/c.ts", "left behind\n");
     await end(app);
     expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
-    expect(app.entries(r, one).at(-1)?.text).toContain(RECOVERED);
-    expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: "Left uncommitted: src/c.ts." });
+    expect(app.entries(r,one)).toHaveLength(1);
+    expect(app.assignments(r)[0]).toMatchObject({ state: "attention", problem: expect.stringContaining("Left uncommitted: src/c.ts.") });
     expect(app.recovery(r)?.retry).toBe("none");
-    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toContain("No request is left to send");
+    expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
     expect(app.bridge.sent).toEqual([]);
     // The user's own edits since are not taken for what the writer left.
     app.repo.write("src/c.ts", "mine now\n");
     expect(await app.coordinate(r, { kind: "check", assignment: 1 })).toBe("ok");
-    expect(app.states(r)).toEqual(["done"]);
+    expect(app.states(r)).toEqual(["attention"]);
+    expect(app.assignments(r)[0]?.problem).not.toContain("Left uncommitted");
   });
 
   it("keeps its commit on record when the rest is cancelled, or the writer was refused a permission", async () => {
@@ -1549,8 +1586,9 @@ describe("edits in the checkout", () => {
     const sha = app.commit(r, [chain], "src/a.ts", "fixed");
     app.repo.write("src/b.ts", "unrelated work");
     expect(await app.coordinate(r, { kind: "retry", assignment: 1 })).toBe("ok");
-    expect(app.states(r)).toEqual(["done"]);
-    expect(app.entries(r, chain).at(-1)).toMatchObject({ kind: "reply", text: expect.stringContaining(sha) });
+    expect(app.states(r)).toEqual(["attention"]);
+    expect(app.entries(r,chain)).toHaveLength(1);
+    expect(app.assignments(r)[0]?.requests[0]?.commits).toEqual([sha]);
     expect(app.book.attempts(1)).toHaveLength(1);
     expect(app.book.leases()).toEqual([]);
   });
@@ -1667,7 +1705,7 @@ describe("a request's commit", () => {
     await app.book.withCheckout(app.repo.root, "Revert of the last change", async () => {
       app.repo.write("src/a.ts", "export const a = 1;\n");
       app.repo.commit("Revert it");
-    });
+    }, r);
     await app.send(r);
     expect(app.assignments(r)[0]?.requests[0]).toMatchObject({ chain: one, basis: { head: then, exact: true } });
     const { message } = app.bridge.started[0]!;
@@ -1782,7 +1820,7 @@ describe("the whole service", () => {
       const { review } = good(await service.createReview({ path: repo.root, title: "Scratch", base: "main", tip: "feature", instructions: "" }));
       const generator = await until(() => bridge.started.length === 1, "the review's writer").then(() => bridge.started[0]!.thread);
       const { chain } = good(await service.startChain(review, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
-      good(await service.act(review, { kind: "send_round" }));
+      good(await service.act(review, { kind: "send_round", operation:crypto.randomUUID(),batchToken:good(await service.view(review)).batchToken }));
       await service.idle();
       expect(bridge.started).toHaveLength(2);
       expect(bridge.started[1]?.agent?.access).toBe("read-only");

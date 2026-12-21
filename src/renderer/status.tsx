@@ -109,7 +109,7 @@ export const FILE_STATE: Record<FileState, { readonly label: string; readonly to
 export function fileApproval(state: FileState | undefined, covered = 0): {
   label: string; mark: "approved" | "partial" | undefined;
 } {
-  if (state === "approved") return { label: "File approved", mark: state };
+  if (state === "approved") return { label: "File inspected", mark: state };
   if (state === "partial") return { label: "Partly approved", mark: state };
   if (state === "stale") return covered
     ? { label: "Changed since approval · Some blocks still approved", mark: "partial" }

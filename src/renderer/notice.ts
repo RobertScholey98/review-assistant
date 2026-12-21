@@ -120,6 +120,8 @@ export function failedTitle(action: UserAction | Step): string {
       return "Couldn't rename the review";
     case "settle":
       return action.settled ? "Couldn't settle the review" : "Couldn't bring the review back";
+    case "treatment": return "Couldn’t record this inspection";
+    case "part": return "Couldn’t update this request";
     case "request_chain":
       return "Couldn't add your request";
     case "approve_chain":

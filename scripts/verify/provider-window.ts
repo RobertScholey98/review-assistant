@@ -4,6 +4,7 @@
  *   esbuild scripts/verify/provider-window.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/verify-provider-window.mjs
  *   node dist/verify-provider-window.mjs [output-directory]
  */
+import assert from "node:assert/strict";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -74,6 +75,7 @@ function environment(root: string, repo: string, provider: Provider, { origin, p
   const claude = { ANTHROPIC_BASE_URL: origin, ANTHROPIC_AUTH_TOKEN: "mock", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
   write(home, ".claude/settings.json", JSON.stringify({ env: claude }));
   return {
+    ...(process.env.DEVELOPER_DIR && { DEVELOPER_DIR: process.env.DEVELOPER_DIR }),
     HOME: home, USER: "verify", TMPDIR: tmp, SHELL: "/bin/sh", LANG: "en_US.UTF-8", PATH: bin + ":/usr/bin:/bin:/usr/sbin:/sbin",
     ...proxy, CODEX_HOME: join(home, ".codex"), OPENAI_BASE_URL: origin + "/v1", CLAUDE_CONFIG_DIR: join(home, ".claude"), ...claude,
   };
@@ -202,6 +204,8 @@ async function run(provider: Provider) {
     await window.goto(server.url);
     await find(`[data-review-card="${review}"] [data-card-open]`).click();
     await find("[data-activity-open]").click();
+    await find("[data-work-details], [data-review-activity]").first().waitFor();
+    if(await find("[data-work-details]").isVisible()) await find("[data-work-details]").click();
     const row = find(`[data-activity-session="${key}"]`);
     await row.click();
     const panel = find(`[data-review-activity] [data-session-panel="${thread}"]`);
@@ -216,7 +220,9 @@ async function run(provider: Provider) {
     }, { waiting: true, summary: true, agent: { ...agent, runtimeMode: "approval-required" } });
 
     // Compare the browser POST and the private runtime's acknowledgement with an independent session read.
-    const control = async (button: string, expected: SessionControl, notice: string) => {
+    const control = async (button: string, expected: SessionControl, notice: string, version?: string) => {
+      if (expected.action !== "interrupt") assert.match(version ?? "", /^[a-f0-9]{64}$/);
+      const body = expected.action === "interrupt" ? expected : { ...expected, expected: version };
       const [response] = await Promise.all([
         window.waitForResponse(r => new URL(r.url()).pathname === `/v1/ui/reviews/${review}/session/${thread}/control`, { timeout: 50_000 }),
         panel.locator(`[data-session-${button}]`).click(),
@@ -224,7 +230,7 @@ async function run(provider: Provider) {
       const result = await response.json();
       const target = expected.action === "interrupt" ? { run, status: "stopped" } : { request: expected.request, status: "recorded" };
       verify(expected.action + " targets the exact request or run", {
-        post: isDeepStrictEqual(response.request().postDataJSON(), expected),
+        post: isDeepStrictEqual(response.request().postDataJSON(), body),
         ack: isDeepStrictEqual(result, { ok: true, data: { action: expected.action, ...target } }),
       }, { post: true, ack: true });
       await panel.getByText(notice, { exact: true }).waitFor();
@@ -251,10 +257,10 @@ async function run(provider: Provider) {
         answerable: request.answerable, exists: existsSync(join(repo, name)),
       }, { kind: "command", sameRun: true, sameRequest: true, answerable: true, exists: false });
       if (name === "approved") {
-        await control("approve", { action: "approve_once", request: request.id }, "Approved once.");
+        await control("approve", { action: "approve_once", request: request.id }, "Approved once.", request.expected);
       } else {
         await shot(window, label.toLowerCase() + "-permission", label + " asks again after one approval");
-        await control("deny", { action: "deny", request: request.id }, "Permission denied.");
+        await control("deny", { action: "deny", request: request.id }, "Permission denied.", request.expected);
       }
     }
 
@@ -281,7 +287,7 @@ async function run(provider: Provider) {
     verify("Only Blue is selected", {
       blue: await blue.getAttribute("aria-pressed"), selected: await pending.locator('[aria-pressed="true"]').count(),
     }, { blue: "true", selected: 1 });
-    await control("answer", { action: "answer", request: request.id, answers: { [question.id]: "Blue" } }, "Answer recorded.");
+    await control("answer", { action: "answer", request: request.id, answers: { [question.id]: "Blue" } }, "Answer recorded.", request.expected);
     await state(s => s.activeRun === run && !s.requests.length && hung.size === 1 && requests.length === beforeReply + 1);
     // Both choices appear in the original question. Only inspect the new input or tool result.
     const message = JSON.parse(requests[beforeReply]!.body).input?.at(-1);
@@ -351,7 +357,7 @@ async function run(provider: Provider) {
     verify("Fixes use only the selected model and effort", requests.slice(beforeReply + 1).map(r => {
       const body = JSON.parse(r.body);
       return [r.model, provider === "codex" ? body.reasoning?.effort : body.output_config?.effort];
-    }), Array(4).fill([agent.model, "low"]));
+    }), Array(5).fill([agent.model, "low"]));
     verify("Renderer exceptions", errors.slice(errorCount), []);
   } catch (error) {
     const message = clean(error instanceof Error ? error.message : String(error));

@@ -192,6 +192,7 @@ function changesLines(rounds: AgentRounds): string[] {
   const n = rounds.rounds.length;
   return [
     `${roundsText(rounds.rounds)} ${n === 1 ? "asks" : "ask"} about ${plural(rounds.chains.length, "comment chain")}:`,
+    ...(rounds.report ? [`Active parts for attempt ${rounds.report.attempt} · report once for these keys only`, JSON.stringify(rounds.report.parts)] : []),
     ...rounds.chains.flatMap((chain) => [
       `chain ${chain.n} · ${chainAbout(chain)} · ${REPLY_TEXT[chain.reply]}`,
       ...selectionLines(chain.about),

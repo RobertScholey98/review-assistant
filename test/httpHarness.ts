@@ -263,6 +263,10 @@ export async function displayed(ctx: Ctx, id: ReviewId, chain: number) {
 }
 
 export async function act(ctx: Ctx, id: ReviewId, action: UserAction) {
+  if (action.kind === "retry_round" && !action.expected) {
+    const round = action.round;
+    action = { ...action, expected: (await view(ctx,id)).coordination?.assignments.filter(a => a.round === round).flatMap(a => a.expected ?? []) };
+  }
   if ((action.kind === "approve" || action.kind === "unapprove") && action.expected === undefined) {
     const idOfItem = action.item;
     const row = (await view(ctx, id)).items.find(item => item.id === idOfItem);
