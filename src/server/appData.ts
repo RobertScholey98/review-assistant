@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { rcProfile } from "./rcProfile";
 import { packageRoot } from "../core/packageRoot";
 
 /** What the CLI needs to reach a running server. The UI token is never written to disk. */
@@ -35,14 +36,23 @@ export function reviewHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
 export const apiFile = (home: string): string => join(home, "api.json");
 
 /** Apply the same launch environment in the CLI, desktop and headless server. */
-export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = new URL("runtime/preview", packageRoot())): void {
+export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = new URL("runtime/preview", packageRoot())): "rc" | undefined {
   // Let Apple's Git shim use standalone tools on a Mac where Xcode isn't configured.
   // Keep the launchd PATH so gh and az still go through the trusted installer checks.
   if (process.platform === "darwin" && existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) {
     env.DEVELOPER_DIR ??= "/Library/Developer/CommandLineTools";
   }
-  if (!existsSync(marker)) return;
-  const id = readFileSync(marker, "utf8").trim();
+  const id = existsSync(marker) ? readFileSync(marker, "utf8").trim() : undefined;
+  // A damaged RC must never fall back to the installed profile.
+  const manifest = new URL("../package.json", marker);
+  if (existsSync(manifest) && JSON.parse(readFileSync(manifest, "utf8")).name === "revdoc-rc" && id !== "rc-2.1.0")
+    throw new Error("Missing or incorrect revdoc RC marker.");
+  if (id === undefined) return;
+  if (id === "rc-2.1.0") {
+    env.REVIEW_HOME = rcProfile(env);
+    env.REVIEW_RUNTIME = "private";
+    return "rc";
+  }
   env.REVIEW_RUNTIME = "private";
   if (id === "private") return;
   if (!/^hc-[0-9a-f]{12}$/.test(id)) throw new Error("Unrecognised revdoc preview. Check the installed package.");

@@ -1,0 +1,122 @@
+// Exercise the packaged Mac app and its own CLI. No installation, account or provider.
+import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { _electron as electron } from "playwright";
+
+const root = resolve(import.meta.dirname, "../..");
+const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+const command = (exe, args, env = process.env) => execFileSync(exe, args, { cwd: root, env, timeout: 60000, encoding: "utf8" }).trim();
+const commit = command("git", ["rev-parse", "HEAD"]);
+const contents = join(
+  root,
+  "release",
+  "rc-2.1.0-" + commit.slice(0, 12),
+  process.arch === "arm64" ? "mac-arm64" : "mac",
+  "revdoc 2.1 RC.app",
+  "Contents",
+);
+const packageRoot = join(contents, "Resources", "app");
+const executablePath = join(contents, "MacOS", "revdoc");
+const plist = (key) => command("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", join(contents, "Info.plist")]);
+assert.equal(plist("CFBundleIdentifier"), "io.github.robertscholey98.review-assistant.rc210");
+assert.equal(plist("CFBundleShortVersionString"), "2.1.0");
+assert.equal(plist("CFBundleExecutable"), "revdoc");
+assert.equal(read(join(packageRoot, "package.json")).candidateCommit, commit);
+assert.equal(readFileSync(join(packageRoot, "runtime/preview"), "utf8").trim(), "rc-2.1.0");
+assert.ok(existsSync(join(packageRoot, "runtime/dist/bin.mjs")));
+assert.ok(!existsSync(join(packageRoot, "scripts/assessment-lab.mjs")));
+command("/usr/bin/codesign", ["--verify", "--deep", "--strict", resolve(contents, "..")]);
+console.log("Verified bundled identity, version, revision, private runtime and signature.");
+
+const home = realpathSync(mkdtempSync(join(tmpdir(), "revdoc-smoke-")));
+const parent = join(home, "Library", "Application Support");
+const profiles = join(parent, "revdoc-rc-2.1.0");
+const env = {
+  HOME: home,
+  REVIEW_HOME: join(home, "decoy"),
+  TMPDIR: home,
+  DEVELOPER_DIR: "/Library/Developer/CommandLineTools",
+  LANG: "en_US.UTF-8",
+  PATH: home + ":/usr/bin:/bin:/usr/sbin:/sbin",
+};
+const lab = (...args) => JSON.parse(command(process.execPath, ["scripts/assessment-lab.mjs", ...args], env));
+const jobs = (profile) => {
+  const db = new DatabaseSync(join(profile, "review.db"), { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT role,state FROM reader_job ORDER BY id")
+      .all()
+      .map((r) => [r.role, r.state]);
+  } finally {
+    db.close();
+  }
+};
+const opened = [];
+async function launch(fixture, expectJobs = []) {
+  const profile = fixture ? join(profiles, "cases", fixture.caseId) : join(profiles, "profile");
+  const local = fixture ? { ...env, REVDOC_RC_CASE: fixture.caseId } : env;
+  const app = await electron.launch({ executablePath, env: local, timeout: 30000 });
+  opened.push(app);
+  const page = await app.firstWindow({ timeout: 30000 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.setDefaultTimeout(15000);
+  await page.locator(fixture ? '[data-review-card="' + fixture.review + '"]' : "[data-home-empty]").waitFor();
+  const info = await app.evaluate(({ app }) => ({
+    version: app.getVersion(),
+    profile: app.getPath("userData"),
+    session: app.getPath("sessionData"),
+  }));
+  assert.deepEqual(info, { version: "2.1.0", profile: join(profile, "electron"), session: join(profile, "electron") });
+  const api = read(join(profile, "api.json"));
+  assert.equal(api.version, "2.1.0");
+  assert.equal(api.pid, app.process().pid);
+  assert.equal(new URL(page.url()).port, String(api.port));
+  if (fixture) {
+    assert.equal(await page.locator("[data-review-card]").count(), 1);
+    const reply = JSON.parse(
+      command(process.execPath, [join(packageRoot, "bin", "review.mjs"), "list", "--project", fixture.repo, "--json"], local),
+    );
+    assert.deepEqual(
+      reply.data.map((r) => r.id),
+      [fixture.review],
+    );
+    await page.locator("[data-card-open]").first().click();
+    await page.locator("#pane-review").waitFor();
+    await page.getByText("Input border contrast", { exact: true }).first().waitFor();
+  }
+  assert.deepEqual(errors, []);
+  assert.deepEqual(jobs(profile), expectJobs);
+  assert.ok(!existsSync(join(profile, "runtime", "userdata", "server-runtime.json")));
+  assert.ok(!existsSync(env.REVIEW_HOME));
+  assert.ok(!existsSync(join(parent, "review-assistant-v2")));
+  console.log("Verified", fixture?.mode ?? "empty", "profile, renderer, private journal and idle runtime.");
+  return api.port;
+}
+try {
+  const guide = lab("create", "guide");
+  const blind = lab("create", "blind");
+  const plan = lab("plan", blind.caseId);
+  const result = lab("run", blind.caseId, plan.consent);
+  assert.equal(result.providerCalls, 0);
+  assert.equal(result.state, "complete");
+  const primary = await launch();
+  assert.notEqual(await launch(guide), primary);
+  await opened.pop().close();
+  assert.notEqual(
+    await launch(blind, [
+      ["inventory", "observe/applied"],
+      ["comparison", "observe/applied"],
+    ]),
+    primary,
+  );
+  assert.deepEqual(lab("status", blind.caseId), result);
+  console.log("Verified simultaneous isolation, bundled CLI routing and unchanged hidden exercise.");
+} finally {
+  for (const app of opened.reverse()) await app.close();
+  rmSync(home, { recursive: true, force: true });
+}

@@ -78,3 +78,19 @@ Before planning, a developer can prepare a different disposable change on the ge
 For another model, supply a local `replay.json` beside the options with matching provider, model, effort and a `responses` array of objects with `promptDigest`, `text` and `simulatedMicros`. Use an existing offline recording of this exact case. The digest is the SHA-256 of the UTF-8 JSON string encoding of the exact emitted prompt. Every correction has its own input. A mismatch stops the run. This tool cannot obtain new recordings. Keep generation separate from routine updates and use a separate cohort manifest to avoid repeating the same change set under different IDs.
 
 All such runs are marked scripted, even with a held-out label. Neither simulated cost nor local elapsed time estimates provider performance. Before live use we still need an authorised provider with enforceable billing limits, explicit scope and budget, a tested stop mechanism and the real [pilot evidence](assessment.md#pilot-gate). No live pilot has been run. C.9 and C.10 remain gated.
+
+## Run the combined Mac candidate
+
+The checkout's normal version and package scripts are unchanged. On the exact reviewed local commit use `npm run package:rc` once and `npm run verify:rc` to run the disposable desktop smoke test. Packaging needs the local Electron cache and installed runtime dependencies. This is an ad-hoc signed directory build. It writes a new commit-specific output directory under `release` and refuses to replace one.
+
+On Apple Silicon, start the already built app from this checkout with the following commands. Replace the case ID with the one printed by `lab create guide` or `lab create blind`. Omit the case variable to use an empty RC profile on first launch.
+
+```sh
+revision=$(git rev-parse HEAD | cut -c1-12)
+bundle="$PWD/release/rc-2.1.0-$revision/mac-arm64/revdoc 2.1 RC.app"
+REVDOC_RC_CASE="$id" "$bundle/Contents/MacOS/revdoc"
+```
+
+Use only disposable data. The RC has a separate bundle ID and always selects the RC profile or case, even with an inherited `REVIEW_HOME`. Its bundled CLI needs the same case variable. Leave the installed CLI alone. The app does not load assessment code or schedule lab work. Its normal provider controls remain available. Stop before any paid action unless separately authorised.
+
+For the overlapping Send exercise, start with the guide case. Use Request change and Send now for “Make the input borders lighter.” In the same conversation while the first is running, send “Round the corners to 8px and darken the background.” Look for one working assignment and one waiting. Afterward inspect all three decisions, resolve the border and corners, and reopen the case. Background should still block Finish, with no duplicate send or approval change. Record manual splits and extra prompts. To check these transitions without a real provider, run `npm run test:integrity-sequences` from the checkout instead.

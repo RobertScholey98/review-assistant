@@ -18,22 +18,27 @@ import { PREPARE_CLOSE } from "../core/types";
 
 function launchProfile() {
   try {
-    configureLaunch();
+    const candidate = configureLaunch() === "rc";
     const home = reviewHome();
     reviewRuntime();
     checkReviewHome(home);
-    return home;
+    return { home, candidate };
   } catch (error) {
     dialog.showErrorBox("revdoc couldn't start", error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 }
 
-const home = launchProfile();
+const { home, candidate } = launchProfile();
 const icon = fileURLToPath(new URL("assets/icon.png", packageRoot()));
 // Electron's profile defaults to %APPDATA%\<name>, which is REVIEW_HOME's default too. Keeping it under home also
 // scopes the single-instance lock to one home, so a test app on a temp home never focuses the user's window.
 app.setPath("userData", join(home, "electron"));
+if (candidate) {
+  app.setPath("sessionData", join(home, "electron"));
+  app.setPath("crashDumps", join(home, "electron", "crashes"));
+  app.setAppLogsPath(join(home, "electron", "logs"));
+}
 
 /**
  * The app draws its own header. On Windows and Linux the native buttons overlay its right end in the header's own
@@ -188,7 +193,7 @@ async function run(): Promise<void> {
     if (direction === "right" || direction === "left") contents.send("sidebar:swipe", direction);
   });
   // Preview profiles can share verified speech weights. No recordings or transcripts live here.
-  const sharedHome = reviewHome({ ...process.env, REVIEW_HOME: undefined });
+  const sharedHome = candidate ? home : reviewHome({ ...process.env, REVIEW_HOME: undefined });
   recording = registerDictation(contents, origin, join(sharedHome, "speech", "models"));
 
   /**
