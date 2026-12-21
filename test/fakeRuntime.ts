@@ -16,6 +16,7 @@ import type { SendResult, Shown, StartInput, StartResult, StatusResult, ThreadId
  * run with `finish`.
  */
 export class FakeRuntime implements AgentRuntime {
+  readonly scripted = true;
   grant(thread: ThreadId) {
     const status = this.statuses.get(thread);
     const run = status?.kind === "ok" && status.status.activeRunId;

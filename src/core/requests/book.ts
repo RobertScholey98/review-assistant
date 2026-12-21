@@ -74,6 +74,60 @@ export class RequestBook {
     return sharedWords(text, parts);
   }
 
+  /** Recorded boundaries only. Never use a report or commit message to infer a request. */
+  observationHistory(review: ReviewId) {
+    const attempts = this.#sql(
+      `SELECT a.head,a.ended_at,a.run_id FROM coordination_attempt a JOIN coordination_assignment b ON b.id=a.assignment_id
+        WHERE b.review_id=? ORDER BY a.started_at,a.assignment_id,a.n`,
+    ).all(review);
+    // Rechecking a stopped writer can discover later commits with the same
+    // trailer. Bind attribution to the first terminal checkout inspection.
+    const effects = this.#sql(
+      `SELECT e.commit_sha,e.path,e.requests_json,a.head,
+        a.run_id IS NOT NULL AND e.at BETWEEN a.started_at AND a.ended_at AND EXISTS (
+          SELECT 1 FROM json_each((
+            SELECT json_extract(v.detail_json,'$.commits') FROM coordination_event v
+            WHERE v.assignment_id=e.assignment_id AND v.attempt=e.attempt AND v.kind IN ('done','attention')
+            ORDER BY v.seq LIMIT 1
+          )) WHERE value=e.commit_sha
+        ) AS acknowledged
+        FROM coordination_effect e
+        LEFT JOIN coordination_attempt a ON a.assignment_id=e.assignment_id AND a.n=e.attempt
+        WHERE e.review_id=? AND e.commit_sha IS NOT NULL ORDER BY e.id`,
+    ).all(review);
+    const operation = this.#sql(`SELECT 1 FROM coordination_operation WHERE review_id=? AND ended_at IS NULL LIMIT 1`).get(review);
+    return {
+      head: attempts[0]?.head as string | undefined,
+      uncertain: attempts.some(a => !a.run_id),
+      active: !!operation || attempts.some(a => !a.ended_at),
+      effects: effects.map(e => ({
+        commit: String(e.commit_sha), path: String(e.path), head: e.head as string | null,
+        links: e.acknowledged ? (JSON.parse(String(e.requests_json)) as Address[]).map(r => r.chain + "." + r.seq + ".") : [],
+      })),
+    };
+  }
+
+  /** Only exact parts delivered under a B Send. Never use headings, inferred
+   * legacy attribution, private conversation or an unsent sibling as scope. */
+  deliveredWords(review: ReviewId) {
+    return this.#sql(
+      `SELECT p.key,p.version,coalesce(p.fragment,e.text) AS quote,
+        CASE WHEN NOT EXISTS (SELECT 1 FROM request_part w WHERE w.review_id=p.review_id
+          AND w.chain_n=p.chain_n AND w.seq=p.seq AND w.state='withdrawn') THEN e.text END AS message
+      FROM request_part p JOIN chain_entry e USING(review_id,chain_n,seq)
+      JOIN entry_source s USING(review_id,chain_n,seq)
+      JOIN accepted_send b ON b.review_id=e.review_id AND b.round_n=e.round_n AND b.state='enrolled'
+      WHERE p.review_id=? AND p.state IN ('open','resolved') AND e.kind='request' AND s.audience='writer'
+        AND EXISTS (SELECT 1 FROM part_attempt f JOIN coordination_attempt a ON a.assignment_id=f.assignment AND a.n=f.attempt
+          JOIN coordination_request q ON q.assignment_id=f.assignment AND q.review_id=f.review_id
+          WHERE f.review_id=p.review_id AND f.key=p.key AND a.run_id IS NOT NULL
+            AND q.chain_n=p.chain_n AND q.seq=p.seq AND q.passed_over=0)
+      ORDER BY p.chain_n,p.seq,p.ordinal`,
+    ).all(review).map(row => ({
+      key: String(row.key), version: Number(row.version), quote: String(row.quote), message: row.message as string | null,
+    }));
+  }
+
   eligibleHeadings() {
     // Only text actually delivered to a writer may leave the app. Limit to
     // new requests with an accepted Send and no previous heading attempt.

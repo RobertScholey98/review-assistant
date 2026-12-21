@@ -83,3 +83,5 @@ Remove the variables and restart to resume normal operation. Preserve the upgrad
 ### Checks
 
 The HTTP and SQLite tests in `requestParts`, `durableSend`, `writerReport`, `inbox` and `integrityRoutes` exercise the new boundaries. `npm run verify:integrity` drives the built renderer against a disposable Git repository and scripted worker responses. Run it after `npm run build` alongside the existing upgrade, recovery, verification, workspace and pane checks.
+
+The [offline assessment harness](assessment.md) exercises the first Release C slice against disposable Release B reviews. It leaves the shipping author and approval paths in place.

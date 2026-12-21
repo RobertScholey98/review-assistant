@@ -32,6 +32,8 @@ type Settings = {
 };
 
 type Collections = {
+  observationInput: { digest: string; characters: number; correction?: string };
+  observation: import("../assessment/observation").ObservationRecord;
   archivedMarks:import("../types").WorkspaceMark[];
   direct:import("../review/treatments").Treatment;
   resolvedEvidence:import("../review/reconcile").Resolution;

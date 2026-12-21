@@ -59,6 +59,7 @@ export function identityAt(path: string, live: Comparison): string {
 type Span = { first: number; last: number };
 type Region = {
   readonly key: string;
+  readonly boundary: number;
   readonly before: Span | null;
   readonly after: Span | null;
 };
@@ -88,7 +89,7 @@ export function mapChanges(file: FileChange, live: Comparison, full: string | nu
     const after = span(edit.flatMap((row) => row.new === null ? [] : [row.new]));
     // At the beginning of a file an insertion has no preceding unchanged line.
     const boundary = before?.first ?? (rows[start - 1]?.old ?? 0) + 1;
-    return { before, after, key: digest([identity, boundary, edit.map((row) => [row.kind, row.text])]) };
+    return { before, after, boundary, key: digest([identity, boundary, edit.map((row) => [row.kind, row.text])]) };
   });
   const side = (field: "old" | "new") => "\n" + rows.filter((row) => row[field] !== null).map((row) => row.text.replace(/\r$/, "")).join("\n") + "\n";
   return { blocks, before: side("old"), after: side("new") };

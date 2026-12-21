@@ -163,6 +163,22 @@ export class Git {
   readonly #comparisonCommits = new Cache<Promise<ReadonlySet<string>>>();
   readonly #messages = new Cache<Promise<string>>();
 
+  /** Only attribute changes across a short, complete, linear history. */
+  async linearHistory(repo: string, from: string, to: string): Promise<string[] | undefined> {
+    if (![from, to].every(sha => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha))) return;
+    const out = await run(repo, ["rev-list", "--parents", "--max-count=17", from + ".." + to, "--"], 8192);
+    if (out.code !== 0) return;
+    const path: string[] = [];
+    let next = to;
+    for (const line of out.stdout.trim().split("\n").filter(Boolean)) {
+      const [commit, parent, merge] = line.split(" ");
+      if (!parent || merge || commit !== next || path.length >= 16) return;
+      path.push(commit);
+      next = parent;
+    }
+    if (next === from) return path.reverse();
+  }
+
   /** Match all the writer's citations against one comparison, including commits before the tip. */
   comparisonCommits(repo: string, from: string, to: string): Promise<ReadonlySet<string>> {
     return memo(this.#comparisonCommits, JSON.stringify([repo, from, to]), async () => {
