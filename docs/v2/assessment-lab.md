@@ -40,7 +40,7 @@ lab report "$id"
 lab summary "$id"
 ```
 
-Example input shapes follow. Use your own labels and the actual IDs returned by reveal. Labels are sealed once, and adjudication is final. Match only equivalent claims supported by the evidence. Every unmatched observation finding requires a reason for dismissal. An unmatched human label counts as a miss. Keep a genuinely new discovery distinct in the reason and investigate it separately. Reopenings are unnecessary reopenings of unchanged decisions. Approval losses refer to cosmetic changes.
+Example input shapes follow. Use your own labels and the actual IDs returned by reveal. Labels are sealed once, and adjudication is final. Match only equivalent claims supported by the evidence. Alignment is one-to-one, so a split or grouped decision can create a miss or an extra. Record the reason for human adjudication. Every unmatched observation finding requires a reason for dismissal. An unmatched human label counts as a miss. Keep a genuinely new discovery distinct in the reason and investigate it separately. Reopenings are unnecessary reopenings of unchanged decisions. Approval losses refer to cosmetic changes.
 
 `human.json`
 
@@ -69,7 +69,7 @@ Example input shapes follow. Use your own labels and the actual IDs returned by 
 }
 ```
 
-Use `{"observed":"f2","reason":"Covered by an adjacent explanation"}` for a dismissal. The report includes misses, additional decisions, false alarms, repairs, elapsed time, prompts, interventions, simulated charges and reservations. `lab summary ID1 ID2 ...` combines distinct IDs for the same cohort, provider, model and effort. Supply the full preselected cohort, including failures. Only adjudicated cases count towards recall and the prompt median. The p95 uses nearest rank among usable results. Count unscored and missing cases separately. Never infer a pass from a missing denominator.
+Use `{"observed":"f2","reason":"Covered by an adjacent explanation"}` for a dismissal. The report includes misses, additional decisions, false alarms, repairs, elapsed time, prompts, interventions, simulated charges and reservations. `lab summary ID1 ID2 ...` combines distinct IDs for the same cohort, provider, model and effort. Supply the full preselected cohort, including failures. Only adjudicated cases count towards recall and the prompt median. Budget exhaustion and over-limit recorded charges appear separately from invalid answers after repair. A waiting start consumes its reservation and may require stop and a fresh case. The p95 uses nearest rank among usable results. Count unscored and missing cases separately. Never infer a pass from a missing denominator.
 
 ## Held-out rehearsal
 
@@ -81,7 +81,7 @@ All such runs are marked scripted, even with a held-out label. Neither simulated
 
 ## Run the combined Mac candidate
 
-The checkout's normal version and package scripts are unchanged. On the exact reviewed local commit use `npm run package:rc` once and `npm run verify:rc` to run the disposable desktop smoke test. Packaging needs the local Electron cache and installed runtime dependencies. This is an ad-hoc signed directory build. It writes a new commit-specific output directory under `release` and refuses to replace one.
+The checkout's normal version and package scripts are unchanged. On the exact reviewed local commit use `npm run package:rc` once and `npm run verify:rc` to run the disposable desktop smoke test. Packaging needs the local Electron cache and installed runtime dependencies. This is an ad-hoc signed directory build. The build compiles a temporary Git archive using installed dependencies, excluding untracked files and old build outputs. It writes a new commit-specific output directory under `release` and refuses to replace one.
 
 On Apple Silicon, start the already built app from this checkout with the following commands. Replace the case ID with the one printed by `lab create guide` or `lab create blind`. Omit the case variable to use an empty RC profile on first launch.
 
@@ -93,4 +93,6 @@ REVDOC_RC_CASE="$id" "$bundle/Contents/MacOS/revdoc"
 
 Use only disposable data. The RC has a separate bundle ID and always selects the RC profile or case, even with an inherited `REVIEW_HOME`. Its bundled CLI needs the same case variable. Leave the installed CLI alone. The app does not load assessment code or schedule lab work. Its normal provider controls remain available. Stop before any paid action unless separately authorised.
 
-For the overlapping Send exercise, start with the guide case. Use Request change and Send now for “Make the input borders lighter.” In the same conversation while the first is running, send “Round the corners to 8px and darken the background.” Look for one working assignment and one waiting. Afterward inspect all three decisions, resolve the border and corners, and reopen the case. Background should still block Finish, with no duplicate send or approval change. Record manual splits and extra prompts. To check these transitions without a real provider, run `npm run test:integrity-sequences` from the checkout instead.
+For the zero-spend overlapping Send exercise, use `npm run test:integrity-sequences`. For the CLI isolation, pause and correction checks use `npm run verify:assessment-lab`. Both use disposable data.
+
+**Paid provider actions require separate authorisation.** Only after that authorisation, start with the guide case. Use Request change and Send now for “Make the input borders lighter.” In the same conversation while the first is running, send “Round the corners to 8px and darken the background.” Look for one working assignment and one waiting. Afterward inspect all three decisions, resolve the border and corners, and reopen the case. Background should still block Finish, with no duplicate send or approval change. Record manual splits and extra prompts.

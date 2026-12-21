@@ -25,6 +25,7 @@ const plist = (key) => command("/usr/bin/plutil", ["-extract", key, "raw", "-o",
 assert.equal(plist("CFBundleIdentifier"), "io.github.robertscholey98.review-assistant.rc210");
 assert.equal(plist("CFBundleShortVersionString"), "2.1.0");
 assert.equal(plist("CFBundleExecutable"), "revdoc");
+assert.ok(plist("NSMicrophoneUsageDescription"));
 assert.equal(read(join(packageRoot, "package.json")).candidateCommit, commit);
 assert.equal(readFileSync(join(packageRoot, "runtime/preview"), "utf8").trim(), "rc-2.1.0");
 assert.ok(existsSync(join(packageRoot, "runtime/dist/bin.mjs")));

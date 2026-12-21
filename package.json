@@ -48,7 +48,8 @@
     "verify:panes": "node scripts/verify/panes.mjs",
     "verify:pane-windows": "node scripts/verify/pane-windows.mjs",
     "verify:pane-drags": "node scripts/verify/pane-drags.mjs",
-    "package:rc": "node runtime/build.mjs && node scripts/build.mjs && node scripts/package-rc.mjs",
+    "verify:assessment-lab": "node scripts/verify/assessment-lab.mjs",
+    "package:rc": "node scripts/package-rc.mjs",
     "verify:rc": "node scripts/verify/rc.mjs",
     "package:private": "node runtime/build.mjs && node scripts/build.mjs && node scripts/package-private.mjs",
     "dist": "node runtime/build.mjs && node scripts/build.mjs && electron-builder"
