@@ -18,14 +18,21 @@ const check = process.argv[2] === "--check";
 if (!check && existsSync(output)) throw Error("Candidate output already exists. Keep it separate from a new build.");
 
 // Build the archive, never the checkout's dist, untracked prototypes or local
-// files beside the packaged skills. Resolve the already-installed dependencies.
+// files beside the packaged skills. Electron Builder can omit transitive
+// dependencies under a symlinked app node_modules. Install the locked tree
+// into the archive, with scripts disabled and no network access.
 const stage = mkdtempSync(join(tmpdir(), "revdoc-rc-"));
 try {
   const archive = join(stage, "source.tar");
   git("archive", "--format=tar", "--output", archive, commit);
   execFileSync("/usr/bin/tar", ["-xf", archive, "-C", stage]);
   rmSync(archive);
-  const manifests = git("ls-tree", "-r", "--name-only", commit, "package.json", "runtime").split("\n");
+  execFileSync("npm", ["ci", "--offline", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
+    cwd: stage,
+    stdio: "inherit",
+    env: { ...process.env, NPM_CONFIG_USERCONFIG: "/dev/null" },
+  });
+  const manifests = git("ls-tree", "-r", "--name-only", commit, "runtime").split("\n");
   for (const manifest of manifests.filter((m) => /(^|\/)package\.json$/.test(m))) {
     const deps = join(dirname(manifest), "node_modules");
     if (existsSync(join(root, deps))) symlinkSync(join(root, deps), join(stage, deps), "dir");

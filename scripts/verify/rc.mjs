@@ -1,7 +1,7 @@
 // Exercise the packaged Mac app and its own CLI. No installation, account or provider.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +11,7 @@ const root = resolve(import.meta.dirname, "../..");
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const command = (exe, args, env = process.env) => execFileSync(exe, args, { cwd: root, env, timeout: 60000, encoding: "utf8" }).trim();
 const commit = command("git", ["rev-parse", "HEAD"]);
-const contents = join(
+const original = join(
   root,
   "release",
   "rc-2.1.0-" + commit.slice(0, 12),
@@ -19,21 +19,11 @@ const contents = join(
   "revdoc 2.1 RC.app",
   "Contents",
 );
+const home = realpathSync(mkdtempSync(join(tmpdir(), "revdoc-smoke-")));
+const contents = join(home, "revdoc 2.1 RC.app", "Contents");
 const packageRoot = join(contents, "Resources", "app");
 const executablePath = join(contents, "MacOS", "revdoc");
 const plist = (key) => command("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", join(contents, "Info.plist")]);
-assert.equal(plist("CFBundleIdentifier"), "io.github.robertscholey98.review-assistant.rc210");
-assert.equal(plist("CFBundleShortVersionString"), "2.1.0");
-assert.equal(plist("CFBundleExecutable"), "revdoc");
-assert.ok(plist("NSMicrophoneUsageDescription"));
-assert.equal(read(join(packageRoot, "package.json")).candidateCommit, commit);
-assert.equal(readFileSync(join(packageRoot, "runtime/preview"), "utf8").trim(), "rc-2.1.0");
-assert.ok(existsSync(join(packageRoot, "runtime/dist/bin.mjs")));
-assert.ok(!existsSync(join(packageRoot, "scripts/assessment-lab.mjs")));
-command("/usr/bin/codesign", ["--verify", "--deep", "--strict", resolve(contents, "..")]);
-console.log("Verified bundled identity, version, revision, private runtime and signature.");
-
-const home = realpathSync(mkdtempSync(join(tmpdir(), "revdoc-smoke-")));
 const parent = join(home, "Library", "Application Support");
 const profiles = join(parent, "revdoc-rc-2.1.0");
 const env = {
@@ -99,6 +89,44 @@ async function launch(fixture, expectJobs = []) {
   return api.port;
 }
 try {
+  // Outside the source tree Node cannot silently use missing dependencies
+  // from the checkout. Do not launch until identity and marker checks pass.
+  command("/usr/bin/ditto", [resolve(original, ".."), resolve(contents, "..")]);
+  assert.equal(plist("CFBundleIdentifier"), "io.github.robertscholey98.review-assistant.rc210");
+  assert.equal(plist("CFBundleShortVersionString"), "2.1.0");
+  assert.equal(plist("CFBundleExecutable"), "revdoc");
+  assert.ok(plist("NSMicrophoneUsageDescription"));
+  assert.equal(read(join(packageRoot, "package.json")).candidateCommit, commit);
+  assert.equal(readFileSync(join(packageRoot, "runtime/preview"), "utf8").trim(), "rc-2.1.0");
+  assert.ok(existsSync(join(packageRoot, "runtime/dist/bin.mjs")));
+  assert.ok(!existsSync(join(packageRoot, "scripts/assessment-lab.mjs")));
+  command("/usr/bin/codesign", ["--verify", "--deep", "--strict", resolve(contents, "..")]);
+  console.log("Verified bundled identity, version, revision, private runtime and signature.");
+
+  const checkEnv = { ...env, PATH: process.env.PATH, npm_config_offline: "true", NPM_CONFIG_USERCONFIG: "/dev/null" };
+  execFileSync("npm", ["ls", "--offline", "--omit=dev", "--all"], { cwd: packageRoot, env: checkEnv, stdio: "pipe" });
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import {version} from "transcribe-cpp";
+    if(!version().version) throw Error("Missing native speech library");
+  `,
+    ],
+    { cwd: packageRoot, env },
+  );
+  const dist = join(packageRoot, "dist");
+  for (const path of readdirSync(dist, { recursive: true })) {
+    if (/\.[cm]?js$/.test(path))
+      assert.doesNotMatch(
+        readFileSync(join(dist, path), "utf8"),
+        /observationStudy|Read changes independently|Compare independent findings|controls-v2/,
+        path,
+      );
+  }
+  console.log("Verified dependency tree, native speech library and absence of lab entry points outside checkout.");
   const guide = lab("create", "guide");
   const blind = lab("create", "blind");
   const plan = lab("plan", blind.caseId);

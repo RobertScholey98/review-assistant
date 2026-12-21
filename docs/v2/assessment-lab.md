@@ -82,7 +82,7 @@ All such runs are marked scripted, even with a held-out label. Provider calls an
 
 ## Run the combined Mac candidate
 
-The checkout's normal version and package scripts are unchanged. On the exact reviewed local commit use `npm run package:rc` once and `npm run verify:rc` to run the disposable desktop smoke test. Packaging needs the local Electron cache and installed runtime dependencies. This is an ad-hoc signed directory build. The build compiles a temporary Git archive using installed dependencies, excluding untracked files and old build outputs. It writes a new commit-specific output directory under `release` and refuses to replace one.
+The checkout's normal version and package scripts are unchanged. On the exact reviewed local commit use `npm run package:rc` once and `npm run verify:rc` to run the disposable desktop smoke test. Packaging needs the local Electron and npm caches and installed runtime dependencies. This is an ad-hoc signed directory build. The build compiles a temporary Git archive using a fresh offline npm install from the lockfile and the local runtime dependencies. Untracked files and old build outputs stay out. The smoke test copies the bundle outside the checkout to verify its dependency tree and load the native speech library without downloading any models. It writes a new commit-specific output directory under `release` and refuses to replace one.
 
 On Apple Silicon, start the already built app from this checkout with the following commands. Replace the case ID with the one printed by `lab create guide` or `lab create blind`. Omit the case variable to use an empty RC profile on first launch.
 
