@@ -41,7 +41,7 @@ const sessions = new Set<() => Promise<void>>();
 afterEach(async () => {
   for (const close of sessions) await close();
 });
-async function fixture(options: Partial<Options> = {}, respond?: (n: number) => Promise<string | undefined>) {
+async function fixture(options: Partial<Options> = {}, respond?: (n: number) => Promise<string | undefined>, price = 55) {
   const { ctx, id } = await controls({ review: "broad" });
   const starts: string[] = [];
   const model: OfflineModel = {
@@ -52,9 +52,9 @@ async function fixture(options: Partial<Options> = {}, respond?: (n: number) => 
       expect(maximumMicros).toBe(100);
       starts.push(message);
       const forced = await respond?.(starts.length);
-      if (forced !== undefined) return { text: forced, simulatedMicros: 55 };
+      if (forced !== undefined) return { text: forced, simulatedMicros: price };
       const data = JSON.parse(message.split("\nCorrect these")[0]!.split("\n").at(-1)!);
-      return { text: JSON.stringify("inventory" in data ? compareControls(data) : readControls(data)), simulatedMicros: 55 };
+      return { text: JSON.stringify("inventory" in data ? compareControls(data) : readControls(data)), simulatedMicros: price };
     },
   };
   const open = () => {
@@ -180,6 +180,8 @@ it.each([{ calls: 1 }, { ceilingMicros: 199 }, { ceilingMicros: 0 }])(
     const result = await study.run(consent);
     expect(result.state).toBe("failed");
     expect(result.exhausted).toBe(true);
+    expect(result.invalidAfterRepair).toBe(false);
+    expect(summarise([study.outcome()])).toMatchObject({ invalidAfterRepair: 0, exhausted: 1 });
     expect(result.calls).toBe(maximumCalls);
     await close();
     await open().study.run(consent);
@@ -206,4 +208,44 @@ it("stopping from another process fences late answers and further reservations",
   expect(starts).toHaveLength(1);
   expect(() => other.reveal()).toThrow();
   expect(await view(ctx, id)).toEqual(before);
+});
+
+it("owns the case before the first reservation, across separate database connections", async () => {
+  const { study, core, id, open, starts } = await fixture();
+  const other = open().study;
+  const { consent } = await study.plan();
+  const pause = gate();
+  const state = core.git.state.bind(core.git);
+  core.git.state = async (...args) => {
+    if (core.store.records.get(id, "observationStudy", "case")?.calls.length === 0) await pause.wait();
+    return state(...args);
+  };
+  const pending = study.run(consent);
+  await pause.asked;
+  try {
+    expect(starts).toHaveLength(0);
+    await expect(other.run(consent)).rejects.toThrow(/in progress/);
+  } finally {
+    pause.letGo();
+    expect(await pending).toMatchObject({ state: "complete", calls: 2 });
+  }
+  expect(starts).toHaveLength(2);
+});
+
+it("records an over-limit replay price and stops without treating it as a valid result", async () => {
+  const { study, starts } = await fixture({}, undefined, 101);
+  const { consent } = await study.plan();
+  const result = await study.run(consent);
+  expect(result).toMatchObject({
+    state: "lost",
+    waiting: true,
+    overLimit: true,
+    simulatedMicros: 101,
+    reservedMicros: 100,
+    actualSpendMicros: 0,
+    calls: 1,
+  });
+  expect(summarise([study.outcome()])).toMatchObject({ overLimit: 1, validatedPasses: 0 });
+  await study.run(consent);
+  expect(starts).toHaveLength(1);
 });

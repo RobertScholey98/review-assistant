@@ -108,8 +108,13 @@ it.each(seeds)(
     const observeOnce = async () => {
       const run = observe(ctx, id);
       await run.queue();
+      const cached = !!run.record().findings;
       await run.poll();
-      if (run.job().state === "running") {
+      if (cached) {
+        expect(run.job().state).toBe("applied");
+        expect(run.bridge.started).toHaveLength(0);
+      } else {
+        expect(run.job().state).toBe("running");
         if (run.job().task.role === "inventory") {
           await run.answer(readControls(message<Snapshot>(run.bridge)));
           await run.poll();
@@ -134,20 +139,21 @@ it.each(seeds)(
       }
     }
     if (!resolved.has(radius)) await transition("resolve radius", () => toggle(radius));
+    // Change a decision even when the final generated action was a cache hit.
+    await transition("fresh comparison before revert", approve);
     const late = decision(await get(), radius, "reopen");
     const watch = observe(ctx, id);
     await watch.queue();
     await watch.poll();
+    expect(watch.job().state).toBe("running");
     await transition("revert shared commit", async () => {
       git(ctx.repo.root, "revert", "--no-edit", "HEAD");
       await refresh(ctx, id);
       resolved.delete(radius);
       resolved.delete(background);
       await refused(ctx, id, late);
-      if (watch.job().state === "running") {
-        await watch.answer("late");
-        expect(watch.job().state).toBe("stale");
-      }
+      await watch.answer("late");
+      expect(watch.job().state).toBe("stale");
       await watch.close();
     });
     await transition("restart after revert", restart);

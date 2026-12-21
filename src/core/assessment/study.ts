@@ -39,6 +39,7 @@ export type StudyRecord = {
   receipt: string;
   options: Options;
   started: number;
+  owner?: number;
   stopped?: boolean;
   finished?: number;
   calls: Debit[];
@@ -56,6 +57,18 @@ const disclosure =
 
 function clock(ctx: ReviewContext) {
   return ctx.now().getTime();
+}
+
+// Probe process liveness without sending a signal. If a PID was reused or
+// cannot be inspected, stop explicitly rather than stealing a live claim.
+function alive(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
 }
 
 /** One explicitly authorised snapshot per disposable review. No provider
@@ -102,7 +115,7 @@ export class Study {
         if (!charge || digest(message) !== charge.digest || digest(requested) !== digest(agent) || this.#read()?.stopped !== false)
           throw Error("Missing active reservation");
         const result = await model.reply({ message, agent: { ...agent }, maximumMicros: c.maxCallMicros });
-        const price = limit.max(c.maxCallMicros).parse(result.simulatedMicros);
+        const price = limit.parse(result.simulatedMicros);
         const thread = crypto.randomUUID() as ThreadId,
           run = crypto.randomUUID();
         ctx.store.transaction(() => {
@@ -112,6 +125,7 @@ export class Study {
           call.elapsedMs = clock(ctx) - call.at;
           this.#save(saved);
         });
+        if (price > c.maxCallMicros) throw Error("Recorded charge exceeds the agreed maximum");
         results.set(thread, { run, text: result.text });
         return { kind: "started", thread, run };
       },
@@ -157,15 +171,18 @@ export class Study {
     if (!consent) throw Error("Review the plan and pass explicit consent");
     const ctx = this.#ctx,
       id = this.#id;
+    let authorised = false;
     const first = await this.#worker.queue(id, (pin) => {
+      authorised = true;
       if (consent !== digest([this.#signature, pin])) throw Error("Consent does not match current scope");
       const old = this.#read();
       if (old) {
         if (old.receipt !== consent || old.stopped) throw Error("Study stopped or scope changed");
         const record = this.#worker.record(id);
         const active = record && ctx.store.readers.get(record.second ?? record.first);
-        if (!active || ["starting", "running"].includes(active.state))
+        if ((old.owner !== undefined && alive(old.owner)) || !active || ["starting", "running"].includes(active.state))
           throw Error("A start may still be in progress. Check status or stop.");
+        this.#save({ ...old, owner: process.pid });
         return;
       }
       if (this.#worker.record(id)) throw Error("Use a fresh disposable review for each study");
@@ -175,25 +192,34 @@ export class Study {
         options: this.#config,
         pin,
         started: clock(ctx),
+        owner: process.pid,
         stopped: false,
         calls: [],
       });
     });
-    // A scripted call returns synchronously with its saved answer. One step
-    // for inventory and one for comparison. No background dispatch.
-    if (first) {
-      await this.#worker.poll(id);
-      if (!this.#read()?.stopped) await this.#worker.poll(id);
-    }
-    ctx.store.transaction(() => {
-      const record = this.#worker.record(id),
-        saved = this.#read();
-      if (saved && !saved.stopped && saved.finished === undefined && record?.findings) {
-        saved.finished = clock(ctx);
-        this.#save(saved);
+    if (!authorised) throw Error("Assessment paused or snapshot unavailable");
+    // Only this process can drive the two passes. The transaction above
+    // excludes other drivers even before the first reservation. Stop stays available.
+    try {
+      if (first) {
+        await this.#worker.poll(id);
+        if (!this.#read()?.stopped) await this.#worker.poll(id);
       }
-    });
-    return this.metrics();
+      ctx.store.transaction(() => {
+        const record = this.#worker.record(id),
+          saved = this.#read();
+        if (saved && !saved.stopped && saved.finished === undefined && record?.findings) {
+          saved.finished = clock(ctx);
+          this.#save(saved);
+        }
+      });
+      return this.metrics();
+    } finally {
+      ctx.store.transaction(() => {
+        const saved = this.#read();
+        if (saved?.owner === process.pid) this.#save({ ...saved, owner: undefined });
+      });
+    }
   }
   static stopCase(ctx: ReviewContext, id: ReviewId) {
     const saved = ctx.store.records.get(id, "observationStudy", "case");
@@ -222,6 +248,8 @@ export class Study {
     const { calls, options: c, finished, started } = study;
     const record = this.#worker.record(this.#id);
     const current = record && this.#ctx.store.readers.get(record.second ?? record.first);
+    const exhausted = current?.problem?.includes("Assessment limit reached") ?? false;
+    const waiting = !study.stopped && (!!record?.waiting || ["starting", "running", "lost"].includes(current?.state ?? ""));
     return {
       caseId: c.caseId,
       cohort: c.cohort,
@@ -234,9 +262,12 @@ export class Study {
       usableMs: finished === undefined ? null : finished - started,
       calls: calls.length,
       repairs: calls.filter((d) => d.attempt > 1).length,
-      invalidAfterRepair: current?.state === "failed" && !!current.errors.length,
+      invalidAfterRepair: !exhausted && current?.state === "failed" && current.n === current.budget.attempts && !!current.errors.length,
+      waiting,
+      recovery: waiting ? "If the start was interrupted or lost, stop and inspect directly. Use a fresh case." : undefined,
+      overLimit: calls.some((d) => d.charge !== undefined && d.charge > c.maxCallMicros),
       validatedPasses: [record?.first, record?.second].filter((job) => job && this.#ctx.store.readers.get(job)?.state === "applied").length,
-      exhausted: current?.problem?.includes("Assessment limit reached") ?? false,
+      exhausted,
       reservedMicros: calls.length * c.maxCallMicros,
       simulatedMicros: calls.every((d) => d.charge !== undefined) ? calls.reduce((v, d) => v + d.charge!, 0) : null,
       passes: calls.map(({ role, attempt, characters, elapsedMs, charge }) => ({ role, attempt, characters, elapsedMs, charge })),
@@ -344,6 +375,8 @@ export function summarise(cases: Outcome[]) {
     repairs: sum(cases.map((c) => c.repairs)),
     startedPasses: sum(cases.map((c) => c.calls - c.repairs)),
     validatedPasses: sum(cases.map((c) => c.validatedPasses)),
+    overLimit: cases.filter((c) => c.overLimit).length,
+    exhausted: cases.filter((c) => c.exhausted).length,
     invalidAfterRepair: cases.filter((c) => c.invalidAfterRepair).length,
     reservedMicros: sum(cases.map((c) => c.reservedMicros)),
     simulatedMicros: cases.every((c) => c.simulatedMicros !== null) ? sum(cases.map((c) => c.simulatedMicros!)) : null,

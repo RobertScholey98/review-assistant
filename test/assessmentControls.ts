@@ -24,7 +24,7 @@ export function readControls(data: Snapshot): Inventory {
         extra: string[] = [],
       ) => effects.push({ id, reason, requests, kind, evidence: [block.id, ...extra] });
       if (lines.includes("padding: 1px")) add("padding", "The input has extra padding.", []);
-      if (lines.includes("solid #aaa")) add("border", "The border is lighter.", keys(/border/));
+      if (lines.includes("solid #aaa") || lines.includes("solid #555")) add("border", "The border is lighter.", keys(/border/));
       if (lines.includes("8px")) add("radius", "The input corners are rounder.", keys(/corners/));
       if (lines.includes("background: #333")) add("background", "The background is darker.", keys(/background/));
       const consumer = data.files.find((f) => f.path === "buttons.css")?.source;

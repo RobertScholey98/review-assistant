@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { rcProfile } from "./rcProfile";
+import { isolateCaseGit, rcProfile } from "./rcProfile";
 import { packageRoot } from "../core/packageRoot";
 
 /** What the CLI needs to reach a running server. The UI token is never written to disk. */
@@ -49,6 +49,7 @@ export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = n
     throw new Error("Missing or incorrect revdoc RC marker.");
   if (id === undefined) return;
   if (id === "rc-2.1.0") {
+    if (env.REVDOC_RC_CASE !== undefined) isolateCaseGit(env);
     env.REVIEW_HOME = rcProfile(env);
     env.REVIEW_RUNTIME = "private";
     return "rc";

@@ -85,6 +85,7 @@ async function create(home, caseId, mode) {
 }
 async function main() {
   if (!command || command === "help") return { help };
+  process.chdir(root);
   mkdirSync(join(root, "dist"), { recursive: true });
   const dir = mkdtempSync(join(root, "dist", "lab-"));
   let ctx, study;
@@ -94,7 +95,7 @@ async function main() {
       stdin: {
         contents: [
           'export {ReviewContext} from "./src/core/review/context";',
-          'export {rcProfile} from "./src/server/rcProfile";',
+          'export {rcProfile, isolateCaseGit} from "./src/server/rcProfile";',
           'export {dbFile} from "./src/server/appData";',
           'export {Study,summarise} from "./src/core/assessment/study";',
           'export {readControls,compareControls} from "./test/assessmentControls";',
@@ -108,9 +109,10 @@ async function main() {
       packages: "external",
       outfile: file,
     });
-    const { ReviewContext, rcProfile, dbFile, Study, summarise, readControls, compareControls, digest } = await import(
+    const { ReviewContext, rcProfile, isolateCaseGit, dbFile, Study, summarise, readControls, compareControls, digest } = await import(
       pathToFileURL(file).href
     );
+    if (command !== "stop") isolateCaseGit(process.env);
     if (command === "summary") {
       const cases = [];
       for (const key of process.argv.slice(3)) cases.push(await dispatch(key));
@@ -124,7 +126,7 @@ async function main() {
         if (command === "create") return await create(home, caseId, id);
         const info = read(join(home, "case.json"));
         if (info.caseId !== caseId || realpathSync(dbFile(home)) !== join(realpathSync(home), "review.db")) throw Error("Wrong case");
-        ctx = new ReviewContext({ dbPath: dbFile(home) });
+        ctx = new ReviewContext({ dbPath: dbFile(home), recovery: { pauseRequests: process.env.REVIEW_PAUSE_REQUESTS === "1" } });
         if (ctx.found(info.review)?.project.repoPath !== realpathSync(join(home, "controls")))
           throw Error("Review is outside this disposable repository");
         // A changed or missing replay must never disable the stop switch.
@@ -150,14 +152,14 @@ async function main() {
           throw Error("Use recorded model data for this configuration");
         study = new Study(ctx, info.review, config, {
           scripted: true,
-          id: tape ? digest(tape) : "controls-v1",
+          id: tape ? digest(tape) : "controls-v2",
           async reply({ message, maximumMicros }) {
             if (tape) {
               const answer = tape.responses.find((r) => r.promptDigest === digest(message));
               if (!answer || typeof answer.text !== "string") throw Error("No matching recorded input");
               return { text: answer.text, simulatedMicros: answer.simulatedMicros };
             }
-            const data = JSON.parse(message.split("\n").at(-1));
+            const data = JSON.parse(message.split("\nCorrect these validation errors.", 1)[0].split("\n").at(-1));
             return {
               text: JSON.stringify("inventory" in data ? compareControls(data) : readControls(data)),
               simulatedMicros: Math.min(maximumMicros, 500),

@@ -34,3 +34,23 @@ export function rcProfile(env: NodeJS.ProcessEnv = process.env) {
   }
   return home;
 }
+
+// A process launched from a Git hook can otherwise commit into its caller's
+// worktree. Apply only inside the disposable case or lab process.
+export function isolateCaseGit(env: NodeJS.ProcessEnv) {
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(key))
+      throw Error("Remove Git repository overrides before using a disposable case");
+    if (/^GIT_/i.test(key) && !/^GIT_(AUTHOR|COMMITTER)_DATE$/.test(key)) delete env[key];
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TEMPLATE_DIR: "",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.hooksPath",
+    GIT_CONFIG_VALUE_0: "/dev/null",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_TERMINAL_PROMPT: "0",
+  });
+}
