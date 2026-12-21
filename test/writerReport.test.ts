@@ -185,6 +185,38 @@ it("D4 · an external revert of credited code reopens only the decision that rel
   expect(ctx.bridge.started).toHaveLength(2);
 });
 
+it.each(["other line", "changed at resolution", "different mode"])(
+  "D4 · returning to the credited blob checks the resolution and file mode (%s)",
+  async (variant) => {
+    const { ctx, id, report, stopped, commit } = await assigned();
+    const sha = commit();
+    await good(report([answer(first, "changed", [sha]), answer(second, "satisfied")]));
+    await stopped();
+    const path = "src/added.ts";
+    const credited = git(ctx.repo.root, "show", sha + ":" + path);
+    ctx.repo.write(path, variant === "changed at resolution" ? credited.replace("#eee", "#aaa") + "\n" : "// Other edit\n" + credited + "\n");
+    const other = ctx.repo.commit("Another change before resolution");
+    const current = await refresh(ctx, id);
+    const decided = await act(ctx, id, {
+      kind: "part",
+      key: first,
+      action: "resolve",
+      expected: current.itemChains[0]!.parts!.find((p) => p.key === first)!.expected,
+      operation: randomUUID(),
+      comparison: current.requestBasis!,
+    });
+    expect(decided.itemChains[0]!.parts!.find((p) => p.key === first)!.state).toBe("resolved");
+    git(ctx.repo.root, "revert", "--no-edit", other);
+    if (variant === "different mode") {
+      git(ctx.repo.root, "update-index", "--chmod=+x", path);
+      git(ctx.repo.root, "commit", "-m", "Make executable");
+    }
+    expect(ctx.repo.sha("HEAD:" + path)).toBe(ctx.repo.sha(sha + ":" + path));
+    const next = await refresh(ctx, id);
+    expect(next.itemChains[0]!.parts!.find((p) => p.key === first)!.state).toBe(variant === "other line" ? "resolved" : "open");
+  },
+);
+
 it("boundary: refuses aggregate Resolve after the writer's commit is reverted in another window", async () => {
   const { ctx, id, report, stopped, commit } = await assigned();
   const sha = commit();

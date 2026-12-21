@@ -9,7 +9,7 @@ import { git } from "./helpers";
 
 // The command ordering is deterministic. Provider IDs and Git object names
 // come from disposable reviews, so the oracle reasons about actions and keys.
-const seeds = process.env.REVDOC_SEQUENCE_SEED ? [Number(process.env.REVDOC_SEQUENCE_SEED)] : [11, 28, 53, 90];
+const seeds = process.env.REVDOC_SEQUENCE_SEED ? [Number(process.env.REVDOC_SEQUENCE_SEED)] : [0, 11, 28, 53, 90];
 function scenario(seed: number) {
   if (!Number.isSafeInteger(seed)) throw Error("Expected an integer sequence seed");
   let state = seed >>> 0;
@@ -148,6 +148,9 @@ it.each(seeds)(
     expect(watch.job().state).toBe("running");
     await transition("revert shared commit", async () => {
       git(ctx.repo.root, "revert", "--no-edit", "HEAD");
+      // Seed 0 resolves the border again after the follow-up. Its credited
+      // file is now byte-for-byte identical, so Git has no hunks to map.
+      expect(git(ctx.repo.root, "diff", "--raw", first[0]!.report!.commits[0]!, "HEAD", "--", "input.css")).toBe("");
       await refresh(ctx, id);
       resolved.delete(radius);
       resolved.delete(background);

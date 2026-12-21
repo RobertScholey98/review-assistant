@@ -19,6 +19,10 @@ export type Resolution = {
 };
 const supporting = /(^|\/)(__tests__|test|tests|fixtures|spec)(\/|$)|\.(spec|test)\.[^.]+$/i;
 
+function singleTextChange(patch: string) {
+  return patch.match(/^diff --git /gm)?.length === 1 && !/^(?:old mode |new mode |rename |deleted file mode )/m.test(patch);
+}
+
 function claim(store: Store, id: ReviewId, item: ItemId) {
   const row = store.item(id, item);
   const content = row && store.content(id, item, row.revision);
@@ -47,24 +51,29 @@ export class Reconciliation {
       .flatMap((e) => (e.path === path && e.commit && saved.commits.includes(e.commit) ? [e.commit] : []));
     if (!commits.length) return false;
     for (const sha of commits) {
-      const [patch, later] = await Promise.all([
-        this.#git.diff(repo, sha + "^", sha, path, null),
-        this.#git.diff(repo, sha, tip, path, null, true),
-      ]);
-      if (!patch || !later || /^(?:old mode |new mode |rename |deleted file mode )/m.test(patch + later)) return false;
-      const context = new Map(diffRows(later).flatMap((row) => (row.kind === "ctx" ? [[row.old, row.text] as const] : [])));
-      let deletion = false;
-      let added = false;
-      for (const row of diffRows(patch)) {
-        if (row.kind === "del") deletion = true;
-        if (row.kind === "add") {
-          if (context.get(row.new) !== row.text) return false;
-          deletion = false;
-          added = true;
+      const patch = await this.#git.diff(repo, sha + "^", sha, path, null);
+      if (!patch || !singleTextChange(patch)) return false;
+      const rows = diffRows(patch);
+      const added = rows.filter((row) => row.kind === "add");
+      if (!added.length || changeBlocks(rows).some((block) => !block.added)) return false;
+
+      // The reviewer may have resolved this after other commits. Check the
+      // credited lines both at that decision and now, even after a revert.
+      for (const target of new Set([tip, saved.tip])) {
+        if (target === sha) continue;
+        const delta = await this.#git.diff(repo, sha, target, path, null, true);
+        if (delta === null) {
+          // No hunks can also mean a binary, missing path or mode-only
+          // change. Require the exact regular file before retaining it.
+          const [before, after] = await Promise.all([this.#git.fileObject(repo, sha, path), this.#git.fileObject(repo, target, path)]);
+          if (!before || !after || !["100644", "100755"].includes(before.mode) || before.mode !== after.mode || before.oid !== after.oid)
+            return false;
+          continue;
         }
-        if ((row.kind === "ctx" || row.kind === "hunk") && deletion) return false;
+        if (!singleTextChange(delta)) return false;
+        const context = new Map(diffRows(delta).flatMap((row) => (row.kind === "ctx" ? [[row.old, row.text] as const] : [])));
+        if (added.some((row) => context.get(row.new) !== row.text)) return false;
       }
-      if (!added || deletion) return false;
     }
     return true;
   }

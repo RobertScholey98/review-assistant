@@ -77,6 +77,6 @@ The proposed gate requires at least 40 held-out change sets covering 100 labelle
 
 ## Sequence checks
 
-Run `npm run test:integrity-sequences` for four deterministic seeds in each of three scenarios. To replay an ordering, use for example `REVDOC_SEQUENCE_SEED=53 npm run test:integrity-sequences`. The tests print the seed and action trace on failure. IDs and Git hashes are disposable.
+Run `npm run test:integrity-sequences` for five deterministic seeds in each of three scenarios. Replay the case where the reviewer resolves the border again before reverting the follow-up with `REVDOC_SEQUENCE_SEED=0 npm run test:integrity-sequences`. The tests print the seed and action trace on failure. IDs and Git hashes are disposable.
 
 The first scenario sends the two guide messages in the same conversation while the first writer is still working. It checks the waiting assignment, separate targets, shared follow-up commit, partial resolution, stale windows, approval state, Finish blockers and absence of extra dispatches across observations, restarts and a Git revert. The second loses a writer acknowledgement, checks the lease and receipt on replay, confirms the stopped attempt and tries stale recovery controls. The third replays a revoked publication with late status updates and fresh or old pull data. These bounded sequences sample orderings under fake providers. They do not measure live reliability.
