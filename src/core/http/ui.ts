@@ -66,6 +66,7 @@ export const ui = {
   startChain: post<Chain, ChainFrom>()("/reviews/:review/chains"),
   startAsk: post<Chain, ChainFrom>()("/reviews/:review/asks"),
   fixPreview: post<FixPreview, Chain>()("/reviews/:review/fix-preview"),
+  advisory: post<import("../assessment/advisoryTypes").AdvisoryView, import("../assessment/advisoryTypes").AdvisoryAction>()("/reviews/:review/advisory"),
   advice: post<AdviceResult, Advice | { key: string }>()("/reviews/:review/advice"),
   verify: post<Completion, VerificationAction | { kind: "check" }>()("/reviews/:review/verify"),
   suggestDraft: post<Completion, Token>()("/reviews/:review/draft"),

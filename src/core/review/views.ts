@@ -136,6 +136,7 @@ export class ReviewViews {
       return { ...row, expected: { ...row.expected!, comparison }, ...(origin && { origin }) };
     };
     const view: ReviewView = {
+      ...(this.#ctx.advisory && review.settledAt === null && this.#ctx.store.records.get(id, "settings", "ownership") !== "peer" && { advisoryAvailable: true }),
       ...(this.#ctx.recovery.classicActivity && {classicActivity:true}),
       ...(this.#ctx.recovery.pauseRequests && {requestsPaused:true}),
       requestBasis: comparison,

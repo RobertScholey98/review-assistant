@@ -340,6 +340,8 @@ export class Reviews {
     return service;
   }
 
+  get advisory() { return this.#ctx.advisory; }
+
   close(): Promise<void> {
     if (this.#ctx.closed) return this.#verification.close();
     this.#ctx.close();

@@ -187,7 +187,7 @@ export class TestGit extends Git {
   trailed = 0;
 }
 
-export async function setup(reader?: Git, bridge = new FakeRuntime(), sharedCase = false): Promise<Ctx> {
+export async function setup(reader?: Git, bridge = new FakeRuntime(), sharedCase = false, advisory?: import("../src/core/review/context").AdvisoryFactory): Promise<Ctx> {
   const repo = makeReviewedRepo();
   const home = tempDir("review-home-");
   // T3 makes a worktree's branch when it starts the thread; the fake does the same so git has something to read.
@@ -195,12 +195,12 @@ export async function setup(reader?: Git, bridge = new FakeRuntime(), sharedCase
     if (input.worktree !== null) git(input.cwd, "branch", input.worktree.branch, input.worktree.base);
   };
   const logged: string[] = [];
-  return { repo, home, bridge, logged, ...(await serve(home, bridge, logged, reader, sharedCase)) };
+  return { repo, home, bridge, logged, ...(await serve(home, bridge, logged, reader, sharedCase, advisory)) };
 }
 
 /** With no `logged`, the server is given no log and keeps its own, as the app does. */
-export async function serve(home: string, bridge: FakeRuntime, logged: string[] | null, reader?: Git, sharedCase = false): Promise<Pick<Ctx, "server" | "agentToken" | "url">> {
-  const server = await startServer({ home, bridge, git: reader, sharedCase, trackerMs: 0, openEditor: editor, log: logged === null ? undefined : (line) => logged.push(line) });
+export async function serve(home: string, bridge: FakeRuntime, logged: string[] | null, reader?: Git, sharedCase = false, advisory?: import("../src/core/review/context").AdvisoryFactory): Promise<Pick<Ctx, "server" | "agentToken" | "url">> {
+  const server = await startServer({ home, bridge, git: reader, sharedCase, advisory, trackerMs: 0, openEditor: editor, log: logged === null ? undefined : (line) => logged.push(line) });
   open.push(server);
   const api = readApi(home);
   if (api === null) throw new Error("the server wrote no api.json");

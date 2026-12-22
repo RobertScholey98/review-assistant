@@ -91,3 +91,29 @@ export function score(human: Labels, result: Result, input: Adjudication) {
     interventions: gold.interventions,
   };
 }
+
+// Keep the full record for adjudication. A single subject can have both
+// an observed impact and a missing explanation, or a missing requested
+// change and an unsupported claim of success.
+export function advisories(result: Result) {
+  const priority: Finding["kind"][] = ["reverted", "unrequested", "unsupported", "missing", "scope", "grouped", "impact", "uncertain"];
+  const grouped = new Map<string, Finding[]>();
+  for (const f of result.findings) {
+    if (f.kind === "unchecked") continue;
+    const rows = grouped.get(f.subject) ?? [];
+    rows.push(f);
+    grouped.set(f.subject, rows);
+  }
+  const rows = Array.from(grouped, ([subject, details]) => ({
+    subject,
+    kinds: [...new Set(details.map((d) => d.kind))],
+    reasons: [...new Set(details.map((d) => d.reason))],
+    evidence: [...new Set(details.flatMap((d) => d.evidence))],
+  })).sort((a, b) => Math.min(...a.kinds.map((k) => priority.indexOf(k))) - Math.min(...b.kinds.map((k) => priority.indexOf(k))));
+  return {
+    shown: rows.slice(0, 3),
+    overflow: rows.slice(3),
+    support: result.inventory.effects.filter((e) => e.kind === "support"),
+    unchecked: result.findings.filter((f) => f.kind === "unchecked"),
+  };
+}

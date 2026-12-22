@@ -1,7 +1,7 @@
 // Exercise the packaged Mac app and its own CLI. No installation, account or provider.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,7 +9,8 @@ import { _electron as electron } from "playwright";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
-const command = (exe, args, env = process.env) => execFileSync(exe, args, { cwd: root, env, timeout: 60000, encoding: "utf8" }).trim();
+const command = (exe, args, env = process.env) =>
+  execFileSync(exe, args, { cwd: root, env, timeout: 60000, encoding: "utf8" }).trim();
 const commit = command("git", ["rev-parse", "HEAD"]);
 const original = join(
   root,
@@ -47,6 +48,52 @@ const jobs = (profile) => {
   }
 };
 const opened = [];
+const usageLog = join(home, "fixture.log");
+async function checkAdvisory(page, app) {
+  // Refuse to exercise the button unless this process uses our throwaway home.
+  assert.equal(await app.evaluate(() => process.env.HOME), home);
+  await page.locator("[data-activity-open]").click();
+  await page.locator('[data-progress-tab="advisory"]').click();
+  await page.getByRole("button", { name: "Preview assessment" }).click();
+  await page.locator("[data-advisory-preview]").waitFor();
+  await page.getByText("Guide summaries", { exact: false }).first().click();
+  await page.getByText("The input border becomes lighter.", { exact: true }).last().waitFor();
+  assert(!existsSync(usageLog));
+  await page.getByRole("button", { name: "Start assessment" }).click();
+  try {
+    await page.locator('[data-assessment-state="complete"]').waitFor();
+    const results = page.locator("[data-advisory-results]");
+    await results.getByText(/The corner radius changes to 8px/).waitFor();
+    await results.getByText(/Unexplained in the summaries/).click();
+    await results.getByText("Neither summary mentions the radius.").waitFor();
+    await results.getByRole("button", { name: "Disagree" }).click();
+    await results.getByRole("button", { name: "Disagreed · Undo" }).waitFor();
+    await page.locator('[data-progress-tab="activity"]').click();
+    await page.locator('[data-progress-tab="advisory"]').click();
+    await page.getByRole("button", { name: "Disagreed · Undo" }).waitFor();
+    assert.deepEqual(
+      readFileSync(usageLog, "utf8").trim().split("\n"),
+      ["inventory", "comparison", "editor"].flatMap((stage) => [
+        "open",
+        "initialize",
+        "get_settings",
+        "mcp_status",
+        "get_usage",
+        stage,
+      ]),
+    );
+    console.log(
+      "Verified local-only preview, three isolated SDK sessions using a fake executable, cited gaps and private disagreement.",
+    );
+  } catch (error) {
+    console.log(
+      "Disposable advisory output",
+      await page.locator("[data-advisory]").allTextContents(),
+      existsSync(usageLog) && readFileSync(usageLog, "utf8"),
+    );
+    throw error;
+  }
+}
 async function launch(fixture, expectJobs = []) {
   const profile = fixture ? join(profiles, "cases", fixture.caseId) : join(profiles, "profile");
   const local = fixture ? { ...env, REVDOC_RC_CASE: fixture.caseId } : env;
@@ -79,6 +126,7 @@ async function launch(fixture, expectJobs = []) {
     await page.locator("[data-card-open]").first().click();
     await page.locator("#pane-review").waitFor();
     await page.getByText("Input border contrast", { exact: true }).first().waitFor();
+    if (fixture.mode === "blind") await checkAdvisory(page, app);
   }
   assert.deepEqual(errors, []);
   assert.deepEqual(jobs(profile), expectJobs);
@@ -127,6 +175,16 @@ try {
       );
   }
   console.log("Verified dependency tree, native speech library and absence of lab entry points outside checkout.");
+  assert.ok(existsSync(join(dist, "server", "advisory.mjs")));
+  assert.ok(!existsSync(join(packageRoot, "scripts/verify/advisory-fixture.mjs")));
+  const bin = join(home, ".local", "bin");
+  mkdirSync(bin, { recursive: true });
+  const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  writeFileSync(
+    join(bin, "claude"),
+    "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(join(root, "scripts/verify/advisory-fixture.mjs")) + "\n",
+    { mode: 0o700, flag: "wx" },
+  );
   const guide = lab("create", "guide");
   const blind = lab("create", "blind");
   const plan = lab("plan", blind.caseId);

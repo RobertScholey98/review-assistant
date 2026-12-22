@@ -19,7 +19,10 @@ function eventKey(event: ReviewsEvent): string {
 /** What changed: a review, the list, or the news that T3 gave a thread of this kind a worktree it did not ask for. */
 export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId } | { readonly kind: "reviews" } | { readonly kind: "worktree"; readonly thread: UnaskedThread };
 
+export type AdvisoryFactory = (ctx: ReviewContext) => import("../assessment/advisoryTypes").AdvisoryService;
+
 export type ReviewsOptions = {
+  readonly advisory?: AdvisoryFactory;
   readonly recovery?:{pauseRequests?:boolean;disableHeadings?:boolean;classicActivity?:boolean};
   readonly dbPath: string;
   readonly sharedCase?: boolean;
@@ -50,6 +53,7 @@ export class ReviewContext {
    * waits for the next one.
    */
   readonly #unasked = new Map<UnaskedClass, { readonly thread: UnaskedThread; said: boolean }>();
+  readonly advisory?: import("../assessment/advisoryTypes").AdvisoryService;
   readonly recovery:NonNullable<ReviewsOptions["recovery"]>;
   readonly store: Store;
   readonly git: Git;
@@ -61,10 +65,11 @@ export class ReviewContext {
     return this.#closed;
   }
 
-  constructor(options: Pick<ReviewsOptions, "dbPath" | "sharedCase" | "git" | "now" | "log" | "recovery">) {
+  constructor(options: Pick<ReviewsOptions, "advisory" | "dbPath" | "sharedCase" | "git" | "now" | "log" | "recovery">) {
     this.recovery=options.recovery??{};
     this.store = new Store(options.dbPath, options.sharedCase);
     this.git = options.git ?? new Git();
+    this.advisory = options.advisory?.(this);
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((line) => console.error(line));
   }
@@ -170,6 +175,7 @@ export class ReviewContext {
   }
 
   close(): void {
+    this.advisory?.close();
     this.#closed = true;
     this.#listeners.clear();
   }

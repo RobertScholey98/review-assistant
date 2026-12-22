@@ -9,7 +9,7 @@ export type Evidence = {
   patch?: string;
   blocks: (Omit<ChangeMap["blocks"][number], "key"> & { id: string })[];
   metadata?: { id: string; changes: readonly string[] };
-  source?: { id: string; text: string };
+  source?: { id: string; text: string; partial?: true };
 };
 export type Snapshot = {
   git: ReviewedRevision;
@@ -34,12 +34,34 @@ export function permitted(path: string) {
   );
 }
 
+// Preserve every patch first. For long tip files, label disjoint windows
+// explicitly so an omitted consumer can never be mistaken for absent code.
+function windows(text: string, entry: Evidence) {
+  const lines = text.split("\n");
+  const slices: string[] = [];
+  let end = 0,
+    shift = 0;
+  for (const { before, after, boundary } of entry.blocks) {
+    // A pure deletion has only an old-side boundary. Adjust for earlier
+    // insertions and deletions before looking up tip context.
+    const first = after?.first ?? boundary + shift;
+    const start = Math.max(end, first - 31);
+    const next = Math.min(lines.length, (after?.last ?? first) + 30);
+    shift += (after ? after.last - after.first + 1 : 0) - (before ? before.last - before.first + 1 : 0);
+    if (next <= start) continue;
+    slices.push(`[lines ${start + 1}–${next}]\n` + lines.slice(start, next).join("\n"));
+    end = next;
+  }
+  return slices.join("\n");
+}
+
 export async function snapshot(
   git: Git,
   repo: string,
   pinned: ReviewedRevision,
   paths: readonly string[],
   requests: Snapshot["requests"],
+  contextMode: "full" | "windows" = "full",
 ): Promise<{ data: Snapshot; changeSet: string }> {
   const { mergeBase, tipSha } = pinned;
   const [files, before, after] = await Promise.all([
@@ -63,7 +85,7 @@ export async function snapshot(
         if (allowed.has(path.slice(0, i))) directories.add(path.slice(0, i));
       }
     }
-  let remaining = 48000;
+  let remaining = contextMode === "windows" ? 90000 : 48000;
   const context: { entry: Evidence; source: NonNullable<Evidence["source"]> }[] = [];
   const changed = new Map(files.map((file) => [file.path, file]));
   const renamed = new Set(files.flatMap((f) => (f.from ? [f.from] : [])));
@@ -135,6 +157,14 @@ export async function snapshot(
   // Allocate patch evidence first. A changed dependency may still have an
   // unchanged consumer well beyond the three lines of Git context.
   for (const { entry, source } of context) {
+    if (contextMode === "windows" && source.text.length > 6000 && entry.blocks.length) {
+      const clipped = windows(source.text, entry);
+      if (clipped && clipped.length < source.text.length) {
+        source.text = clipped;
+        source.partial = true;
+        limits.add(entry.path + " has only local context around edits. Distant consumers remain unchecked.");
+      }
+    }
     const cost = JSON.stringify({ source }).length;
     if (cost > remaining) limits.add(entry.path + " has incomplete source context. Check consumers directly.");
     else {

@@ -504,6 +504,18 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const parsed = parseBody(z.strictObject({chain:chainN}), body);
         return parsed.ok ? service.fixPreview(id,parsed.data.chain) : parsed;
       }),
+      advisory: withReview(async (id, { body }) => {
+        if (!service.advisory) return { ok: false, error: { code: "not_found", message: "Advisory is unavailable in this build." } };
+        const model = z.enum(["sonnet", "opus"]);
+        const parsed = parseBody(z.discriminatedUnion("kind", [
+          z.strictObject({ kind: z.literal("status") }),
+          z.strictObject({ kind: z.literal("preview"), model }),
+          z.strictObject({ kind: z.literal("start"), model, token: z.uuid() }),
+          z.strictObject({ kind: z.literal("stop"), run: z.uuid() }),
+          z.strictObject({ kind: z.literal("disagree"), run: z.uuid(), slot: z.number().int().min(1).max(3), value: z.boolean() }),
+        ]), body);
+        return parsed.ok ? service.advisory.handle(id, parsed.data) : parsed;
+      }),
       advice: withReview(async (id, { body }) => {
         const parsed = parseBody(z.union([
           z.strictObject({key:z.string().regex(/^[a-f0-9]{32}$/)}),

@@ -14,7 +14,7 @@ type EventListeners = {
 };
 
 type Client = ReturnType<typeof createApi>;
-type Optional = "models" | "adaptWriting" | "dismissAdaptation" | "advice";
+type Optional = "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory";
 export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
@@ -108,6 +108,7 @@ export function createApi(token: string) {
     adaptWriting: (id: ReviewId, insight: number, open: ItemId | null) => call(ui.adaptWriting(id, { insight, open })),
     dismissAdaptation: (id: ReviewId, item: ItemId) => call(ui.dismissAdaptation(id, { item })),
     fixPreview: (id: ReviewId, chain: ChainN) => call(ui.fixPreview(id, { chain })),
+    advisory: bind(ui.advisory),
     advice: bind(ui.advice),
     suggestDraft: (id: ReviewId, token: string) => call(ui.suggestDraft(id, { token })),
     finish: (id: ReviewId, token: string) => call(ui.finish(id, { token })),

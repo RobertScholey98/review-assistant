@@ -32,6 +32,7 @@ type Settings = {
 };
 
 type Collections = {
+  advisory: import("../assessment/advisory").AdvisoryRecord;
   observationStudy: import("../assessment/study").StudyRecord;
   observationInput: { digest: string; characters: number; correction?: string };
   observation: import("../assessment/observation").ObservationRecord;

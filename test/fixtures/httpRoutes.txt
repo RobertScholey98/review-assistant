@@ -51,6 +51,7 @@ POST ui json /v1/ui/reviews/([^/]+)/actions
 POST ui json /v1/ui/reviews/([^/]+)/adapt
 POST ui json /v1/ui/reviews/([^/]+)/adapt/dismiss
 POST ui json /v1/ui/reviews/([^/]+)/advice
+POST ui json /v1/ui/reviews/([^/]+)/advisory
 POST ui json /v1/ui/reviews/([^/]+)/agent
 POST ui json /v1/ui/reviews/([^/]+)/asks
 POST ui json /v1/ui/reviews/([^/]+)/assignments

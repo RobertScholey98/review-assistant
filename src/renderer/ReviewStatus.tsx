@@ -9,7 +9,7 @@ import ReviewProgress from "./progress/ReviewProgress";
 import type { Verify } from "./progress/Status";
 import type { Target } from "./progress/model";
 
-export type Tab = "status" | "activity";
+export type Tab = "status" | "activity" | "advisory";
 export type StatusProps = {
   review: ReviewView;
   checkpoint: ContentsGroup | null;

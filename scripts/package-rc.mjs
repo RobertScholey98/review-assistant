@@ -40,6 +40,7 @@ try {
   for (const script of ["runtime/build.mjs", "scripts/build.mjs"]) {
     execFileSync(process.execPath, [script], { cwd: stage, stdio: "inherit" });
   }
+  execFileSync(process.execPath, ["scripts/build.mjs", "advisory"], { cwd: stage, stdio: "inherit" });
   const { afterPack } = await import(pathToFileURL(join(stage, "scripts/after-pack.mjs")).href);
   if (check) {
     console.log("Built candidate inputs from Git archive", commit);

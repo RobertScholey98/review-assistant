@@ -20,6 +20,7 @@ export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
   readonly home?: string;
   readonly sharedCase?: boolean;
+  readonly advisory?: import("../core/review/context").AdvisoryFactory;
   readonly bridge?: AgentRuntime;
   /** How the service reads git, for tests that hold a reading back or fail one. */
   readonly git?: Git;
@@ -81,6 +82,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       disableHeadings:process.env.REVIEW_DISABLE_HEADINGS==="1",
       classicActivity:process.env.REVIEW_CLASSIC_ACTIVITY==="1",
     },
+    advisory: options.advisory,
     dbPath: dbFile(home),
     sharedCase: options.sharedCase,
     blobsDir: blobsDir(home),

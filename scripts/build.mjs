@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +14,7 @@ const nodeEntry = (entry, out) => () =>
     platform: "node",
     target: "node22",
     packages: "external",
+    external: ["../server/advisory.mjs"],
     logLevel: "error",
   });
 
@@ -54,7 +56,7 @@ const electronMain = () =>
     target: "node22",
     packages: "external",
     // Keep the speech worker as an adjacent ESM file, loaded only for dictation.
-    external: ["./speech.mjs"],
+    external: ["./speech.mjs", "../server/advisory.mjs"],
     define: { "import.meta.url": "__import_meta_url" },
     banner: { js: 'const __import_meta_url = require("node:url").pathToFileURL(__filename).href;' },
     logLevel: "error",
@@ -77,7 +79,19 @@ export const targets = {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const names = process.argv.slice(2);
+  if (!names.length || names.includes("server")) rmSync(root + "/dist/server/advisory.mjs", { force: true });
   for (const name of names.length > 0 ? names : Object.keys(targets)) {
+    // Only the marked RC ships the assessor, SDK and JSON tree parser.
+    if (name === "advisory") {
+      await build({
+        entryPoints: [root + "/src/server/advisory.mts"],
+        outfile: root + "/dist/server/advisory.mjs",
+        bundle: true, platform: "node", format: "esm", target: "node22",
+        mainFields: ["module", "main"],
+        banner: { js: 'import {createRequire as __requireAdvisory} from "node:module"; const require=__requireAdvisory(import.meta.url);' },
+      });
+      continue;
+    }
     const target = targets[name];
     if (target === undefined) throw new Error(`unknown build target ${name}; known: ${Object.keys(targets).join(", ")}`);
     await target();

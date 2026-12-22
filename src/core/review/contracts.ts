@@ -74,6 +74,7 @@ export type ReviewListing = ReviewSummary & {
 };
 
 export type ReviewView = {
+  readonly advisoryAvailable?: true;
   readonly classicActivity?:boolean;
   readonly requestsPaused?:boolean;
   readonly fixAccepted?: import("../decisions/fixTypes").FixAccepted;
