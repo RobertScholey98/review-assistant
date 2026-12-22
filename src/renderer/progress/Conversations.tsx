@@ -34,10 +34,10 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
       }
       const r = await api.act(review.review.id, { kind: "send_round", operation:crypto.randomUUID(),batchToken: review.batchToken });
       if (!r.ok) { setError(progressLabel(r.error.message)); return false; }
-      setNotice("Follow the requests in Activity.");
+      setNotice("Follow the requests in Work.");
       return true;
     } catch {
-      setError("Couldn’t confirm the send. Check Activity before trying again.");
+      setError("Couldn’t confirm the send. Check Work before trying again.");
       return false;
     } finally {
       p.refresh();

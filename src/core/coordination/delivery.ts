@@ -377,7 +377,7 @@ export class Delivery {
       if(denied || this.#store.records.get(a.review,"settings","ownership")==="peer")
         return this.#book.hold(a.id,"checkout",denied??"Only the author can send changes.");
       if(this.#book.waitsFor(a.id).length || this.#book.ledger.scopeChange(a.id))
-        return this.#book.hold(a.id,"checkout","The requested work or a prerequisite changed. Check the updated scope in Activity before continuing.");
+        return this.#book.hold(a.id,"checkout","The requested work or a prerequisite changed. Check the updated scope in Work before continuing.");
       const accounted = this.#book.accounted(a.id, last.dirty);
       const own = new Set(accounted.filter(f => f.own).map(f => f.path));
       const prompt = [
@@ -642,9 +642,9 @@ export class Delivery {
     if (a === null || a.review !== review.id) return fail("not_found", `review ${review.id} has no assignment ${action.assignment}`);
     switch (action.kind) {
       case "acknowledge":
-        return this.#book.acknowledge(a.id, action.note, action.expected) ? this.#after(a.checkout, a.review) : fail("invalid_action", "Only the current assignment whose writer stopped can be closed as it is. Refresh Activity.");
+        return this.#book.acknowledge(a.id, action.note, action.expected) ? this.#after(a.checkout, a.review) : fail("invalid_action", "Only the current assignment whose writer stopped can be closed as it is. Refresh Work.");
       case "cancel":
-        return this.#book.cancel(a.id, action.expected) ? this.#after(a.checkout, a.review) : fail("invalid_action", "This assignment changed, has a writer, may have one, or is over. Refresh Activity.");
+        return this.#book.cancel(a.id, action.expected) ? this.#after(a.checkout, a.review) : fail("invalid_action", "This assignment changed, has a writer, may have one, or is over. Refresh Work.");
       case "check":
         await this.#inLane(a.checkout, () => this.#check(a.id));
         return this.#after(a.checkout, a.review);
@@ -665,7 +665,7 @@ export class Delivery {
     const done = await this.#inLane(checkout, async (): Promise<Result<null>> => {
       if (word.attempt !== undefined && word.attempt !== this.#book.attempts(id).at(-1)?.n) return fail("invalid_action", "This assignment was sent again since you looked. Check it once more.");
       if (!this.#book.current(id, word.expected))
-        return fail("invalid_action", "The assignment changed. Check the latest attempt in Activity.");
+        return fail("invalid_action", "The assignment changed. Check the latest attempt in Work.");
       let now = this.#book.assignment(id);
       if (now?.state === "unknown" || now?.state === "attention") now = await this.#check(id);
       if (now?.state === "unknown") {
@@ -708,14 +708,14 @@ export class Delivery {
       if (this.#host.closed()) return fail("unavailable", "revdoc is closing.");
       const destination = word.destination ?? now;
       if (destination.branch !== review.tip || destination.checkout !== home || this.#store.review(review.id)?.tip !== review.tip)
-        return fail("invalid_action", "The destination changed. Check the branch and checkout in Activity before retrying.");
+        return fail("invalid_action", "The destination changed. Check the branch and checkout in Work before retrying.");
       if (this.#book.ledger.nothingToRepeat(id))
         return fail("invalid_action", "There is no outstanding part to send. Inspect the report and acknowledge the result.");
       if (!this.#store.transaction(() => {
         if (!checked || !this.#book.current(id, checked) || !this.#book.requeue(id, fresh, word.scopeToken)) return false;
         this.#book.rehome(id, home, review.tip);
         return true;
-      })) return fail("invalid_action", "The scope or prerequisite changed. Review the assignment in Activity before continuing.");
+      })) return fail("invalid_action", "The scope or prerequisite changed. Review the assignment in Work before continuing.");
       return ok(null);
     });
     if (done.ok) this.#after(this.#book.assignment(id)?.checkout ?? checkout, review.id);

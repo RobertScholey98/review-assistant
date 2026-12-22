@@ -19,7 +19,7 @@ export function ReplySession({ session }: { session: ReviewSession }) {
   if (!session.agent) return null;
   const provider = providerName(session.agent.provider);
   if (!onSession) return <span>{provider}</span>;
-  const description = "Open in Activity · " + agentLabel(session.agent);
+  const description = "Open in Work · " + agentLabel(session.agent);
   return <Hint label={description} side="top">
     <Button type="button" size="icon-xs" variant="ghost"
       data-reply-session={session.key} data-reply-provider={session.agent.provider} aria-label={description}

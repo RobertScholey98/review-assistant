@@ -160,7 +160,7 @@ export class ReviewActions {
       if (busy) return fail("invalid_action", "Stop active assignments before archiving this review.");
       if ((this.#ctx.store.coordination.sessions().some((s) => s.review === id)
         || this.#host.sessions.list(id).some(sessionBusy) || this.#ctx.store.threads(id).some((t) => t.state === "starting")))
-        return fail("invalid_action", "A session is still active. Open Activity to finish or stop it before archiving.");
+        return fail("invalid_action", "A session is still active. Open Work to finish or stop it before archiving.");
       await this.#host.verification.stopFor(id);
       this.#ctx.store.transaction(() => {
         this.#ctx.store.records.set(id, "settings", "authorityEpoch", (this.#ctx.store.records.get(id, "settings", "authorityEpoch") ?? 0) + 1);
@@ -249,7 +249,7 @@ export class ReviewActions {
     retry_round: (review, project, action) => {
       const tasks = this.#ctx.store.coordination.assignments(review.id, action.round);
       if (tasks.length && digest(tasks.flatMap(a => a.expected ?? [])) !== digest(action.expected ?? []))
-        return fail("invalid_action", "The assignment changed. Check the latest attempt in Activity.");
+        return fail("invalid_action", "The assignment changed. Check the latest attempt in Work.");
       return this.#host.rounds.act(review, project, action);
     },
     send_sync: (review, project, action) => this.#host.rounds.act(review, project, action),

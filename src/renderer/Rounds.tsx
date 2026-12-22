@@ -15,10 +15,9 @@ import { retryBlocked, roundGroups, roundsLook, underwayLine, underwayRounds, un
 import { useBusy, useSay } from "./hooks";
 import { TONE_TEXT, type Tone } from "./status";
 import type { Api } from "./api";
-import { activityWaiting, pendingEntries, retryPlanning, writeBlocked, type Target } from "./progress/model";
+import { pendingEntries, retryPlanning, writeBlocked, type Target } from "./progress/model";
 import { ModelPreferences } from "./planning/ModelPicker";
 import { agentLabel, progressLabel, providerName } from "./progress/labels";
-import { appearsActive } from "./progress/session";
 import { commentLabel, requestOutcome, workTitle } from "./progress/work";
 import { checkBatch, useBatch } from "./progress/useBatch";
 import type { Act } from "./api";
@@ -96,7 +95,7 @@ function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1, pending = fal
   );
 }
 
-/** Requests and Activity stay at the right edge when a private batch is ready to send. */
+/** Requests and Work stay at the right edge when a private batch is ready to send. */
 export function RoundsControls({ review, act, onChain, api, onRefresh, onActivity }: {
   review: ReviewView; act: Act; api?: Api; onRefresh?: () => void;
   onActivity?: (target?: Target) => void;
@@ -139,14 +138,6 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const failed = routing?.state === "failed";
   const retry = retryPlanning(review);
   const retryAll = retry && !retry.only && !retry.plan;
-  const decisions = [...review.chains,...review.itemChains].reduce((sum,c)=>{
-    const active=c.parts?.filter(p=>p.state==="open")??[];
-    if(active.length) return sum+active.filter(p=>["done","legacy","cancelled"].includes(p.delivery)).length;
-    return sum+Number(c.state==="waiting" || !!c.ask?.clarification);
-  },0);
-  const waiting = activity && !settled ? activityWaiting(review)+decisions : 0;
-  const running = activity ? review.sessions?.filter(appearsActive).length ?? 0 : 0;
-  const detail = waiting ? waiting + (waiting === 1 ? " needs input" : " need input") : running ? running + " running" : "";
   const recovery = underway.some(round => roundRetries(round.status) && !review.coordination?.assignments.some(a => a.round === round.n));
   const showBatch = !activity || requests > 0 || failed || recovery || !!problem;
   const glyph = TRIGGER_LOOK[failed ? "retry" : look.kind];
@@ -184,7 +175,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
       const accepted = await act({...(original ?? {kind:"send_round",...(guidance ? {plan:guidance} : {})}),
         batchToken:review.batchToken,operation:operation.current.id});
       if(accepted) operation.current=null;
-      if (accepted) say("Planning requests. Follow progress in Activity.");
+      if (accepted) say("Planning requests. Follow progress in Work.");
       return accepted;
     });
   const planToken = api?.advice && requests > 0 && !blocked && review.batchToken;
@@ -244,10 +235,10 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           {!activity && sendButton}
         </div>
         <PopoverContent size={activity && requests ? "lg" : "md"} align="end" data-rounds-popup>
-          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={(review.ownership === "peer" ? "Feedback stays private. Copy it from Activity when ready."
+          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={(review.ownership === "peer" ? "Feedback stays private. Copy it from Work when ready."
               : sharing ? `Writers can commit locally and read ${sharing}.`
               : requests ? "The orchestrator checks requests against open work. Writers can commit locally."
-                : "Writers can commit fixes locally. Open Activity to follow their work.")} />
+                : "Writers can commit fixes locally. Open Work to follow progress.")} />
           {!!requests && planner && review.ownership !== "peer" && (
             <p className="text-xs text-fg-muted wrap-anywhere" data-batch-orchestrator>
               Review orchestrator · {agentLabel(planner)}
@@ -326,7 +317,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                         <History aria-hidden />{groups.length === 1 ? "View work" : workTitle(review, a)} · {a.requests.length} {a.requests.length === 1 ? "request" : "requests"}
                       </Button>)}
                     </div> : <p className="text-xs text-fg-muted" data-round-next>
-                      Open Activity to inspect each request group and resume unfinished work.
+                      Open Work to inspect each request group and resume unfinished work.
                     </p>)}
                     {!groups.length && round.status.kind === "unsent" && (
                       <p className="text-xs text-danger wrap-anywhere" data-underway-reason>
@@ -348,16 +339,15 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
             </section>
           )}
           {activity && <Button variant="ghost" size="choice" onClick={() => activity()} data-rounds-activity>
-            <History aria-hidden />Open Activity
+            <History aria-hidden />Open Work
           </Button>}
         </PopoverContent>
       </Popover>}
       {activity ? (
-        <Hint label={waiting ? "Activity needs your input" : "Follow work in Activity"} side="left">
-          <Button ref={activityButton} variant="ghost" onClick={() => activity()} aria-label={detail ? "Activity · " + detail : "Activity"} aria-haspopup="dialog" data-activity-open>
-            {waiting ? <CircleAlert className="text-warning" aria-hidden /> : <History aria-hidden />}
-            <span>Activity</span>
-            {detail && <span className="text-xs tabular-nums" data-activity-count>· {detail}</span>}
+        <Hint label="Review work" side="left">
+          <Button ref={activityButton} variant="ghost" onClick={() => activity()} aria-label="Work" aria-haspopup="dialog" data-activity-open>
+            <History aria-hidden />
+            <span>Work</span>
           </Button>
         </Hint>
       ) : null}

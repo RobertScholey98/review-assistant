@@ -342,7 +342,7 @@ export function ActivityButton({ api, review, thread }: { api: Api; review: Revi
   const title = progressLabel(thread.title);
   return (
     <>
-      <Button variant="ghost" size="xs" onClick={() => setOpen(true)} aria-label={`Activity for ${title}`}>Activity</Button>
+      <Button variant="ghost" size="xs" onClick={() => setOpen(true)} aria-label={`Work for ${title}`}>Work</Button>
       {open && <Dialog open onOpenChange={setOpen}>
         <DialogContent aria-describedby={undefined} data-session-activity>
           <DialogHeader heading="Session activity" />

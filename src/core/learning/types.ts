@@ -67,7 +67,7 @@ export type Delivered = {
   readonly base: string;
   readonly partial: boolean;
   readonly citations?: readonly AnswerCitation[];
-  /** Review-scoped Activity handle. Older answers have no durable link to their session. */
+  /** Review-scoped Work handle. Older answers have no durable link to their session. */
   readonly session?: string;
 };
 

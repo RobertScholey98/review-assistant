@@ -14,7 +14,7 @@
 [data-topbar] [data-header-actions] { gap: var(--spacing-2); }
 [data-topbar][data-sidebar-state=expanded] [data-progress] { display: none; }
 
-/* The pending batch appears to the left of Activity and Verify. */
+/* The pending batch appears to the left of Work and Verify. */
 [data-work-panels] {
   background: color-mix(in oklab, var(--card) 68%, var(--app));
   box-shadow: inset 0 0 0 1px var(--border);
@@ -38,7 +38,11 @@
   [data-header-actions] [data-progress] { display: none; }
   [data-send-detail] { display: none; }
 }
+@media (max-width: 62rem) {
+  [data-activity-label] { display: none; }
+}
 @container review-bar (max-width: 62rem) {
+  [data-activity-label] { display: none; }
   [data-work-panels] [data-status-open] span { display: none; }
   [data-work-panels] [data-status-open] { width: var(--spacing-7); }
   [data-header-actions] button {
@@ -54,7 +58,6 @@
    Leave room for the review, Send count and private context at every zoom. */
 @container review-bar (max-width: 736px) or (max-width: 38rem) {
   [data-window-start] [data-mark] { display: none; }
-  [data-header-actions] [data-activity-count] { display: none; }
   [data-header-actions] [data-rounds-menu] { width: var(--spacing-7); }
 }
 @container review-bar (max-width: 600px) or (max-width: 31rem) {

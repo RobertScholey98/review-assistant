@@ -44,8 +44,8 @@ export async function requestOpinion(api: Pick<Api, "advice">, review: ReviewId,
       input = { key: handle };
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
-    publish({ ...comparison, state: "failed", error: "Still waiting. Check Activity before trying again." });
+    publish({ ...comparison, state: "failed", error: "Still waiting. Check Work before trying again." });
   } catch {
-    publish({ ...comparison, state: "failed", error: "Connection interrupted. Check Activity." });
+    publish({ ...comparison, state: "failed", error: "Connection interrupted. Check Work." });
   }
 }

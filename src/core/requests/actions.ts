@@ -91,7 +91,7 @@ export function actOnPart(store: Store, id: ReviewId, action: PartAction, git: G
     }
     case "withdraw":
       if ((!pending && p.batch === null) || p.state !== "open")
-        return fail("invalid_action", "Withdraw only an unsent request. Check accepted work in Activity.");
+        return fail("invalid_action", "Withdraw only an unsent request. Check accepted requests in Work.");
       store.sends.cancel(id, p);
       book.transition(id, p, "withdrawn", at, "withdraw", { reason: action.reason });
       if (!same.some((o) => o.key !== p.key && o.state === "open")) store.records.set(id, "withdrawal", p.chain + "/" + p.seq, { at });
@@ -101,7 +101,7 @@ export function actOnPart(store: Store, id: ReviewId, action: PartAction, git: G
       if (p.state !== "open" || !stopped.has(p.delivery) || (p.delivery === "legacy" && outer.blocked))
         return fail("invalid_action", "Send or withdraw pending requests and wait for the writer to stop before resolving.");
       if (p.delivery === "attention" || p.delivery === "unsent")
-        return fail("invalid_action", "Reconcile the stopped assignment in Activity first.");
+        return fail("invalid_action", "Reconcile the stopped assignment in Work first.");
       book.transition(id, p, "resolved", at, "resolve", { reason: action.reason });
       approve = true;
       break;

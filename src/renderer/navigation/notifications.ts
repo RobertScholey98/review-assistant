@@ -24,7 +24,7 @@ export type Target = {
   /** Back from inspecting another review's writer reopens the interrupted test suite. */
   returnToTests?: boolean;
 };
-export type Fact = { key: string; kind: Kind; title: string; detail: string; target: Target; origin?: string; comment?: string; question?: string };
+export type Fact = { key: string; at?: string; previousKey?: string; kind: Kind; title: string; detail: string; target: Target; origin?: string; comment?: string; question?: string };
 export type Group = Omit<Fact, "key"> & { keys: string[]; choices?: Fact[] };
 
 const labels: Record<Kind, string> = {
@@ -45,7 +45,18 @@ function replyQuestion(review: ReviewView, chain: Pick<ChainView, "n" | "anchor"
 
 /** Only event identities are persisted. Text and destinations come from the current review. */
 export function statusFacts(review: ReviewView): Fact[] {
+  return collectFacts(review, "status");
+}
+
+/** A notification names one event. Conversation history survives subsequent
+ * answers and decisions. Operational notices last while their source exists. */
+export function activityFacts(review: ReviewView): Fact[] {
+  return collectFacts(review, "activity");
+}
+
+function collectFacts(review: ReviewView, purpose: "status" | "activity"): Fact[] {
   if (review.review.settledAt !== null) return [];
+  const feed = purpose === "activity";
   const facts: Fact[] = [];
   const label = privateLabel;
   const items = new Map(review.items.map((item) => [item.id, item]));
@@ -54,6 +65,7 @@ export function statusFacts(review: ReviewView): Fact[] {
   const work = returnedWork(review);
   const changed = new Set<ItemId>();
   const questions = new Set<ChainN>();
+  const clarificationKeys = new Map<ChainN, string>();
   const destination = (id?: ItemId): Target => id && items.has(id)
     ? { page: { kind: "item", item: id } } : { page: overview, status: true };
   const conversation = (n: ChainN, seq?: number): Target => {
@@ -90,27 +102,69 @@ export function statusFacts(review: ReviewView): Fact[] {
   for (const event of review.attention ?? []) {
     if (event.kind === "changed" && event.item && covered.get(event.item)?.has(event.detail)) continue;
     if (event.kind === "changed" && event.item) changed.add(event.item);
-    if (event.kind === "question" && event.chain) questions.add(event.chain);
+    if (event.kind === "question" && event.chain) {
+      const chain = chains.get(event.chain);
+      // A clarification is already a reply, even after someone answers it.
+      if (feed && chain?.entries.some(e => e.kind === "reply" && e.seq === chain.ask?.clarification?.reply)) {
+        clarificationKeys.set(chain.n, JSON.stringify([event.kind, event.id, event.at]));
+        continue;
+      }
+      questions.add(event.chain);
+    }
     const target = resolve(event);
     const origin = target.page.kind === "item" ? items.get(target.page.item)?.title : undefined;
+    if (feed && event.target) {
+      const source = event.target;
+      const session = source.kind === "session" && review.sessions?.find(s => s.key === source.key);
+      const title = source.kind === "session" ? (session && session.pending ? "A session is waiting for a response" : "A session lost connection")
+        : source.kind === "release" ? "A writer may still have access"
+        : source.kind === "agent" ? "The writer stopped before publishing the review"
+        : event.title === "Conflicting requests" ? event.title : "A request has an update";
+      facts.push({
+        key: JSON.stringify([event.kind, event.id, event.at]), kind: event.kind, at: event.at,
+        title, detail: session ? label(session.title) : "Work", target,
+      });
+      continue;
+    }
     facts.push({
-      key: JSON.stringify([event.kind, event.id, event.at]), kind: event.kind,
+      key: JSON.stringify([event.kind, event.id, event.at]), kind: event.kind, at: event.at,
       title: label(event.title), detail: target.file ?? label(event.detail), target,
       ...(origin && { origin: label(origin) }),
     });
   }
   for (const chain of chains.values()) {
-    // Clarifications are waiting replies too. Dismissing one must not uncover a duplicate.
-    if (questions.has(chain.n)) continue;
-    const clarification = chain.ask?.clarification;
-    if (!clarification && chain.state !== "waiting") continue;
-    const latest = chain.entries.at(-1);
     const id = chain.anchor.kind === "review" ? null : chain.anchor.item;
     const item = id && items.get(id);
     const returned = work.get(chain.n);
+    const clarification = chain.ask?.clarification;
+    const context = item ? label(item.title) : id ? "Comment on a removed item" : "Review discussion";
+    if (feed) {
+      for (const entry of chain.entries) {
+        if (entry.kind !== "reply") continue;
+        const result = returned?.request.replySeq === entry.seq ? returned : undefined;
+        if (result?.kind === "working") continue;
+        if (result?.kind === "fix" && id) changed.add(id);
+        const kind = clarification?.reply === entry.seq ? "question" : result?.kind ?? "reply";
+        const previousKey = kind === "question" && clarificationKeys.has(chain.n)
+          ? clarificationKeys.get(chain.n) : kind !== "reply" ? JSON.stringify([kind, chain.n, entry.seq, entry.at]) : undefined;
+        const text = label(entry.text.slice(0, 512)).replace(/\s+/g, " ").trim();
+        const prompt = /^(?:done|fixed|yes|no|ok|okay)[.!]?$/i.test(text)
+          ? result?.request.text ?? replyQuestion(review, chain, entry.seq) : undefined;
+        facts.push({
+          // Classification can change after a follow-up. The reply identity cannot.
+          key: JSON.stringify(["reply", chain.n, entry.seq, entry.at]), previousKey, kind, at: entry.at,
+          title: prompt ? text + " · “" + label(prompt.slice(0, 160)) + "”" : text || "New reply",
+          detail: context, origin: context, target: conversation(chain.n, entry.seq),
+        });
+      }
+      continue;
+    }
+    // Clarifications are waiting replies too. Dismissing one must not uncover a duplicate.
+    if (questions.has(chain.n)) continue;
+    if (!clarification && chain.state !== "waiting") continue;
+    const latest = chain.entries.at(-1);
     if (returned?.kind === "working" && latest?.seq === returned.request.replySeq) continue;
     const kind = clarification ? "question" : returned?.kind === "working" ? "reply" : returned?.kind ?? "reply";
-    const context = item ? label(item.title) : id ? "Comment on a removed item" : "Review discussion";
     const subject = returned?.kind === "fix" ? returned.request.text
       : returned?.kind === "question" ? chain.entries.find(e => e.seq === returned.request.replySeq)?.text : latest?.text;
     const preview = subject ? label(subject.slice(0, 200)).replace(/\s+/g, " ").trim() : "";
@@ -141,11 +195,11 @@ export function statusFacts(review: ReviewView): Fact[] {
     const target = destination(item.id);
     const detail = label(item.title);
     if (item.approval.state === "stale" && !changed.has(item.id)) {
-      facts.push({ key: JSON.stringify(["stale", item.id, item.updatedAt, item.approval.at]), kind: "changed", title: "Changed since approval", detail, target });
+      facts.push({ key: JSON.stringify(["stale", item.id, item.updatedAt, item.approval.at]), at: item.updatedAt, kind: "changed", title: "Changed since approval", detail, target });
     }
     if (item.dive) {
       const asking = item.dive === "asking";
-      facts.push({ key: "learn:" + item.id + ":" + item.dive, kind: asking ? "question" : "failure", title: asking ? "Learn has a question" : "Learn needs attention", detail, target });
+      facts.push({ key: "learn:" + item.id + ":" + item.dive, at: item.updatedAt, kind: asking ? "question" : "failure", title: asking ? "Learn has a question" : "Learn needs attention", detail, target });
     }
   }
   for (const thread of review.threads) {
@@ -154,14 +208,14 @@ export function statusFacts(review: ReviewView): Fact[] {
         review.attention?.some(event => event.target?.kind === "agent" || event.target?.kind === "release")) continue;
     const item = thread.scope.kind === "item" && items.get(thread.scope.item);
     facts.push({
-      key: "failed:" + thread.n, kind: "failure", title: "A session couldn’t start", detail: label(item ? item.title : thread.title),
+      key: "failed:" + thread.n, at: review.sessions?.find(s => s.thread === thread.n)?.at, kind: "failure", title: "A session couldn’t start", detail: label(item ? item.title : thread.title),
       target: thread.scope.kind === "item" ? destination(thread.scope.item) : { page: overview },
     });
   }
   return facts;
 }
 
-/** Sections shared by the global inbox and "While you were away". */
+/** Groups belong only to "While you were away". */
 export const inboxSections = [
   { name: "Needs your attention", kinds: ["question", "request", "assignment", "failure"] },
   { name: "Fixes", kinds: ["fix"] },
@@ -192,7 +246,7 @@ export function groupedFacts(facts: Fact[], dismissed: unknown): Group[] {
     if (kind === "reply" && !facts.some(f => f.kind === "fix" || f.kind === "question")) {
       return [{ kind, title, keys, detail: rows.map(row => row.question || row.origin || row.detail).join(" · "), target: { page: { kind: "comments", filter: "waiting" } } }];
     }
-    // One batch, one notification. A shared destination opens directly. Otherwise
+    // One catch-up group per kind. A shared destination opens directly. Otherwise
     // let the reviewer choose the exact task without searching the whole Status page.
     const destination = JSON.stringify(first.target);
     if (rows.every(row => JSON.stringify(row.target) === destination)) {

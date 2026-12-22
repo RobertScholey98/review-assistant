@@ -394,9 +394,9 @@ export class Rounds {
     if (took !== null) this.#delivery.replied(took);
     this.#host.changed(id);
     // A chain-level reply cannot identify multiple entries. Preserve its words,
-    // leave credit open in Activity and avoid asking the writer to repeat it.
+    // leave credit open in Work and avoid asking the writer to repeat it.
     if (!report && (assigned.filter(r => r.chain === chain.n).length > 1 || assigned.some(r=>r.chain===chain.n && this.#coordination.ledger.forRequest(r).length>1))) warnings.push(issue("ambiguous_reply",
-      "Saved the reply. Several requests share this conversation. Leave them for the reviewer to reconcile in Activity.", { severity: "warning" }));
+      "Saved the reply. Several requests share this conversation. Leave them for the reviewer to reconcile in Work.", { severity: "warning" }));
     const owed = report?[]:chains.flatMap(({ n, facts }) => (n !== chain.n && (chainReply(facts, sent) === "owed" || assigned.some((request) => request.chain === n && this.#owes(request))) ? [n] : []));
     return ok({ review, warnings, owed, ...(assigned[0]?.assignment == null ? {} : { assignment: assigned[0].assignment }) });
   }

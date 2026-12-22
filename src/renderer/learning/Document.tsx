@@ -311,7 +311,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
         {doc.questions.filter((q) => q.state.kind !== "done").map((q) =>
           <div key={q.n} className="flex min-w-0 items-center gap-2 px-4 py-1.5 text-xs" data-learn-question={q.state.kind}>
             <span className="min-w-0 flex-1 wrap-anywhere">{questionTitle(q)} · {q.state.kind === "failed" ? <span className="text-danger">{privateProblem(q.state.error)}</span> :
-              q.state.kind === "blocked" ? "Needs input · Check Activity" : q.state.kind === "waiting" ? "Queued" : activeQuestion(q) ? "Writing · You can close Learn" : "Stopped"}</span>
+              q.state.kind === "blocked" ? "Needs input · Check Work" : q.state.kind === "waiting" ? "Queued" : activeQuestion(q) ? "Writing · You can close Learn" : "Stopped"}</span>
             {(activeQuestion(q) || !settled) && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void request({ kind: activeQuestion(q) ? "stop" : "retry", question: q.n })} data-learn-recovery={q.n}>{activeQuestion(q) ? "Stop" : "Retry"}</Button>}
           </div>)}
       </div>}

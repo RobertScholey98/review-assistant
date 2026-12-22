@@ -401,7 +401,7 @@ describe("a session that stopped without a result", () => {
     await app.poll(1);
     const stuck = () => {
       expect(app.lease).toMatchObject({ state: "unknown", session: R });
-      expect(app.row(thread)).toMatchObject({ status: "unreachable", error: expect.stringContaining("release it in Activity") });
+      expect(app.row(thread)).toMatchObject({ status: "unreachable", error: expect.stringContaining("release it in Work") });
     };
     stuck();
     expect(failure(await app.start())).toContain("may still have a writer");
@@ -701,7 +701,7 @@ describe("the whole service", () => {
       const held = stuck.coordination!.leases[0]!;
       expect(held).toMatchObject({ session: review, state: "unknown" });
       expect(stuck.attention).toContainEqual(expect.objectContaining({
-        id: "release/" + held.holder.id, title: "Check this session", detail: expect.stringContaining("release it in Activity"),
+        id: "release/" + held.holder.id, title: "Check this session", detail: expect.stringContaining("release it in Work"),
       }));
       expect(stuck.attention?.filter(a => a.id.startsWith("session/"))).toEqual([]);
       const action = { kind: "release_session", operation: held.holder.id, confirmedStopped: true } as const;

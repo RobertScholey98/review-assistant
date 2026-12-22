@@ -54,7 +54,7 @@ const CONFIRM_MS = 15_000;
 /** What the runtime says of a run whose session has stopped: it came out, it is still under way, or nothing can be told. */
 type Outcome = "over" | "open" | "lost";
 const LOST = "The session stopped, but the runtime can't say how its last run ended.";
-const CHECK = "Check that nothing is still writing in its checkout, then release it in Activity.";
+const CHECK = "Check that nothing is still writing in its checkout, then release it in Work.";
 
 /**
  * A review's private sessions. One that may write holds its checkout's lease from before its message leaves the app
@@ -553,7 +553,7 @@ export class ReviewSessions {
       this.#connection.set(saved.thread, "connected");
       if (read.data.session) {
         this.#controls.observe(key, read.data.session.requests);
-        // An open Activity panel can see a new question before the next poll.
+        // The Work panel can see a new question before the next poll.
         const { activeRun, runs } = read.data.session;
         if (saved.run && (activeRun ?? runs[0]?.id) === saved.run)
           this.#pendingCount(id, saved, read.data.thread.pendingRequestCount);

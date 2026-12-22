@@ -22,10 +22,10 @@ export function useAdvice(api: Api, review: ReviewView, job?: Advice): Answer {
         if (!result.ok) return set({busy:false,error:result.error.message});
         const {key, model, text} = result.data;
         if (text !== undefined) return set({busy:false, model, text});
-        if (Date.now() > deadline) return set({busy:false,error:"Still waiting. Check Activity before trying again."});
+        if (Date.now() > deadline) return set({busy:false,error:"Still waiting. Check Work before trying again."});
         set({busy:true,model});
         timer = setTimeout(() => void read({key}),1500);
-      } catch {if (!disposed) set({busy:false,error:"Connection interrupted. Check Activity."});}
+      } catch {if (!disposed) set({busy:false,error:"Connection interrupted. Check Work."});}
     }
     timer = setTimeout(() => void read(job),0);
     return () => {disposed=true;clearTimeout(timer);};

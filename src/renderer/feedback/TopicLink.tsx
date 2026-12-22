@@ -63,7 +63,7 @@ export function LinkedRequests({ item }: { item: ItemId }) {
                   </Button>
                 ))}
                 <Button size="xs" variant="ghost" onClick={() => topic(part.chain)}>
-                  Activity · {part.key}
+                  Work · {part.key}
                 </Button>
               </>
             )}

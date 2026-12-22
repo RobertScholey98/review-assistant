@@ -159,7 +159,7 @@ async function connect(): Promise<ApiInfo | Failure> {
 function writeHeaders(path: string, body: unknown): Result<Record<string, string>> {
   const token = process.env.REVIEW_WRITER_TOKEN;
   if (!token && process.env.REVIEW_MANAGED)
-    return { ok: false, error: { code: "invalid_action", message: "No writer grant for this run. Check Activity." } };
+    return { ok: false, error: { code: "invalid_action", message: "No writer grant for this run. Check Work." } };
   try {
     return { ok: true, data: { "x-review-grant": token || localSignature(reviewHome(), path, body) } };
   } catch {

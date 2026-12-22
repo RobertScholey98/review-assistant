@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FixPreview } from "../../src/core/decisions/fixTypes";
 import type { ChainN, ChainView, ItemId, ReviewView } from "../../src/core/types";
 import { changeVisits, fixForReply, matchesPreview, nextVisit, returnedWork } from "../../src/renderer/navigation/handback";
-import { groupedFacts, statusFacts } from "../../src/renderer/navigation/notifications";
+import { activityFacts, groupedFacts, statusFacts } from "../../src/renderer/navigation/notifications";
 
 const item = "alerts" as ItemId;
 const other = "email" as ItemId;
@@ -29,6 +29,17 @@ function view(extra: Record<string, unknown> = {}): ReviewView {
 }
 
 describe("returning work", () => {
+  it("keeps each reply in Activity after a follow-up and approval without changing its identity", () => {
+    const rows = activityFacts(view({ attention: [stale] }));
+    expect(rows).toMatchObject([{ kind: "fix", title: reply.text, target: { chain: n, seq: 2 } }]);
+    const history = activityFacts(view({ itemChains: [{ ...chain, state: "approved", entries: [request, reply, question, answer] }] }));
+    expect(history).toMatchObject([
+      { key: rows[0]!.key, title: reply.text, target: { chain: n, seq: 2 } },
+      { title: answer.text, target: { chain: n, seq: 4 } },
+    ]);
+    expect(history[1]!.key).not.toBe(history[0]!.key);
+  });
+
   it("routes a fix and a later side answer to their own entries in the same item", () => {
     const original = statusFacts(view())[0]!;
     const facts = statusFacts(view({ itemChains: [{ ...chain, entries: [request, reply, question, answer] }] }));
@@ -47,6 +58,7 @@ describe("returning work", () => {
     }
     const working = view({ coordination: { assignments: [{ state: "working", requests: [change] }] } });
     expect(statusFacts(working)).toEqual([]);
+    expect(activityFacts(working)).toEqual([]);
     const superseded = view({ itemChains: [{ ...chain, entries: [request, reply, { ...request, seq: 3 }, answer] }] });
     expect(returnedWork(superseded).size).toBe(0);
   });

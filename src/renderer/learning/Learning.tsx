@@ -76,7 +76,7 @@ export function Learning({ children, ...props }: Props & { children: ReactNode }
   return <LearnContext.Provider value={tools}>{children}{dialog}</LearnContext.Provider>;
 }
 
-/** Resume a document from Activity even when its original page is not mounted. */
+/** Resume a document from Work even when its original page is not mounted. */
 export function ResumeLearning({ n, dismiss, ...props }: Props & { n: LearnN; dismiss(): void }) {
   return useLearning(props, n, dismiss).dialog;
 }

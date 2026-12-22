@@ -13,7 +13,7 @@ export function sessionBusy(session: ReviewSession) {
 }
 
 /** The assignment poll can still report the permission the session just answered.
- * Project the receipt into Activity and attention only for the same attempt.
+ * Project the receipt into Work and attention only for the same attempt.
  * This cannot change the underlying assignment, retry plan or checkout hold. */
 export function withCurrentWriters(view: CoordinationView | null, sessions: readonly ReviewSession[]): CoordinationView | null {
   if (!view) return null;

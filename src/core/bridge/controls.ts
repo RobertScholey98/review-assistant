@@ -36,11 +36,11 @@ export class ControlHistory {
 
   async send(host: Host, id: ReviewId, key: string, action: SessionControl,
     deliver: () => Promise<Result<ControlAck>>): Promise<Result<ControlAck>> {
-    if (this.#pending.has(key)) return fail("invalid_action", "A response to this session is still being sent. Check Activity before trying again.");
+    if (this.#pending.has(key)) return fail("invalid_action", "A response to this session is still being sent. Check Work before trying again.");
     const request = action.action === "interrupt" ? null : reference(key, action.request);
     const before = host.store.records.get(id, space, key) ?? [];
     if (request && before.some(row => row.request === request && row.outcome === "recorded"))
-      return fail("invalid_action", "The provider already recorded a response to this request. Refresh Activity.");
+      return fail("invalid_action", "The provider already recorded a response to this request. Refresh Work.");
     const observed = request ? this.#seen.get(request) : undefined;
     const receipt: Stored = {
       request, action: action.action, at: host.at(), outcome: "unconfirmed",

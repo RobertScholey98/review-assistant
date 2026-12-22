@@ -54,7 +54,7 @@ export class SessionActions {
     const request=latest.data.session?.requests.find(r=>r.id===action.request);
     if(!request?.answerable || request.expected!==expected ||
       (control.action==="answer")!==(request.kind==="question"))
-      return fail("invalid_action","The run, request or affected work changed. Check the latest prompt in Activity.");
+      return fail("invalid_action","The run, request or affected work changed. Check the latest prompt in Work.");
     return this.#sessions.control(id, key, control);
   }
 

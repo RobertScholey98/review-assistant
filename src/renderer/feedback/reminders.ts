@@ -57,7 +57,7 @@ export function reminderLink(value: LinkedReminder, review: ReviewView) {
     : question.kind === "request" && question.round === null ? "Send the pending request"
     : assignment?.state === "queued" ? "Change queued"
     : assignment && ["working", "preparing", "dispatching"].includes(assignment.state) ? "Change in progress"
-    : assignment && ["held", "unsent", "unknown", "attention"].includes(assignment.state) ? "Check the request in Activity"
+    : assignment && ["held", "unsent", "unknown", "attention"].includes(assignment.state) ? "Check the request in Work"
     : question.kind === "ask" && question.delivery?.state === "sent" ? reasons.waiting
     : chain.state === "open" ? "Check the conversation" : reasons[value.reason];
   return { status, question, reply, chain, recovered: !!request?.recovered };

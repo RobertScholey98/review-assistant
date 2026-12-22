@@ -64,7 +64,16 @@ async function checkRuntime(profile, app) {
 async function checkAdvisory(page, app) {
   // Refuse to exercise the button unless this process uses our throwaway home.
   assert.equal(await app.evaluate(() => process.env.HOME), home);
-  await page.locator("[data-activity-open]").click();
+  const bell = page.getByRole("button", { name: /^Activity, [0-9]+ unread$/ });
+  await bell.click();
+  const feed = page.locator("[data-notification-list]");
+  await feed.waitFor();
+  assert.equal(await feed.locator("button:not([data-notification-open]), textarea, input").count(), 0);
+  assert.equal(await page.locator("[data-review-status]").count(), 0);
+  await page.keyboard.press("Escape");
+  await feed.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Work", exact: true }).first().click();
+  console.log("Verified the Activity feed opens separately from Work.");
   await page.locator('[data-progress-tab="advisory"]').click();
   await page.getByRole("button", { name: "Preview assessment" }).click();
   await page.locator("[data-advisory-preview]").waitFor();

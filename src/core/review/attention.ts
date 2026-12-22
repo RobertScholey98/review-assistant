@@ -56,12 +56,12 @@ export function reviewAttention(
       id: "release/" + held.holder.id, kind: "request", title: "Check this session",
       target: { kind: "release", operation: held.holder.id, sessionKey: session?.key },
       detail: session?.error ? session.title + " · " + session.error
-        : "A writer may still have access to this checkout. Check that it stopped, then release it in Activity.",
+        : "A writer may still have access to this checkout. Check that it stopped, then release it in Work.",
       at: held.since,
     });
   }
   for (const s of sessions) {
-    // A terminal failure is recorded in Activity. Any work still owed has its own assignment
+    // A terminal failure is recorded in Work. Any work still owed has its own assignment
     // or unanswered conversation. Historical failures must not permanently block a resolved review.
     if (!s.pending && !(s.status === "unreachable" && s.agent?.access !== "read-only" && !releaseKeys.has(s.key))) continue;
     attention.push({
@@ -78,7 +78,7 @@ export function reviewAttention(
       id: `assignment/${a.id}/${a.state}/${a.attempts.length}`, kind: "assignment",
       target: { kind: "assignment", id: a.id },
       title: a.hold?.kind === "conflict" ? "Conflicting requests" : "An assignment needs you",
-      detail: a.hold?.message ?? a.problem ?? "Open Activity to review the request.",
+      detail: a.hold?.message ?? a.problem ?? "Open Work to review the request.",
       at: a.hold?.createdAt ?? a.endedAt ?? a.attempts.at(-1)?.startedAt ?? a.createdAt,
     });
   }

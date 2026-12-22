@@ -231,7 +231,7 @@ export function JournalView({ progress: p }: { progress: Progress }) {
     (section === "files" ? !effects.length : !p.journal.events.length && !p.journal.older);
   return <section className="flex min-h-full min-w-0 flex-col gap-2 wrap-anywhere" data-journal>
     <div ref={header} className="flex flex-wrap items-center justify-between gap-2">
-      <nav aria-label="Review activity" data-activity-list>
+      <nav aria-label="Review work" data-activity-list>
         <h3 className="text-lg font-semibold tracking-tight">
           <button className="flex items-center gap-2 rounded-sm hover:text-accent focus-visible:outline-2 focus-visible:outline-ring"
             data-open-journal aria-pressed="true" onClick={focusSection}

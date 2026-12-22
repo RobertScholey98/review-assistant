@@ -2,10 +2,12 @@ import { ArrowRight, Bell, ChevronDown, House, Settings, X } from "lucide-react"
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
-import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Hint, HintAnchor } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../../core/types";
+import { Count } from "@/components/ui/count";
+import { ago, localTimestamp, useNow } from "../time";
 import { UpdateButton, type UpdateActions } from "../Update";
 import { arrowFocus } from "../arrowFocus";
 import { inboxSections, type Group, type Target } from "./notifications";
@@ -41,7 +43,7 @@ export function HeaderHints({ children }: { children: ReactNode }) {
 
 /** Dismissing a row removes the focused button. Stay within the same list or dialog. */
 function nextUpdate(button: HTMLElement) {
-  const layer = button.closest<HTMLElement>("[data-notification-list], [data-catch-up]");
+  const layer = button.closest<HTMLElement>("[data-catch-up]");
   const rows = Array.from(layer?.querySelectorAll<HTMLElement>("[data-notification-open]") ?? []);
   const index = rows.findIndex(row => row.closest("li")?.contains(button));
   return rows[index + 1] ?? rows[index - 1] ?? layer;
@@ -57,7 +59,7 @@ function FixSummary({ fix }: { fix: Pick<Group, "comment" | "title" | "detail" |
   </>;
 }
 
-function UpdateRow({ group, onVisit, onDismiss, review }: UpdateProps & { group: Group; review?: string }) {
+function UpdateRow({ group, onVisit, onDismiss }: UpdateProps & { group: Group }) {
   const [expanded, setExpanded] = useState(false);
   const { choices } = group;
   const reply = group.kind === "reply" && group.keys.length === 1;
@@ -72,13 +74,12 @@ function UpdateRow({ group, onVisit, onDismiss, review }: UpdateProps & { group:
             {reply ? <>
               <span className="line-clamp-2 font-semibold">{group.question || group.origin || group.detail}</span>
               {(group.question || group.origin) && <span className="line-clamp-3">{group.detail}</span>}
-              <Truncate className="text-xs text-fg-muted">{review ? "Reply · " + review : group.title}</Truncate>
+              <Truncate className="text-xs text-fg-muted">{group.title}</Truncate>
             </> : group.comment ? <FixSummary fix={group} /> : <>
               <span className={urgent ? "font-semibold text-warning" : "font-medium"}>{group.title}</span>
               {group.origin && <Truncate className="text-xs">{group.origin}</Truncate>}
               {(!choices || !expanded) && <span className="line-clamp-2 text-xs text-fg-muted">{group.detail}</span>}
             </>}
-            {!reply && review && <Truncate className="text-xs text-fg-muted">{review}</Truncate>}
           </span>
           {choices ? <ChevronDown aria-hidden className={expanded ? "size-3.5 shrink-0 rotate-180" : "size-3.5 shrink-0"} />
             : <ArrowRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />}
@@ -110,7 +111,7 @@ function UpdateRow({ group, onVisit, onDismiss, review }: UpdateProps & { group:
 
 const updates = "[data-notification-open], [data-notification-choice]";
 
-function Updates({ groups, ...props }: UpdateProps & { groups: Group[]; review?: string }) {
+function Updates({ groups, ...props }: UpdateProps & { groups: Group[] }) {
   return (
     <ul className="grid min-w-0 gap-1">
       {groups.map(group => <UpdateRow key={group.kind} group={group} {...props} />)}
@@ -131,40 +132,53 @@ export function HomeButton({ compact = false }: { compact?: boolean }) {
   );
 }
 
+function ActivityFeed({ controls }: { controls: Controls }) {
+  const { news, onReview } = controls;
+  const now = useNow();
+  const multiple = news.inbox.some(row => row.review.id !== controls.current);
+  return <>
+    {news.inbox.length > 0 && <ol className="min-w-0 shrink-0 divide-y divide-border">
+      {news.inbox.map(({ review, fact, unread, time }) => {
+        const name = review.activity ? privateLabel(review.title) : plainLabel(review.title);
+        const subject = fact.origin || fact.detail;
+        const context = [multiple && name, subject !== fact.title && subject].filter(Boolean).join(" · ");
+        return <li key={review.id + ":" + fact.key} data-notification-review={review.id} data-notification={fact.kind} data-unread={unread || undefined}>
+          <button type="button" data-notification-open className="relative grid w-full min-w-0 gap-1 rounded-md py-3 pr-2 pl-6 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
+            onClick={() => { news.read(review.id, fact.key); news.show(false); onReview(review.id, fact.target); }}>
+            {unread && <>
+              <span className="sr-only">Unread. </span>
+              <span aria-hidden className="absolute top-5 left-2 size-1.5 rounded-full bg-accent" />
+            </>}
+            <span className={unread ? "line-clamp-2 font-semibold wrap-anywhere" : "line-clamp-2 wrap-anywhere"}>{fact.title}</span>
+            <span className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
+              <Truncate className="flex-1">{context || name}</Truncate>
+              {time !== 0 && fact.at && <time className="shrink-0" dateTime={fact.at} aria-label={localTimestamp(fact.at)}>{ago(fact.at, now)}</time>}
+            </span>
+          </button>
+        </li>;
+      })}
+    </ol>}
+    {news.failed && <p role="alert" className="text-xs text-warning">Some reviews couldn’t be checked. Reopen Activity to retry.</p>}
+    {!news.inbox.length && !news.failed && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "No notifications yet."}</p>}
+  </>;
+}
+
 export function GlobalActions() {
   const controls = useContext(WindowControls);
   if (!controls) return null;
-  const { news, onReview, onSettings } = controls;
-  const count = news.inbox.reduce((n, row) => n + row.groups.length, 0);
+  const { news, onSettings } = controls;
+  const count = news.inbox.filter(row => row.unread).length;
   return (
     <div className="ml-auto flex shrink-0 items-center gap-0.5" data-global-actions>
       <Popover open={news.open} onOpenChange={news.show}>
-        <Hint label="Notifications" side="bottom" align="end">
-          <PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label={count ? `Notifications, ${count} ${count === 1 ? "update" : "updates"}` : "Notifications"} data-notifications>
-            <Bell aria-hidden />
-            {count > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-accent" />}
-          </Button>} />
-        </Hint>
-        <PopoverContent size="md" align="end" data-notification-list
-          onKeyDown={(event) => arrowFocus(event, updates)}>
-          <PopoverHeader heading="Notifications" />
-          {inboxSections.map(({ name, kinds }) => {
-            const rows = news.inbox.flatMap(({ review, groups }) => {
-              const matching = groups.filter(group => kinds.some(kind => kind === group.kind));
-              return matching.length ? [{ review, groups: matching }] : [];
-            });
-            if (!rows.length) return null;
-            return <section key={name} aria-label={name} data-notification-section={name} className="grid min-w-0 shrink-0 gap-1">
-              {count > 1 && <h3 className="px-2 text-xs font-medium text-fg-muted">{name}</h3>}
-              {rows.map(({ review, groups }) => (
-                <div key={review.id} className="grid min-w-0 gap-0.5" data-notification-review={review.id}>
-                  <Updates groups={groups} review={review.activity ? privateLabel(review.title) : plainLabel(review.title)} onVisit={(target) => { news.show(false); onReview(review.id, target); }} onDismiss={(group) => news.dismiss(review.id, group)} />
-                </div>
-              ))}
-            </section>;
-          })}
-          {news.failed && <p role="alert" className="text-xs text-warning">Some reviews couldn’t be checked. Reopen notifications to retry.</p>}
-          {(news.pending || !count && !news.failed) && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "You’re all caught up."}</p>}
+        <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={"Activity, " + count + " unread"} data-notifications>
+          <Bell aria-hidden />
+          <span data-activity-label>Activity</span>
+          {count > 0 && <Count data-activity-unread className="min-w-4 rounded-full bg-accent px-1 text-center text-xs font-semibold text-accent-fg">{count}</Count>}
+        </Button>} />
+        <PopoverContent size="md" align="end" aria-label="Activity" data-notification-list
+          onKeyDown={event => arrowFocus(event, "[data-notification-open]")}>
+          <ActivityFeed controls={controls} />
         </PopoverContent>
       </Popover>
       <Hint label="Settings" shortcut={settingsShortcut} side="bottom" align="end">

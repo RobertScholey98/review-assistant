@@ -1064,12 +1064,12 @@ export class Coordinator {
     }));
   }
 
-  /** Oldest first for forward readers. Activity reads newest first with an exclusive cursor. */
+  /** Oldest first for forward readers. Work reads newest first with an exclusive cursor. */
   journal(where: { readonly review?: ReviewId; readonly checkout?: string; readonly assignment?: number; readonly after?: number; readonly limit?: number; readonly newest?: boolean; readonly before?: number } = {}): JournalEntry[] {
     const filter = { review_id: where.review, checkout: where.checkout, assignment_id: where.assignment };
     const before = where.before === undefined ? "" : " AND seq < " + Math.trunc(where.before);
     const order = where.newest ? "DESC" : "ASC";
-    // Earlier journals duplicated the complete hold in each event. Only project its count for Activity.
+    // Earlier journals duplicated the complete hold in each event. Only project its count for Work.
     const fields = `seq, at, kind, checkout, review_id, assignment_id, attempt, operation_id,
       CASE WHEN kind IN ('hold_opened', 'edits_accounted') AND json_array_length(detail_json, '$.files') > ${HOLD_SAMPLE}
         THEN json_set(json_remove(detail_json, '$.files'), '$.fileCount', json_array_length(detail_json, '$.files'))

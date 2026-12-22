@@ -164,5 +164,5 @@ export async function converse(host: Context, target: ChainAnchor | ChainN, text
   }
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
   if (!now) return report("Added to pending", "Choose Send when you’re ready.");
-  return report("Change submitted", "Follow this request in Activity.");
+  return report("Change submitted", "Follow this request in Work.");
 }

@@ -59,7 +59,7 @@ export function outstandingWork(view: Pick<ReviewView, "review" | "coordination"
 }
 
 /** The coordinator owns the checkout across reviews. Reuse the local action if
- * the writer already appears in Activity. Never quote another review’s request. */
+ * the writer already appears in Work. Never quote another review’s request. */
 export function checkoutHold(
   verification: VerificationView | null, work: readonly OpenWork[], coordinator: Coordinator,
   sessionKey: (id: ReviewId, thread: ThreadId) => string,

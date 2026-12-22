@@ -48,7 +48,7 @@ Every page in the pane is treated as hostile. It has no Node, no preload and no 
 
 Use **New review** in the app, or run `review handoff --title "My changes" --base main --tip my-branch` from the checkout. The app starts an independent writer. An outside agent can use the [start-review skill](skills/start-review/SKILL.md) to hand over context. The writer uses the [bundled instructions](skills/use-review/SKILL.md) and CLI for this installation.
 
-Ask questions about a selection in **Learn**, leave feedback in the review and check sessions in **Activity**. You can close the calling tool after a successful handoff.
+Ask questions about a selection in **Learn**, leave feedback in the review and check sessions in **Work**. Open **Activity** to see recent notifications. You can close the calling tool after a successful handoff.
 
 ## Themes
 

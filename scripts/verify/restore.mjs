@@ -180,23 +180,39 @@ try {
   const facts = async () => (await app.ui.view(north)).itemChains.filter(c => c.state === "waiting");
   check("Two separate replies await review", (await facts()).length === 2, [first.chain, next.chain]);
   await click("[data-notifications]");
-  const group = notifications + ' [data-notification="reply"]';
-  await find(group).getByText("2 replies waiting").waitFor();
-  check("Two replies appear as one notification in the other review", await page.locator(group).count() === 1);
-  await shot("04", "Two replies from Northern grouped while the Southern draft is open");
-  await click(group + " [data-notification-open]");
-  await wait('[data-comment-row="' + first.chain + '"]');
-  await wait('[data-comment-row="' + next.chain + '"]');
+  const replies = notifications + ' [data-notification="reply"]';
+  const newest = "The service waits for 40 seconds.";
+  const older = "Every 20 seconds.";
+  const row = text => page.locator(replies).filter({ hasText: text });
+  await row(newest).waitFor();
+  await row(older).waitFor();
+  const count = async () => Number(await find("[data-activity-unread]").innerText());
+  const unread = await count();
+  check("Activity shows two separate replies in time order, without handling controls",
+    await page.locator(replies).count() === 2 && (await find(replies).innerText()).includes(newest) &&
+    await page.locator(notifications + " button:not([data-notification-open])").count() === 0 &&
+    await page.locator(replies + "[data-unread]").count() === 2 && unread >= 2);
+  await shot("04", "Activity shows Northern’s separate replies above the Southern draft");
+  await row(newest).getByRole("button").focus();
+  await page.keyboard.press("ArrowDown");
+  check("Arrow keys move between events without reading them", await row(older).getByRole("button").evaluate(el => el === document.activeElement));
+  await esc();
+  check("Closing Activity leaves the count alone", await count() === unread);
+  await click("[data-notifications]");
+  await row(newest).getByRole("button").click();
+  await find(notifications).waitFor({ state: "hidden" });
+  await wait('[data-chain-seq="' + next.chain + '-2"]');
   check("The destination is readable even though its file was maximised",
     await find("[data-review-page]").isVisible() && await find("[data-viewer]").isVisible());
-  await shot("05", "Following the group opens the two waiting conversations beside the pinned file");
+  await shot("05", "Following a notification opens its reply beside the pinned file");
   await page.keyboard.press("Alt+ArrowLeft");
   await wait(draft);
   check("Back after a notification detour restores the second draft", await find(draft).inputValue() === secondDraft);
   await click("[data-notifications]");
-  await click(group + " [data-notification-dismiss]");
-  await find(group).waitFor({ state: "hidden" });
-  check("Dismissing the group leaves both conversations unresolved", (await facts()).length === 2);
+  await row(newest).waitFor();
+  check("Only the opened event is read and both conversations are still waiting",
+    await count() === unread - 1 && await row(newest).getAttribute("data-unread") === null &&
+    await row(older).getAttribute("data-unread") === "true" && (await facts()).length === 2);
   await esc();
   await go(north);
   await wait("[data-viewer-maximise]");
@@ -213,12 +229,20 @@ try {
   await answer(last, "After one missed upload the next interval is still within the timeout.");
   app = await app.restart();
   await page.goto(app.server.url);
+  await wait("[data-activity-unread]");
+  check("Home restores the count before the bell is opened", await count() === 2);
   await visit(north);
   await wait("[data-catch-up]");
   const caught = await find("[data-catch-up]").innerText();
   check("Catch-up shows only the new event since a simulated nineteen-minute absence", caught.includes("Reply waiting") &&
     !caught.includes("3 replies") && (await facts()).length === 3, caught);
-  await shot("06", "While you were away filters dismissed replies and offers the new one");
+  await shot("06", "While you were away filters earlier replies and offers the new one");
+  await esc();
+  await click("[data-notifications]");
+  await row(newest).waitFor();
+  check("Read state survives restart and the next reply is unread",
+    await row(newest).getAttribute("data-unread") === null && await row(older).getAttribute("data-unread") === "true" &&
+    await page.locator(replies + "[data-unread]").count() === 2 && (await find(replies).innerText()).includes("missed upload"));
   await esc();
   await click("[data-activity-open]");
   await click('[data-progress-tab="status"]');
@@ -229,7 +253,7 @@ try {
   await click('[data-progress-tab="activity"]');
   await click("[data-work-details]");
   await wait("[data-activity-session]");
-  check("Activity lists the writer and the three individual question sessions",
+  check("Work lists the writer and the three individual question sessions",
     await page.locator("[data-activity-session]").count() === 4 && (await app.ui.view(north)).sessions.filter(s => s.role === "question").length === 3);
   await esc();
   await click("[data-activity-open]");
@@ -241,7 +265,7 @@ try {
   await wait("[data-session-unavailable]");
   await wait('[data-session-last="finished"]');
   const savedResult = await find('[data-session-last="finished"]').innerText();
-  check("Direct Activity distinguishes a recorded result from live control",
+  check("Work distinguishes a recorded result from live control",
     savedResult.includes("Last confirmed") && !await page.locator("[data-session-interrupt], [data-session-request]").count(), savedResult);
   await shot("08", "A completed question remains visible when the bridge has no live Activity");
   await esc();

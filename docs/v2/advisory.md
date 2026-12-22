@@ -1,6 +1,6 @@
 # Advisory checks in the 2.1 RC
 
-Open a review you own, open **Activity** or **Progress**, then choose **Advisory**. Choose Sonnet 5.6 Medium (the default) or Opus 5.6 High. **Preview assessment** reads the committed comparison and guide locally. Expand the files and guide summaries and check the text for secrets before using **Start assessment**. Launching the RC, opening this tab and previewing never start an assessor. The ordinary app has no assessor service.
+Open a review you own, open **Work** or **Progress**, then choose **Advisory**. Choose Sonnet 5.6 Medium (the default) or Opus 5.6 High. **Preview assessment** reads the committed comparison and guide locally. Expand the files and guide summaries and check the text for secrets before using **Start assessment**. Launching the RC, opening this tab and previewing never start an assessor. The ordinary app has no assessor service.
 
 Each confirmation covers a single comparison, guide revision and model. You can close the panel and continue reading. **Stop assessment** abandons the run. Sent requests may still count. A stopped, interrupted or stale run never resumes automatically. Changing the comparison or guide hides outdated results. Starting again replaces the last assessment and any disagreement marks for this review.
 
@@ -8,7 +8,7 @@ Each confirmation covers a single comparison, guide revision and model. You can 
 
 The [candidate 08 workflow](assessment-workflow.md) reads the diff first, then compares that reading with the published item titles and summaries. A final step can select up to three warnings. Open the lists underneath to inspect unexplained edits (including mechanical ones), proposed explanations, questioned claims and unchecked evidence. Click a file citation to inspect its diff. **Disagree** and **Undo** affect only the saved warning in the RC profile.
 
-The assessor can miss changes or question something explained elsewhere. A completed assessment can have source limitations. An empty shortlist gives no assurance of coverage. Nothing here changes approvals, requests, Activity, writer access or Finish.
+The assessor can miss changes or question something explained elsewhere. A completed assessment can have source limitations. An empty shortlist gives no assurance of coverage. Nothing here changes approvals, requests, Work, notifications, writer access or Finish.
 
 ## Data and usage
 

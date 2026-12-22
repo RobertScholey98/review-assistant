@@ -64,7 +64,7 @@ export class Reader {
           break;
         }
         if (job.state === "starting") {
-          fail("Start was interrupted. The reader may have run. Check Activity before retrying.", "lost");
+          fail("Start was interrupted. The reader may have run. Check Work before retrying.", "lost");
           continue;
         }
         if (job.state === "queued" || job.state === "correcting") {
@@ -123,7 +123,7 @@ export class Reader {
         if (this.#sessions.recordedRun && job.run === null && run === null && ctx.now().getTime() - Date.parse(job.start) < budget.timeout)
           break;
         if (!job.run || run !== job.run) {
-          fail("No matching acknowledged run. Check Activity. No work was repeated.", "lost");
+          fail("No matching acknowledged run. Check Work. No work was repeated.", "lost");
           continue;
         }
         const answer = await this.#sessions.result(review, job.thread, job.run);

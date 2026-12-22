@@ -154,7 +154,7 @@ export function AskLine({ chain }: { chain: ChainView }) {
   if (chains === null || chain.ask === null || line === null) return null;
   const privateText: Partial<Record<typeof chain.ask.status.kind, string>> = {
     sending: "Sending your private question…",
-    blocked: "Your question needs input. Check Activity.",
+    blocked: "Your question needs input. Check Work.",
     lost: "The answer is unavailable. Retry to ask again.",
     failed: "The assistant couldn’t answer. Try again.",
     stopped: "Work stopped before an answer arrived.",

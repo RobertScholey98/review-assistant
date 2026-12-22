@@ -257,7 +257,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col text-sm" data-review-activity>
       <div ref={viewport} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-canvas/50">
-        <div ref={details} key={key} hidden={!!browsing} role="region" className="min-w-0 bg-card p-4 only:min-h-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Activity details">
+        <div ref={details} key={key} hidden={!!browsing} role="region" className="min-w-0 bg-card p-4 only:min-h-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" tabIndex={0} aria-label="Work details">
           {error && <p role="alert" className="mb-3 text-danger wrap-anywhere">{error}</p>}
           {(busy || notice) && <p role="status" className="mb-3 text-fg-muted">{busy ? "Updating work…" : notice}</p>}
           {journal ? <JournalView progress={p} /> : target.kind === "release" ? (
@@ -280,7 +280,7 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
                 onRefresh={p.refresh} origin={<Origin progress={p} session={session} />} />
             </> : <p role="status">This activity is unavailable. Refresh to check again.</p>}
         </div>
-        {(!journal || browsing) && <nav ref={nav} data-browsing={browsing ? true : undefined} aria-label="Review activity" onKeyDown={(e) => {
+        {(!journal || browsing) && <nav ref={nav} data-browsing={browsing ? true : undefined} aria-label="Review work" onKeyDown={(e) => {
           const rows = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-activity-list] button[aria-pressed]"));
           const target = e.target as HTMLElement;
           if (target.matches("[data-activity-filter], [data-open-journal]") && e.key === "ArrowDown" && rows[0]) {

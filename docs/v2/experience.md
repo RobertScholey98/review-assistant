@@ -19,9 +19,10 @@ When available, **Run application** starts the configured services and reports r
 | Review | Chapter outline, prose, contextual references, files and decisions |
 | Status | Resume reading, questions blocking work, proposed fixes, reassessment, in-flight requests, parked items, coverage and tests |
 | Messages | The same discussions as their inline anchors, grouped by outcome and status. Return to their origin in one step. |
-| Activity | Inspect actual assignments, models, sessions, tool events, errors and cancellation controls when needed |
+| Activity | Read individual notifications in time order and jump to their source |
+| Work | Inspect actual assignments, models, sessions, tool events, errors and cancellation controls when needed |
 
-A compact title bar offers a searchable review switcher, Home, settings and grouped global notifications. Avoid a permanent cross-project list or a command palette. Group a batch of fixes into a single notification. Dismissing it leaves the work untouched.
+The title bar’s **Activity** bell counts unread notifications across open reviews. The feed shows the newest event first, with its location and time. Each reply has its own row. Opening or closing the feed leaves the count alone. Selecting a row marks only that event read, closes the feed and takes you to the message or source. Read messages stay in the list. A new reply that arrives in view while you are reading that conversation is already read. Replies, decisions and retries belong at the destination.
 
 Persist the active chapter, item, passage or code anchor, scroll offsets, open files, panel state, the order of the panes and the windows they are in, expanded explainers, drafts and navigation history per review. A brief switch restores them immediately. A meaningful absence with new events can show **While you were away** over the restored workspace. It uses the same facts as Status. A notification opens its target directly and offers a way back. Preserve the last known anchor across edits or show the old excerpt if ambiguous.
 

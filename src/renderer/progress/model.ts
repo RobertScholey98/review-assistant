@@ -50,7 +50,7 @@ export function mayRelease(review: ReviewView, lease: Lease) {
     lease.state === "unknown" && lease.holder.kind === "operation";
 }
 
-/** Count decisions on the unfiltered Activity page, independently of unread messages. */
+/** Count decisions on the unfiltered Work page, independently of unread messages. */
 export function activityWaiting(
   review: ReviewView,
   groups = activityGroups(review, sessionsOf(review), [...(review.coordination?.assignments ?? [])]),
@@ -91,7 +91,7 @@ export function retryPlanning(review: ReviewView) {
 export function batchBlocked(review: ReviewView) {
 
   if (!review.review.settledAt && !review.rounds.open.length) {
-    return review.ownership === "peer" ? "Feedback stays in this review. Copy it from Activity when ready." : "No pending changes. Choose Add to pending in a comment to start a batch.";
+    return review.ownership === "peer" ? "Feedback stays in this review. Copy it from Work when ready." : "No pending changes. Choose Add to pending in a comment to start a batch.";
   }
   if ((review.tipCheckout === null) && review.review.settledAt === null && review.ownership !== "peer")
     return "Check out " + review.review.tip + " to send changes.";

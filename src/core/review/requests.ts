@@ -83,7 +83,7 @@ export function requestState(store: Store, chain: ChainRow, ask?: AskStatus | nu
       const held = store.coordination.sessions().some(s => s.review === review && (!author || !s.thread || s.thread === author));
       if (round?.state === "waiting" || held ||
           store.coordination.assignments(review, entry.round).some(a => a.state !== "done" && a.state !== "cancelled")) {
-        blocked = "Wait for delivery to finish or check the writer in Activity.";
+        blocked = "Wait for delivery to finish or check the writer in Work.";
         break;
       }
       if (record || requests.length !== 1 || !entries.some(e => e.seq > entry.seq && e.kind === "reply" && e.by.kind === "author")) inspect = true;
@@ -96,7 +96,7 @@ export function requestState(store: Store, chain: ChainRow, ask?: AskStatus | nu
       inspect = true;
       continue;
     }
-    blocked = "A change request is still active or has no verified answer. Check the assignment in Activity.";
+    blocked = "A change request is still active or has no verified answer. Check the assignment in Work.";
     break;
   }
   const open = parts.filter(p => p.state === "open");

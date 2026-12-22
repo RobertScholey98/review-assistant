@@ -57,7 +57,10 @@ type Open = {
   jump?: Target;
   // A notification in another review is a detour in this window only. Never put a
   // different review's address into the saved history of the one it interrupted.
-  from?: { id: ReviewId | null; stop: Route["back"][number]; returnToTests?: boolean };
+  from?: {
+    id: ReviewId | null; stop: Route["back"][number]; returnToTests?: boolean;
+    passages: unknown; chapterPlaces: unknown;
+  };
 };
 type Nav = { kind: "home" } | Open;
 
@@ -226,6 +229,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           : next;
         const route = visit(next.route, target.page, false, same ? top : undefined, true);
         const from = same ? at.from : {
+          // Jumping to an exact reply scrolls the article itself. Restore the
+          // saved reading places too when Back ends this cross-review visit.
+          passages: memory.fields.passages, chapterPlaces: memory.fields.chapterPlaces,
           id: at.kind === "home" ? null : at.id, stop: route.back.at(-1)!, returnToTests: target.returnToTests,
         };
         return { ...next, route, jump: { ...target }, from };
@@ -255,7 +261,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       // The target review should resume at its own place next time, too.
       if (nav.route.back.at(-1) === returning.stop) {
         const { page, tabs, back } = previous(nav.route);
-        nav.memory.patch({ page, tabs, back });
+        nav.memory.patch({
+          page, tabs, back,
+          ...(nav.memory.fields.passages !== returning.passages && { passages: returning.passages ?? [] }),
+          ...(nav.memory.fields.chapterPlaces !== returning.chapterPlaces && { chapterPlaces: returning.chapterPlaces ?? [] }),
+        });
       }
       if (returning.id === null || !reviews?.some((r) => r.id === returning.id)) home();
       else openReview(returning.id, undefined, returning.returnToTests);

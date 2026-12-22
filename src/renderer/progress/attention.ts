@@ -37,7 +37,7 @@ export function attentionRows(review: ReviewView): Row[] {
     if (!pending && s.thread != null && review.coordination?.assignments.some(a =>
       a.attempts.at(-1)?.thread === s.thread && needsInput(a, review.coordination?.writers[a.id]))) continue;
     const respond = pending && s.last?.activity !== "limited" && s.last?.activity !== "unsupported";
-    rows.push({ key: "s/" + s.key, title: roles[s.role] + " · " + (respond ? "Respond in Activity" : offline ? "Check connection" : sessionSummary(s)),
+    rows.push({ key: "s/" + s.key, title: roles[s.role] + " · " + (respond ? "Respond in Work" : offline ? "Check connection" : sessionSummary(s)),
       detail: sessionTitle(review, s), to: { kind: "session", key: s.key } });
   }
   const assignments = review.coordination?.assignments ?? [];
