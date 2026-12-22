@@ -1,6 +1,6 @@
 # Try the 2.1.0 observation lab
 
-Assessment is off in the app. The developer command in this checkout is the only opt-in. It operates on one generated RC case at a time, using scripted answers or matching prerecorded outputs. There is no network model adapter or real billing. The normal author, request, Activity, approval and Finish paths are unchanged. **Ordinary Send, Chat and other provider actions in the app can still cost money.** The offline exercise requires none of them.
+The [RC Advisory tab](advisory.md) is opt-in and separate from this lab. The developer command in this checkout operates on one generated RC case at a time, using scripted answers or matching prerecorded outputs. There is no network model adapter or real billing. The normal author, request, Activity, approval and Finish paths are unchanged. **Ordinary Send, Chat and other provider actions in the app can still cost money.** The offline exercise requires none of them.
 
 ## Run a blind exercise
 
@@ -96,7 +96,7 @@ bundle="$PWD/release/rc-2.1.0-$revision/mac-arm64/revdoc 2.1 RC.app"
 REVDOC_RC_CASE="$id" "$bundle/Contents/MacOS/revdoc"
 ```
 
-Use only disposable data. The lab and RC can share a case. Both wait up to two seconds for a database write lock. If a longer lock causes an error, inspect status and Activity before acting. Never repeat a send of uncertain delivery. The RC has a separate bundle ID and always selects the RC profile or case, even with an inherited `REVIEW_HOME`. Its bundled CLI needs the same case variable. Leave the installed CLI alone. The app does not load assessment code or schedule lab work. Its normal provider controls remain available. Stop before any paid action unless separately authorised.
+Use only disposable data. The lab and RC can share a case. Both wait up to two seconds for a database write lock. If a longer lock causes an error, inspect status and Activity before acting. Never repeat a send of uncertain delivery. The RC has a separate bundle ID and always selects the RC profile or case, even with an inherited `REVIEW_HOME`. Its bundled CLI needs the same case variable. Leave the installed CLI alone. The app never schedules lab work. Leave Advisory off during blind exercises. Its normal provider controls remain available. Stop before any paid action unless separately authorised.
 
 For the zero-spend overlapping Send exercise, use `npm run test:integrity-sequences`. For the CLI isolation, pause and correction checks use `npm run verify:assessment-lab`. Both use disposable data.
 

@@ -49,6 +49,18 @@ const jobs = (profile) => {
 };
 const opened = [];
 const usageLog = join(home, "fixture.log");
+const processes = new Set();
+async function checkRuntime(profile, app) {
+  // The existing model picker requests provider discovery at launch. Waiting
+  // for it avoids racing the runtime while checking for unexpected sessions.
+  const file = join(profile, "runtime", "userdata", "server-runtime.json");
+  for (let i = 0; i < 150 && !existsSync(file); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  const { pid, origin } = read(file);
+  assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(command("/bin/ps", ["-p", String(pid), "-o", "ppid="]), String(app.process().pid));
+  assert(!processes.has(pid));
+  processes.add(pid);
+}
 async function checkAdvisory(page, app) {
   // Refuse to exercise the button unless this process uses our throwaway home.
   assert.equal(await app.evaluate(() => process.env.HOME), home);
@@ -74,7 +86,7 @@ async function checkAdvisory(page, app) {
     assert.deepEqual(
       readFileSync(usageLog, "utf8").trim().split("\n"),
       ["inventory", "comparison", "editor"].flatMap((stage) => [
-        "open",
+        "open " + app.process().pid,
         "initialize",
         "get_settings",
         "mcp_status",
@@ -85,6 +97,26 @@ async function checkAdvisory(page, app) {
     console.log(
       "Verified local-only preview, three isolated SDK sessions using a fake executable, cited gaps and private disagreement.",
     );
+    const before = readFileSync(usageLog, "utf8");
+    await page.getByRole("button", { name: "Opus 5.6 High", exact: true }).click();
+    await page.getByRole("button", { name: "Preview assessment" }).click();
+    await page
+      .locator("[data-advisory-preview]")
+      .getByText(/Opus 5.6 High will read/)
+      .waitFor();
+    assert.equal(readFileSync(usageLog, "utf8"), before);
+    await page.getByRole("button", { name: "Start assessment" }).click();
+    const failed = page.locator('[data-assessment-state="failed"]');
+    await failed.getByText(/Paused at 65%/).waitFor();
+    await failed.getByText(/0 of 3 starts/).waitFor();
+    assert.deepEqual(readFileSync(usageLog, "utf8").slice(before.length).trim().split("\n"), [
+      "open " + app.process().pid,
+      "initialize",
+      "get_settings",
+      "mcp_status",
+      "get_usage",
+    ]);
+    console.log("Verified Opus High quota refusal before releasing the first prompt.");
   } catch (error) {
     console.log(
       "Disposable advisory output",
@@ -130,10 +162,10 @@ async function launch(fixture, expectJobs = []) {
   }
   assert.deepEqual(errors, []);
   assert.deepEqual(jobs(profile), expectJobs);
-  assert.ok(!existsSync(join(profile, "runtime", "userdata", "server-runtime.json")));
+  await checkRuntime(profile, app);
   assert.ok(!existsSync(env.REVIEW_HOME));
   assert.ok(!existsSync(join(parent, "review-assistant-v2")));
-  console.log("Verified", fixture?.mode ?? "empty", "profile, renderer, private journal and idle runtime.");
+  console.log("Verified", fixture?.mode ?? "empty", "profile, renderer, private journal and isolated runtime.");
   return api.port;
 }
 try {
@@ -182,7 +214,13 @@ try {
   const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
   writeFileSync(
     join(bin, "claude"),
-    "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(join(root, "scripts/verify/advisory-fixture.mjs")) + "\n",
+    // The existing catalogue probes the local CLI. Refuse only the harmless
+    // version lookup so it cannot hang on stdin or masquerade as an SDK run.
+    '#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then exit 1; fi\nexec ' +
+      quote(process.execPath) +
+      " " +
+      quote(join(root, "scripts/verify/advisory-fixture.mjs")) +
+      ' "$@"\n',
     { mode: 0o700, flag: "wx" },
   );
   const guide = lab("create", "guide");

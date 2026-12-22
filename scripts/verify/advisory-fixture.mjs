@@ -5,12 +5,13 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { strict as assert } from "node:assert";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
-const model = "claude-sonnet-5-6";
+const blocked = process.argv.includes("--model=claude-opus-5-6");
+const model = blocked ? "claude-opus-5-6" : "claude-sonnet-5-6";
 const usage = {
   rate_limits_available: true,
   subscription_type: "max",
   rate_limits: {
-    seven_day: { utilization: 10, resets_at: new Date(Date.now() + 60000).toISOString() },
+    seven_day: { utilization: blocked ? 65 : 10, resets_at: new Date(Date.now() + 60000).toISOString() },
     spend: { enabled: false },
     extra_usage: { is_enabled: false },
   },
@@ -23,12 +24,20 @@ const controls = {
     commands: [],
     models: [],
   },
-  get_settings: { applied: { model, effort: "medium" }, effective: { disableAllHooks: true, autoMemoryEnabled: false } },
+  get_settings: {
+    applied: { model, effort: blocked ? "high" : "medium" },
+    effective: { disableAllHooks: true, autoMemoryEnabled: false },
+  },
   mcp_status: { mcpServers: [] },
   get_usage: usage,
 };
 const record = (text) => appendFileSync(join(process.env.HOME, "fixture.log"), text + "\n");
-record("open");
+record("open " + process.ppid);
+assert(process.argv.includes("--output-format"));
+assert(process.argv.includes("--model=" + model));
+assert(process.argv.includes("--effort=" + controls.get_settings.applied.effort));
+assert(process.argv.includes("--restricted"));
+assert(process.argv.includes("--tools="));
 for await (const line of createInterface({ input: process.stdin })) {
   const msg = JSON.parse(line);
   if (msg.type === "control_request") {

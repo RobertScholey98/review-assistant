@@ -1,6 +1,6 @@
 # Independent assessment · offline observation
 
-Slice 8 runs only in the disposable evaluation harness. The server, renderer and bundled review CLI have no activation path. Use the [developer lab](assessment-lab.md) in this checkout for an explicit offline exercise. Opening a review starts no assessor. The author still maintains the guide and the fixer promotion in `Rounds.#handTo` remains in place. The reviewer owns approval and Finish.
+This page describes the disposable evaluation harness. The 2.1 RC also offers a separate [Advisory tab](advisory.md) for a single reviewer-initiated check. The ordinary app and bundled review CLI have no activation path. Use the [developer lab](assessment-lab.md) in this checkout for an explicit offline exercise. Opening a review starts no assessor. The author still maintains the guide and the fixer promotion in `Rounds.#handTo` remains in place. The reviewer owns approval and Finish.
 
 ## Reproduce the checks
 
