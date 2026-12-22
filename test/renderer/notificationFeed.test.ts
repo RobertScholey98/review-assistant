@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { ReviewId, ReviewListing, ReviewView } from "../../src/core/types";
 import { activityFacts, statusFacts } from "../../src/renderer/navigation/notifications";
 import { ReviewMemory } from "../../src/renderer/navigation/storage";
-import { notificationFeed } from "../../src/renderer/navigation/useNotifications";
+import { activitySections, notificationFeed } from "../../src/renderer/navigation/useNotifications";
 
 const first = "2026-12-18T18:01:00Z";
 const next = "2026-12-18T18:02:00Z";
@@ -37,7 +37,12 @@ it("orders individual events across reviews by time alone and scopes read state 
     [a.id, { facts: [older], memory: new ReviewMemory({}, a.id, { notificationReads: [older.key] }, () => {}) }],
     [b.id, { facts: [older, newer], memory: new ReviewMemory({}, b.id, {}, () => {}) }],
   ]);
-  expect(notificationFeed([a,b], rows).map(e => [e.review.id, e.fact.kind, e.unread])).toEqual([
+  const feed = notificationFeed([a, b], rows);
+  expect(activitySections(feed, null).map(([kind, entries]) => [kind, entries.map(e => e.review.id)])).toEqual([
+    ["reply", ["b"]], ["question", ["a", "b"]],
+  ]);
+  expect(activitySections(feed, a.id).map(([kind, entries]) => [kind, entries.length])).toEqual([["question", 1]]);
+  expect(feed.map(e => [e.review.id, e.fact.kind, e.unread])).toEqual([
     ["b", "reply", true], ["a", "question", false], ["b", "question", true],
   ]);
   expect(notificationFeed([a, { ...b, settledAt: next }], rows)).toHaveLength(1);

@@ -190,9 +190,18 @@ try {
   const unread = await count();
   check("Activity shows two separate replies in time order, without handling controls",
     await page.locator(replies).count() === 2 && (await find(replies).innerText()).includes(newest) &&
-    await page.locator(notifications + " button:not([data-notification-open])").count() === 0 &&
+    await page.locator(notifications + " button:not([data-notification-open], [role=tab])").count() === 0 &&
     await page.locator(replies + "[data-unread]").count() === 2 && unread >= 2);
   await shot("04", "Activity shows Northern’s separate replies above the Southern draft");
+  const here = notifications + ' [data-activity-scope="current"]';
+  const all = notifications + ' [data-activity-scope="all"]';
+  check("All reviews shows one Replies group", await find(all).getAttribute("aria-selected") === "true" &&
+    await page.locator(notifications + ' [data-activity-type="reply"]').count() === 1);
+  await click(here);
+  await find(notifications).getByText("No notifications for this review.").waitFor();
+  check("This review excludes Northern’s replies without reading them", await count() === unread && !await page.locator(replies).count());
+  await page.keyboard.press("ArrowLeft");
+  await row(newest).waitFor();
   await row(newest).getByRole("button").focus();
   await page.keyboard.press("ArrowDown");
   check("Arrow keys move between events without reading them", await row(older).getByRole("button").evaluate(el => el === document.activeElement));
@@ -240,6 +249,10 @@ try {
   await esc();
   await click("[data-notifications]");
   await row(newest).waitFor();
+  await click(here);
+  await row(newest).waitFor();
+  check("This review keeps each reply and omits the repeated review name",
+    await page.locator(replies).count() === 3 && !(await row(newest).innerText()).includes("Northern vehicle schedule"));
   check("Read state survives restart and the next reply is unread",
     await row(newest).getAttribute("data-unread") === null && await row(older).getAttribute("data-unread") === "true" &&
     await page.locator(replies + "[data-unread]").count() === 2 && (await find(replies).innerText()).includes("missed upload"));
@@ -284,6 +297,17 @@ try {
   await esc();
   const status = await app.ui.view(east);
   check("Losing contact with a writer keeps its checkout occupied", status.coordination.leases.some(l => l.state === "unknown" && l.session === east));
+  await click("[data-notifications]");
+  const sessions = notifications + ' [data-activity-type="request"]';
+  await wait(sessions);
+  await wait(replies);
+  check("All reviews separates sessions and replies, newest type first",
+    await find(notifications + " [data-activity-type]").getAttribute("data-activity-type") === "request" &&
+    await page.locator(replies).count() === 3 && !await page.locator(notifications + " [data-release-checkout]").count());
+  await shot("08a", "Sessions and replies by type, with all actions at the destination");
+  await click(here);
+  check("The current review keeps only its own type groups", await find(sessions).isVisible() && !await page.locator(replies).count());
+  await esc();
   await click("[data-activity-open]");
   await click('[data-progress-tab="status"]');
   const release = "[data-release-checkout]";

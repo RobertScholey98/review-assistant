@@ -116,6 +116,20 @@ export function notificationFeed(reviews: readonly ReviewListing[], rows: Readon
   }).sort((a, b) => b.time - a.time || a.review.id.localeCompare(b.review.id) || a.fact.key.localeCompare(b.fact.key));
 }
 
+/** Keep the feed's newest-first order both between types and inside them.
+ * A type contains individual links, never one combined notification. */
+export function activitySections(inbox: ReturnType<typeof notificationFeed>, scope: ReviewId | null) {
+  const sections = new Map<Fact["kind"], typeof inbox>();
+  for (const entry of inbox) {
+    if (scope && entry.review.id !== scope) continue;
+    const kind = entry.fact.kind;
+    const section = sections.get(kind);
+    if (section) section.push(entry);
+    else sections.set(kind, [entry]);
+  }
+  return [...sections];
+}
+
 function markRead(memory: ReviewMemory, keys: string[]) {
   if (!keys.length) return false;
   const seen = new Set(strings(memory.fields.notificationReads));

@@ -97,7 +97,7 @@ Use **Edit** in the source pane for a local change. Review the proposed patch an
 
 ## Permissions and recovery
 
-- **Activity** shows notifications across open reviews, newest first. Select a row to read it in context. Back returns to your previous place.
+- **Activity** groups notifications by type. Switch between **All reviews** and **This review** without marking anything read. Select a row to read it in context. Back returns to your previous place.
 - **Work** shows the provider, model, access, recent messages, runs and requests. Grant one command, deny it, answer a clarification or interrupt the selected run. Closing Work leaves the work running. Reopen a session to see which actions were confirmed. A saved outcome can remain visible while its provider is offline. Check the live state before repeating an action.
 - **Projects → select a repository → Edit → Give new review writers full access** remembers your choice for new local reviews of your own work and for `review handoff` across that repository’s worktrees. Only enable it for a repository you trust. A handoff can start a writer without opening New review. Clear the checkbox to restore prompts for future reviews. Existing reviews keep their saved permissions. You can override the default in New review. Peer reviews always use Ask first.
 - **Ask first** can prompt for tool access. Check the command, working directory and reason. **Approve once** records your decision for that command. Codex may still need permission to write. Verify the result in Work and the resulting commit in file history.

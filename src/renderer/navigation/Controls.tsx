@@ -6,12 +6,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Hint, HintAnchor } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import type { ReviewId, ReviewListing } from "../../core/types";
+import { Tabs } from "@/components/ui/tabs";
 import { Count } from "@/components/ui/count";
 import { ago, localTimestamp, useNow } from "../time";
 import { UpdateButton, type UpdateActions } from "../Update";
 import { arrowFocus } from "../arrowFocus";
-import { inboxSections, type Group, type Target } from "./notifications";
-import type { Notifications } from "./useNotifications";
+import { inboxSections, type Fact, type Group, type Target } from "./notifications";
+import { activitySections, type Notifications } from "./useNotifications";
 import { plainLabel, privateLabel } from "./copy";
 import { settingsShortcut } from "./keys";
 import "./titlebar.css";
@@ -132,34 +133,53 @@ export function HomeButton({ compact = false }: { compact?: boolean }) {
   );
 }
 
+const activityTypes: Record<Fact["kind"], string> = {
+  question: "Questions", reply: "Replies", fix: "Fixes", changed: "Changes",
+  request: "Sessions", assignment: "Requests", test: "Verification", failure: "Errors",
+};
+
 function ActivityFeed({ controls }: { controls: Controls }) {
-  const { news, onReview } = controls;
+  const { current, news, onReview } = controls;
   const now = useNow();
-  const multiple = news.inbox.some(row => row.review.id !== controls.current);
+  const [scope, setScope] = useState<"all" | "current">("all");
+  const sections = activitySections(news.inbox, scope === "current" ? current : null);
   return <>
-    {news.inbox.length > 0 && <ol className="min-w-0 shrink-0 divide-y divide-border">
-      {news.inbox.map(({ review, fact, unread, time }) => {
-        const name = review.activity ? privateLabel(review.title) : plainLabel(review.title);
-        const subject = fact.origin || fact.detail;
-        const context = [multiple && name, subject !== fact.title && subject].filter(Boolean).join(" · ");
-        return <li key={review.id + ":" + fact.key} data-notification-review={review.id} data-notification={fact.kind} data-unread={unread || undefined}>
-          <button type="button" data-notification-open className="relative grid w-full min-w-0 gap-1 rounded-md py-3 pr-2 pl-6 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
-            onClick={() => { news.read(review.id, fact.key); news.show(false); onReview(review.id, fact.target); }}>
-            {unread && <>
-              <span className="sr-only">Unread. </span>
-              <span aria-hidden className="absolute top-5 left-2 size-1.5 rounded-full bg-accent" />
-            </>}
-            <span className={unread ? "line-clamp-2 font-semibold wrap-anywhere" : "line-clamp-2 wrap-anywhere"}>{fact.title}</span>
-            <span className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
-              <Truncate className="flex-1">{context || name}</Truncate>
-              {time !== 0 && fact.at && <time className="shrink-0" dateTime={fact.at} aria-label={localTimestamp(fact.at)}>{ago(fact.at, now)}</time>}
-            </span>
-          </button>
-        </li>;
-      })}
-    </ol>}
-    {news.failed && <p role="alert" className="text-xs text-warning">Some reviews couldn’t be checked. Reopen Activity to retry.</p>}
-    {!news.inbox.length && !news.failed && <p role="status" className="p-2 text-fg-muted">{news.pending ? "Checking reviews…" : "No notifications yet."}</p>}
+    {current && <div className="flex h-10 shrink-0 border-b border-border">
+      <Tabs value={scope} onValueChange={setScope} itemData="activity-scope" aria-label="Activity scope"
+        tabs={[{ value: "all", label: "All reviews" }, { value: "current", label: "This review" }]} />
+    </div>}
+    <div key={scope} className="grid min-h-0 gap-3 overflow-y-auto overscroll-contain" data-activity-feed>
+      {sections.map(([kind, entries]) => (
+        <section key={kind} data-activity-type={kind} aria-label={activityTypes[kind]} className="min-w-0">
+          <h3 className="px-2 text-xs font-medium text-fg-muted">{activityTypes[kind]}</h3>
+          <ol className="divide-y divide-border">
+            {entries.map(({ review, fact, unread, time }) => {
+              const name = review.activity ? privateLabel(review.title) : plainLabel(review.title);
+              const subject = fact.origin || fact.detail;
+              const context = [scope === "all" && name, subject !== fact.title && subject].filter(Boolean).join(" · ");
+              return <li key={review.id + ":" + fact.key} data-notification-review={review.id} data-notification={fact.kind} data-unread={unread || undefined}>
+                <button type="button" data-notification-open className="relative grid w-full min-w-0 gap-1 rounded-md py-3 pr-2 pl-6 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={() => { news.read(review.id, fact.key); news.show(false); onReview(review.id, fact.target); }}>
+                  {unread && <>
+                    <span className="sr-only">Unread. </span>
+                    <span aria-hidden className="absolute top-5 left-2 size-1.5 rounded-full bg-accent" />
+                  </>}
+                  <span className={unread ? "line-clamp-2 font-semibold wrap-anywhere" : "line-clamp-2 wrap-anywhere"}>{fact.title}</span>
+                  <span className="flex min-w-0 items-center gap-2 text-xs text-fg-muted">
+                    <Truncate className="flex-1">{context || name}</Truncate>
+                    {time !== 0 && fact.at && <time className="shrink-0" dateTime={fact.at} aria-label={localTimestamp(fact.at)}>{ago(fact.at, now)}</time>}
+                  </span>
+                </button>
+              </li>;
+            })}
+          </ol>
+        </section>
+      ))}
+      {news.failed && scope === "all" && <p role="alert" className="text-xs text-warning">Some reviews couldn’t be checked. Reopen Activity to retry.</p>}
+      {!sections.length && (scope === "current" || !news.failed) && <p role="status" className="p-2 text-fg-muted">
+        {scope === "current" ? "No notifications for this review." : news.pending ? "Checking reviews…" : "No notifications yet."}
+      </p>}
+    </div>
   </>;
 }
 

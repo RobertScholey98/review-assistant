@@ -68,7 +68,9 @@ async function checkAdvisory(page, app) {
   await bell.click();
   const feed = page.locator("[data-notification-list]");
   await feed.waitFor();
-  assert.equal(await feed.locator("button:not([data-notification-open]), textarea, input").count(), 0);
+  await feed.getByRole("tab", { name: "This review" }).click();
+  await feed.getByRole("tab", { name: "All reviews" }).click();
+  assert.equal(await feed.locator("button:not([data-notification-open], [role=tab]), textarea, input").count(), 0);
   assert.equal(await page.locator("[data-review-status]").count(), 0);
   await page.keyboard.press("Escape");
   await feed.waitFor({ state: "hidden" });
