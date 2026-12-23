@@ -18,7 +18,7 @@ const request = {
 const progress = {
   api: {}, journal: { effects: [], events: [] },
   review: { review: { id: original.review, settledAt: null }, privateRuntime: true,
-    chains: [], itemChains: [], threads: [], git: { kind: "ok" }, tipCheckout: "/demo",
+    items: [], chains: [], itemChains: [], threads: [], git: { kind: "ok" }, tipCheckout: "/demo",
     coordination: { assignments: [], leases: [], writers: {} } },
 } as unknown as Progress;
 

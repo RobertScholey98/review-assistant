@@ -75,6 +75,7 @@ POST ui json /v1/ui/reviews/([^/]+)/source/commit
 POST ui json /v1/ui/reviews/([^/]+)/topics
 POST ui json /v1/ui/reviews/([^/]+)/verify
 POST ui json /v1/ui/reviews/([^/]+)/workspace
+POST ui json /v1/ui/reviews/([^/]+)/writer-approvals
 POST ui json /v1/ui/update/check
 POST ui json /v1/ui/update/download
 POST ui json /v1/ui/update/install
