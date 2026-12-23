@@ -29,13 +29,22 @@ export class ControlHistory {
   list(store: Store, id: ReviewId) {
     const result = new Map<string, ControlReceipt[]>();
     for (const [key, rows] of store.records.all(id, space)) {
-      result.set(key, rows.map(({ at, action, run, kind, outcome }) => ({ at, action, run, kind, outcome })));
+      result.set(key, rows.map(({ at, action, run, kind, outcome, automatic }) => ({
+        at, action, run, kind, outcome, ...(automatic && { automatic }),
+      })));
     }
     return result;
   }
 
+  busy(key: string) { return this.#pending.has(key); }
+
+  // Automatic approval must never replay a recorded, refused or uncertain delivery.
+  attempted(store: Store, id: ReviewId, key: string, request: string) {
+    return store.records.get(id, space, key)?.find(row => row.request === reference(key, request))?.outcome;
+  }
+
   async send(host: Host, id: ReviewId, key: string, action: SessionControl,
-    deliver: () => Promise<Result<ControlAck>>): Promise<Result<ControlAck>> {
+    deliver: () => Promise<Result<ControlAck>>, automatic = false): Promise<Result<ControlAck>> {
     if (this.#pending.has(key)) return fail("invalid_action", "A response to this session is still being sent. Check Work before trying again.");
     const request = action.action === "interrupt" ? null : reference(key, action.request);
     const before = host.store.records.get(id, space, key) ?? [];
@@ -43,7 +52,7 @@ export class ControlHistory {
       return fail("invalid_action", "The provider already recorded a response to this request. Refresh Work.");
     const observed = request ? this.#seen.get(request) : undefined;
     const receipt: Stored = {
-      request, action: action.action, at: host.at(), outcome: "unconfirmed",
+      ...(automatic && { automatic: true as const }), request, action: action.action, at: host.at(), outcome: "unconfirmed",
       run: action.action === "interrupt" ? action.run : observed?.run ?? null,
       kind: action.action === "answer" ? "question" : observed?.kind ?? null,
     };

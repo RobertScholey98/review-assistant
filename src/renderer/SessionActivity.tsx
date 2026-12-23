@@ -10,6 +10,7 @@ import { lastResult, liveControls, receiptText, recentEvent, sessionProblem } fr
 import type { SessionControl, SessionState } from "../core/bridge/session";
 import type { AgentChoice, ReviewId, ReviewSession, SessionActivity, ThreadN, ThreadView } from "../core/types";
 import type { Api } from "./api";
+import { RunApprovals } from "./planning/RunApprovals";
 import { Request } from "./progress/Requests";
 import { progressLabel, providerName } from "./progress/labels";
 
@@ -30,7 +31,7 @@ function Responses({ controls, current }: { controls: NonNullable<ReviewSession[
   const uncertain = controls.filter(r => r.outcome === "unconfirmed").length;
   return <details className="min-w-0 text-xs text-fg-muted open:w-full" data-session-responses>
     <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
-      Your responses · {controls.length}
+      {controls.some(c => c.automatic) ? "Responses" : "Your responses"} · {controls.length}
       {uncertain > 0 && <span className="text-warning"> · {uncertain} unconfirmed</span>}
     </summary>
     <p className="pt-2 text-fg-muted">{controls.length >= 32 && "Showing the latest 32. "}Check the run to see what happened after each decision.</p>
@@ -118,7 +119,8 @@ function SessionTitle({ title }: { title: string }) {
 
 /** Keep the transcript and draft for a matching request through a failed refresh.
  * Invalidate controls on render, before the effect for a changed session runs. */
-export function SessionPanel({ api, review, target, title, requested, stamp, onRefresh, origin, roleName, last, controls, onRead }: {
+export function SessionPanel({ api, review, target, title, requested, stamp, onRefresh, origin, roleName, last, controls, approvals, onRead }: {
+  approvals?: ReviewSession["approvals"];
   controls?: ReviewSession["controls"];
   last?: SessionLast; onRead?: (ok: boolean) => void; roleName?: string;
   api: Api; review: ReviewId; target: ThreadN | string; title: string; requested?: AgentChoice; stamp?: string; onRefresh?: () => void; origin?: ReactNode;
@@ -176,6 +178,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
   const label = (text: string) => progressLabel(text);
   const session = data?.session;
   const agent = session?.agent;
+  const auto = approvals?.enabled;
   const actor = agent ? providerName(agent.provider) : "The agent";
   const model = agent?.model ?? data?.thread.model;
   const live = loading || failure ? undefined : data;
@@ -267,13 +270,15 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
           <summary className="cursor-pointer rounded-sm hover:text-fg focus-visible:outline-2 focus-visible:outline-ring">
             {!live && "Previously · "}{roleName && roleName + " · "}{providerName(agent?.provider ?? data.thread.providerInstanceId)}
             {model && <> · {displayModel(model)}</>}{agent?.effort && " · " + effortLabel(agent.effort).toLowerCase() + " effort"}
-            {" · "}{agent ? limits[agent.access] : "Access unknown"}
+            {" · "}{auto ? "Auto" : agent ? limits[agent.access] : "Access unknown"}
             {model && displayModel(model) !== model && <span className="sr-only group-open/agent:hidden"> · Model ID {model}</span>}
           </summary>
           {model && <p className="mt-1">Model ID <code className="select-text text-fg">{model}</code></p>}
-          {agent && <p>{accessNotes[agent.access]}</p>}
+          {agent && !auto && <p>{accessNotes[agent.access]}</p>}
           {requested && requested.model !== model && <p>Requested model <code>{requested.model}</code></p>}
         </details>}
+        {approvals && <RunApprovals api={api} review={review} policy={approvals} refresh={refreshAll}
+          disabled={busy || (!auto && (disabled || live?.session?.activeRun !== approvals.run))} />}
         {live && <p className={requests.length === 1 && !latest?.answer?.trim() ? "sr-only" : "text-xs text-fg-muted"} data-session-state>
           {requests.length ? "Waiting for your response" : latest ? "Latest run · " + latest.status :
             run ? "Run in progress" : session ? "No recent runs" : live.thread.status}

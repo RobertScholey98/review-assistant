@@ -101,6 +101,7 @@ export function createApi(token: string) {
     openLearn: bind(ui.openLearn),
     learn: (id: ReviewId, n: LearnN, action?: LearnAction) => call(action === undefined ? ui.learn(id, n) : ui.learnAction(id, n, action)),
     learnList: bind(ui.learnList),
+    writerApprovals: bind(ui.writerApprovals),
     changeAgent: bind(ui.changeAgent),
     agentDefaults: bind(ui.agentDefaults),
     models: (start?: boolean) => call(start ? ui.startModels({ start: true }) : ui.models()),

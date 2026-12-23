@@ -480,6 +480,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const request = parseBody(z.strictObject({
           input: planInputSchema, token: z.string().min(1).max(300), title: z.string().trim().min(1),
           regeneratedFrom: zBranded(z.string(), parseReviewId, "review id").optional(),
+          autoApprove: z.enum(["default", "once"]).optional(),
           choice: planChoiceSchema, ownership: z.enum(["mine", "peer"]), agent: agentOptionsShape.optional(),
         }), body);
         if (!request.ok) return request;
@@ -492,6 +493,10 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const request = parseBody(z.strictObject({ start: z.literal(true) }), body);
         return request.ok ? service.models(true) : request;
       },
+      writerApprovals: withReview(async (id, { body }) => {
+        const parsed = parseBody(z.strictObject({ key: sourceVersion, token: sourceVersion, enabled: z.boolean() }), body);
+        return parsed.ok ? service.writerApprovals(id, parsed.data) : parsed;
+      }),
       changeAgent: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion, agent: agentOptionsShape, retry: z.boolean() }), body);
         return parsed.ok ? service.changeAgent(id, parsed.data) : parsed;

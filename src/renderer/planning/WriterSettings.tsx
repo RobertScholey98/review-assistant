@@ -5,6 +5,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import type { AgentSetup, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { privateLabel } from "../navigation/copy";
+import { RunApprovals } from "./RunApprovals";
 import { WriterFields } from "./WriterFields";
 import { MODEL } from "../../core/bridge/models";
 import { writer } from "./choices";
@@ -12,7 +13,8 @@ import { writer } from "./choices";
 type Props = { api: Api; view: ReviewView; setup: AgentSetup; close: () => void; refresh: () => void };
 
 export function WriterSettings({ api, view, setup, close, refresh }: Props) {
-  const [opened] = useState(() => ({ token: setup.token, agent: view.agent }));
+  const policy = view.sessions?.find(session => session.approvals)?.approvals;
+  const [opened] = useState(() => ({ token: setup.token, agent: view.agent, policy }));
   const [agent, choose] = useState(() => opened.agent ?? writer("codex"));
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
@@ -41,6 +43,20 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
       refresh();
     }
   }
+  if (opened.policy) return (
+    <Dialog open onOpenChange={open => { if (!open) close(); }}>
+      <DialogContent size="form" data-review-settings>
+        <DialogHeader heading="Writer settings" />
+        <DialogBody>
+          <DialogDescription>The provider, model and effort stay fixed until the run ends.</DialogDescription>
+          {policy?.key === opened.policy.key && policy.run === opened.policy.run
+            ? <RunApprovals api={api} review={view.review.id} policy={policy} refresh={refresh} />
+            : <p role="status">This run is no longer active. Reopen Writer settings to see the current options.</p>}
+        </DialogBody>
+        <DialogFooter><Button variant="ghost" onClick={close}>Done</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !pending.current) close(); }}>
       <DialogContent size="form" data-review-settings>

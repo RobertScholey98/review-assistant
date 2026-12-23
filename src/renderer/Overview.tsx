@@ -116,7 +116,7 @@ export function Overview({
   memory,
   chatControls,
 }: {
-  onActivity?: () => void;
+  onActivity?: (writerKey?: string) => void;
   onChangeAgent?: () => void;
   onFinish?: () => void;
   memory?: ReviewMemory;
@@ -153,7 +153,7 @@ export function Overview({
   const t = review.tally;
   const reading = useContext(ReadingContext);
   const cautions = guideCautions(review.items, review.guide?.attentionItems);
-  const writer = review.sessions?.find((session) => session.role === "writer");
+  const writer = review.sessions?.find(session => session.approvals) ?? review.sessions?.find(session => session.role === "writer");
   const needsInput = writer && pendingNow(writer) > 0;
   const attention = !settled ? activityWaiting(review) : 0;
   const writing = writer && ["starting", "running", "preparing"].includes(writer.status);
@@ -198,15 +198,21 @@ export function Overview({
         <span tabIndex={model === agent.model ? undefined : 0}>{model} · {effortLabel(agent.effort).toLowerCase()} effort</span>
       </Hint>
       <span aria-hidden>·</span>
-      <span className={agent.access === "write" ? "text-warning" : undefined}>
-        {agent.access === "ask" ? "Ask first" : agent.access === "read-only" ? "Read-only" :
-          agent.access === "write" ? "Full access" : "Project default access"}
-      </span>
+      {writer?.approvals && onChangeAgent ? (
+        <Button size="xs" variant="outline" onClick={onChangeAgent} aria-haspopup="dialog" data-change-agent>
+          Writer settings · {writer.approvals.enabled ? "Auto" : "Ask first"}
+        </Button>
+      ) : (
+        <span className={agent.access === "write" ? "text-warning" : undefined}>
+          {agent.access === "ask" ? "Ask first" : agent.access === "read-only" ? "Read-only" :
+            agent.access === "write" ? "Full access" : "Project default access"}
+        </span>
+      )}
     </p>
   );
   const empty = review.items.length === 0;
   const activity = onActivity && (
-    <Button size={attention || empty ? "default" : "xs"} variant={attention || (empty && needsInput) ? "accent" : empty ? "outline" : "ghost"} onClick={onActivity} data-writer-activity>
+    <Button size={attention || empty ? "default" : "xs"} variant={attention || (empty && needsInput) ? "accent" : empty ? "outline" : "ghost"} onClick={() => onActivity(needsInput || (empty && waiting) ? writer?.key : undefined)} data-writer-activity>
       <History aria-hidden />
       {attention ? `Writer details · ${attention} ${attention === 1 ? "needs" : "need"} attention` :
         empty ? "Writer details" : progress?.short ?? "Writer details"}

@@ -859,7 +859,7 @@ export function ReviewWorkspace({
     content = scroll(
       <Overview
         onChangeAgent={view.agentSetup ? () => setWriterSettings(true) : undefined}
-        onActivity={() => setStatus("activity")}
+        onActivity={key => setStatus(key ? { kind: "session", key } : "activity")}
         onFinish={() => setVerifying("finish")}
         memory={memory}
         api={api}

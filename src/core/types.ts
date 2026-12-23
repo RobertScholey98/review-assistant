@@ -484,8 +484,12 @@ export type UnaskedClass = "talk" | "tip";
 /** One asking for a thread's status. `gone` is a thread T3 no longer has, and `unreachable` a T3 that didn't answer. */
 export type StatusResult = { readonly kind: "ok"; readonly status: ThreadStatus } | { readonly kind: "gone" } | { readonly kind: "unreachable"; readonly error: string };
 
+export type WriterApprovalChange = { key: string; token: string; enabled: boolean };
+export type WriterApprovals = WriterApprovalChange & { run: string; paused?: boolean };
 /** Bounded, read-only snapshot of a private session. The renderer never receives server credentials. */
 export type ReviewSession = {
+  /** Available only for an active, supervised review writer. */
+  readonly approvals?: WriterApprovals;
   /** Recent local responses, newest first. These records cannot be used as controls. */
   readonly controls?: readonly import("./bridge/session").ControlReceipt[];
   /** Last confirmed state, independent of whether this process can reach the runtime. */
@@ -629,7 +633,7 @@ export type FileDiff = {
 /** What the New review dialog needs to know about a folder. */
 export type RepoInfo = {
   /** Local default for new reviews of the user's own work. */
-  readonly writerAccess?: "ask" | "write";
+  readonly writerAccess?: "ask" | "auto" | "write";
   /** The main checkout, which a worktree's path resolves to. */
   readonly root: string;
   readonly name: string;
@@ -1132,6 +1136,8 @@ export type ReviewSummary = {
 
 /** The New review dialog: a review the app creates empty and hands to a new T3 thread to write. */
 export type PlannedReview = {
+  /** Only for the initial writer of a local review, never inherited by later assignments. */
+  autoApprove?: "default" | "once";
   readonly regeneratedFrom?: ReviewId;
   input: import("./planning/types").PlanInput;
   token: string;

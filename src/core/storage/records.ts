@@ -48,6 +48,7 @@ type Collections = {
   sessions: SavedSession;
   session_records: StoredRecord;
   session_controls: StoredControl[];
+  writer_approvals: { run: string; version: string; enabled: boolean; paused?: boolean };
   learn: LearnRow;
   "learn-revision": LearnRevision;
   "chat-file": { item: ItemId | null; file: ChatFile };

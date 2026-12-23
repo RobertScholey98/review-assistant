@@ -115,11 +115,11 @@ export class ReviewWriters {
     const instructions = generationMessage(plan, choice.data);
     return this.createReview({
       path: plan.project.path, title: request.title, base: plan.base.ref, tip: plan.tip.ref, instructions,
-    }, { plan, ownership: request.ownership, agent: request.agent, regeneratedFrom: request.regeneratedFrom });
+    }, { plan, ownership: request.ownership, agent: request.agent, autoApprove: request.autoApprove, regeneratedFrom: request.regeneratedFrom });
   }
 
   /** The New review dialog: an empty review and the session that writes it. */
-  async createReview(input: NewReviewInput, settings?: Pick<PlannedReview, "agent" | "ownership" | "regeneratedFrom"> & { plan: Plan }): Promise<Result<{ readonly review: ReviewId }>> {
+  async createReview(input: NewReviewInput, settings?: Pick<PlannedReview, "agent" | "ownership" | "regeneratedFrom" | "autoApprove"> & { plan: Plan }): Promise<Result<{ readonly review: ReviewId }>> {
     const prepared = await this.#host.projects.prepare(input, true);
     if (!prepared.ok) return prepared;
     const { project, title } = prepared.data;
@@ -133,7 +133,12 @@ export class ReviewWriters {
     if (!agent.ok) return agent;
     // Handoffs cannot supply access. Only the local project setting or the reviewer's own choice can.
     const local = !settings || (settings.ownership === "mine" && settings.plan.source.kind === "local");
-    const access = settings?.agent?.access ?? (local ? this.#host.projects.writerAccess(project) : "ask");
+    const projectAccess = local ? this.#host.projects.writerAccess(project) : "ask";
+    const access = settings?.agent?.access ?? (projectAccess === "write" ? "write" : "ask");
+    if (settings?.autoApprove && (!local || access !== "ask"))
+      return fail("invalid_action", "Auto approval requires a local review of your own changes with a supervised writer.");
+    if (settings?.autoApprove === "default" && projectAccess !== "auto")
+      return fail("invalid_action", "The project’s writer permissions changed. Reopen the review to check them.");
     const checkout = live.tipCheckout ?? live.pinnedCheckout?.path;
     const mode: ThreadMode = checkout ? "tip" : "worktree";
     const tipSha = live.git.tipSha;
@@ -157,7 +162,7 @@ export class ReviewWriters {
       return { review: review.id, thread: this.#queueWriter(review, tipSha, input.instructions, mode) };
     });
     if (queued.thread !== null) {
-      this.#launch(queued.review, queued.thread);
+      this.#launch(queued.review, queued.thread, !!settings?.autoApprove);
       this.#ctx.changed(queued.review);
     }
     return ok({ review: queued.review });
@@ -187,10 +192,10 @@ export class ReviewWriters {
     return next;
   }
 
-  #launch(id: ReviewId, n: ThreadN): void {
+  #launch(id: ReviewId, n: ThreadN, autoApprove = false): void {
     const key = startKey(id, n);
     this.#starting.add(key);
-    const run = this.#startSession(id, n).catch((e: unknown) => {
+    const run = this.#startSession(id, n, autoApprove).catch((e: unknown) => {
       // Only a start T3 never answered for has failed. A thread T3 answered for keeps its id. One the user closed, or a settle
       // did, stays closed, and keeps the reason so that reopening it shows why it has no thread.
       const thread = this.#ctx.closed ? null : this.#ctx.store.thread(id, n);
@@ -203,7 +208,7 @@ export class ReviewWriters {
     this.#ctx.track(run.finally(() => this.#starting.delete(key)));
   }
 
-  async #startSession(id: ReviewId, n: ThreadN): Promise<void> {
+  async #startSession(id: ReviewId, n: ThreadN, autoApprove: boolean): Promise<void> {
     const found = this.#ctx.found(id);
     const row = this.#ctx.store.thread(id, n);
     if (found === null || row === null) return;
@@ -226,7 +231,7 @@ export class ReviewWriters {
         ? { kind: "failed", error: "The comparison changed before the writer started. Check a fresh preview." }
         : cwd === null
         ? { kind: "failed", error: "The review branch is no longer checked out. Restore its checkout and retry." }
-        : await this.#host.sessions.start(id, { ...input, cwd,
+        : await this.#host.sessions.start(id, { ...input, cwd, autoApprove,
           message: row.purpose === "generate" ? [input.message, authorGuide, guidance(this.#host.settings.current().settings, String(project.id))].filter(Boolean).join("\n\n") : input.message,
           source: { role: row.purpose === "generate" ? "writer" : "other" }, threadEpoch });
     }

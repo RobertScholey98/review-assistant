@@ -46,6 +46,7 @@ export const ui = {
   agentDefaults: get<AgentChoice>()("/agent-defaults"),
   models: get<ModelCatalog>()("/models"),
   startModels: post<ModelCatalog, { start: true }>()("/models"),
+  writerApprovals: post<null, import("../types").WriterApprovalChange>()("/reviews/:review/writer-approvals"),
   changeAgent: post<null, AgentChange>()("/reviews/:review/agent"),
   activity: get<SessionActivity>()("/reviews/:review/threads/:thread/activity"),
   session: get<SessionActivity>()("/reviews/:review/session/:session"),

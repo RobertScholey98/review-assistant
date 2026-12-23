@@ -559,6 +559,10 @@ export class Reviews {
     return this.#blobs.readBlob(hash);
   }
 
+  writerApprovals(id: ReviewId, change: import("./types").WriterApprovalChange) {
+    return this.#sessions.writerApprovals(id, change);
+  }
+
   changeAgent(id: ReviewId, change: import("./types").AgentChange): Promise<Result<null>> {
     return this.#writers.changeAgent(id, change);
   }

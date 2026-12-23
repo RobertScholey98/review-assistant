@@ -102,6 +102,7 @@ try {
   await click("[data-new-review]");
   await click("[data-recent-checkout]");
   await wait("[data-plan-preview]");
+  await wait('[data-plan-access="auto"]');
   check("The recent checkout reopens the same repository", await find("[data-repo-path]").inputValue() === path);
   await click("[data-plan-writer]");
   await click('[data-plan-provider="favorites"]');
@@ -136,8 +137,9 @@ try {
   await click(`[data-project-entry="${initial.project.id}"]`);
   await click("[data-edit-project]");
   const access = find("[data-project-writer-access]");
-  check("A project starts with command approvals", !(await access.isChecked()));
+  check("New projects default to Auto for local review writers", await access.getAttribute("data-project-writer-access") === "auto");
   await access.click();
+  await page.getByRole("option", { name: "Full access", exact: true }).click();
   await click("[data-project-save]");
   await wait("[data-project-new-review]");
   await click("[data-project-new-review]");
@@ -150,11 +152,63 @@ try {
   await click('[data-plan-access="write"]');
   await page.getByRole("option", { name: "Ask before commands and edits" }).click();
   await wait('[data-plan-access="ask"]');
+  await click("[data-plan-writer]");
+  await click('[data-plan-provider="favorites"]');
+  await click('[data-model-option="claude-sonnet-5-5"]');
+  await page.keyboard.press("Escape");
+  await find("[data-model-picker]").waitFor({ state: "hidden" });
   await click("[data-new-review-start]");
   await find("[data-new-review-dialog]").waitFor({ state: "hidden" });
   await app.server.service.idle();
   check("A one-off Ask first choice overrides the project without changing its default",
     starts.length === attempts + 1 && starts.at(-1).access === "ask" && app.server.service.projects().data[0].writerAccess === "write");
+  const { bridge, server } = app;
+  const { length: launches } = bridge.started;
+  const thread = bridge.started.at(-1).thread;
+  bridge.run(thread);
+  const activity = bridge.activity.bind(bridge);
+  const run = (await activity(thread)).data.session.activeRun;
+  const allowed = [];
+  let pending = [];
+  const prompt = id => {
+    pending = [{ id, kind: "command", run, answerable: true, at: new Date().toISOString(), summary: "git diff", reason: null, questions: [] }];
+    bridge.request(thread, 1);
+  };
+  bridge.activity = async key => {
+    const result = await activity(key);
+    if (key === thread && result.ok && result.data.session) result.data.session.requests = pending;
+    return result;
+  };
+  bridge.control = async (key, input) => {
+    if (key !== thread || input.action !== "approve_once" || pending[0]?.id !== input.request) throw new Error("Unexpected control");
+    allowed.push(input.request);
+    pending = [];
+    bridge.request(thread, 0);
+    return { ok: true, data: { ...input, status: "recorded" } };
+  };
+  prompt("now");
+  await server.service.pollAsks();
+  await wait("[data-writing-agent] [data-change-agent]");
+  await click("[data-writer-activity]");
+  await wait("[data-session-approve]");
+  check("Ask first leaves the current request waiting", !allowed.length);
+  await click('[data-run-approvals="ask"] [data-run-approval-toggle]');
+  await wait('[data-run-approvals="auto"]');
+  await find("[data-session-approve]").waitFor({ state: "hidden" });
+  check("Allow for this run immediately approves the waiting command", allowed.join() === "now");
+  await page.keyboard.press("Escape");
+  await find("[data-run-approvals]").waitFor({ state: "hidden" });
+  prompt("later");
+  await server.service.pollAsks();
+  check("Auto works with Writer details closed", allowed.join() === "now,later");
+  await click("[data-change-agent]");
+  await wait("[data-review-settings]");
+  await click('[data-run-approvals="auto"] [data-run-approval-toggle]');
+  await wait('[data-run-approvals="ask"]');
+  prompt("manual");
+  await server.service.pollAsks();
+  check("Writer settings switches back without replacing the session", allowed.join() === "now,later"
+    && starts.length === attempts + 1 && bridge.started.length === launches && bridge.started.at(-1).thread === thread && !bridge.sent.length);
   check("No renderer exceptions", !errors.length, errors);
   report({ attempts: starts });
 } catch (error) {

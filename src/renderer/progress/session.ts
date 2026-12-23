@@ -115,7 +115,8 @@ export function interruption(session: Pick<ReviewSession, "controls"> | undefine
   if (receipt?.outcome === "unconfirmed") return "Stop request unconfirmed";
 }
 
-export function receiptText({ action, outcome }: Receipt) {
+export function receiptText({ action, outcome, automatic }: Receipt) {
+  if (automatic && outcome === "recorded") return "Approved automatically";
   if (outcome === "stopped") return "Run stopped";
   if (outcome === "stopping") return "Stop requested";
   if (outcome === "recorded") return action === "approve_once" ? "Approved once" :

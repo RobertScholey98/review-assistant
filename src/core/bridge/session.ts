@@ -53,6 +53,7 @@ export type ControlAck =
 
 /** A reviewer action and its receipt, separate from what the provider subsequently did. */
 export type ControlReceipt = {
+  readonly automatic?: true;
   readonly at: string;
   readonly run: string | null;
   readonly kind: SessionRequest["kind"] | null;

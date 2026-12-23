@@ -68,12 +68,13 @@ function AgentSettings({ progress: p, standalone = false }: { progress: Progress
   if (!p.changeAgent || review.review.settledAt !== null) return standalone && <p className="p-4 text-xs text-fg-muted">No sessions yet.</p>;
   const { agent, agentSetup } = review;
   const problem = agentSetup?.retry?.blocked ?? agentSetup?.blocked ?? agentSetup?.retry?.reason;
-  const action = agentSetup?.blocked ? "View settings" : agentSetup?.retry ? "Review agent settings" : "Change agent";
+  const adjustable = review.sessions?.some(s => s.approvals);
+  const action = adjustable ? "Writer settings" : agentSetup?.blocked ? "View settings" : agentSetup?.retry ? "Review agent settings" : "Change agent";
   const label = agent ? agentLabel(agent) : "Check agent settings";
   return <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs wrap-anywhere">
     {standalone && <p className="min-w-0 grow basis-path text-fg-muted">No sessions yet. {agent && label}</p>}
-    <Hint side="top" label={["For new sessions", label, agent?.model, problem && progressLabel(problem)].filter(Boolean).join(" · ")}>
-      <Button variant="ghost" onClick={p.changeAgent} data-change-agent aria-description="For new sessions">
+    <Hint side="top" label={adjustable ? "Change permissions for this run" : ["For new sessions", label, agent?.model, problem && progressLabel(problem)].filter(Boolean).join(" · ")}>
+      <Button variant="ghost" onClick={p.changeAgent} data-change-agent aria-description={adjustable ? "For this run" : "For new sessions"}>
         <SlidersHorizontal aria-hidden />{action}
       </Button>
     </Hint>
@@ -84,8 +85,14 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
   progress: Progress; selected?: Target; turn: number; refreshView?: () => void; children?: ReactNode;
 }) {
   const { review, api } = p;
-  const [initial] = useState(() => firstTarget(review));
-  const target = selected ?? initial;
+  // Writer details can open during launch, before there is a session to select.
+  // Wait for that initial destination without moving a later manual selection.
+  const [initial, setInitial] = useState(() => firstTarget(review));
+  const awaitingWriter = !selected && initial.kind === "journal" && !review.items.length;
+  const target = selected ?? (awaitingWriter ? firstTarget(review) : initial);
+  useLayoutEffect(() => {
+    if (awaitingWriter && target.kind !== "journal") setInitial(target);
+  }, [awaitingWriter, target]);
   const sessions = sessionsOf(review);
   const releases = review.coordination?.leases.filter((l) => mayRelease(review, l)) ?? [];
   const release = target.kind === "release" ? releases.find((l) => l.holder.id === target.operation) : undefined;
@@ -270,8 +277,8 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
             <Assignment progress={p} assignment={assignment} sessions={sessions} busy={busy} submit={submit} /> :
             session && api ? <>
               {session.error && !session.last && <p className="mb-2 text-warning wrap-anywhere">{progressLabel(session.error)}</p>}
-              <SessionPanel last={session.last} controls={session.controls} requested={session.agent} title={sessionHeading(review, session)} roleName={roles[session.role]}  api={api} review={review.review.id} target={session.thread ?? session.key}
-                stamp={JSON.stringify([turn, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
+              <SessionPanel approvals={session.approvals} last={session.last} controls={session.controls} requested={session.agent} title={sessionHeading(review, session)} roleName={roles[session.role]}  api={api} review={review.review.id} target={session.thread ?? session.key}
+                stamp={JSON.stringify([turn, session.approvals?.token, session.at, session.status, session.pending, session.last?.connection, session.last?.activity, session.last?.state, session.last?.run?.id, session.last?.run?.status, session.last?.pending])}
                 onRead={(ok) => {
                   setUnavailable(ok ? undefined : session.key);
                   // Connection-only changes need a view read, not another activity refresh.

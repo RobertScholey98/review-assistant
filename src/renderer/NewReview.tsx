@@ -74,14 +74,14 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const { agent: selected, choose, loading } = useWriter(api, open);
-  const [accessChoice, setAccessChoice] = useState<"write" | "ask">();
+  const [accessChoice, setAccessChoice] = useState<"write" | "auto" | "ask">();
   const folder = path.trim();
   const pr = (source === "pr");
   const info = repo.kind === "ok" ? repo.info : null;
-  const defaultAccess = !pr && info?.writerAccess === "write" ? "write" : "ask";
+  const defaultAccess = pr || legacy ? "ask" : info?.writerAccess ?? "auto";
   const access = ownership === "peer" ? "ask" : accessChoice ?? defaultAccess;
   // Only send Full access explicitly if the reviewer chose it here. Recheck the project default at start.
-  const agent = { ...selected, access: !accessChoice && access === "write" ? undefined : access };
+  const agent = { ...selected, access: !accessChoice && access === "write" ? undefined : access === "auto" ? "ask" as const : access };
   const recent = Array.from(new Set(reviews.flatMap(r => typeof r.checkoutPath === "string" && r.checkoutPath ? [r.checkoutPath] : []))).slice(0, 3);
   const same = base !== "" && base === tip;
   const manualRefs = info && (!!legacy || info.current === null || info.branches.length < 2);
@@ -152,6 +152,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     try {
       const result = await api.createPlan({
             ...launch(input, plan, planned && !skip ? draft : null, instructions, title, ownership, agent),
+            ...(access === "auto" && { autoApprove: accessChoice ? "once" as const : "default" as const }),
             ...(legacy && { regeneratedFrom: legacy.id }),
           });
       if (!result.ok) return setError(result.error.message);
@@ -280,9 +281,10 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                     onChange={event => setInstructions(event.target.value)} data-review-instructions
                     className="max-h-meter min-h-16 w-full resize-y bg-transparent group-has-[[data-plan-writer][aria-expanded=true]]/writer:invisible px-2 py-1.5 text-sm outline-none placeholder:text-fg-muted"
                     placeholder="What should the writer focus on? (optional)" />}
-                  <WriterFields api={api} scope="plan" agent={{ ...selected, access }} disabled={loading || starting} ownership={ownership}
+                  <WriterFields api={api} scope="plan" agent={{ ...selected, access: access === "auto" ? "ask" : access }} disabled={loading || starting} ownership={ownership}
+                    approvals={!pr && !legacy ? { value: access, choose: setAccessChoice } : undefined}
                     choose={next => {
-                      if (next.access !== access && (next.access === "ask" || next.access === "write")) setAccessChoice(next.access);
+                      if ((pr || legacy) && next.access !== access && (next.access === "ask" || next.access === "write")) setAccessChoice(next.access);
                       choose(next);
                     }} />
                 </div>

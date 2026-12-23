@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { SessionRequest } from "../src/core/bridge/session";
 import { Reviews } from "../src/core/reviews";
 import { inspectPlan } from "../src/core/planning";
 import type { AgentChoice, Result, StartInput, StartResult } from "../src/core/types";
@@ -35,7 +36,7 @@ afterEach(async () => {
   disposeTemps();
 });
 
-async function writer(ownership: "mine" | "peer" = "mine", agent = { ...terra, model: "missing" }) {
+async function writer(ownership: "mine" | "peer" = "mine", agent = { ...terra, model: "missing" }, autoApprove?: "once" | "default") {
   const repo = makeRepo();
   repo.write("item.ts", "export const quantity = 1;\n");
   repo.commit("Initial");
@@ -52,7 +53,7 @@ async function writer(ownership: "mine" | "peer" = "mine", agent = { ...terra, m
   const service = open();
   const input = { path: repo.root, base: "main", tip: "feature" };
   const plan = await read(inspectPlan(input));
-  const { review: id } = await read(service.createPlan({ input, title: "Quantities", choice: { kind: "skip", instructions: "Check stock." }, token: plan.token, agent, ownership }));
+  const { review: id } = await read(service.createPlan({ input, title: "Quantities", choice: { kind: "skip", instructions: "Check stock." }, token: plan.token, agent, ownership, autoApprove }));
   await service.idle();
   const view = await read(service.view(id));
   return { service, repo, id, bridge, view, token: view.agentSetup!.token, open };
@@ -264,6 +265,31 @@ describe("review-specific provider recovery", () => {
     await read(next.saveProject({ ...project, writerAccess: "ask" }));
     expect((await read(next.view(created))).agent?.access).toBe("write");
     await handoff(repo.root, "ask");
+    await read(next.saveProject({ ...project, writerAccess: "auto" }));
+    await handoff(repo.root, "ask");
+  });
+
+  it("rechecks the local Auto default before launch and remembers a project opt-out", async () => {
+    const { service, bridge, repo, view, open } = await writer("mine", terra);
+    bridge.finish(bridge.started[0]!.thread);
+    await service.pollAsks();
+    const project = { id: view.project.id, path: repo.root, environment: null };
+    const input = { path: repo.root, base: "main", tip: "feature" };
+    const { token } = await read(inspectPlan(input));
+    const request = { input, title: "Next", token, choice: { kind: "skip" as const }, agent: terra,
+      ownership: "mine" as const, autoApprove: "default" as const };
+    expect((await read(service.repo(repo.root))).writerAccess).toBe("auto");
+    await read(service.saveProject({ ...project, writerAccess: "ask" }));
+    await service.close();
+    const next = open();
+    expect((await read(next.repo(repo.root))).writerAccess).toBe("ask");
+    expect((await next.createPlan(request)).ok).toBe(false);
+    expect(bridge.started).toHaveLength(1);
+    await read(next.saveProject({ ...project, writerAccess: "auto" }));
+    const { review } = await read(next.createPlan(request));
+    await next.idle();
+    expect((await read(next.view(review))).sessions![0]?.approvals?.enabled).toBe(true);
+    expect(bridge.started[1]?.agent?.access).toBe("ask");
   });
 
   it("keeps peer reviews and explicit Ask first choices supervised in a trusted project", async () => {
@@ -443,5 +469,149 @@ describe("review-specific provider recovery", () => {
     const restarted = await read(service.view(id));
     expect(restarted.sessions?.map(s => s.agent?.model).sort()).toEqual([sonnet.model, terra.model]);
     expect(restarted.sessions?.find(s => s.agent?.model === terra.model)?.status).toBe("failed");
+  });
+});
+
+describe("permissions for a running review writer", () => {
+  async function fixture(autoApprove?: "once" | "default", agent = sonnet) {
+    const app = await writer("mine", agent, autoApprove);
+    const { bridge, id, service } = app;
+    const thread = bridge.started[0]!.thread;
+    bridge.run(thread);
+    const run = (await read(bridge.activity(thread))).session!.activeRun!;
+    const approvals: string[] = [];
+    const activity = bridge.activity.bind(bridge);
+    const control = bridge.control.bind(bridge);
+    let pending: SessionRequest[] = [];
+    const ask = (key: string, kind: SessionRequest["kind"] = "command", options?: Partial<SessionRequest>) => {
+      pending = [{ id: key, kind, run, answerable: true, at: new Date().toISOString(), summary: "git diff", reason: null, questions: [], ...options }];
+      bridge.request(thread, 1);
+    };
+    bridge.activity = async t => {
+      const result = await activity(t);
+      return result.ok && result.data.session ? { ok: true, data: {
+        ...result.data, session: { ...result.data.session, requests: pending },
+      } } : result;
+    };
+    bridge.control = async (t, input) => {
+      if (input.action !== "approve_once") return control(t, input);
+      approvals.push(input.request);
+      pending = [];
+      bridge.request(thread, 0);
+      return { ok: true, data: { ...input, status: "recorded" } };
+    };
+    const policy = async (app = service) => (await read(app.view(id))).sessions![0]!.approvals!;
+    return { ...app, thread, run, approvals, ask, policy };
+  }
+
+  it("allows the pending tool immediately, switches back without a restart, and rejects stale windows", async () => {
+    const { id, service, bridge, policy, ask, approvals, thread } = await fixture();
+    ask("first");
+    await service.pollAsks();
+    expect(approvals).toEqual([]);
+    const off = await policy();
+    expect(off.enabled).toBe(false);
+    const enable = { key: off.key, token: off.token, enabled: true };
+    await read(service.writerApprovals(id, enable));
+    expect(approvals).toEqual(["first"]);
+    const on = await policy();
+    expect(on.enabled).toBe(true);
+    expect((await service.writerApprovals(id, enable)).ok).toBe(false);
+    ask("later", "file_change");
+    await service.pollAsks();
+    expect(approvals).toEqual(["first", "later"]);
+    const view = await read(service.view(id));
+    expect(view.sessions![0]!.controls![0]).toMatchObject({ automatic: true, outcome: "recorded", kind: "file_change" });
+    expect(view.agentSetup?.blocked).toBeTruthy();
+    await read(service.writerApprovals(id, { ...on, enabled: false }));
+    ask("manual");
+    await service.pollAsks();
+    expect(approvals).toEqual(["first", "later"]);
+    expect((await service.writerApprovals(id, enable)).ok).toBe(false);
+    expect(bridge.started).toHaveLength(1);
+    expect(bridge.sent).toHaveLength(0);
+    bridge.finish(thread);
+    bridge.request(thread, 0);
+    await service.pollAsks();
+    expect(await policy()).toBeUndefined();
+  });
+
+  it("defaults to scoped Auto while leaving questions, unknown grants and mismatched requests alone", async () => {
+    const { service, ask, approvals, bridge, thread, policy } = await fixture("default", terra);
+    expect((await policy()).enabled).toBe(true);
+    expect(bridge.started[0]!.agent!.access).toBe("ask");
+    for (const kind of ["question", "other", "permission"] as const) {
+      ask(kind, kind);
+      await service.pollAsks();
+    }
+    ask("different", "command", { run: "other" });
+    await service.pollAsks();
+    ask("unnamed", "command", { run: null });
+    await service.pollAsks();
+    ask("withdrawn", "command", { answerable: false });
+    await service.pollAsks();
+    expect(approvals).toEqual([]);
+    ask("read", "file_read");
+    await service.pollAsks();
+    expect(approvals).toEqual(["read"]);
+    bridge.begin(thread, "another");
+    ask("next", "command", { run: "another" });
+    await service.pollAsks();
+    expect(approvals).toEqual(["read"]);
+  });
+
+  it("drops an in-flight automatic check when a second window switches back to Ask first", async () => {
+    const { service, id, bridge, policy, approvals, ask } = await fixture("once");
+    const enabled = await policy();
+    ask("racing");
+    const activity = bridge.activity.bind(bridge);
+    let entered!: () => void, release!: () => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    bridge.activity = async thread => {
+      const read = await activity(thread);
+      entered();
+      await resume;
+      return read;
+    };
+    const checking = service.pollAsks();
+    await reading;
+    await read(service.writerApprovals(id, { ...enabled, enabled: false }));
+    release();
+    await checking;
+    expect(approvals).toEqual([]);
+  });
+
+  it("keeps a grant for the exact same run after restart and never replays an uncertain approval", async () => {
+    const { service, open, bridge, policy, ask } = await fixture("once");
+    const calls: string[] = [];
+    bridge.control = async () => {
+      calls.push("attempt");
+      return { ok: false, error: { code: "unavailable", message: "lost acknowledgement" } };
+    };
+    await service.close();
+    const next = open();
+    ask("uncertain");
+    await next.pollAsks();
+    await next.pollAsks();
+    expect(calls).toHaveLength(1);
+    expect(await policy(next)).toMatchObject({ enabled: false, paused: true });
+    await next.close();
+    const restarted = open();
+    await restarted.pollAsks();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("cannot enable Auto for a peer review or a full-access process", async () => {
+    for (const ownership of ["peer", "mine"] as const) {
+      const { service, id, view, repo } = await writer(ownership, ownership === "peer" ? sonnet : { ...terra, access: "write" });
+      const session = view.sessions![0]!;
+      expect(session.approvals).toBeUndefined();
+      expect((await service.writerApprovals(id, { key: session.key, token: view.agentSetup!.token, enabled: true })).ok).toBe(false);
+      const input = { path: repo.root, base: "main", tip: "feature" };
+      const plan = await read(inspectPlan(input));
+      expect((await service.createPlan({ input, title: "Bad grant", choice: { kind: "skip" }, token: plan.token,
+        ownership, agent: view.agent!, autoApprove: "once" })).ok).toBe(false);
+    }
   });
 });

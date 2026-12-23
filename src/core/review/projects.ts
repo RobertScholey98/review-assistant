@@ -46,10 +46,12 @@ export class ReviewProjects {
     this.#setups = new SetupRuns({ bridge, closed: () => ctx.closed, track: work => ctx.track(work), now: () => ctx.now().getTime() });
   }
 
-  writerAccess(project: ProjectRow): "ask" | "write" {
+  writerAccess(project: ProjectRow): "ask" | "auto" | "write" {
     const saved = this.#ctx.store.writerTrust(project.id);
+    if (saved === undefined) return "auto";
     if (!saved) return "ask";
     const current = directoryIdentity(project.repoGit);
+    if (current && saved === "auto:" + current) return "auto";
     return saved === current ? "write" : "ask";
   }
 
@@ -67,12 +69,13 @@ export class ReviewProjects {
     if (id && key !== id) return fail("invalid_action", "The repository at this path has changed. Reopen Projects.");
     if (!id && this.#ctx.store.project(key)) return fail("invalid_action", "This repository is already in Projects. Select it to edit its setup.");
     const project = { id: key, name: repo.name, repoGit: repo.gitDir, repoPath: repo.root };
-    const trust = writerAccess === "write" ? directoryIdentity(repo.gitDir) : null;
-    if (writerAccess === "write" && !trust) return fail("invalid_action", "Could not verify this Git directory. Check the project folder.");
+    const unattended = writerAccess === "write" || writerAccess === "auto";
+    const trust = unattended ? directoryIdentity(repo.gitDir) : null;
+    if (unattended && !trust) return fail("invalid_action", "Could not verify this Git directory. Check the project folder.");
     this.#ctx.store.transaction(() => {
       this.#ctx.store.upsertProject(project, this.#ctx.at());
       this.#ctx.store.setPref("environment:" + key, environment);
-      if (writerAccess !== undefined) this.#ctx.store.setPref("writerTrust:" + key, trust);
+      if (writerAccess !== undefined) this.#ctx.store.setPref("writerTrust:" + key, writerAccess === "auto" ? "auto:" + trust : trust);
     });
     for (const review of this.#ctx.store.reviews()) if (review.projectId === key) this.#ctx.changed(review.id);
     return ok({ id: key, name: repo.name, path: repo.root, environment, writerAccess: this.writerAccess(project) });

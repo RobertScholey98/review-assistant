@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AgentRuntime } from "../agentRuntime";
 import type { AppSettings } from "../prefs";
 import { writerKey, type WriterModel } from "./models";
@@ -11,6 +12,7 @@ import type { Store } from "../store";
 import {
   fail, ok, reason, type AgentChoice, type Result, type ReviewId, type ReviewSession, type RoundKind,
   type SendResult, type SessionActivity, type StartInput, type StartResult, type StatusResult, type ThreadId, type ThreadStatus,
+  type WriterApprovals, type WriterApprovalChange,
 } from "../types";
 import { accepted, ended, fromActivity, fromStatus, gone, readStored, same, type SessionLast, type SessionRecord } from "./record";
 import { carriedOn, runEnded, safeText, type ControlAck, type SessionControl } from "./session";
@@ -115,13 +117,15 @@ export class ReviewSessions {
     const numbers = new Map(this.#host.store.threads(id).flatMap(r => r.threadId ? [[r.threadId, r.n] as const] : []));
     const kept = this.#host.store.records.all(id, records);
     const controls = this.#controls.list(this.#host.store, id);
-    return Array.from(this.#host.store.records.all(id, space).values(), ({ thread, view, run }) => {
+    return Array.from(this.#host.store.records.all(id, space).values(), saved => {
+      const { thread, view, run } = saved;
       const record = this.#recorded(kept.get(view.key), run);
       const last: SessionLast | null = record && { ...record, connection: this.#connection.get(thread) ?? "unread" };
       // A request from before the app opened may be gone, so it asks for nothing until a reading finds it.
+      const approvals = this.#approvals(id, saved);
       const stale = (view.pending > 0) && !this.#connection.has(thread);
       return {
-        ...view, ...(stale ? { pending: 0 } : {}), ...this.#unconfirmed(view, unknown.get(thread)),
+        ...view, ...(approvals && { approvals }), ...(stale ? { pending: 0 } : {}), ...this.#unconfirmed(view, unknown.get(thread)),
         ...(controls.has(view.key) ? { controls: controls.get(view.key) } : {}),
         ...(last ? { last } : {}), ...(numbers.has(thread) ? { thread: numbers.get(thread)! } : {}),
       };
@@ -190,12 +194,12 @@ export class ReviewSessions {
   }
 
   /** `fix` is the assignment this is sent for. Any other session that may write is refused while its checkout has a writer. */
-  async start(id: ReviewId, input: StartInput & { threadEpoch?: number; roundKind?: RoundKind }, fix?: Covered): Promise<StartResult> {
+  async start(id: ReviewId, input: StartInput & { threadEpoch?: number; roundKind?: RoundKind; autoApprove?: boolean }, fix?: Covered): Promise<StartResult> {
     if (input.agent?.access === "write" && this.#host.writerAccess?.(id) === false)
       return { kind: "failed", error: "This agent cannot be started. Check project write access or choose Ask first." };
     const chosen = !fix && input.agent ? { ok: true as const, data: input.agent } : this.#writer(id, fix);
     if (!chosen.ok) return { kind: "failed", error: chosen.error.message };
-    const { source, threadEpoch, roundKind, ...command } = input;
+    const { source, threadEpoch, roundKind, autoApprove, ...command } = input;
     const epoch = this.#host.store.records.get(id, "settings", "authorityEpoch") ?? 0;
     const agent: AgentChoice = { access: "ask", ...chosen.data };
     let checkout: string | null | undefined;
@@ -225,6 +229,8 @@ export class ReviewSessions {
       const run = result.run ?? null;
       if (lease !== null) this.#book.moveSession(lease.id, { state: "working", thread: result.thread, run });
       const key = sessionKey(id, result.thread);
+      if (autoApprove && run && source?.role === "writer" && agent.access === "ask" && this.#host.store.review(id))
+        this.#setApprovals(id, key, run, true);
       this.#begin(id, {
         epoch, threadEpoch, roundKind,
         generation: !roundKind && source?.role === "writer" && !this.#host.store.items(id).length,
@@ -576,12 +582,86 @@ export class ReviewSessions {
     this.#save(id, { ...row, watching: true, view: { ...row.view, status, pending, at: this.#host.at() } });
   }
 
-  async control(id: ReviewId, key: string, action: SessionControl): Promise<Result<ControlAck>> {
+  // Changing the provider's sandbox mid-turn isn't portable. Keep the original
+  // session in Ask first, and answer individual tool requests through the same
+  // journal as a manual click. The grant belongs to one acknowledged writer run.
+  #approvals(id: ReviewId, row: Saved | null): WriterApprovals | undefined {
+    if (!row?.generation || !row.watching || row.unnamed || row.unsure || !row.run ||
+        row.view.role !== "writer" || row.view.agent?.access !== "ask" || this.#host.closed()) return;
+    const { store } = this.#host;
+    const { key } = row.view;
+    const { run } = row;
+    const thread = store.threadByT3(id, row.thread);
+    if (thread?.state !== "started" || thread.purpose !== "generate" || store.review(id)?.settledAt !== null ||
+        store.records.get(id, "settings", "ownership") !== "mine" ||
+        store.records.get(id, "revoked", key + "/" + run) ||
+        (store.records.get(id, "settings", "authorityEpoch") ?? 0) !== row.epoch ||
+        store.threadEpoch(id, thread.n) !== row.threadEpoch) return;
+    const grant = store.records.get(id, "writer_approvals", key);
+    const enabled = grant?.run === run && grant.enabled === true;
+    return {
+      key, run, enabled, token: digest([id, key, run, row.epoch, row.threadEpoch, grant?.version, enabled]),
+      ...(grant?.run === run && grant.paused && { paused: true }),
+    };
+  }
+
+  #setApprovals(id: ReviewId, key: string, run: string, enabled: boolean, paused = false) {
+    this.#host.store.records.set(id, "writer_approvals", key, { run, version: randomUUID(), enabled, paused });
+  }
+
+  async writerApprovals(id: ReviewId, change: WriterApprovalChange): Promise<Result<null>> {
+    const { key, token, enabled } = change;
+    const current = this.#approvals(id, this.#read(id, key));
+    const stale = () => fail("invalid_action", "The writer or its permissions changed. Check Writer details and try again.");
+    if (!current || current.token !== token || current.enabled === enabled) return stale();
+    // Turning off must also work during an outage or an in-flight activity read.
+    if (!enabled) {
+      this.#setApprovals(id, key, current.run, false);
+      this.#host.changed(id);
+      return ok(null);
+    }
+    return this.#approvePending(id, key, token);
+  }
+
+  async #approvePending(id: ReviewId, key: string, enable?: string): Promise<Result<null>> {
+    const before = this.#approvals(id, this.#read(id, key));
+    const stale = () => fail("invalid_action", "Couldn’t verify the active writer. Refresh Writer details.");
+    if (!before || (enable ? before.token !== enable : !before.enabled)) return stale();
+    const read = await this.activity(id, key);
+    if (!read.ok) return read;
+    const current = this.#approvals(id, this.#read(id, key));
+    const session = read.data.session;
+    if (!current || current.token !== before.token || session?.activeRun !== current.run ||
+        session.agent.access !== "ask" || session.agent.runtimeMode !== "approval-required") return stale();
+    if (enable) {
+      this.#setApprovals(id, key, current.run, true);
+      this.#host.changed(id);
+    }
+    // Answer one request per fresh runtime snapshot. A question, general
+    // permission grant or unrecognised request always waits for the reviewer.
+    const request = session.requests.find(r => r.answerable && r.run === current.run &&
+      !r.questions.length && ["command", "file_change", "file_read"].includes(r.kind));
+    if (!request || this.#controls.busy(key)) return ok(null);
+    const prior = this.#controls.attempted(this.#host.store, id, key, request.id);
+    if (prior === "recorded") return ok(null);
+    const grant = this.#approvals(id, this.#read(id, key));
+    if (!grant?.enabled || grant.run !== current.run) return stale();
+    const result = prior ? null : await this.control(id, key, { action: "approve_once", request: request.id }, true).catch(() => null);
+    if (result?.ok) return ok(null);
+    // No retry on lost delivery, even after relaunch. Leave manual controls available.
+    if (this.#approvals(id, this.#read(id, key))?.token === grant.token) {
+      this.#setApprovals(id, key, current.run, false, true);
+      this.#host.changed(id);
+    }
+    return fail("unavailable", "Auto approval paused. Check the last response before continuing.");
+  }
+
+  async control(id: ReviewId, key: string, action: SessionControl, automatic = false): Promise<Result<ControlAck>> {
     const saved = this.#read(id, key);
     if (!saved) return fail("not_found", "No such session in this review.");
     const { bridge } = this.#host;
     const send = () => bridge.control(saved.thread, action);
-    return this.#controls.send(this.#host, id, key, action, () => this.#deliver(id, key, saved, action, send));
+    return this.#controls.send(this.#host, id, key, action, () => this.#deliver(id, key, saved, action, send), automatic);
   }
 
   async #deliver(id: ReviewId, key: string, saved: Saved, action: SessionControl, send: () => Promise<Result<ControlAck>>) {
@@ -738,6 +818,9 @@ export class ReviewSessions {
         const { run } = row;
         const state = pending ? "waiting" : status === "unknown" ? "unconfirmed" : watching ? "working" : "finished";
         this.#note(id, row, at, (previous) => fromStatus(previous, result.status, state, run, at));
+        // A permission may arrive while Writer details is closed or the window is hidden.
+        if (pending && watching && result.status.activeRunId === row.run && this.#approvals(id, row)?.enabled)
+          await this.#approvePending(id, key);
         // What the run left is read once, while the runtime is there to ask.
         if (!watching) await this.activity(id, key).catch(() => undefined);
       }));
