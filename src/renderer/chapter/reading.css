@@ -189,6 +189,7 @@
   /* Equal tracks fit the longest labels without changing the kit's
      button height, padding or type. BlockedHint wraps a disabled button. */
   & [data-verdict-decisions] { grid-template-columns: repeat(2, 7.5rem); }
+  & [data-verdict-decisions]:not(:has([data-next])) { grid-template-columns: 7.5rem; }
   /* Match Approve's frame so the accent fill stops at the same inset. */
   & [data-verdict-decisions] [data-next] { border-color: var(--border-strong); }
   & [data-verdict-blocked] button { width: 100%; }
@@ -217,4 +218,9 @@
 @container verdict (width < 20rem) {
   [data-verdict-item] { display: block; }
   [data-scope-divider] { display: none; }
+}
+[data-visiting-reply] [data-comments-new]:has(textarea:placeholder-shown):not([data-writing], :focus-within, :has([data-comments-replying], [role="alert"])) {
+  /* A visit to a reply starts with its own Answer or Reply. A new item
+     comment is still available with C and any existing draft stays visible. */
+  display: none;
 }

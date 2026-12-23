@@ -1,21 +1,24 @@
-import { Check, GitCommitHorizontal, History, PenLine, Reply, Sparkles } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Check, CircleHelp, GitCommitHorizontal, History, PenLine, Reply, Sparkles } from "lucide-react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { cn } from "cn";
 import { type ChainAnchor, type ChainEntry, type ChainView, type RoundN } from "../../core/types";
 import { plainProse } from "../../core/voice";
 import { focused } from "../panes/windows";
-import { fixPreviewOffset } from "./position";
 import { DismissClarification } from "./Clarification";
 import { commentLabel } from "../progress/work";
 import { entryDetails } from "./evidence";
-import type { FixPreview } from "../../core/decisions/fixTypes";
-import { fixForReply, matchesPreview } from "../navigation/handback";
-import { HistoryButton } from "../history/History";
+import { fixForReply } from "../navigation/handback";
+import { LearnIntegration } from "../learning/integration";
+import { decisionSeq, FixDecision } from "./FixDecision";
+import { standing, type Standing } from "./standing";
+import { ChooseRequest, OpenTopic } from "./TopicLink";
 import { opinionKey } from "./opinion";
 import { ReplyQuestion } from "../document/ReplyQuestion";
-import { blockingComment, clarificationPair, outcome, privateProblem } from "./conversation";
+import { clarificationPair, outcome, privateProblem } from "./conversation";
 import { FeedbackButton } from "./Promotion";
 import { DirectQuestion, OriginLabel, ReplyEvidence, ReplySession } from "./EvidenceLabel";
 import { aboutWhole, askLine, askNote, chainName, chainRoundLine, clockOf, entryName, inOpenRound } from "../chainPage";
@@ -62,11 +65,32 @@ export function ChainHead({ chain, heading, children, onReply }: { chain: ChainV
   // Group the decision with Reply when the footer belongs to this exact fix.
   // A later side question must leave the decision with the writer's original entry.
   const inComments = chains.inComments?.(chain) ?? aboutWhole(chain.anchor);
-  const fixHere = canAccept && inComments && work?.request.replySeq === chain.entries.at(-1)?.seq;
+  const fixHere = inComments && chain.entries.length > 0 && decisionSeq(chains, chain) === chain.entries.at(-1)?.seq;
   const replyFirst = inComments;
+  // Directly under the question, its own heading already says so.
+  const asked = inComments && work?.kind === "question" && work.request.replySeq === chain.entries.at(-1)?.seq;
+  const several = (chain.parts?.filter(part => part.state === "open").length ?? 0) > 1;
+  const resolve = !chains.settled && !pending && chain.state !== "approved" && (several ? <ChooseRequest chain={chain} /> :
+    <Button
+      size="xs"
+      variant="ghost"
+      disabled={approving || inOpenRound(chain)}
+      aria-label={canAccept ? "Resolve only this conversation without approving the change" : `Resolve ${chainName(chain)}`}
+      onClick={(e) => {
+        focusChainBox(e.currentTarget);
+        setRefusal("");
+        setApproving(true);
+        void chains.approve(chain, setRefusal).then(() => setApproving(false));
+      }}
+      data-chain-approve
+    >
+      <Check aria-hidden />
+      {canAccept ? "Resolve only" : "Resolve"}
+    </Button>
+  );
   return (
-    <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", pending && "w-full")}>
-      {fixHere ? <FixDecision chains={chains} chain={chain} /> : <PrivateStatus chain={chain} compact={canAccept || inOpenRound(chain)} />}
+    <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", (pending || fixHere) && "w-full")}>
+      {fixHere ? <FixDecision chains={chains} chain={chain} inline={false} /> : <PrivateStatus chain={chain} compact={asked || inOpenRound(chain)} />}
       {heading}
       {!chains.settled && pending && <>
         <Button size="xs" variant="accent" data-chain-reply data-clarification-reply={pending.seq}
@@ -82,25 +106,8 @@ export function ChainHead({ chain, heading, children, onReply }: { chain: ChainV
         <DismissClarification key={pending.seq} chain={chain} resolve={() => chains.approve(chain, setRefusal)} />
       </>}
       {replyFirst && children}
-      {!chains.settled && !pending && chain.state !== "approved" && (
-        <Button
-          size="xs"
-          variant={"ghost"}
-          disabled={approving || inOpenRound(chain)}
-          aria-label={canAccept ? "Resolve only this conversation without accepting the fix" : `${"Resolve"} ${chainName(chain)}`}
-          onClick={(e) => {
-            focusChainBox(e.currentTarget);
-            setRefusal("");
-            setApproving(true);
-            void chains.approve(chain, setRefusal).then(() => setApproving(false));
-          }}
-          data-chain-approve
-        >
-          <Check aria-hidden />
-          {canAccept ? "Resolve only" : "Resolve"}
-        </Button>
-      )}
-      {refusal && chain.state !== "approved" && <p role="alert" className="text-danger">{refusal}</p>}
+      {resolve && canAccept ? <Hint label="Close this conversation without approving the change" side="top">{resolve}</Hint> : resolve}
+      {refusal && chain.state !== "approved" && <p role="alert" className="text-danger">{privateProblem(refusal)}</p>}
       {fixHere ? <PrivateStatus chain={chain} compact /> : !replyFirst && children}
     </div>
   );
@@ -128,7 +135,7 @@ export function RoundLine({ chain }: { chain: ChainView }) {
   return (
     <div ref={row} className="flex min-w-0 items-start gap-2" data-chain-round={round.status.kind}>
       <p className="min-w-0 flex-1 text-xs text-fg-muted wrap-anywhere" data-chain-round-line>
-        {(round.status.kind === "unsent" ? "Change request wasn’t sent. " + privateProblem(round.status.error) : "Work ended before a reply arrived.")}
+        {(round.status.kind === "unsent" ? "Change request wasn’t sent. " + privateProblem(round.status.error) : "The writer’s run ended before a reply arrived.")}
       </p>
       {!chains.settled && chains.host.review.ownership !== "peer" && (
         <RetryButton
@@ -154,14 +161,16 @@ export function AskLine({ chain }: { chain: ChainView }) {
   if (chains === null || chain.ask === null || line === null) return null;
   const privateText: Partial<Record<typeof chain.ask.status.kind, string>> = {
     sending: "Sending your private question…",
-    blocked: "Your question needs input. Check Work.",
+    blocked: "The assistant needs your response to continue.",
     lost: "The answer is unavailable. Retry to ask again.",
     failed: "The assistant couldn’t answer. Try again.",
-    stopped: "Work stopped before an answer arrived.",
+    stopped: "The assistant stopped before answering.",
     unsent: chain.ask.status.kind === "unsent" ? chain.ask.status.error : "",
   };
 
   const message = privateProblem(privateText[chain.ask.status.kind] ?? line.text);
+  const waiting = chain.ask.status.kind === "blocked" && !chains.settled
+    ? chains.host.review.sessions?.find(s => s.role === "question" && s.chain === chain.n && s.pending > 0) : undefined;
   return (
     <StatusLine
       of="ask"
@@ -170,11 +179,12 @@ export function AskLine({ chain }: { chain: ChainView }) {
       line={chain.ask.problem ? { ...line, text: privateProblem(chain.ask.problem), tone: "danger" } : { ...line, text: message }}
       name={`question in the ${chainName(chain)}`}
       retry={line.retry ? () => chains.retryAsk(chain.n) : null}
+      action={waiting && <OpenStanding open={{ kind: "session", key: waiting.key }} />}
     />
   );
 }
 
-function StatusLine({ of, status, line, name, target, retry }: { target: RetryTarget; of: "ask"; status: string; line: PhaseLine; name: string; retry: (() => Promise<boolean>) | null }) {
+function StatusLine({ of, status, line, name, target, retry, action }: { target: RetryTarget; of: "ask"; status: string; line: PhaseLine; name: string; retry: (() => Promise<boolean>) | null; action?: ReactNode }) {
   const row = useRef<HTMLDivElement>(null);
   const data = (part: string) => ({ [`data-chain-${of}-${part}`]: true });
   return (
@@ -193,6 +203,7 @@ function StatusLine({ of, status, line, name, target, retry }: { target: RetryTa
           )}
         </span>
       </p>
+      {action}
       {retry !== null && (
         <RetryButton
           target={target}
@@ -215,113 +226,6 @@ export function Face({ by, flush = false }: { by: "author" | "ask"; flush?: bool
       <Icon className="size-3.5" />
     </span>
   );
-}
-
-/** Reviewing a fix is separate from resolving the conversation. The preview
- * covers the whole chain, including any earlier attempts on this branch. */
-function FixDecision({ chains, chain }: { chains: Chains; chain: ChainView }) {
-  const { api, review, refresh, tell, say } = chains.host;
-  const [preview, setPreview] = useState<FixPreview | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const work = chains.returned.get(chain.n);
-  const decision = useRef<HTMLDivElement>(null);
-  const startedAt = useRef<number | undefined>(undefined);
-  useLayoutEffect(() => {
-    const panel = decision.current;
-    const pane = panel?.closest<HTMLElement>("[data-page-scroll]");
-    if (!preview || !pane || !panel || focused(panel) !== panel ||
-      pane.scrollTop !== startedAt.current || !panel.querySelector("[data-accept-fix]")) return;
-    const reply = panel.closest("[role=log]")?.querySelector(`[data-chain-seq="${chain.n}-${work?.request.replySeq}"]`);
-    pane.scrollTop += fixPreviewOffset(pane.getBoundingClientRect(), panel.getBoundingClientRect(), reply?.getBoundingClientRect());
-  }, [preview]);
-  if (!work || !fixForReply(review, chain, work)) return null;
-  const current = preview && matchesPreview(review, chain, preview, work);
-  const blocker = current ? blockingComment(preview, review) : undefined;
-  const latest = current ? preview.later?.at(-1) : undefined;
-  const pathInReview = (path: string) => review.files.some(file => file.path === path);
-  const historyPath = latest?.files.find(pathInReview) ?? preview?.commits.flatMap(c => c.files).find(pathInReview);
-  const inspect = async () => {
-    const panel = decision.current;
-    panel?.focus({ preventScroll: true });
-    startedAt.current = panel?.closest("[data-page-scroll]")?.scrollTop;
-    setBusy(true);
-    setError("");
-    const result = await api.fixPreview(review.review.id, chain.n);
-    if (result.ok) setPreview(result.data);
-    else setError(result.error.message);
-    setBusy(false);
-  };
-  const accept = async () => {
-    if (!current || preview.blocked || busy) return;
-    setBusy(true);
-    const problem = await tell({ kind: "approve_chain", chain: chain.n, fix: preview.token });
-    if (problem) {
-      setError(problem);
-      refresh();
-    } else say("Fix accepted. Conversation resolved.");
-    setPreview(null);
-    setBusy(false);
-  };
-  return <div ref={decision} tabIndex={-1} role="group" aria-label={"Fix for " + commentLabel(work.request)}
-    className="grid min-w-0 max-w-full gap-1.5 rounded-sm text-sm wrap-anywhere outline-none focus-visible:ring-2 focus-visible:ring-ring" data-fix-decision={chain.n}>
-    {!current && <Button type="button" size="xs" variant="accent" data-preview-fix disabled={busy}
-      className="justify-self-start" onClick={() => void inspect()}>{busy ? "Checking…" : "Review fix"}</Button>}
-    {error && <p role="alert" className="text-danger">{error}</p>}
-    {preview && !current && <p role="status" className="text-warning">The comparison changed. Check the latest fix before accepting.</p>}
-    {current && <>
-      <p className="font-medium">Changes for {commentLabel(work.request)}</p>
-      {preview.request && <blockquote className="border-l-2 border-border pl-2 wrap-anywhere">
-        Resolve {preview.request.key} · {preview.request.quote}
-      </blockquote>}
-      <ul className="grid min-w-0 gap-1">
-        {preview.commits.map(commit => {
-          const path = commit.files.find(pathInReview) ?? commit.files[0];
-          return <li key={commit.sha} className="min-w-0" data-fix-commit={commit.sha}>
-            {commit.subject}
-            {path && <HistoryButton label="View patch" path={path} commit={commit.sha} api={api} review={review.review.id} onSaved={refresh} />}
-            <p className="font-mono text-xs text-fg-muted">{commit.files.join(", ")}</p>
-          </li>;
-        })}
-      </ul>
-      {latest && <div className="grid min-w-0 gap-1" data-fix-later>
-        <p className="font-medium text-warning">Code changed again after this fix</p>
-        <p>{latest.subject}</p>
-        <details className="min-w-0 text-xs text-fg-muted">
-          <summary className="cursor-pointer rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-            Later changes · {preview.later?.length}
-          </summary>
-          {preview.later?.map(commit => <div key={commit.sha} className="grid min-w-0 gap-0.5 py-1">
-            <span>{commit.subject} · <span className="font-mono">{commit.sha}</span></span>
-            {commit.files.map(path => <span key={path} className="font-mono">{path}</span>)}
-          </div>)}
-        </details>
-      </div>}
-      {historyPath && <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs text-fg-muted">
-        <HistoryButton label="File history" path={historyPath} api={api} review={review.review.id} onSaved={refresh} />
-        {preview.commits.some(commit => commit.files.length > 1) && <span className="font-mono">{historyPath}</span>}
-      </div>}
-      <p data-fix-restore={preview.restore.kind} className="text-xs text-fg-muted">
-        {preview.blocked ?? (preview.restore.kind === "restore"
-          ? "Accepting resolves this conversation and restores your previous item approval if the checks still pass."
-          : "Accepting resolves this conversation only. " + preview.restore.reason)}
-      </p>
-      {blocker && chains.host.showComment && <Button type="button" variant="ghost" size="choice" data-open-blocker={blocker.n}
-        onClick={() => chains.host.showComment?.(blocker.n)}>
-        <Reply aria-hidden />
-        <Truncate>{`Open Comment ${blocker.n} · ${blocker.entries.findLast(e => e.kind !== "reply")?.text ?? "View conversation"}`}</Truncate>
-      </Button>}
-      <div className="flex flex-wrap gap-1.5">
-        <Button type="button" size="xs" variant="accent" disabled={busy || !!preview.blocked} data-accept-fix onClick={() => void accept()}>
-          <Check aria-hidden />Accept fix
-        </Button>
-        <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => {
-          setPreview(null);
-          requestAnimationFrame(() => decision.current?.querySelector<HTMLElement>("[data-preview-fix]")?.focus());
-        }}>Cancel</Button>
-      </div>
-    </>}
-  </div>;
 }
 
 /**
@@ -355,11 +259,14 @@ export function Entry({ chain, entry, note = null, answers = null, quote = null,
   const tag = null;
   const simple = mine && entry.kind !== "request" && !note;
   const clock = clockOf(entry.at);
+  const returned = chains?.returned.get(chain.n);
+  const asks = !mine && !chains?.settled && returned?.kind === "question" && returned.request.replySeq === entry.seq;
+  const decided = !!chains && !mine && decisionSeq(chains, chain) === entry.seq;
   return (
     <div className={cn("flex min-w-0 items-start gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring", mine && ["ml-auto w-fit", inline ? "max-w-full" : "max-w-bubble"], mine && "flex-row-reverse")} data-chain-entry={entry.kind} tabIndex={-1} data-chain-seq={chain.n + "-" + entry.seq}>
 
       <div data-chat-bubble={incoming ? "agent" : undefined} className={cn("grid min-w-0 gap-1",
-        incoming ? incomingMessage : "max-w-full",
+        incoming ? incomingMessage : "max-w-full", asks && "border-l-2 border-warning",
         mine ? "justify-items-end" : "justify-items-start")}>
         <p className="sr-only">
           <span data-chain-who>
@@ -386,6 +293,8 @@ export function Entry({ chain, entry, note = null, answers = null, quote = null,
 
             {note !== null && <span className={note === "not sent" ? "text-danger" : undefined}>{note}</span>}
           </div>
+          {asks && <span className="inline-flex items-center gap-1 font-semibold text-warning" data-writer-question={entry.seq}>
+            <CircleHelp aria-hidden className="size-3.5" />Needs your answer</span>}
           {details?.session && <ReplySession session={details.session} />}
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
           {chains && identity && entry.kind === "reply" && (
@@ -431,11 +340,9 @@ export function Entry({ chain, entry, note = null, answers = null, quote = null,
           )}
         </div>
         {chains && entry.kind === "reply" && (
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
-            <ReplyEvidence review={chains.host.review} chain={chain} entry={entry} api={chains.host.api} refresh={chains.host.refresh} />
-            {entry.by.kind === "author" && (inline || entry.seq !== chain.entries.at(-1)?.seq) &&
-              chains.returned.get(chain.n)?.request.replySeq === entry.seq &&
-              <FixDecision chains={chains} chain={chain} />}
+          <div className="grid w-full min-w-0 gap-1.5">
+            <ReplyEvidence review={chains.host.review} chain={chain} entry={entry} api={chains.host.api} refresh={chains.host.refresh} decided={decided} asking={asks} />
+            {decided && (inline || entry.seq !== chain.entries.at(-1)?.seq) && <FixDecision chains={chains} chain={chain} inline={inline} />}
           </div>
         )}
         {peer && mine && <FeedbackButton review={chains.host.review} about={chain.anchor} tip={chain.origin?.tip} text={entry.text} />}
@@ -481,15 +388,38 @@ export function ChainWords({ chain, question }: { chain?: ChainView; question?: 
   );
 }
 
+/** Go straight to the response or diagnosis that the conversation can't offer itself. */
+function OpenStanding({ open }: { open: NonNullable<Standing["open"]> }) {
+  const links = useContext(OpenTopic);
+  const { onSession } = useContext(LearnIntegration);
+  const session = open.kind === "session" ? open.key : undefined;
+  const go = session !== undefined && onSession ? () => onSession(session) : links ? () => links.activity(open) : undefined;
+  return go ? <Button type="button" size="xs" variant={session === undefined ? "ghost" : "accent"} data-standing-open={open.kind} onClick={go}>
+    {session === undefined ? "Writer details" : "Respond"}</Button> : null;
+}
+
+/** The same words on a folded marker, a card and the foot of Comments. */
+export function standingOf(chains: Chains | null, chain: ChainView): Standing {
+  return chains ? standing(chains.host.review, chain, chains.returned.get(chain.n)) : { label: outcome(chain) };
+}
+
 function PrivateStatus({ chain, compact }: { chain: ChainView; compact?: boolean }) {
-  const status = outcome(chain);
+  const chains = useContext(ChainContext);
+  const links = useContext(OpenTopic);
+  const status = standingOf(chains, chain);
   const number = !aboutWhole(chain.anchor) && chain.entries.some(e => e.kind === "request") ? "Comment " + chain.n : undefined;
-  const summary = !number && !compact && status === "Answered privately";
-  const label = <span className={compact ? "sr-only" : chain.ask?.clarification ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{status}</span>;
+  const summary = !number && !compact && status.label === "Answered privately";
+  const label = <span className={compact ? "sr-only" : status.warning ? "font-semibold text-warning" : "font-medium text-fg"} data-message-outcome>{status.label}</span>;
   return (
     <div className={cn("flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-fg-muted", !chain.ask?.clarification && "mr-auto")}>
+      {status.spins && <Spinner aria-hidden className="size-3 self-center" />}
       {!summary && label}
-      <OriginLabel origin={chain.origin} chain={chain} label={summary ? label : number} />
+      {status.note && <span data-standing-note>{status.note}</span>}
+      {status.open && !chains?.settled && <OpenStanding open={status.open} />}
+      <OriginLabel origin={chain.origin} chain={chain} label={summary ? label : number}>
+        {links && chain.parts?.some(p => p.state === "open") && <Button type="button" size="xs" variant="ghost" className="justify-self-start"
+          data-request-options onClick={() => links.topic(chain.n)}>Request options</Button>}
+      </OriginLabel>
     </div>
   );
 }

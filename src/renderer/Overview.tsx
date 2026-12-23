@@ -1,4 +1,4 @@
-import { Activity, Archive, ArrowRight, FileSearch, TriangleAlert } from "lucide-react";
+import { Archive, ArrowRight, FileSearch, History, TriangleAlert } from "lucide-react";
 import { Fragment, type ReactNode, useContext, useState } from "react";
 import { backShortcut, confirmShortcut, importShortcut, noteShortcut } from "./navigation/keys";
 import { Button } from "@/components/ui/button";
@@ -186,9 +186,9 @@ export function Overview({
   const progress = waiting && writer?.last?.state === "working" ? runProgress(writer.last, writer.controls) : undefined;
   const writerStatus = progress?.heading ?? "Writer status unconfirmed";
   const providerOnly = writer?.last?.activity === "unsupported" || writer?.last?.activity === "limited";
-  const checkWriter = progress?.interrupted ? "Check Work for the outcome before retrying." :
+  const checkWriter = progress?.interrupted ? "Check Writer details for the outcome before retrying." :
     providerOnly ? "Check the provider before retrying. The writer may still be running." :
-    "Open Work to check the writer’s status before retrying.";
+    "Open Writer details to check the status before retrying.";
   const writerLine = agent && !settled && (waiting || needsInput) && (
     <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted wrap-anywhere" data-writing-agent>
       <span className="inline-flex items-center gap-1.5 font-medium text-fg">
@@ -207,9 +207,9 @@ export function Overview({
   const empty = review.items.length === 0;
   const activity = onActivity && (
     <Button size={attention || empty ? "default" : "xs"} variant={attention || (empty && needsInput) ? "accent" : empty ? "outline" : "ghost"} onClick={onActivity} data-writer-activity>
-      <Activity aria-hidden />
-      {attention ? `Work · ${attention} ${attention === 1 ? "needs" : "need"} attention` :
-        empty ? "Open Work" : progress?.short ?? "Work"}
+      <History aria-hidden />
+      {attention ? `Writer details · ${attention} ${attention === 1 ? "needs" : "need"} attention` :
+        empty ? "Writer details" : progress?.short ?? "Writer details"}
     </Button>
   );
   const firstFile = review.git.kind === "ok" ? review.files[0]?.path : undefined;
@@ -342,12 +342,12 @@ export function Overview({
                 {settled ? "Bring the review back to continue." :
                   recovery ? privateLabel(recovery.blocked ?? review.agentSetup?.blocked ?? recovery.reason) :
                   needsInput ? (providerOnly ? "Check the provider for the request. You can’t respond here." :
-                    "Open Work to answer a question or review a permission request.") :
+                    "Open Writer details to answer a question or review a permission request.") :
                   failedWriter ? "Check the error above, then retry." :
-                  writer?.status === "unreachable" ? "Check the writer’s connection in Work before trying again." :
+                  writer?.status === "unreachable" ? "Check the connection in Writer details before trying again." :
                   progress?.active ? "Items appear here as the writer publishes them. You can come back later." :
                   waiting ? checkWriter :
-                  writer ? "Check the writer’s last response in Work." : "Work shows whether the writer started."}
+                  writer ? "Check the last response in Writer details." : "Open Writer details to see whether the writer started."}
               </p>
             </div>
             {!settled && <div className="flex min-w-0 flex-wrap items-center gap-2">

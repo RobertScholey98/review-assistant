@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReviewId, ReviewListing, ReviewView } from "../../core/types";
 import type { Api } from "../api";
-import { activityFacts, catchUp, statusFacts, type Fact, type Group } from "./notifications";
+import { activityFacts, type Fact } from "./notifications";
 import { strings } from "./state";
 import type { NavigationStore, ReviewMemory } from "./storage";
 import { appWindows, find, inFront, listen, outOfSight } from "../panes/windows";
@@ -82,15 +82,6 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
     for (const review of reviews ?? []) if (review.settledAt === null && review.id !== current) queue.current.add(review.id);
     void drain();
   };
-  const dismiss = (id: ReviewId, group: Group) => {
-    const row = rows.get(id);
-    if (!row) return;
-    const { memory } = row;
-    memory.patch({ dismissed: [...new Set([...strings(memory.fields.dismissed), ...group.keys])] });
-    markRead(memory, row.facts.filter(f => f.previousKey && group.keys.includes(f.previousKey)).map(f => f.key));
-    memory.flush();
-    setRows((old) => new Map(old));
-  };
   const read = (id: ReviewId, key: string) => {
     const memory = rows.get(id)?.memory;
     if (!memory) return;
@@ -99,7 +90,7 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
     setRows(old => new Map(old));
   };
   const inbox = useMemo(() => notificationFeed(reviews ?? [], rows), [reviews, rows]);
-  return { open, show, inbox, pending, failed, read, dismiss, changed, receive };
+  return { open, show, inbox, pending, failed, read, changed, receive };
 }
 
 /** Unread belongs to a specific event in a specific review. Reading it never
@@ -140,8 +131,8 @@ function markRead(memory: ReviewMemory, keys: string[]) {
   return true;
 }
 
-/** Only a reply arriving in plain sight counts as read in place. Opening a
- * review, restoring a window or scrolling a list cannot clear other dots. */
+/** A reply must be in plain sight to count as read in the document. Opening
+ * a review, restoring a window or scrolling a list cannot clear other dots. */
 function visibleReply({ chain, seq }: Fact["target"]) {
   if (!chain || !seq) return false;
   const el = find('[data-chain-seq="' + chain + '-' + seq + '"]');
@@ -152,53 +143,26 @@ function visibleReply({ chain, seq }: Fact["target"]) {
 
 export type Notifications = ReturnType<typeof useNotifications>;
 
-/** Only foreground visits move the baseline. Background events must still be new when focus returns. */
-export function useCatchUp(memory: ReviewMemory, review: ReviewView | null, direct: boolean, receive: Notifications["receive"]) {
-  const [groups, setGroups] = useState<Group[]>([]);
-  const latest = useRef<Fact[] | null>(null);
+/** Returning to the app never opens a sheet or consumes the first batch of
+ * background events. A subsequent reply arriving in plain sight is read. */
+export function useActivity(memory: ReviewMemory, review: ReviewView | null, receive: Notifications["receive"]) {
   const previousEvents = useRef<Set<string> | null>(null);
-  const away = useRef(true);
-  const foreground = useRef(inFront());
-  const show = useRef(!direct);
-  const record = useCallback(() => {
-    if (latest.current) memory.patch({ visit: { at: Date.now(), keys: latest.current.map((f) => f.key) } });
-  }, [memory]);
-  const resume = useCallback(() => {
-    if (outOfSight()) return;
-    foreground.current = true;
-    if (!latest.current || !away.current) return;
-    if (show.current) setGroups(catchUp(latest.current, memory.fields.visit, memory.fields.dismissed, Date.now()));
-    show.current = true;
-    away.current = false;
-    record();
-  }, [memory, record]);
-
   useLayoutEffect(() => {
     if (!review) return;
-    const before = latest.current;
-    latest.current = statusFacts(review);
     const events = activityFacts(review);
     const known = previousEvents.current;
     previousEvents.current = new Set(events.map(e => e.key));
-    if (known && !away.current && foreground.current && !find("[data-notification-list], [role=dialog]")) {
+    if (known && inFront() && !outOfSight() && !find("[data-notification-list], [role=dialog]")) {
       markRead(memory, events.filter(e => !known.has(e.key) && visibleReply(e.target)).map(e => e.key));
     }
     receive(memory, events);
-    if (away.current) {
-      if (foreground.current) resume();
-    } else if (before?.length !== latest.current.length || latest.current.some((fact, i) => before[i]?.key !== fact.key)) record();
-  }, [memory, review, receive, record, resume]);
+  }, [memory, review, receive]);
   useLayoutEffect(() => {
     const leave = () => {
-      if (!away.current) record();
-      foreground.current = false;
-      away.current = true;
+      previousEvents.current = null;
       memory.flush();
     };
-    // Focus already asks the service for a fresh view. Use that response to catch
-    // events missed while the computer slept, before advancing the visit.
-    const arrive = () => { foreground.current = !outOfSight(); };
-    // Going from one of the app's windows to another is not leaving. The next window has the focus a moment later.
+    // Moving between panes in different windows keeps the review in front.
     let step: ReturnType<typeof setTimeout> | undefined;
     const blur = () => {
       clearTimeout(step);
@@ -207,17 +171,23 @@ export function useCatchUp(memory: ReviewMemory, review: ReviewView | null, dire
     };
     const stops = [
       listen("window", "blur", blur),
-      listen("window", "focus", arrive),
-      listen("document", "visibilitychange", () => outOfSight() ? leave() : arrive()),
+      listen("document", "visibilitychange", () => { if (outOfSight()) leave(); }),
     ];
-    window.addEventListener("pagehide", leave);
     return () => {
       clearTimeout(step);
       for (const stop of stops) stop();
-      window.removeEventListener("pagehide", leave);
       leave();
     };
-  }, [memory, record]);
-  const close = useCallback(() => setGroups([]), []);
-  return { groups, close, remove: (group: Group) => setGroups((old) => old.filter((g) => g !== group)) };
+  }, [memory]);
+  // A deliberate visit reads only the particular message we just revealed.
+  // Activity uses different keys from the outstanding decisions in the guide.
+  return useCallback((entry: string) => {
+    if (!review) return;
+    const events = activityFacts(review);
+    const match = events.find(({ target }) => target.chain + "-" + target.seq === entry);
+    if (match && visibleReply(match.target) && markRead(memory, [match.key])) {
+      memory.flush();
+      receive(memory, events);
+    }
+  }, [review, memory, receive]);
 }

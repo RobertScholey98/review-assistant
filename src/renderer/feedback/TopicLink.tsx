@@ -1,11 +1,32 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { ChainN, ItemId } from "../../core/types";
+import type { ChainN, ChainView, ItemId } from "../../core/types";
 import { ChainContext } from "./chainActions";
 import { PartControls, targetName } from "../progress/PartControls";
 import type { Progress } from "../progress/Changes";
 
 export const OpenTopic = createContext<{ topic: (n: ChainN) => void; activity: Progress["activity"] } | null>(null);
+
+/** An answer can become a second request in the same conversation. Reuse
+ * the individual request controls and their versioned confirmations here. */
+export function ChooseRequest({ chain }: { chain: ChainView }) {
+  const ctx = useContext(ChainContext);
+  const links = useContext(OpenTopic);
+  const [expanded, setExpanded] = useState(false);
+  if (!ctx || !links || ctx.settled) return null;
+  const { review, api, refresh } = ctx.host;
+  const parts = chain.parts ?? [];
+  const open = parts.filter(part => part.state === "open");
+  const progress = { review, api, refresh, item: ctx.openItem, chain: links.topic, activity: links.activity };
+  return <details className="min-w-0 open:w-full" data-choose-request={chain.n}
+    onToggle={event => { if (event.target === event.currentTarget) setExpanded(event.currentTarget.open); }}>
+    <summary className="cursor-pointer rounded-sm text-xs font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+      Choose a request to resolve · {open.length}
+    </summary>
+    {expanded && open.map(part => <PartControls key={part.expected + review.requestBasis} part={part} parts={parts}
+      progress={progress} resolutionOnly />)}
+  </details>;
+}
 
 /** A target links back to the original transcript. A change of target
  * never copies a private conversation into another item. */
@@ -32,13 +53,18 @@ export function LinkedRequests({ item }: { item: ItemId }) {
       return [{ part, here, target, chain: c }];
     });
   });
-  const active = linked.filter((r) => r.part.state === "open");
+  const open = linked.filter((r) => r.part.state === "open");
+  const separate = ({ part, here, chain }: (typeof open)[number]) =>
+    !here || open.filter((r) => r.chain === chain).length > 1 || part.targets.length > 1 || !!part.report;
+  // A request made and answered on this item is already in its conversation,
+  // whose Details open the same controls.
+  const active = open.filter((r) => !r.target || separate(r));
   const history = linked.filter((r) => r.part.state === "resolved");
-  if (!linked.length) return null;
+  if (!active.length && !history.length) return null;
   return (
     <div className="grid min-w-0 gap-2 text-sm" data-linked-requests>
       {active.map(({ part, here, target, chain }) =>
-        target && (!here || active.filter((r) => r.chain === chain).length > 1 || part.targets.length > 1 || part.report) ? (
+        target ? (
           <details key={part.key} data-linked-part={part.key} className="rounded-md border border-border p-2">
             <summary className="cursor-pointer wrap-anywhere">
               {here ? "Request" : "From Comment " + part.chain} · {part.label}
@@ -50,23 +76,15 @@ export function LinkedRequests({ item }: { item: ItemId }) {
           </details>
         ) : (
           <div key={part.key} className="flex flex-wrap items-center gap-1 text-xs text-fg-muted">
-            {target ? (
-              <Button size="xs" variant="ghost" onClick={() => topic(part.chain)}>
-                Review request · {part.key}
+            <span>Continues in</span>
+            {part.targets.map((t) => (
+              <Button size="xs" variant="ghost" key={t.item} onClick={() => p.item(t.item)}>
+                {targetName(review, t.item)}
               </Button>
-            ) : (
-              <>
-                <span>Continues in</span>
-                {part.targets.map((t) => (
-                  <Button size="xs" variant="ghost" key={t.item} onClick={() => p.item(t.item)}>
-                    {targetName(review, t.item)}
-                  </Button>
-                ))}
-                <Button size="xs" variant="ghost" onClick={() => topic(part.chain)}>
-                  Work · {part.key}
-                </Button>
-              </>
-            )}
+            ))}
+            <Button size="xs" variant="ghost" onClick={() => topic(part.chain)}>
+              Writer details
+            </Button>
           </div>
         ),
       )}

@@ -80,7 +80,7 @@ export type CommentRow = {
 export type CommentGroup = GroupHead & { readonly rows: readonly CommentRow[] };
 
 /** What a row of a chain whose item was removed says in place of Open. */
-export const GONE_LINE = "The original item was removed. Its conversation is still available in Work.";
+export const GONE_LINE = "The original item was removed. Its conversation is still available in Writer details.";
 
 /** What a chain is about, as one line. A diff's file names its code between backticks, as the chain's card shows it. */
 function aboutOf(chain: ListedChain): string {

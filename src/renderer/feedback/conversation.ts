@@ -39,7 +39,9 @@ export function targetName(about: ChainAnchor, review?: ReviewView) {
 export function privateProblem(message: string) {
   return privateLabel(message).replace(/\bCOMM\s*-\s*/gi, "")
     .replace(/\bchain\s*#?\d+\b/gi, "this conversation")
-    .replace(/\b(?:T3 )?thread\b/gi, "session");
+    .replace(/\b(?:T3 )?thread\b/gi, "session")
+    // Stored diagnostics can predate the current name of the technical view.
+    .replace(/\b([Ii]n|[Oo]pen|[Cc]heck) Work\b/g, "$1 Writer details");
 }
 
 /** Recovery reports describe commits with internal review trailers. The patch links carry the evidence. */
@@ -164,5 +166,8 @@ export async function converse(host: Context, target: ChainAnchor | ChainN, text
   }
   if (access === "read-only") return report("Unexpected change request", "Check the pending review. No round was sent from here.", true);
   if (!now) return report("Added to pending", "Choose Send when you’re ready.");
-  return report("Change submitted", "Follow this request in Work.");
+  // The submitted message and its status stay in the transcript. A second
+  // timed banner would push the page down and can outlive the writer's reply.
+  refresh();
+  return { chain };
 }

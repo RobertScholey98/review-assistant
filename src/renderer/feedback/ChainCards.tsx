@@ -2,20 +2,20 @@ import { ChevronDown, ChevronRight, PenLine, X } from "lucide-react";
 import { useContext, useId, useLayoutEffect, useRef, type ComponentProps, type FocusEvent, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { OverlayPanel } from "@/components/ui/popover";
+import { Spinner } from "@/components/ui/spinner";
 import { Hint } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { cn } from "cn";
 import { type ChainView } from "../../core/types";
 import { plainProse } from "../../core/voice";
 import { useConversationSpace } from "./position";
-import { outcome } from "./conversation";
 import { aboutWhole, chainName, draftKey, type SelectionAnchor } from "../chainPage";
 import { FromDiff, useCaret, useLeft, type Place } from "../Selection";
 import { Prose } from "../page";
 import { CHAIN_LOOK, TONE_TEXT } from "../status";
 import { type Refusal, type Submission, ChainContext } from "./chainActions";
 import { WordsBox, NextWords } from "./WordsBox";
-import { focusClarification, ChainHead, GoneLine, RoundLine, AskLine, ChainWords } from "./ChainEntries";
+import { focusClarification, ChainHead, GoneLine, RoundLine, AskLine, ChainWords, standingOf } from "./ChainEntries";
 
 /** Escape in a box or a card tucks it away or closes it, and goes no further, so the viewer beside the page stays open. */
 export const onEscape = (close: () => void) => (e: KeyboardEvent<HTMLElement>) => {
@@ -150,7 +150,8 @@ export function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: Chai
   const look = CHAIN_LOOK[chain.state];
   const chains = useContext(ChainContext);
 
-  const state = outcome(chain);
+  const status = standingOf(chains, chain);
+  const state = status.label;
   const name = `${state} ${chainName(chain)}`;
   const draft = chains?.drafts.get(draftKey({ kind: "chain", n: chain.n }));
   if (!dialog && !aboutWhole(chain.anchor)) {
@@ -164,7 +165,8 @@ export function ChainMarker({ chain, at, open, dialog, onToggle }: { chain: Chai
       <ChevronRight aria-hidden className="text-fg-muted" />
       <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-fg-muted">
-          <span className={chain.ask?.clarification ? "font-semibold text-warning" : undefined}>{state}</span>
+          {status.spins && <Spinner aria-hidden className="size-3 self-center" />}
+          <span className={status.warning ? "font-semibold text-warning" : undefined}>{state}</span>
           {draft && <span className="font-medium text-accent">Draft</span>}
           <span className="ml-auto tabular-nums">{replies}</span>
         </span>

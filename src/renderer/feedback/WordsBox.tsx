@@ -70,7 +70,10 @@ export function WordsBox({
   const words = useRef<HTMLTextAreaElement | null>(null);
   useComposerPosition(words, key);
   const [inside, setInside] = useState(false);
-  const [access, select] = useAccess(chains?.drafts, key);
+  // An answer belongs to the writer who asked. The composer says so, and sending stays explicit.
+  const answering = draft.kind === "chain" && chains?.returned.get(draft.n)?.kind === "question" &&
+    !chains.settled && chains.host.review.ownership !== "peer";
+  const { access, select, reset } = useAccess(chains?.drafts, key, answering ? "change" : "auto");
   const [seen] = useState(() => chains ? seenIn(chains.host.review) : undefined);
   if (chains === null) return null;
   const text = chains.drafts.get(key) ?? "";
@@ -85,8 +88,10 @@ export function WordsBox({
   const pending = existing ? clarificationPair(existing) : undefined;
   const said = !sending && text.trim() !== "";
   const write = (next: string) => {
+    // The first word fixes where the draft goes, whatever arrives while it is being written.
+    if (next.trim() && !text.trim() && access !== "auto") select(access);
     chains.delivery.write(key, next);
-    if (next === "" && access === "change") select("auto");
+    if (next === "" && access === "change") reset();
     redraw();
   };
   const hold = (el: HTMLTextAreaElement | null) => {
@@ -113,9 +118,9 @@ export function WordsBox({
       words => confirm(words, typeof as === "string" ? as : { ...as,...attempt }),
       refusal => chains.showNotice(refusedNotice(review.review.id, refusal, text.trim())),
     );
-    if (accepted) select("auto");
+    if (accepted) reset();
   };
-  const shown = !reveal || inside || text !== "" || sent !== undefined;
+  const shown = !reveal || inside || text !== "" || sent !== undefined || answering;
   const described = [describedBy, pending?.reply ? line + "-clarification" : undefined, (shown ? line : undefined)].filter((id) => id !== undefined).join(" ") || undefined;
   const body = (
     <>
@@ -139,8 +144,8 @@ export function WordsBox({
             e.preventDefault();
             void send({ access: as === "ask" ? "read-only" : access, now: as !== "ask" && directFollowUp(existing) });
           }}
-          placeholder={pending ? "What should happen?" : placeholder}
-          aria-label={pending ? "Reply to clarification" : label}
+          placeholder={pending ? "What should happen?" : answering ? "Answer the writer…" : placeholder}
+          aria-label={pending ? "Reply to clarification" : answering ? "Your answer to the writer" : label}
           rows={1}
           readOnly={sending}
           aria-busy={sending || undefined}
@@ -150,7 +155,7 @@ export function WordsBox({
           data-chain-words
         />
       </div>
-      {shown && <CommentActions shortcuts review={review} access={access} select={select} text={text} conversation={existing} sending={sending} send={send} id={line} />}
+      {shown && <CommentActions shortcuts review={review} access={access} select={select} text={text} conversation={existing} sending={sending} send={send} id={line} answering={answering} />}
     </>
   );
   if (!reveal) return conversation ? body : <div className={composerSurface} data-comment-composer>{body}</div>;

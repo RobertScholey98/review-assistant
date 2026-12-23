@@ -80,3 +80,15 @@
 :is([data-chain-card], [data-chain-entry]) :is(button, summary) {
   scroll-margin-block: var(--spacing-3);
 }
+
+/* Changed lines fill the message they belong to. The short message on its
+   own keeps its natural width. */
+[data-chat-bubble="agent"]:has([data-change-evidence]) { width: 100%; }
+[data-change-evidence] { container: change / inline-size; }
+@container change (max-width: 30rem) {
+  [data-change-evidence] [data-sample-line] {
+    padding-inline: 1.75rem .5rem;
+    &[data-changed]::before { left: .5rem; }
+    &[data-label]::after { content: none; }
+  }
+}

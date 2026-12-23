@@ -1,10 +1,19 @@
 import type { ChainN, ChainView, ListedChain, ReviewView, ItemId, ItemListing } from "../../core/types";
 import type { FixPreview } from "../../core/decisions/fixTypes";
-import type { CoordinatedRequest } from "../../core/coordination/types";
+import { closedByUser, type CoordinatedRequest } from "../../core/coordination/types";
 import { privateLabel } from "./copy";
 import type { Fact, Target } from "./notifications";
 
 type Returned = { kind: "fix" | "question" | "working"; request: CoordinatedRequest };
+
+/** A conversation may remain open for another request after this one was resolved. */
+export function pendingRequest(chain: Pick<ListedChain, "entries" | "parts" | "state">, request: CoordinatedRequest) {
+  if (chain.state === "approved" || closedByUser(request.outcome)) return false;
+  const entry = chain.entries.find(e => e.seq === request.seq);
+  if (entry?.kind !== "request" || entry.round === null || (request.replySeq && entry.seq >= request.replySeq)) return false;
+  const parts = chain.parts?.filter(p => p.seq === entry.seq);
+  return !parts?.length || parts.some(p => p.state === "open");
+}
 
 /** A read-only side conversation after a fix does not supersede it. A new
  * request, clarification, or unresolved question does. */
@@ -19,7 +28,7 @@ function writerReply(chain: Pick<ListedChain, "state" | "entries" | "ask">) {
 
 export function fixForReply(review: ReviewView, chain: ChainView, work: Returned | undefined) {
   if (work?.kind !== "fix" || chain.anchor.kind === "review" || review.git.kind !== "ok" || review.review.settledAt ||
-      chain.ask && chain.ask.status.kind !== "answered") return false;
+      chain.ask && chain.ask.status.kind !== "answered" || chain.parts && chain.parts.length > 1) return false;
   const requests = chain.entries.filter(e => e.kind === "request");
   return !work.request.recovered && requests.length === 1 && requests[0]?.round != null &&
     requests[0]?.seq === work.request.seq && writerReply(chain) === work.request.replySeq;
@@ -39,14 +48,16 @@ export function matchesPreview(review: ReviewView, chain: ChainView, preview: Fi
 export function returnedWork(review: ReviewView): Map<ChainN, Returned> {
   const result = new Map<ChainN, Returned>();
   if (!review.coordination) return result;
-  const replies = new Map<ChainN, number>();
+  const replies = new Map<ChainN, { seq: number; chain: ListedChain | ChainView }>();
   for (const chain of [...review.chains, ...review.itemChains]) {
     const seq = writerReply(chain);
-    if (seq !== undefined) replies.set(chain.n, seq);
+    if (seq !== undefined) replies.set(chain.n, { seq, chain });
   }
   for (const assignment of review.coordination.assignments) {
+    if (assignment.state === "cancelled") continue;
     for (const request of assignment.requests) {
-      if (request.review !== review.review.id || !request.replySeq || replies.get(request.chain) !== request.replySeq) continue;
+      const reply = replies.get(request.chain);
+      if (request.review !== review.review.id || !reply || reply.seq !== request.replySeq || !pendingRequest(reply.chain, request)) continue;
       if (request.outcome === "asked" || request.claim === "question") {
         result.set(request.chain, { kind: "question", request });
       } else if (assignment.state === "done" && request.outcome === "changed" && request.commits.length &&

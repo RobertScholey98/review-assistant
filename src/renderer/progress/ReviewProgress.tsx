@@ -74,12 +74,12 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent ref={dialog} initialFocus={activeTab} className="@container" size={compact ? "form" : "page"} data-review-status data-status-tab={tab} data-no-dive>
-        <DialogHeader heading={<span className={api ? "@max-md:sr-only" : undefined}>{compact ? "Reading checkpoint" : tab === "activity" ? "Review work" : tab === "advisory" ? "Independent check" : "Review progress"}</span>}>
+        <DialogHeader heading={<span className={api ? "@max-md:sr-only" : undefined}>{compact ? "Reading checkpoint" : tab === "activity" ? "Writer details" : tab === "advisory" ? "Independent check" : "Review progress"}</span>}>
           {api && <Tabs value={tab} onValueChange={setTab} itemData="progress-tab" aria-label="Review progress"
-            tabs={[{ value: "status", label: "Progress" }, { value: "activity", label: "Work" },
+            tabs={[{ value: "status", label: "Progress" }, { value: "activity", label: "Writer details" },
               ...(api.advisory && review.advisoryAvailable ? [{ value: "advisory" as const, label: "Advisory" }] : [])]} />}
-          {api && <Hint side="left" hoverOnly label={tab === "activity" ? "Refresh review and work" : "Refresh review"}>
-            <Button size="icon" variant="ghost" aria-label="Refresh review" aria-description={tab === "activity" ? "Refresh review and work" : undefined} onClick={p.refresh}><RefreshCw aria-hidden /></Button>
+          {api && <Hint side="left" hoverOnly label={tab === "activity" ? "Refresh review and writer details" : "Refresh review"}>
+            <Button size="icon" variant="ghost" aria-label="Refresh review" aria-description={tab === "activity" ? "Refresh review and writer details" : undefined} onClick={p.refresh}><RefreshCw aria-hidden /></Button>
           </Hint>}
         </DialogHeader>
         {tab === "advisory" && api?.advisory ? <AdvisoryPanel

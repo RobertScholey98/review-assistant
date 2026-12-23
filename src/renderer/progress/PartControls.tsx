@@ -57,11 +57,13 @@ export function PartControls({
   part: p,
   parts,
   atItem,
+  resolutionOnly,
 }: {
   progress: Pick<Progress, "review" | "api" | "item" | "refresh" | "chain" | "activity">;
   part: RequestPart;
   parts: readonly RequestPart[];
   atItem?: ItemId;
+  resolutionOnly?: boolean;
 }) {
   const { review, api } = progress;
   const [mode, setMode] = useState<Edit>();
@@ -128,11 +130,11 @@ export function PartControls({
     <section className="grid min-w-0 gap-1.5 border-t border-border py-2 text-sm wrap-anywhere" data-part={p.key}>
       <header className="flex flex-wrap items-baseline justify-between gap-1">
         <span className="font-semibold">{p.label}</span>
-        <span className="text-xs text-fg-muted">
+        {!resolutionOnly && <span className="text-xs text-fg-muted">
           {p.key} · {stateOf(p)}
-        </span>
+        </span>}
       </header>
-      {p.origin === "message" && open && <span className="text-xs text-fg-muted">Kept together as one request</span>}
+      {!resolutionOnly && p.origin === "message" && open && <span className="text-xs text-fg-muted">Kept together as one request</span>}
       {p.label !== p.quote && <blockquote className="border-l-2 border-border pl-2">{p.quote}</blockquote>}
       <div className="flex flex-wrap items-center gap-1 text-xs">
         {p.targets.length ? (
@@ -145,9 +147,9 @@ export function PartControls({
         ) : (
           <span className="text-fg-muted">No item linked</span>
         )}
-        {p.assignment != null && (
+        {!resolutionOnly && p.assignment != null && (
           <Button variant="ghost" size="xs" onClick={() => progress.activity({ kind: "assignment", id: p.assignment! })}>
-            Work details
+            Writer details
           </Button>
         )}
       </div>
@@ -193,9 +195,11 @@ export function PartControls({
             <div className="flex flex-wrap gap-1">
               {open && stopped && (
                 <Button size="xs" data-part-resolve onClick={() => begin("resolve")}>
-                  {possibleFix ? "Review fix" : "Resolve"}
+                  {possibleFix ? "Check change" : "Resolve"}
                 </Button>
               )}
+              {resolutionOnly && !stopped && <span className="text-xs text-fg-muted">{stateOf(p)}</span>}
+              {!resolutionOnly && <>
               {open && (pending || p.batch != null) && (
                 <Button variant="outline" size="xs" onClick={() => begin("withdraw")}>
                   Withdraw
@@ -231,6 +235,7 @@ export function PartControls({
                   Follow up
                 </Button>
               )}
+              </>}
             </div>
           ) : (
             <>

@@ -81,7 +81,7 @@ function ReviewRow({
           )}
           {waiting ? (
             <button type="button" className="relative rounded-sm font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" data-card-sessions onClick={onStatus}>
-              {waiting} {waiting === 1 ? "needs" : "need"} attention · Open Work
+              {waiting} {waiting === 1 ? "needs" : "need"} attention · Writer details
             </button>
           ) : !settled && !r.generating && activity && activity.active > 0 && (
             <span data-card-sessions>{activity.active} {activity.active === 1 ? "session" : "sessions"} running</span>

@@ -26,6 +26,27 @@
   backdrop-filter: none;
 }
 
+/* Approval stays on the left. A new reply or a change to the writer's
+   state can update the right edge without replacing that decision. */
+[data-sidebar-panel="review"] [data-item-row][data-seen]:not([aria-current], :hover, :focus-visible) [data-item-row-title] {
+  color: var(--fg-muted);
+}
+[data-reading-indicator] {
+  display: inline-block;
+  flex: none;
+  align-self: center;
+  width: var(--spacing-2);
+  height: var(--spacing-2);
+  border-radius: 50%;
+  background: var(--warning);
+  &[data-reading-indicator="change"] { background: var(--accent); }
+  &[data-reading-indicator="working"] { background: transparent; border: 1.5px solid var(--fg-muted); }
+  @media (forced-colors: active) {
+    border: 2px solid ButtonText;
+    &[data-reading-indicator="question"] { border-radius: 0; }
+  }
+}
+
 button[data-sidebar-pull] {
   position: fixed;
   left: 0;

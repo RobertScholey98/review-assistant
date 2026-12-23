@@ -1,6 +1,6 @@
 import { createContext, useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ItemId } from "../../core/types";
-import { activeArticle, useFlowPosition } from "../chapter/useChapter";
+import { activeArticle, PASSAGE_RESTORED, useFlowPosition } from "../chapter/useChapter";
 import type { Page } from "../ReviewWorkspace";
 import type { PaneSlots } from "../panes/PaneRow";
 import type { ViewerState } from "../Viewer";
@@ -276,12 +276,16 @@ function usePassages(memory: ReviewMemory, scroller: RefObject<HTMLDivElement | 
     if (pane.firstElementChild) resize.observe(pane.firstElementChild);
     restore();
     const onScroll = () => { if (!restoring) remember(); };
+    // A return supersedes even an unreachable Back offset awaiting resize.
+    const returned = () => { stop(); remember(); };
+    pane.addEventListener(PASSAGE_RESTORED, returned);
     pane.addEventListener("scroll", onScroll);
     pane.addEventListener("wheel", stop);
     pane.addEventListener("pointerdown", stop);
     pane.addEventListener("keydown", stop);
     window.addEventListener("pagehide", onScroll, true);
     return () => {
+      pane.removeEventListener(PASSAGE_RESTORED, returned);
       pane.removeEventListener("scroll", onScroll);
       pane.removeEventListener("wheel", stop);
       pane.removeEventListener("pointerdown", stop);

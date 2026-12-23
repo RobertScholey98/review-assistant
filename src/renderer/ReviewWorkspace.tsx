@@ -8,6 +8,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { ScrollPane } from "@/components/ui/scroll-pane";
 import { SidebarInset, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { nextUnreviewed, walkOrder } from "../core/machines";
 import { applyPrefs, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
@@ -37,14 +38,17 @@ import type { SelectionHandle } from "./Selection";
 import { OwnerWindow } from "./hooks/use-owner-window";
 import { ItemPage } from "./ItemPage";
 import type { NeedsHandle } from "./NeedsYou";
-import { CatchUp } from "./navigation/Controls";
+import { ReturnToReading } from "./navigation/ReturnToReading";
+import { atUpdate, nextUpdate, startTour, type ReadingTour } from "./navigation/readingTour";
+import { readingUpdates } from "./navigation/readingUpdates";
+import { usePassageReturn } from "./navigation/passageReturn";
 import type { Target } from "./navigation/notifications";
 import type { Target as ActivityTarget } from "./progress/model";
 import { ReadingSelection, revealEntry, useAnswerPosition, useFilePositions, useReadingPosition, useWritingOrigin } from "./navigation/positions";
 import "./workspace.css";
 import { reconcile, reviewPrefs, visit, type Route } from "./navigation/state";
 import type { ReviewMemory } from "./navigation/storage";
-import { useCatchUp, type Notifications } from "./navigation/useNotifications";
+import { useActivity, type Notifications } from "./navigation/useNotifications";
 import { approvalDetail, type Notice } from "./notice";
 import { WriterSettings } from "./planning/WriterSettings";
 import { Overview } from "./Overview";
@@ -222,7 +226,13 @@ export function ReviewWorkspace({
   const checkpoint = !!((view != null) && current && page.kind === "item" && page.checkpoint);
   const chapter = (view != null) && current && current.items.length > 1 ? current : undefined;
   const mode = useChapter(memory, chapter);
-  const continuous = !checkpoint && mode.layout === "flow" ? chapter : undefined;
+  const [walk, setWalk] = useState<ReadingTour | null>(null);
+  const tour = atUpdate(walk, route);
+  const updates = useMemo(() => view ? readingUpdates(view) : [], [view]);
+  const upcoming = tour && nextUpdate(tour, updates);
+  // Keep the destination stable while a conversation expands or an earlier
+  // article reflows. Returning restores the reader's chosen chapter layout.
+  const continuous = !tour && !checkpoint && mode.layout === "flow" ? chapter : undefined;
   const { rows, loaded: details, item, itemError } = useItemWindow(api, reviewId, listing, continuous, revision, itemTurn);
   const shown = useMemo(() => {
     if (!listing || item?.id !== listing.id) return null;
@@ -234,7 +244,7 @@ export function ReviewWorkspace({
     return item;
   }, [item, listing]);
   const tabs = useMemo(() => view ? availableTabs(route.tabs, view, shown) : route.tabs, [route.tabs, view, shown]);
-  const catchUp = useCatchUp(memory, view, !!jump, receive);
+  const readEntry = useActivity(memory, view, receive);
   const savePrefs = useCallback((patch: UiPrefsPatch) => {
     setPrefs((old) => applyPrefs(old, patch));
     memory.patch(patch);
@@ -302,6 +312,14 @@ export function ReviewWorkspace({
     ready: !!view && !maximised && !continuous && !checkpoint && (!itemId || !!shown),
     flowId: continuous && shown && !maximised ? shown.id : null, followArticle, slots, room: reviewDesk.room,
   });
+  const { capture, restore, clear } = usePassageReturn({
+    scroller, page, ready: !!view && !maximised && (!itemId || !!shown), revision: shown?.revision.n ?? 0,
+  });
+  useLayoutEffect(() => {
+    // A deliberate move elsewhere, or removal of the origin by reconciliation,
+    // ends the visit. A late refresh must never send the reader back.
+    if (walk && !tour) { clear(); setWalk(null); }
+  }, [walk, tour, clear]);
   /** Which pane of a window stays in view beside the sheet over it, or undefined without one. */
   const contextOf = ({ id, panels: { panes } }: typeof mainDesk) => !suspended || sheetAt !== id ? undefined
     : panes.includes("review") && !codeOrigin ? "document" : panes.includes("diff") ? "source" : "chat";
@@ -448,6 +466,48 @@ export function ReviewWorkspace({
     },
     [go, itemId, onPage, page.kind, checkpoint, maximised, maximise, focusPane],
   );
+  // One Back stop for the whole visit, even for two questions on the same
+  // page. Queue the exact entry before the destination article mounts.
+  const visitUpdate = (next: ReadingTour, target: Target) => {
+    if (!tour) { capture(); rememberPassage(); }
+    if (maximised) maximise(false);
+    focusPane("review");
+    entryToShow.current = target.chain && target.seq ? target.chain + "-" + target.seq : null;
+    setChainAsked(target.chain ? { item: next.page.item, n: target.chain } : null);
+    setWalk(next);
+    const top = heldTop ?? scroller.current?.scrollTop;
+    onRoute(at => visit(at, next.page, !!tour, top, true), true);
+  };
+  const visitFromGuide = (target: Target, single = false) => {
+    leaveGuide();
+    const next = startTour(tour?.from ?? page, target, updates, single);
+    if (next) visitUpdate(next, target);
+    else onPage(target.page);
+  };
+  const returnToReading = useCallback(() => {
+    if (!tour || !onBack) return;
+    if (maximised) maximise(false);
+    focusPane("review");
+    entryToShow.current = null;
+    setChainAsked(null);
+    setWalk(null);
+    restore();
+    onBack();
+  }, [tour, onBack, maximised, maximise, focusPane, restore]);
+  // An individual Activity link has no implied next step. Keep other reviews
+  // and operational links on the application’s existing navigation path.
+  const titleControls = windowControls && {
+    ...windowControls,
+    onReview: (id: ReviewId, target?: Target) => {
+      if (id === reviewId && target?.page.kind === "item" && !target.work && !target.verify &&
+          !target.file && !target.learn && !target.status && !target.activity && !sheet &&
+          view?.items.some(row => target.page.kind === "item" && row.id === target.page.item)) {
+        const next = startTour(tour?.from ?? page, target, updates, true);
+        if (next) return visitUpdate(next, target);
+      }
+      windowControls.onReview(id, target);
+    },
+  };
   // A question lives in a portal. Its citation temporarily replaces the
   // chat, so the usual return to a still-mounted source link cannot work.
   const answerReturn = useRef<{ item: ItemId; n: ChainN; seq: number } | null>(null);
@@ -471,16 +531,21 @@ export function ReviewWorkspace({
       const pane = scroller.current;
       const conversation = find("[data-question-log]");
       const message = conversation?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
-      if (conversation && message) return revealEntry(conversation, message);
+      if (conversation && message) {
+        revealEntry(conversation, message);
+        if (tour) readEntry(key);
+        return;
+      }
       const entry = pane?.querySelector<HTMLElement>(`[data-chain-seq="${key}"]`);
       if (!pane || !entry) return;
       revealEntry(pane, entry);
+      if (tour) readEntry(key);
       // Focus can change the article's height. Its resize observer must
       // restore this exchange, not the chain footer's earlier position.
       rememberPassage();
     });
     return () => cancelAnimationFrame(frame);
-  }, [chainAsked, rememberPassage]);
+  }, [chainAsked, rememberPassage, tour, readEntry]);
   // An ask whose page the user left before it showed is dropped with it.
   useEffect(() => {
     setChainAsked((asked) => (asked !== null && asked.item !== itemId ? null : asked));
@@ -544,39 +609,40 @@ export function ReviewWorkspace({
   // Keyboard opening focuses the dialog's Close button. Its tooltip otherwise
   // consumes the first Escape and leaves the checkpoint over the reading surface.
   useEffect(() => {
-    if (!sheet && !catchUp.groups.length) return;
+    if (!sheet) return;
     const modalKey = (event: KeyboardEvent) => {
       // A selection behind the dialog doesn't own the private-note shortcut.
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyN") event.preventDefault();
       if (event.key !== "Escape" || event.isComposing || !isElement(event.target)) return;
       const dialog = event.target.closest('[data-slot="dialog-content"]');
-      if (!dialog?.matches("[data-review-status], [data-verify], [data-catch-up]")) return;
+      if (!dialog?.matches("[data-review-status], [data-verify]")) return;
       if (!event.repeat && (typing(event.target) || dialog.matches("[data-verify]") || dialog.ownerDocument.querySelector(":popover-open, [data-slot=select-content][data-open], [data-slot=popover-content]"))) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
-      if (dialog.matches("[data-catch-up]")) catchUp.close();
-      else { setStatus(null); setTestsReturn(null); }
+      setStatus(null);
+      setTestsReturn(null);
     };
     return listen("window", "keydown", modalKey, true);
-  }, [sheet, catchUp.groups, catchUp.close]);
+  }, [sheet]);
 
   // Alt+Left and a mouse's back button go Back, as in a browser.
   useEffect(() => {
     if (onBack === null) return;
+    const back = tour ? returnToReading : onBack;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.key !== "ArrowLeft" || backHeld(e.target)) return;
       e.preventDefault();
-      if (!e.repeat) onBack();
+      if (!e.repeat) back();
     };
     const onMouse = (e: MouseEvent) => {
       if (e.button !== BACK_BUTTON || backHeld(e.target)) return;
       e.preventDefault();
-      onBack();
+      back();
     };
     const stops = [listen("document", "keydown", onKey), listen("document", "mouseup", onMouse)];
     return () => stops.forEach(stop => stop());
-  }, [onBack]);
+  }, [onBack, tour, returnToReading]);
 
   // Tab after a reading shortcut should start at this article, even when
   // earlier items are still mounted. Never follow a scroll or steal a new
@@ -618,6 +684,11 @@ export function ReviewWorkspace({
           return;
         }
       }
+      if (tour && key === "escape" && at === windowOfNode(slots.review)) {
+        e.preventDefault();
+        returnToReading();
+        return;
+      }
       if (key === "d" && workspace && !settled) {
         e.preventDefault();
         const offer = find("[data-chat-cite]");
@@ -646,7 +717,7 @@ export function ReviewWorkspace({
       // Q goes to the item's questions, on a settled review too, since it only moves the page.
       else if (key === "q" && shown !== null && needs.current?.jump() === true) e.preventDefault();
       else if (settled) return;
-      else if (key === "a" && shown !== null) {
+      else if (key === "a" && shown !== null && !tour?.conversation) {
         const target = e.target;
         // On a page with nothing focused the key means the item, if the item is in this window.
         const inDocument = (target === at.document.body && at === windowOfNode(slots.review)) || (isHTMLElement(target) &&
@@ -676,7 +747,7 @@ export function ReviewWorkspace({
       window.removeEventListener("keydown", fromGuide, true);
       stop();
     };
-  }, [slots, workspace, changeChat, viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise, checkpoint, continuous]);
+  }, [slots, workspace, changeChat, viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise, checkpoint, continuous, tour, returnToReading]);
 
   const file = viewer?.kind === "diff" && viewer.item === null && viewer.thread === null ? viewer.path : null;
   function leaveGuide() {
@@ -698,6 +769,8 @@ export function ReviewWorkspace({
       failed={loadError !== null}
       current={itemId}
       context={context}
+      visiting={!!tour}
+      updates={updates}
       checkpoint={checkpoint}
       overview={page.kind === "overview"}
       comments={page.kind === "comments"}
@@ -711,15 +784,20 @@ export function ReviewWorkspace({
       onFile={(path) => { leaveGuide(); showView(path === null ? null : { kind: "diff", path, thread: null, item: null }); }}
       onOverview={() => { leaveGuide(); onPage({ kind: "overview" }); }}
       onComments={() => { leaveGuide(); onPage({ kind: "comments", filter: "all" }); }}
-      onChangeVisit={(target) => {
-        leaveGuide();
-        if (maximised) maximise(false);
-        if (target.page.kind === "item" && target.chain) openChain(target.page.item, target.chain, target.seq);
-        else onPage(target.page);
-      }}
+      onChangeVisit={visitFromGuide}
       onProgress={() => { leaveGuide(); setStatus("review"); }}
       onRevisit={() => { leaveGuide(); setStatus("revisit"); }}
-      onItem={item => { leaveGuide(); go(item); }}
+      onItem={item => {
+        if (tour?.from.kind === "item" && !tour.from.checkpoint && tour.from.item === item) {
+          leaveGuide();
+          returnToReading();
+          return;
+        }
+        const update = updates.find(u => u.item === item);
+        if (update) return visitFromGuide(update.target, true);
+        leaveGuide();
+        go(item);
+      }}
       onSync={() => act({ kind: "send_sync" })}
     />
   );
@@ -867,7 +945,7 @@ export function ReviewWorkspace({
     );
   } else if (checkpoint && current) {
     content = scroll(<ChapterCheckpoint review={view} current={current} next={groups[atGroup + 1]}
-      onQuestion={openQuestion}
+      updates={updates} onChangeVisit={visitFromGuide} onQuestion={openQuestion}
       onItem={go} onChain={openChain} onFinish={() => setVerifying("finish")} onOverview={() => onPage({ kind: "overview" })} />);
   } else {
     const before = items[position - 1];
@@ -898,7 +976,7 @@ export function ReviewWorkspace({
               <Button variant="outline" onClick={() => { refreshItem(); go(row.id); }}>Retry · {plainProse(row.title)}</Button> : <PageSkeleton />}
           </article>;
         }) : renderItem(shown, true), true)}
-        <VerdictBar
+        {!tour?.conversation && <VerdictBar
           position={(position >= 0) ? position : undefined}
           noteHost={{ review: view, api, tell, refresh: refreshItem, showNotice }}
           review={view}
@@ -941,7 +1019,8 @@ export function ReviewWorkspace({
             if (!dives.current?.start()) showNotice({ title: "Select a passage to learn about", detail: "Highlight text in the review or code, then press D.", tone: "info" });
           }}
           column={moved}
-        />
+          visiting={!!tour}
+        />}
       </>
     );
   }
@@ -1026,7 +1105,14 @@ export function ReviewWorkspace({
       {sidebar(panel)}
       <SidebarInset
         header={
-          <TopBar>
+          <WindowControls.Provider value={titleControls}>
+          <TopBar collapsedUpdate={!tour && itemId && !checkpoint && updates[0] &&
+            <Hint label={"Review updates · " + updates[0].title} side="bottom">
+              <Button size="icon" variant="ghost" aria-label={"Review updates, " + updates.length}
+                data-collapsed-update onClick={() => visitFromGuide(updates[0]!.target)}>
+                <span aria-hidden data-reading-indicator={updates[0].kind} />
+              </Button>
+            </Hint>}>
             <ReviewBar
               tally={view?.tally ?? null}
               onStatus={() => setStatus("review")}
@@ -1034,6 +1120,7 @@ export function ReviewWorkspace({
               rounds={view === null ? null : <RoundsControls review={view} act={act} onChain={openChain} onActivity={(target) => setStatus(target ?? "activity")} api={api} onRefresh={refreshView} />}
             />
           </TopBar>
+          </WindowControls.Provider>
         }
       >
         {live.map(window => {
@@ -1065,9 +1152,13 @@ export function ReviewWorkspace({
             reset={reviewPanels.limits.review.fallback} onValueChange={width => reviewPanels.resize("review", width)} aria-label="Review width" />}
           <section id="pane-review" tabIndex={-1} hidden={maximised} style={{ width: reviewWidth }} className={cn("relative min-h-0 min-w-0 flex-col", reviewWidth === undefined ? "flex-1" : "shrink-0", !maximised && "flex", page.kind === "item" ? "bg-card" : "bg-canvas")} aria-label={view?.review.title ?? title} data-review-page={page.kind}
             data-private-reading={(view != null) && page.kind === "item" || undefined}
+            data-visiting-reply={tour?.conversation || undefined}
             data-reading-split={inspecting && (!guideOpen || temporary) && !pageHeld || undefined}>
             <PaneGrip pane="review" />
             {content}
+            {tour && <ReturnToReading from={tour.from} items={items} onReturn={returnToReading}
+              pending={updates.some(update => update.key === tour.key)}
+              onNext={upcoming ? () => visitUpdate(upcoming.tour, upcoming.target) : undefined} />}
             {/* A page that scrolls holds the notice itself, clear of the verdict bar; any other state shows it here. */}
             {!scrolls && toast}
           </section>
@@ -1153,7 +1244,6 @@ export function ReviewWorkspace({
           else if (b.path) showView({ kind: "diff", path: b.path, item: null, thread: null });
           else setStatus("review");
         }} />}
-      {view && <CatchUp groups={catchUp.groups} title={view.review.title} onClose={catchUp.close} onDismiss={catchUp.remove} />}
       {!!learn && view && <ResumeLearning key={learn} n={learn} api={api} review={view} refresh={refreshView} onItem={go} dismiss={() => setLearn(undefined)} />}
       {status && view && <ReviewStatus
         api={api}

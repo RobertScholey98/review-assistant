@@ -138,7 +138,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
     } catch {
       if (serial.current !== turn) return;
       invalidate();
-      setError({ action: !!action, message: action?.kind === "suggest" ? "Couldn’t confirm the request. Check Work before trying again."
+      setError({ action: !!action, message: action?.kind === "suggest" ? "Couldn’t confirm the request. Check Writer details before trying again."
         : "Couldn’t verify this revision. Refresh checks to try again." });
     } finally {
       if (serial.current === turn) {

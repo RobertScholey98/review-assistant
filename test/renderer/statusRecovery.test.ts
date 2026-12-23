@@ -106,14 +106,14 @@ describe("reviewer-facing work and attention", () => {
     expect(workTitle({ ...current, sessions: [{ ...session, pending: 0, status: "interrupted" }] }, working)).toContain("Checking");
   });
 
-  it("routes a waiting writer to the exact session once and leaves historical failures in Work", () => {
+  it("routes a waiting writer to the exact session once and leaves historical failures in Writer details", () => {
     const working = { ...task, state: "working" } as const;
     const current = { ...view(recovery, "blocked", working), sessions: [session, { ...session, key: "past", pending: 0, error: "stopped", status: "failed" }],
       attention: [
         { id: "session/" + session.key + "/now", kind: "request", title: "Pending", detail: session.title, at: "now" },
         { id: "assignment/17/working/4", kind: "assignment", title: "Assignment 17", detail: "Thread 3", at: "now" },
       ] } as const;
-    expect(attentionRows(current)).toEqual([{ key: "s/" + session.key, title: "Fix writer · Respond in Work",
+    expect(attentionRows(current)).toEqual([{ key: "s/" + session.key, title: "Fix writer · Needs your response",
       detail: "Keep the timer", to: { kind: "session", key: session.key } }]);
   });
 

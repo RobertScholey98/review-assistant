@@ -28,7 +28,8 @@ function Action({ label, text, shortcut, onClick, pressed, children, hint, ...at
   );
 }
 
-export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column, position }: {
+export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, onPrevious, onNext, checkpoint, nextTitle, onComment, onLearn, onConversation, column, position, visiting }: {
+  visiting?: boolean;
   position?: number;
   itemError?: string | null;
   onRetry?: () => void;
@@ -116,7 +117,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
                   {approved ? "Approved" : revisit ? "Approve again" : "Approve"}
                 </Button>
               </ApprovalHint>
-              <Hint label={nextHint} side="top" shortcut="J">
+              {!visiting && <Hint label={nextHint} side="top" shortcut="J">
                 <Button variant="accent" onClick={onNext} aria-keyshortcuts="J" aria-description="Continue without approving" data-next>
                   <span data-next-title>
                     {checkpoint ? checkpointLabel : "Next"}
@@ -124,7 +125,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
                   </span>
                   {(!checkpoint || destination) && <ArrowRight aria-hidden />}
                 </Button>
-              </Hint>
+              </Hint>}
             </div>
           </div>
         </ActionBar>

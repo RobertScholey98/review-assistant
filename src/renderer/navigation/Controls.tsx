@@ -1,7 +1,6 @@
-import { ArrowRight, Bell, ChevronDown, House, Settings, X } from "lucide-react";
+import { Bell, House, Settings } from "lucide-react";
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Hint, HintAnchor } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
@@ -11,7 +10,7 @@ import { Count } from "@/components/ui/count";
 import { ago, localTimestamp, useNow } from "../time";
 import { UpdateButton, type UpdateActions } from "../Update";
 import { arrowFocus } from "../arrowFocus";
-import { inboxSections, type Fact, type Group, type Target } from "./notifications";
+import type { Fact, Target } from "./notifications";
 import { activitySections, type Notifications } from "./useNotifications";
 import { plainLabel, privateLabel } from "./copy";
 import { settingsShortcut } from "./keys";
@@ -42,84 +41,6 @@ export function HeaderHints({ children }: { children: ReactNode }) {
   );
 }
 
-/** Dismissing a row removes the focused button. Stay within the same list or dialog. */
-function nextUpdate(button: HTMLElement) {
-  const layer = button.closest<HTMLElement>("[data-catch-up]");
-  const rows = Array.from(layer?.querySelectorAll<HTMLElement>("[data-notification-open]") ?? []);
-  const index = rows.findIndex(row => row.closest("li")?.contains(button));
-  return rows[index + 1] ?? rows[index - 1] ?? layer;
-}
-
-type UpdateProps = { onVisit: (target: Target) => void; onDismiss: (group: Group) => void };
-
-function FixSummary({ fix }: { fix: Pick<Group, "comment" | "title" | "detail" | "origin"> }) {
-  return <>
-    <span className="font-semibold">{fix.comment} <span className="font-normal text-fg-muted">· {fix.title}</span></span>
-    <span className="line-clamp-3">{fix.detail}</span>
-    {fix.origin && <Truncate className="text-xs text-fg-muted">{fix.origin}</Truncate>}
-  </>;
-}
-
-function UpdateRow({ group, onVisit, onDismiss }: UpdateProps & { group: Group }) {
-  const [expanded, setExpanded] = useState(false);
-  const { choices } = group;
-  const reply = group.kind === "reply" && group.keys.length === 1;
-  const urgent = group.kind === "question" || group.kind === "request" || group.kind === "assignment";
-  return (
-    <li className="min-w-0" data-notification={group.kind}>
-      <div className="flex min-w-0 items-start gap-1">
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-2 text-left hover:bg-hover"
-          aria-expanded={choices && expanded}
-          onClick={() => choices ? setExpanded(!expanded) : onVisit(group.target)} data-notification-open>
-          <span className="grid min-w-0 flex-1 gap-0.5 wrap-anywhere">
-            {reply ? <>
-              <span className="line-clamp-2 font-semibold">{group.question || group.origin || group.detail}</span>
-              {(group.question || group.origin) && <span className="line-clamp-3">{group.detail}</span>}
-              <Truncate className="text-xs text-fg-muted">{group.title}</Truncate>
-            </> : group.comment ? <FixSummary fix={group} /> : <>
-              <span className={urgent ? "font-semibold text-warning" : "font-medium"}>{group.title}</span>
-              {group.origin && <Truncate className="text-xs">{group.origin}</Truncate>}
-              {(!choices || !expanded) && <span className="line-clamp-2 text-xs text-fg-muted">{group.detail}</span>}
-            </>}
-          </span>
-          {choices ? <ChevronDown aria-hidden className={expanded ? "size-3.5 shrink-0 rotate-180" : "size-3.5 shrink-0"} />
-            : <ArrowRight aria-hidden className="size-3.5 shrink-0 text-fg-muted" />}
-        </button>
-        <Hint label="Dismiss notification" side="left">
-          <Button variant="ghost" size="icon-xs" className="mt-1.5" aria-label={`Dismiss ${group.question ?? group.title}`} onClick={(event) => {
-            const next = nextUpdate(event.currentTarget);
-            onDismiss(group);
-            next?.focus();
-          }} data-notification-dismiss>
-            <X aria-hidden />
-          </Button>
-        </Hint>
-      </div>
-      {choices && expanded && <div className="ml-2 grid min-w-0 gap-1 border-l border-border pl-2">
-        {choices.map(fact => (
-          <button key={fact.key} type="button" data-notification-choice onClick={() => onVisit(fact.target)}
-            className="grid min-w-0 gap-0.5 rounded-md p-2 text-left wrap-anywhere hover:bg-hover">
-            {fact.comment ? <FixSummary fix={fact} /> : <>
-              <span className="line-clamp-2 font-medium">{fact.question ?? fact.origin ?? fact.title}</span>
-              <span className="line-clamp-2 text-xs text-fg-muted">{fact.detail}</span>
-            </>}
-          </button>
-        ))}
-      </div>}
-    </li>
-  );
-}
-
-const updates = "[data-notification-open], [data-notification-choice]";
-
-function Updates({ groups, ...props }: UpdateProps & { groups: Group[] }) {
-  return (
-    <ul className="grid min-w-0 gap-1">
-      {groups.map(group => <UpdateRow key={group.kind} group={group} {...props} />)}
-    </ul>
-  );
-}
-
 /** The same route stays at the leading edge when the guide collapses. */
 export function HomeButton({ compact = false }: { compact?: boolean }) {
   const controls = useContext(WindowControls);
@@ -131,6 +52,15 @@ export function HomeButton({ compact = false }: { compact?: boolean }) {
       </Button>
     </Hint>
   );
+}
+
+const reviewName = (review: ReviewListing) => review.activity ? privateLabel(review.title) : plainLabel(review.title);
+
+/** Names the document being read. The controls beside it stay secondary. */
+export function ReviewName() {
+  const controls = useContext(WindowControls);
+  const review = controls?.reviews?.find(row => row.id === controls.current);
+  return review ? <Truncate className="min-w-0 pl-2 text-sm font-semibold" data-review-name>{reviewName(review)}</Truncate> : null;
 }
 
 const activityTypes: Record<Fact["kind"], string> = {
@@ -154,7 +84,7 @@ function ActivityFeed({ controls }: { controls: Controls }) {
           <h3 className="px-2 text-xs font-medium text-fg-muted">{activityTypes[kind]}</h3>
           <ol className="divide-y divide-border">
             {entries.map(({ review, fact, unread, time }) => {
-              const name = review.activity ? privateLabel(review.title) : plainLabel(review.title);
+              const name = reviewName(review);
               const subject = fact.origin || fact.detail;
               const context = [scope === "all" && name, subject !== fact.title && subject].filter(Boolean).join(" · ");
               return <li key={review.id + ":" + fact.key} data-notification-review={review.id} data-notification={fact.kind} data-unread={unread || undefined}>
@@ -194,7 +124,7 @@ export function GlobalActions() {
         <PopoverTrigger render={<Button variant="ghost" size="xs" aria-label={"Activity, " + count + " unread"} data-notifications>
           <Bell aria-hidden />
           <span data-activity-label>Activity</span>
-          {count > 0 && <Count data-activity-unread className="min-w-4 rounded-full bg-accent px-1 text-center text-xs font-semibold text-accent-fg">{count}</Count>}
+          {count > 0 && <Count data-activity-unread>{count}</Count>}
         </Button>} />
         <PopoverContent size="md" align="end" aria-label="Activity" data-notification-list
           onKeyDown={event => arrowFocus(event, "[data-notification-open]")}>
@@ -206,31 +136,5 @@ export function GlobalActions() {
       </Hint>
       <UpdateButton {...controls.updates} />
     </div>
-  );
-}
-
-export function CatchUp({ groups, title, onClose, onDismiss }: { groups: Group[]; title: string; onClose: () => void; onDismiss: (group: Group) => void }) {
-  const controls = useContext(WindowControls);
-  if (!controls?.current || !groups.length) return null;
-  const { current, onReview, news } = controls;
-  const label = controls.reviews?.find(review => review.id === current)?.activity ? privateLabel : plainLabel;
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent size="confirm" data-catch-up onKeyDown={event => arrowFocus(event, updates)}>
-        <DialogHeader heading="While you were away" />
-        <DialogBody>
-          <DialogDescription className="text-fg-muted wrap-anywhere">{label(title)}</DialogDescription>
-          {inboxSections.map(({ name, kinds }) => {
-            const rows = groups.filter(group => kinds.some(kind => kind === group.kind));
-            return rows.length > 0 && <section key={name} aria-label={name}>
-              <h3 className="px-2 text-sm font-semibold">{name}</h3>
-              <Updates groups={rows} onVisit={(target) => { onClose(); onReview(current, target); }}
-                onDismiss={(group) => { news.dismiss(current, group); onDismiss(group); }} />
-            </section>;
-          })}
-        </DialogBody>
-        <DialogFooter><Button variant="outline" onClick={onClose}>Resume reading</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

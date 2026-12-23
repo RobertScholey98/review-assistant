@@ -528,7 +528,7 @@ export function ItemPage({
       onDiff={openDiff}
       onComment={(from) => chains.current?.comment(from)}
     >
-      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onShowWhole={(n) => onChain(null, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
+      <ChainLayer ref={chains} api={api} review={review} item={item} act={act} tell={tell} refresh={refresh} showNotice={showNotice} asked={chainAsked} onAsked={onChainAsked} onShow={(n) => onChain(item.id, n)} onItem={onItem} onShift={onShift} gone={page.gone}>
         {scope && affected && comparing?.key === comparisonKey && <HistoryDialog path={comparing.path} scope={scope} api={api}
           review={review.review.id} onClose={() => setComparing(null)} onSaved={refresh} onChain={n => {
             const anchor = review.itemChains.find(c => c.n === n)?.anchor;

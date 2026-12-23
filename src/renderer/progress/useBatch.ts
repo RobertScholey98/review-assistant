@@ -25,7 +25,8 @@ export async function checkBatch(api: Api, id: ReviewId, key: string) {
 
 export function useBatch(review: ReviewView) {
   const id = review.review.id;
-  const busy = useSyncExternalStore(subscribe, () => sending.has(id) || sent.has(review));
+  const underway = () => sending.has(id) || sent.has(review);
+  const busy = useSyncExternalStore(subscribe, underway, underway);
   const blocked = batchBlocked(review);
   async function send(action: (key: string) => Promise<boolean>) {
     if (blocked || sending.has(id) || sent.has(review)) return;

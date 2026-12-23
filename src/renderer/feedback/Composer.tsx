@@ -1,6 +1,6 @@
 import "./composer.css";
 import { ArrowUp, LockKeyhole, PenLine } from "lucide-react";
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useEffect, useReducer, type ReactNode } from "react";
 import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
@@ -48,7 +48,10 @@ const choices = [
   { value: "change", label: "Request change", hint: "Treat this comment as an explicit request to edit code" },
 ] as const;
 
-export function CommentActions({ review, access, select, text, conversation, sending, send, id, shortcuts }: {
+const answers = choices.map(choice => choice.value === "change"
+  ? { ...choice, label: "Answer writer", hint: "Send your answer so the writer can continue" } : choice);
+
+export function CommentActions({ review, access, select, text, conversation, sending, send, id, shortcuts, answering = false }: {
   review: ReviewView;
   access: Access;
   select: (value: Access) => void;
@@ -59,6 +62,8 @@ export function CommentActions({ review, access, select, text, conversation, sen
   sending: boolean;
   send: (intent: CommentIntent) => void;
   id: string;
+  /** The writer asked for a decision and can't continue without one. */
+  answering?: boolean;
 }) {
   const peer = review.ownership === "peer";
   const followsReply = conversation?.entries.some((e) => e.kind === "reply");
@@ -73,13 +78,14 @@ export function CommentActions({ review, access, select, text, conversation, sen
   const audience = change ? provider + " writer · " + writer : provider + " · Private · Read-only";
   const scope = change
     ? [conversation && "Sending shares earlier messages and private answers.",
-        direct ? "Send now sends only this request. Other requests wait."
+        answering || direct ? "Other pending requests stay here."
           : "Save for later or start work now."].filter(Boolean).join(" ")
     : peer ? "The author won’t see your question or answer."
-    : [route.kind === "clarify" && "Clarify first.",
+    : [answering && "The writer won’t see this and is still waiting for your answer.",
+        route.kind === "clarify" && "Clarify first.",
         conversation && "Includes earlier messages.",
         "Sending a change later shares this conversation with the writer."].filter(Boolean).join(" ");
-  const action = change ? "Send now" : route.kind === "clarify" && text.trim() ? "Clarify" : review.agent ? "Ask " + provider : "Ask privately";
+  const action = change ? answering ? "Send answer" : "Send now" : route.kind === "clarify" && text.trim() ? "Clarify" : review.agent ? "Ask " + provider : "Ask privately";
   const addFirst = change && !direct;
   const key = shortcuts ? confirmShortcut : undefined;
   const keys = shortcuts ? "Control+Enter Meta+Enter" : undefined;
@@ -97,7 +103,7 @@ export function CommentActions({ review, access, select, text, conversation, sen
       </div>
       {change && conversation && <SharedQuestions entries={conversation.entries} before={Infinity} />}
       <ComposerActions lead={!peer && <div inert={sending} className="min-w-0 max-w-full overflow-x-auto">
-        <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={choices} value={access} onValueChange={select} />
+        <Segmented<Access> fit="content" aria-label="Comment access" itemData="comment-access" options={answering ? answers : choices} value={access} onValueChange={select} />
       </div>}>
         {addFirst && key && <Kbd disabled={disabled}>{key}</Kbd>}
         {change && <Hint side="bottom" label="Add to the next batch without starting work" shortcut={addFirst ? key : undefined}>
@@ -105,7 +111,7 @@ export function CommentActions({ review, access, select, text, conversation, sen
             disabled={disabled} onClick={() => send({ access, now: false })} data-chain-confirm data-add-pending>Add to pending</Button>
         </Hint>}
         {!addFirst && key && <Kbd disabled={disabled}>{key}</Kbd>}
-        <Hint side="bottom" label={change ? "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
+        <Hint side="bottom" label={change ? answering ? "Send this answer and its context to the writer" : "Start work on this request only" : "Ask without changing code"} shortcut={addFirst ? undefined : key}>
           <Button variant={addFirst ? "outline" : "accent"} aria-describedby={id} aria-keyshortcuts={addFirst ? undefined : keys}
             disabled={disabled} onClick={() => send({ access, now: change })} data-send-now>
             {!change && <ArrowUp aria-hidden />}{action}
@@ -116,25 +122,46 @@ export function CommentActions({ review, access, select, text, conversation, sen
   );
 }
 
+const isAccess = (value: unknown): value is Access => value === "auto" || value === "read-only" || value === "change";
+
+/** An explicit choice always wins. Words written without one stay private,
+ * even if the writer asks a question before they are sent. */
+export function accessFor(chosen: unknown, draft: string | undefined, usual: Access): Access {
+  return isAccess(chosen) ? chosen : draft?.trim() ? "auto" : usual;
+}
+
 // The same draft may move between a card and a marker. Keep its access with it.
 const modes = new WeakMap<Map<string, string>, Map<string, Access>>();
-export function useAccess(drafts: Map<string, string> | undefined, key: string) {
-  const [, update] = useState(0);
+const watchers = new Set<() => void>();
+
+/** `usual` is the access of an empty draft with no choice of its own. A button
+ * elsewhere in the conversation can choose for the composer, so every use of
+ * a draft follows the same choice. */
+export function useAccess(drafts: Map<string, string> | undefined, key: string, usual: Access = "auto") {
+  const [, update] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    watchers.add(update);
+    return () => { watchers.delete(update); };
+  }, []);
   const { memory } = useContext(LearnIntegration);
   const settings = () => (memory?.fields.commentAccess ?? {}) as Record<string, unknown>;
-  const saved = drafts?.has(key) && settings()[key];
+  const saved = drafts?.has(key) ? settings()[key] : undefined;
   if (drafts && !modes.has(drafts)) modes.set(drafts, new Map());
   const map = drafts && modes.get(drafts);
-  const select = (value: Access) => {
-    if (value === "auto") map?.delete(key);
+  const choose = (value: Access | null) => {
+    if (value === null) map?.delete(key);
     else map?.set(key, value);
     if (memory) {
       const next = { ...settings() };
-      if (value === "auto") delete next[key];
+      if (value === null) delete next[key];
       else next[key] = value;
       memory.patch({ commentAccess: next });
     }
-    update((n) => n + 1);
+    for (const watcher of watchers) watcher();
   };
-  return [map?.get(key) ?? (saved === "read-only" || saved === "change" ? saved : "auto"), select] as const;
+  return {
+    access: accessFor(map?.get(key) ?? saved, drafts?.get(key), usual),
+    select: (value: Access) => choose(value === "auto" && usual === "auto" ? null : value),
+    reset: () => choose(null),
+  };
 }

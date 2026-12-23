@@ -86,7 +86,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
         else close();
       }
     } catch {
-      fail(copy ? "Couldn’t copy feedback. Select and copy the text manually." : "Couldn’t confirm delivery. Check Work before trying again.");
+      fail(copy ? "Couldn’t copy feedback. Select and copy the text manually." : "Couldn’t confirm delivery. Check the conversation before trying again.");
     } finally {
       setBusy(false);
     }

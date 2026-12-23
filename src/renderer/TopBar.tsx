@@ -3,7 +3,7 @@ import { Count } from "@/components/ui/count";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Hint } from "@/components/ui/tooltip";
 import type { Tally } from "../core/types";
-import { GlobalActions, HeaderHints, HomeButton } from "./navigation/Controls";
+import { GlobalActions, HeaderHints, HomeButton, ReviewName } from "./navigation/Controls";
 import { itemApprovals, tallyText } from "./Meter";
 
 /** Home has no guide. Keep window dragging and global controls in the same place on both screens. */
@@ -22,7 +22,7 @@ export function WindowBar({ children, sidebarState }: {
   );
 }
 
-export function TopBar({ children }: { children: ReactNode }) {
+export function TopBar({ children, collapsedUpdate }: { children: ReactNode; collapsedUpdate?: ReactNode }) {
   const { state, isMobile, temporary } = useSidebar();
   const sidebarState = isMobile || temporary ? "collapsed" : state;
   return (
@@ -32,9 +32,11 @@ export function TopBar({ children }: { children: ReactNode }) {
           <HeaderHints>
             <HomeButton compact />
             <SidebarTrigger />
+            {collapsedUpdate}
           </HeaderHints>
         </div>
       )}
+      <ReviewName />
       {children}
     </WindowBar>
   );
@@ -65,11 +67,9 @@ export function ReviewBar({
             </span>
           </Hint>
         )}
-        <div role="group" aria-label="Review tools" data-work-panels className="flex shrink-0 items-center rounded-lg">
+        <div role="group" aria-label="Review tools" data-work-panels className="flex shrink-0 items-center">
           {rounds}
           {verify}
-
-
         </div>
       </HeaderHints>
     </div>

@@ -15,12 +15,17 @@ export type { Refusal } from "./commentDelivery";
 export const refusedNotice = (review: ReviewId, refusal: Refusal, text: string): Notice => ({ review, title: refusal.title, detail: `${refusal.why}
 ${text}` });
 
+/** A change approved on this page, whose evidence stays open until the reader closes it. */
+export type Kept = { readonly chain: ChainN; readonly seq: number };
+
 /** What the page's parts ask of the chain layer. */
 export type Submission = Press | CommentIntent;
 export type Chains = ReturnType<typeof useSends> & {
   readonly inComments?: (chain: ChainView) => boolean;
   readonly openPrompt?: (question: string) => void;
   readonly returned: ReturnType<typeof returnedWork>;
+  readonly kept?: Kept | null;
+  readonly keep?: (kept: Kept | null) => void;
   readonly host: ChainHost;
   /** True on a settled review, whose chains are read and take nothing. */
   readonly settled: boolean;

@@ -74,8 +74,9 @@ async function checkAdvisory(page, app) {
   assert.equal(await page.locator("[data-review-status]").count(), 0);
   await page.keyboard.press("Escape");
   await feed.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Work", exact: true }).first().click();
-  console.log("Verified the Activity feed opens separately from Work.");
+  assert.equal(await page.getByRole("button", { name: "Work", exact: true }).count(), 0);
+  await page.locator("[data-activity-open]").click();
+  console.log("Verified the Activity feed opens separately from writer details.");
   await page.locator('[data-progress-tab="advisory"]').click();
   await page.getByRole("button", { name: "Preview assessment" }).click();
   await page.locator("[data-advisory-preview]").waitFor();
@@ -168,7 +169,7 @@ async function launch(fixture, expectJobs = []) {
     );
     await page.locator("[data-card-open]").first().click();
     await page.locator("#pane-review").waitFor();
-    await page.getByText("Input border contrast", { exact: true }).first().waitFor();
+    await page.locator("#pane-review").getByText("Input border contrast", { exact: true }).first().waitFor();
     if (fixture.mode === "blind") await checkAdvisory(page, app);
   }
   assert.deepEqual(errors, []);

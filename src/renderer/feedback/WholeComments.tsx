@@ -16,14 +16,13 @@ import { replyContext } from "./evidence";
 import { clarificationPair } from "./conversation";
 import { Learning, LearnTools } from "../learning/Learning";
 import type { Api } from "../api";
-import { aboutWhole, chainName, commentEntries, conversationOf, dayOf, draftKey, replyNews, type ChainLayout, type DraftFor } from "../chainPage";
-import { inView } from "../Selection";
+import { aboutWhole, chainName, commentEntries, conversationOf, dayOf, draftKey, repliedChains, repliedTitle, type DraftFor } from "../chainPage";
 import { quoteLine } from "../divePage";
 import { chainsOnQuestion, questionAnchor } from "../needsPage";
 import { useSay } from "../hooks";
 import { LearnIntegration } from "../learning/integration";
 import { ChatSender, incomingMessage } from "./ChatSender";
-import { NEWS_MS, type Notice } from "../notice";
+import type { Notice } from "../notice";
 import { PageSection, Prose, Section } from "../page";
 import type { Act } from "../api";
 import { type Refusal, type Submission, ChainContext, chainActions, useSends } from "./chainActions";
@@ -124,6 +123,9 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
 
   const draft = !replying && chains?.drafts.get(draftKey({ kind: "chain", n: chain.n }));
   const pending = clarificationPair(chain);
+  const returned = chains?.returned.get(chain.n);
+  const question = returned?.kind === "question" ? returned.request.replySeq ?? undefined : undefined;
+  const label = question === undefined ? draft ? "Resume draft" : "Reply" : draft ? "Resume answer" : "Answer";
   return (
     <>
       <div className={cn("grid min-w-0 gap-1.5", mine ? "justify-items-end" : "justify-items-start", false)}>
@@ -132,9 +134,10 @@ function ChainFoot({ chain, mine, replying, onReply }: { chain: ChainView; mine:
         )}
         <ChainHead chain={chain} heading={<h3 className="sr-only">{chainName(chain)}</h3>} onReply={onReply ?? undefined}>
           {onReply !== null && !chain.ask?.clarification && (
-            <Button variant="ghost" size="xs" aria-label={`${draft ? "Resume draft reply" : "Reply"} to the ${chainName(chain)}`} onClick={onReply} data-chain-reply>
+            <Button variant={question === undefined || replying ? "ghost" : "accent"} size="xs" onClick={onReply} data-chain-reply data-writer-answer={question}
+              aria-label={question === undefined ? `${draft ? "Resume draft reply" : "Reply"} to the ${chainName(chain)}` : `${label} to the writer in the ${chainName(chain)}`}>
               <Reply aria-hidden />
-              {draft ? "Resume draft" : "Reply"}
+              {label}
             </Button>
           )}
         </ChainHead>
@@ -226,7 +229,10 @@ function WholeComments({ about, chains: all, shown, questions }: {
   });
   const onC = useCallback((el: HTMLDivElement | null) => {
     if (el === null) return;
-    const fresh = () => setPointed({ to: null, focus: "show" });
+    const fresh = () => {
+      setOpened(true);
+      setPointed({ to: null, focus: "show" });
+    };
     el.addEventListener(COMMENT_ON_WHOLE, fresh);
     return () => el.removeEventListener(COMMENT_ON_WHOLE, fresh);
   }, []);
@@ -248,6 +254,8 @@ function WholeComments({ about, chains: all, shown, questions }: {
   const prompt = questions && typeof pointed.to === "string" && questions.item.content.open.includes(pointed.to)
     ? questionAnchor(questions.item.id, pointed.to) : null;
   const context = replying ? replyContext(chains.host.review, replying) : undefined;
+  const returned = replying ? chains.returned.get(replying.n) : undefined;
+  const question = returned?.kind === "question" ? replying?.entries.find(e => e.seq === returned.request.replySeq) : undefined;
   const point = (to: Pointed["to"], focus: Pointed["focus"]) => setPointed({ to, focus });
   /**
    * Sends the box's words to what it points at, `to`. A refusal that lands once the box points elsewhere is said at once
@@ -271,7 +279,8 @@ function WholeComments({ about, chains: all, shown, questions }: {
       // always takes precedence. Keep interleaved entries in their original order.
       const resolved = (chain.state === "approved") && allowFold &&
         replying !== chain && !chains.drafts.has(draftKey({ kind: "chain", n: chain.n }));
-      const folded = resolved && asked !== chain.n && !expanded.has(chain.n);
+      const kept = chains.kept?.chain === chain.n;
+      const folded = resolved && asked !== chain.n && !kept && !expanded.has(chain.n);
       const first = one.entry === chain.entries[0];
       if (folded && !first) return [];
       const day = days[i] ?? "";
@@ -286,12 +295,15 @@ function WholeComments({ about, chains: all, shown, questions }: {
         ...(resolved && first ? [
           <li key={`resolved ${chain.n}`} className="min-w-0" data-chain-card={folded ? chain.n : undefined}>
             <Button size="choice" variant="ghost" aria-expanded={!folded} data-resolved-thread={chain.n}
-              onClick={() => expand(before => {
-                const next = new Set(before);
-                if (folded) next.add(chain.n);
-                else next.delete(chain.n);
-                return next;
-              })}>
+              onClick={() => {
+                if (kept) chains.keep?.(null);
+                expand(before => {
+                  const next = new Set(before);
+                  if (folded) next.add(chain.n);
+                  else next.delete(chain.n);
+                  return next;
+                });
+              }}>
               {folded ? <ChevronRight aria-hidden /> : <ChevronDown aria-hidden />}
               <span className="text-xs text-fg-muted" data-message-outcome={folded || undefined}>Resolved</span>
               <Truncate className="flex-1 font-normal">{plainProse(one.entry.text)}</Truncate>
@@ -389,7 +401,8 @@ function WholeComments({ about, chains: all, shown, questions }: {
           {(replying || prompt) && (
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted" data-comments-replying={replying?.n ?? "writer"}>
               <Reply aria-hidden className="size-3 shrink-0" />
-              <Truncate className="flex-1">{prompt ? "Replying to the review writer · " + quoteLine(prompt.quote) : context
+              <Truncate className="flex-1">{prompt ? "Replying to the review writer · " + quoteLine(prompt.quote)
+                : question ? "Answering the writer · " + quoteLine(plainProse(question.text)) : context
                 ? "Replying to " + context.label + " · " + quoteLine(plainProse(context.text))
                 : `Replying to your comment: ${quoteLine(plainProse(replying?.entries[0]?.text ?? ""))}`}</Truncate>
               <Hint label="Stop replying" shortcut="Esc" side="top" align="end">
@@ -436,37 +449,26 @@ export function CommentsFoot({ item, shown, questionList }: { item: ItemView; sh
     questions={questionList && { item, list: questionList }} />;
 }
 
-/**
- * Says each reply that lands on one of `chains`, and raises a notice of those out of sight, whose Show calls `onShow`.
- * `shown` says whether a chain is in sight now. Nothing opens until the user asks.
- */
-export function useReplyNews(chains: readonly ChainView[], shown: (chain: ChainView) => boolean, layout: () => ChainLayout, say: (text: string) => void, showNotice: (notice: Notice) => void, onShow: (n: ChainN) => void): void {
+/** Announce replies without moving the reading surface. The visible event
+ * lives in Activity and the outline marks any outstanding decision. */
+export function useReplyNews(chains: readonly ChainView[], say: (text: string) => void): void {
   const read = useRef(chains);
   useEffect(() => {
     const before = read.current;
     read.current = chains;
-    const news = replyNews(before, chains, layout(), new Set(chains.filter(shown).map((chain) => chain.n)));
-    if (news === null) return;
-    const pending = chains.find(chain => chain.ask?.clarification &&
+    const replies = repliedChains(before, chains);
+    if (!replies.length) return;
+    const clarification = replies.some(chain => chain.ask?.clarification &&
       before.find(old => old.n === chain.n)?.ask?.clarification?.reply !== chain.ask.clarification.reply);
-    if (pending) {
-      const title = "A clarification needs your reply";
-      say(title + ".");
-      if (!shown(pending)) showNotice({ title, detail: quoteLine(clarificationPair(pending)?.reply?.text ?? ""), tone: "warning", ms: NEWS_MS,
-        action: { label: "Reply", run: () => onShow(pending.n) } });
-      return;
-    }
-    say(news.line);
-    const { notice } = news;
-    if (notice !== null) showNotice({ title: notice.title, detail: notice.detail, tone: "info", ms: NEWS_MS, action: { label: "Show", run: () => onShow(notice.chain) } });
+    say(clarification ? "A clarification needs your reply." : repliedTitle(replies) + ".");
   }, [chains]);
 }
 
 /**
  * The overview's Comments: the chains about the whole review, drawn as an item draws its chains about the whole item,
  * and a box for a new one with the same three buttons. A request made here joins the open round. A chain asked for, by
- * the header's dropdown, an item's "Changed for" line or a notice's Show, takes the focus and comes into view once it is
- * drawn. A reply that lands is said, and a notice says so of one out of sight.
+ * the header or an item's "Changed for" line, takes the focus and comes into view once it is
+ * drawn. Screen readers announce a reply when it arrives.
  */
 export function ReviewComments({
   api,
@@ -496,8 +498,8 @@ export function ReviewComments({
   const frame = useRef<HTMLDivElement>(null);
   const [say, live] = useSay("data-chain-live");
   const sends = useSends(review.review.id);
-  const chains = chainActions({ api, review, asked, act, tell, refresh, say, layout: () => "markers", openItem: onItem, sections: null, sends, showNotice });
-  useReplyNews(review.chains, (chain) => inView(frame.current?.querySelector(commentsCardOf(chain.n))), () => "markers", say, showNotice, onShow);
+  const chains = chainActions({ api, review, asked, act, tell, refresh, say, layout: () => "markers", openItem: onItem, showComment: onShow, sections: null, sends, showNotice });
+  useReplyNews(review.chains, say);
   useLayoutEffect(() => {
     if (asked === null) return;
     onAsked();

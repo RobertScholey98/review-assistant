@@ -122,7 +122,7 @@ function collectFacts(review: ReviewView, purpose: "status" | "activity"): Fact[
         : event.title === "Conflicting requests" ? event.title : "A request has an update";
       facts.push({
         key: JSON.stringify([event.kind, event.id, event.at]), kind: event.kind, at: event.at,
-        title, detail: session ? label(session.title) : "Work", target,
+        title, detail: session ? label(session.title) : "Writer details", target,
       });
       continue;
     }

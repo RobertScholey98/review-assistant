@@ -1,4 +1,4 @@
-import { ArrowRight, Bookmark, Eye, StickyNote, ChevronRight, LayoutDashboard, ListOrdered, RefreshCw, TriangleAlert } from "lucide-react";
+import { Bookmark, Check, Circle, StickyNote, ChevronRight, LayoutDashboard, ListOrdered, RefreshCw, TriangleAlert } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { arrowFocus } from "./arrowFocus";
@@ -23,8 +23,8 @@ import { Truncate } from "@/components/ui/truncate";
 import { followedPath, STATUS_LABEL } from "../core/machines";
 import type { ItemId, ItemListing, ItemStatus, ReviewView } from "../core/types";
 import { plainLabel } from "./navigation/copy";
-import { changeVisits, nextVisit } from "./navigation/handback";
-import { statusFacts, type Target } from "./navigation/notifications";
+import type { Target } from "./navigation/notifications";
+import { workingItems, type ReadingUpdate } from "./navigation/readingUpdates";
 import { GuideTrack } from "./navigation/GuideTrack";
 import { guideCautions, guideProgress, guideSelection } from "./navigation/progress";
 import { guideReminder, outlineNames, repeatedTitles, revealGuideItem } from "./navigation/guideRows";
@@ -43,6 +43,21 @@ import { fileProgress } from "./navigation/fileProgress";
 export type SidebarTab = "items" | "files";
 const TREE_FILTERS: Record<TreeFilter, string> = { all: "All files", open: "Unapproved", uncovered: "Evidence gaps" };
 const NO_READING_ORDER = "This review has no reading order yet";
+
+type Indicator = ReadingUpdate["kind"] | "working";
+const indicatorLabel = { question: "Needs your answer", change: "Ready to check", working: "Writer working" };
+
+function ApprovalMark({ item }: { item: ItemListing }) {
+  const approved = item.approval.state === "approved";
+  return <span className="mt-0.5 grid size-4 shrink-0 place-items-center" data-approval-mark={item.approval.state}>
+    {approved ? <Check aria-hidden className="size-3.5 text-success" /> : <Circle aria-hidden className="size-3 text-fg-muted" />}
+    {approved && item.status !== "approved" && <span className="sr-only">Approved</span>}
+  </span>;
+}
+
+function IndicatorMark({ kind }: { kind: Indicator }) {
+  return <span data-reading-indicator={kind} role="img" aria-label={indicatorLabel[kind]} />;
+}
 
 function titleFits(row: HTMLElement) {
   const title = row.querySelector<HTMLElement>("[data-item-row-title]");
@@ -161,6 +176,8 @@ export function ReviewPanel({
   current,
   context,
   checkpoint = false,
+  visiting = false,
+  updates,
   overview,
   comments,
   tab,
@@ -187,6 +204,8 @@ export function ReviewPanel({
   current: ItemId | null;
   context: ReactNode;
   checkpoint?: boolean;
+  visiting?: boolean;
+  updates: readonly ReadingUpdate[];
   overview: boolean;
   /** True while the Comments page is on the page. */
   comments: boolean;
@@ -215,12 +234,19 @@ export function ReviewPanel({
   const groups = useMemo(() => (review === null ? [] : contentsGroups(review, inOrder)), [review, inOrder]);
   const names = useMemo(() => (review != null) ? outlineNames(review, groups) : [], [review, groups]);
   const order = useMemo(() => groups.flatMap(group => group.items), [groups]);
-  const changes = useMemo(() => (review != null) ? changeVisits(statusFacts(review), order) : [], [review, order]);
-  const [visited, setVisited] = useState<string>();
+  const working = useMemo(() => review ? workingItems(review) : new Set<ItemId>(), [review]);
+  const byItem = useMemo(() => {
+    const first = new Map<ItemId, ReadingUpdate>();
+    for (const update of updates) if (!first.has(update.item)) first.set(update.item, update);
+    return first;
+  }, [updates]);
+  const next = visiting || checkpoint ? undefined : updates[0];
+  const indicatorFor = ({ id }: ItemListing): Indicator | undefined => byItem.get(id)?.kind ?? (working.has(id) ? "working" : undefined);
   const { currentGroup, activeItem, checkpointLabel } = guideSelection(groups, current, checkpoint);
-  const next = nextVisit(changes, order, current, visited);
   const progress = useMemo(() => guideProgress(order, read, parked, activeItem), [order, read, parked, activeItem]);
   const cautions = useMemo(() => guideCautions(order, review?.guide?.attentionItems), [order, review?.guide?.attentionItems]);
+  const cautionFor = (item: ItemListing) => item.approval.state === "stale" && indicatorFor(item) === "change"
+    ? undefined : cautions.get(item.id);
   const noteCount = ready ? order.reduce((n, item) => n + (notes.has(item.id) ? noteSources.get(item.id)?.length || 1 : 0), 0) : 0;
   const followed = followedPath(review?.path ?? null, inOrder) !== null;
   const position = progress.position ? `Item ${progress.position} of ${progress.total}` : `${progress.total} ${progress.total === 1 ? "item" : "items"}`;
@@ -284,13 +310,15 @@ export function ReviewPanel({
     };
   }, [activeItem, currentGroup, tab, open]);
 
-  const marksFor = (item: ItemListing) => (
-    <span data-item-marks className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-muted empty:hidden">
+  const marksFor = (item: ItemListing, indicator: Indicator | undefined) => (
+    <span data-item-marks className="ml-auto flex min-h-4 shrink-0 items-center gap-1.5 text-fg-muted empty:hidden">
       {parked.has(item.id) && <Bookmark aria-label="Parked" className="size-3.5" />}
       {notes.has(item.id) && <StickyNote aria-label="Private note" className="size-3.5" />}
       {item.dive !== null && <DiveMark mark={item.dive} />}
-      {replies.has(item.id) && <ReplyMark />}
+      {(item.status === "failed" || item.status === "thread" && !indicator) && <StatusMark status={item.status} />}
+      {!indicator && (replies.has(item.id) ? <ReplyMark /> : item.status === "commented" && <StatusMark status="commented" />)}
       {unread.has(item.id) && <span className="size-1.5 rounded-full bg-accent" aria-label="New chat reply" />}
+      {indicator && <IndicatorMark kind={indicator} />}
     </span>
   );
 
@@ -401,7 +429,7 @@ export function ReviewPanel({
                     );
                   }
                   const approved = all.filter((i) => i.approval.state === "approved").length;
-                  const flags = all.flatMap(item => cautions.get(item.id) ?? []);
+                  const flags = all.flatMap(item => cautionFor(item) ?? []);
                   const flagged = flags.length;
                   const flag = flagged > 1 ? `${flagged} flagged` : flags[0] === "Open question" ? "Question" :
                     flags[0] === "Worth checking" ? "Flagged" : flags[0];
@@ -409,26 +437,27 @@ export function ReviewPanel({
                   const diving = firstDiveMark(all.map((i) => i.dive));
                   const replied = all.some((i) => replies.has(i.id));
                   const expanded = open === group.key;
+                  const indicators = new Set(all.map(indicatorFor));
+                  const indicator = (["question", "change", "working"] as const).find(kind => indicators.has(kind));
                   const short = expanded ? repeatedTitles(group) : null;
                   const atCheckpoint = checkpoint && currentGroup === group.key;
                   const direct = (all.length === 1) ? all[0] : null;
                   if (direct) {
                     const title = plainLabel(direct.title);
-                    const reminder=parked.has(direct.id) && reminders.get(direct.id);
+                    const reminder = parked.has(direct.id) && reminders.get(direct.id);
                     const details = [name !== title && title, STATUS_LABEL[direct.status], flag, parked.has(direct.id) && "Parked"].filter(Boolean);
                     return (
                       <SidebarMenuItem key={group.key} {...hook(group)}>
                         <div data-current-group={currentGroup === group.key || undefined} {...hook(group, "-head")}>
-                          <Hint side="right" label={<span data-scope-hint>{name}<span className="block">{details.join(" · ")}</span></span>}>
+                          <Hint side="right" label={<span data-scope-hint>{name}<span className="block">{details.join(" · ")}{indicator && " · " + indicatorLabel[indicator]}</span></span>}>
                             <SidebarMenuButton {...hook(group, "-label")} data-item-row={direct.id} data-status={direct.status}
                               isActive={atCheckpoint || direct.id === activeItem} aria-current={direct.id === activeItem ? "true" : undefined}
-                              onClick={() => onItem(direct.id)}>
-                              <span className="shrink-0 text-right text-xs text-fg-muted tabular-nums" data-group-number>{group.n}</span>
+                              data-seen={read.has(direct.id) || undefined} onClick={() => onItem(direct.id)}>
+                              <ApprovalMark item={direct} />
                               <span data-group-title data-item-row-title className="line-clamp-2 min-w-0 flex-1 wrap-anywhere">{name}</span>
                               {reminder && <span data-row-reminder className="shrink-0 text-xs text-fg-muted">{guideReminder(reminder,review)}</span>}
                               {flag && <TriangleAlert className="text-warning" data-row-caution aria-label={flag} />}
-                              {direct.status !== "none" && <StatusMark status={direct.status} />}
-                              {marksFor(direct)}
+                              {marksFor(direct, indicator)}
                               <span className="sr-only">{atCheckpoint && "Reading checkpoint · "}{details.join(" · ")}</span>
                             </SidebarMenuButton>
                           </Hint>
@@ -440,7 +469,7 @@ export function ReviewPanel({
                     <Collapsible key={group.key} open={expanded} onOpenChange={(next) => setOpen(next ? group.key : null)} render={<SidebarMenuItem {...hook(group)} />}>
                       {/* The open group's row stays at the top while its items scroll under it, so the group the user is in is always named. */}
                       <div data-current-group={currentGroup === group.key || undefined} className={cn(expanded && "sticky top-0 z-sticky bg-app")} {...hook(group, "-head")}>
-                        <Hint side="right" label={<span data-scope-hint>{name}{name !== plainLabel(group.title) && " · " + plainLabel(group.title)} · {approved} of {all.length} approved{flagged > 0 && " · " + flagged + " worth checking"}</span>}>
+                        <Hint side="right" label={<span data-scope-hint>{name}{name !== plainLabel(group.title) && " · " + plainLabel(group.title)} · {approved} of {all.length} approved{flagged > 0 && " · " + flagged + " worth checking"}{!expanded && indicator && " · " + indicatorLabel[indicator]}</span>}>
                           <SidebarMenuButton render={<CollapsibleTrigger />} isActive={atCheckpoint || (!expanded && currentGroup === group.key)}
                             aria-current={atCheckpoint ? "page" : undefined} {...hook(group, "-label")}>
                             {atCheckpoint && <span className="sr-only">Reading checkpoint</span>}
@@ -451,10 +480,10 @@ export function ReviewPanel({
                                   {name}
                                 </span>
                                 {!expanded && <>
-                              {flag && <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" data-group-cautions={flagged} aria-label={flag} />}
-                                  {threads && <StatusMark status={threads} />}
+                                  {flag && <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" data-group-cautions={flagged} aria-label={flag} />}
+                                  {threads && (!indicator || threads === "failed") && <StatusMark status={threads} />}
                                   {diving && <DiveMark mark={diving} />}
-                                  {replied && <ReplyMark />}
+                                  {indicator ? <IndicatorMark kind={indicator} /> : replied && <ReplyMark />}
                                   {all.some(item => unread.has(item.id)) && <span className="size-1.5 self-center rounded-full bg-accent" aria-label="New chat reply" />}
                                 </>}
                                 <span aria-hidden data-group-count>
@@ -472,14 +501,15 @@ export function ReviewPanel({
                         <SidebarMenuSub className="mr-0 pr-0" {...hook(group, "-items")}>
                           {all.map((item) => {
                             const title = plainLabel(item.title);
-                            const caution = cautions.get(item.id);
+                            const caution = cautionFor(item);
                             const identity = !caution && short?.get(item.id);
                             const reminder = parked.has(item.id) && reminders.get(item.id);
-                            const marks = marksFor(item);
+                            const indicator = indicatorFor(item);
+                            const marks = marksFor(item, indicator);
                             const details = [
                               item.status !== "none" && item.status !== "stale" && item.status !== "behind" && STATUS_LABEL[item.status],
                               parked.has(item.id) && "Parked",
-                              replies.has(item.id) && "Reply waiting",
+                              indicator ? indicatorLabel[indicator] : replies.has(item.id) && "Reply waiting",
                               unread.has(item.id) && "New chat reply",
                               caution ?? (item.status === "behind" && STATUS_LABEL.behind),
                             ].filter(Boolean);
@@ -498,12 +528,9 @@ export function ReviewPanel({
                                     onClick={() => onItem(item.id)}
                                     data-item-row={item.id}
                                     data-status={item.status}
+                                    data-seen={read.has(item.id) || undefined}
                                   >
-                                    <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
-                                      {item.status === "none" && read.has(item.id)
-                                        ? <Eye aria-label="Seen" className="size-3.5 text-fg-muted" />
-                                        : <StatusMark status={item.status} />}
-                                    </span>
+                                    <ApprovalMark item={item} />
                                     <span className="min-w-0 flex-1">
                                       <span data-item-row-title className="line-clamp-2 text-pretty wrap-anywhere tabular-nums">
                                         {identity && title.startsWith(identity)
@@ -526,7 +553,7 @@ export function ReviewPanel({
                                       )}
                                     </span>
                                     {!caution && !reminder && marks}
-                                    <span className="sr-only">{STATUS_LABEL[item.status]}</span>
+                                    <span className="sr-only">{seen && seen + " · "}{STATUS_LABEL[item.status]}</span>
                                   </SidebarMenuSubButton>
                                 </Hint>
                               </SidebarMenuSubItem>
@@ -545,12 +572,16 @@ export function ReviewPanel({
       </SidebarContent>
       {review && progress.total > 0 && (
         <div className="grid min-w-0 shrink-0 gap-1 px-3 py-1 text-xs tabular-nums" data-guide-progress>
-          {next && onChangeVisit && <Hint label={<span data-scope-hint>{next.title}</span>} side="right">
-            <button type="button" className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md py-1 font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-              data-next-change onClick={() => { setVisited(next.key); onChangeVisit(next.target); }}>
-              {changes.every(change => change.target.chain) ? "Review fixes" : "Revisit changes"} <Count>{changes.length}</Count><ArrowRight aria-hidden className="ml-auto size-3.5" />
+          {next && onChangeVisit ? <Hint label={<span data-scope-hint>{next.title}</span>} side="right">
+            <button type="button" className="flex min-h-6 min-w-0 items-center gap-2 rounded-md py-1 text-left font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+              data-next-change aria-description={next.title} onClick={() => onChangeVisit(next.target)}>
+              <span aria-hidden data-reading-indicator={next.kind} />
+              {updates.length > 1 ? "Review updates · " + updates.length : next.kind === "change" ? "Change ready to check"
+                : next.clarification ? "Clarification needed" : "Writer has a question"}
             </button>
-          </Hint>}
+          </Hint> : !visiting && !checkpoint && working.size > 0 && <span className="flex min-h-6 items-center gap-2 text-fg-muted" data-writer-working>
+            <span aria-hidden data-reading-indicator="working" />Writer working
+          </span>}
           <div data-guide-tracker>
             <GuideTrack groups={groups} progress={progress} position={checkpointLabel ?? position}
               tally={review.tally} onProgress={onProgress}

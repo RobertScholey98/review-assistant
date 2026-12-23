@@ -34,7 +34,7 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
       if (result.ok) close();
       else setError(result.error.message);
     } catch {
-      setError("Couldn’t confirm the change. Check Work before trying again.");
+      setError("Couldn’t confirm the change. Check Writer details before trying again.");
     } finally {
       pending.current = false;
       setWorking(false);
@@ -58,7 +58,7 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
             <WriterFields api={api} scope="review" agent={agent} ownership={ownership} disabled={working}
               choose={next => { setError(""); choose(next); }} />
           </div>
-          <p className="text-xs text-fg-muted">Questions and Learn always run read-only. Previous sessions stay in Work.</p>
+          <p className="text-xs text-fg-muted">Questions and Learn always run read-only. Previous sessions stay in Writer details.</p>
           {invalid && <p role="alert" className="text-sm text-danger">Enter a model name, such as {writer(agent.provider).model}.</p>}
           {(stale || setup.blocked || error) && <Callout tone="danger" role="alert" heading="Check before saving">
             {stale ? "The comparison or settings changed. Close this window and reopen the settings." : setup.blocked ?? privateLabel(error)}

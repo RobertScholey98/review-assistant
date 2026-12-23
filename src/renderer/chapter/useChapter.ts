@@ -58,6 +58,9 @@ export function useItemWindow(api: Api, review: ReviewId, listing: ItemListing |
 
 export const activeArticle = (pane: HTMLElement | null) => pane?.querySelector<HTMLElement>('[data-chapter-active="true"]') ?? null;
 
+/** A detour put back the exact passage after the normal route restoration. */
+export const PASSAGE_RESTORED = "passage-restored";
+
 export function canApprove(pane: HTMLElement | null, id: ItemId) {
   const article = activeArticle(pane);
   if (!pane || !article || article.dataset.chapterItem !== id) return false;
@@ -106,7 +109,7 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
     const pane = scroller.current;
     const article = activeArticle(pane);
     if (!pane || !id || !article) return;
-    const manual = scrollingTo.current === id;
+    let manual = scrollingTo.current === id;
     scrollingTo.current = null;
     // On a panel transition, re-anchor before a scroll event from the
     // reflow can switch the active item to its taller neighbour. A pending
@@ -133,6 +136,13 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
     const resize = new ResizeObserver(restore);
     resize.observe(pane);
     for (const el of entries) resize.observe(el);
+    const returned = () => {
+      // A neighbour can still be loading. Keep the returned offset even
+      // when the active article starts near the bottom of the viewport.
+      manual = true;
+      programmatic = pane.scrollTop;
+      select(article, id);
+    };
     const onScroll = () => {
       const restoring = pane.scrollTop === programmatic;
       programmatic = null;
@@ -148,8 +158,10 @@ export function useFlowPosition(memory: ReviewMemory, scroller: RefObject<HTMLDi
       const target = itemId(visible?.dataset.chapterItem);
       if (visible && target && visible.querySelector("[data-item-page]")) select(visible, target);
     };
+    pane.addEventListener(PASSAGE_RESTORED, returned);
     pane.addEventListener("scroll", onScroll);
     return () => {
+      pane.removeEventListener(PASSAGE_RESTORED, returned);
       pane.removeEventListener("scroll", onScroll);
       resize.disconnect();
       column?.style.removeProperty("padding-bottom");

@@ -339,9 +339,9 @@ const script = async () => {
   await click('[data-item-row="fill"]');
   const link = '[data-linked-part="2.1.3"]';
   await click(link + " summary");
-  await find(link).getByText("Work details", { exact: true }).click();
+  await find(link).getByText("Writer details", { exact: true }).click();
   await wait('[data-assignment-detail="1"]');
-  check("Work details opens the assignment for this linked part", await find('[data-assignment-detail="1"]').isVisible());
+  check("Writer details opens the assignment for this linked part", await find('[data-assignment-detail="1"]').isVisible());
   await close();
   if (!(await find(link).getByText("Open original").isVisible())) await click(link + " summary");
   await click(link + " [data-part-follow]");

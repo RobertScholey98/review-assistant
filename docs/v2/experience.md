@@ -20,11 +20,19 @@ When available, **Run application** starts the configured services and reports r
 | Status | Resume reading, questions blocking work, proposed fixes, reassessment, in-flight requests, parked items, coverage and tests |
 | Messages | The same discussions as their inline anchors, grouped by outcome and status. Return to their origin in one step. |
 | Activity | Browse notifications by type and jump to their source |
-| Work | Inspect actual assignments, models, sessions, tool events, errors and cancellation controls when needed |
+| Writer details | Inspect actual assignments, models, sessions, tool events, errors and cancellation controls when needed |
 
 The title bar’s **Activity** bell counts unread notifications across open reviews. Use **All reviews** or **This review** to choose the scope. Each type lists the newest notifications first, with location and time. The type with the most recent update comes first. Each reply has its own row. Opening or closing the feed leaves the count alone. Selecting a row marks only that event read, closes the feed and takes you to the message or source. Read messages stay in the list. A new reply that arrives in view while you are reading that conversation is already read. Replies, decisions and retries belong at the destination.
 
-Persist the active chapter, item, passage or code anchor, scroll offsets, open files, panel state, the order of the panes and the windows they are in, expanded explainers, drafts and navigation history per review. A brief switch restores them immediately. A meaningful absence with new events can show **While you were away** over the restored workspace. It uses the same facts as Status. A notification opens its target directly and offers a way back. Preserve the last known anchor across edits or show the old excerpt if ambiguous.
+Persist the active chapter, item, passage or code anchor, scroll offsets, open files, panel state, the order of the panes and the windows they are in, expanded explainers, drafts and navigation history per review. Coming back restores the workspace without opening a catch-up dialog. A notification opens its target directly. A visit to an item reply in the current review offers a return to the original passage. Preserve the last known anchor across edits or show the old excerpt if ambiguous.
+
+## Keep reading while the writer works
+
+The outline keeps approval on the left. The right edge shows a hollow circle for work in progress, an amber dot for a question or a teal dot for a change to check. Open a marked item to see its update. Use **Review updates** below the outline or at a chapter break to visit all outstanding updates, questions first. With the outline closed the dot beside its toggle offers the same visit.
+
+A visit keeps a single way back to the passage, including the draft and text selection when the text is unchanged. **Next update** skips decisions already made elsewhere. New arrivals wait for a later visit. Returning early leaves outstanding decisions available. Opening a reply marks that event read in Activity. Only an explicit answer or decision changes the conversation.
+
+Choose **Answer** on a writer question. Check the audience and any earlier messages that will be shared before sending. **Check change** shows the original request and commit evidence. Check later changes and the effect on item approval before choosing **Approve change**. When the evidence cannot support approval the conversation can still require separate inspection or resolution. Session permissions, recovery and cancellation stay in **Writer details**.
 
 ## One selection, three actions
 

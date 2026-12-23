@@ -120,7 +120,7 @@ export function destination(b: Blocker) {
   if (b.chain) return "Conversation";
   if (b.target?.kind === "agent") return "Writer settings";
   if (b.target?.kind === "assignment") return "Assignment";
-  if (b.target || b.code === "thread_open" || b.code === "work_open" || b.code === "round_open") return "Work";
+  if (b.target || b.code === "thread_open" || b.code === "work_open" || b.code === "round_open") return "Writer details";
   if (b.code === "attention" || b.code === "dependency_check") return "Status";
   return b.item ? "Item" : b.path ? "Diff" : "Status";
 }

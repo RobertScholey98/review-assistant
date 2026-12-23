@@ -371,7 +371,7 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
           })}
           {busy && <div role="status" className="flex items-center gap-2 text-sm text-fg-muted">
             <Spinner />{status === "blocked" ? "Needs input" : working ? "Reading…" : "Saving…"}
-            {status === "blocked" && <Button size="xs" onClick={activity}>Work</Button>}
+            {status === "blocked" && <Button size="xs" onClick={activity}>Writer details</Button>}
           </div>}
         </div>
       </div>

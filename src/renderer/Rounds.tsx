@@ -95,7 +95,7 @@ function RoundRow({ row, onOpen, onTakeOut, outcome, requests = 1, pending = fal
   );
 }
 
-/** Requests and Work stay at the right edge when a private batch is ready to send. */
+/** Requests appears only for a batch to send or recover. Session details stay one quiet button away. */
 export function RoundsControls({ review, act, onChain, api, onRefresh, onActivity }: {
   review: ReviewView; act: Act; api?: Api; onRefresh?: () => void;
   onActivity?: (target?: Target) => void;
@@ -175,7 +175,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
       const accepted = await act({...(original ?? {kind:"send_round",...(guidance ? {plan:guidance} : {})}),
         batchToken:review.batchToken,operation:operation.current.id});
       if(accepted) operation.current=null;
-      if (accepted) say("Planning requests. Follow progress in Work.");
+      if (accepted) say("Planning requests. Updates appear in Activity.");
       return accepted;
     });
   const planToken = api?.advice && requests > 0 && !blocked && review.batchToken;
@@ -221,7 +221,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
         <div role="group" aria-label={menuName} data-request-controls
           className={activity && !requests ? "flex items-center" : "flex items-center rounded-md bg-card ring-1 ring-border-strong"}>
           {activity && requests > 0 && sendButton}
-          <Hint label={activity ? planToken ? "Review requests or add guidance" : "Review requests and work underway" : "Requested changes, and the rounds underway"} side="left">
+          <Hint label={activity ? planToken ? "Review requests or add guidance" : "Review requests and their progress" : "Requested changes, and the rounds underway"} side="left">
             <PopoverTrigger
               render={
                 <Button ref={menu} variant="ghost" size="icon"
@@ -235,10 +235,10 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
           {!activity && sendButton}
         </div>
         <PopoverContent size={activity && requests ? "lg" : "md"} align="end" data-rounds-popup>
-          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={(review.ownership === "peer" ? "Feedback stays private. Copy it from Work when ready."
+          <PopoverHeader heading={activity && requests ? `${requests} pending ${requests === 1 ? "request" : "requests"}` : "Requested changes"} description={(review.ownership === "peer" ? "Feedback stays private. Copy it from Conversations when ready."
               : sharing ? `Writers can commit locally and read ${sharing}.`
               : requests ? "The orchestrator checks requests against open work. Writers can commit locally."
-                : "Writers can commit fixes locally. Open Work to follow progress.")} />
+                : "Writers can commit fixes locally. Updates appear in Activity.")} />
           {!!requests && planner && review.ownership !== "peer" && (
             <p className="text-xs text-fg-muted wrap-anywhere" data-batch-orchestrator>
               Review orchestrator · {agentLabel(planner)}
@@ -317,7 +317,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
                         <History aria-hidden />{groups.length === 1 ? "View work" : workTitle(review, a)} · {a.requests.length} {a.requests.length === 1 ? "request" : "requests"}
                       </Button>)}
                     </div> : <p className="text-xs text-fg-muted" data-round-next>
-                      Open Work to inspect each request group and resume unfinished work.
+                      Open Writer details to inspect each request group and resume unfinished work.
                     </p>)}
                     {!groups.length && round.status.kind === "unsent" && (
                       <p className="text-xs text-danger wrap-anywhere" data-underway-reason>
@@ -339,15 +339,14 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
             </section>
           )}
           {activity && <Button variant="ghost" size="choice" onClick={() => activity()} data-rounds-activity>
-            <History aria-hidden />Open Work
+            <History aria-hidden />Writer details
           </Button>}
         </PopoverContent>
       </Popover>}
       {activity ? (
-        <Hint label="Review work" side="left">
-          <Button ref={activityButton} variant="ghost" onClick={() => activity()} aria-label="Work" aria-haspopup="dialog" data-activity-open>
+        <Hint label="Writer details" side="left">
+          <Button ref={activityButton} variant="ghost" size="icon" onClick={() => activity()} aria-label="Writer details" aria-haspopup="dialog" data-activity-open>
             <History aria-hidden />
-            <span>Work</span>
           </Button>
         </Hint>
       ) : null}

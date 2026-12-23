@@ -241,12 +241,11 @@ try {
   await wait("[data-activity-unread]");
   check("Home restores the count before the bell is opened", await count() === 2);
   await visit(north);
-  await wait("[data-catch-up]");
-  const caught = await find("[data-catch-up]").innerText();
-  check("Catch-up shows only the new event since a simulated nineteen-minute absence", caught.includes("Reply waiting") &&
-    !caught.includes("3 replies") && (await facts()).length === 3, caught);
-  await shot("06", "While you were away filters earlier replies and offers the new one");
-  await esc();
+  await wait("[data-activity-open]");
+  await settle();
+  check("An absence leaves the reader in the document with no catch-up dialog",
+    !await page.locator("[role=dialog]:visible").count() && (await facts()).length === 3 && await count() === 2);
+  await shot("06", "The document keeps focus and unreplied conversations remain available");
   await click("[data-notifications]");
   await row(newest).waitFor();
   await click(here);
@@ -325,13 +324,21 @@ try {
   await find(reading).getByText("Which clock does the Northern fleet use?", { exact: false }).first().waitFor();
   await scroll(reading, 0);
   await answer(scoped, "The Northern fleet uses the vehicle clock.");
-  await wait("[data-toast-action]");
-  check("An incoming answer can be opened in its own review",
-    (await find("[data-slot=toast-stack]").innerText()).includes("Northern fleet"));
+  await click("[data-notifications]");
+  await click(here);
+  const northernReply = row("The Northern fleet uses the vehicle clock.");
+  await northernReply.waitFor();
+  check("An out-of-sight answer waits in Activity without interrupting reading",
+    !await find("[data-toast-action]").count() && await northernReply.getAttribute("data-unread") === "true");
+  await esc();
   await go(south);
   await find("[data-item-page] h1").getByText("Southern reporting interval").waitFor();
-  check("The Northern reply and its action never appear in Southern",
+  check("The Northern reply stays out of the Southern document",
     !await find("[data-toast-action]").count() && !(await page.locator("body").innerText()).includes("The Northern fleet uses"));
+  await click("[data-notifications]");
+  await click(here);
+  check("This review excludes the Northern reply", !await northernReply.count());
+  await esc();
   check("Switching away does not resolve the new reply", (await facts()).length === 4);
   await delayedResponses();
   check("No renderer exceptions", !errors.length, errors);

@@ -9,12 +9,12 @@ import { leadDiscussion } from "./feedback/conversation";
 import { MarginDialogs } from "./feedback/MarginDialogs";
 import type { Api } from "./api";
 import { aboutWhole, anchorOf, chainLayout, chainSection, findQuote, foldsInMargin, foldsOnRetry, indexWords, shiftReport, stack, type ChainLayout, type ChainPlace, type Commenting, type PageShift, type SelectionAnchor } from "./chainPage";
-import { inView, NO_WORDS, paint, placeUnder, where, type Place } from "./Selection";
+import { NO_WORDS, paint, placeUnder, where, type Place } from "./Selection";
 import { chainsOnQuestion, opensQuestion, questionAnchor } from "./needsPage";
 import { useSay } from "./hooks";
 import { type Notice } from "./notice";
 import type { Act } from "./api";
-import { type Refusal, type Submission, type Chains, ChainContext, type ChainHost, beginChain, chainActions, useSends } from "./feedback/chainActions";
+import { type Kept, type Refusal, type Submission, type Chains, ChainContext, type ChainHost, beginChain, chainActions, useSends } from "./feedback/chainActions";
 import { focusClarification } from "./feedback/ChainEntries";
 import { commentsCardOf, QuestionThread, useReplyNews } from "./feedback/WholeComments";
 import { type Box, CommentBox, type Paints, ChainCard, type Spot, ChainMarker, ChainItem } from "./feedback/ChainCards";
@@ -135,7 +135,6 @@ export function ChainLayer({
   asked,
   onAsked,
   onShow,
-  onShowWhole,
   onItem,
   onShift,
   gone,
@@ -155,8 +154,6 @@ export function ChainLayer({
   onAsked: () => void;
   /** Asks for a chain of this item to open, wherever the page is by then. */
   onShow: (n: ChainN) => void;
-  /** Asks for a chain about the whole review to open, on the overview. */
-  onShowWhole: (n: ChainN) => void;
   /** Goes to another item, which a chain's list of the items its changes touched does. */
   onItem: (item: ItemId) => void;
   /**
@@ -189,6 +186,10 @@ export function ChainLayer({
   const [card, setCard] = useState<ChainN | null>(null);
   const [selected, selectDiscussion] = useState<ChainN | null>(null);
   const lead = leadDiscussion(marked.map(({ chain }) => chain), selected);
+  // Approving a change must not take its evidence away. Its card holds its
+  // place in the margin until the reader closes it or opens another.
+  const [kept, keep] = useState<Kept | null>(null);
+  const held = marked.find(({ chain }) => chain.n === kept?.chain && chain.state === "approved")?.chain.n ?? null;
   /** The card over the content opened to be read, which takes the focus itself and leaves the caret out of its box. */
   const [reading, setReading] = useState<ChainN | null>(null);
   const [placed, setPlaced] = useState<Placed>({ layout: "markers", spots: new Map(), opened: null });
@@ -205,8 +206,8 @@ export function ChainLayer({
   /** The chain whose words are painted while its card holds the focus. */
   const painted = useRef<ChainN | null>(null);
   // What the listeners read, as it stands now.
-  const state = useRef({ box, card, marked, layout });
-  state.current = { box, card, marked, layout };
+  const state = useRef({ box, card, held, marked, layout });
+  state.current = { box, card, held, marked, layout };
 
   // ---- the box ----
 
@@ -249,6 +250,7 @@ export function ChainLayer({
     setBox(null);
     paint("comment", null);
     const opening = state.current.card !== n;
+    if (state.current.held !== null && state.current.held !== n) keep(null);
     setReading(null);
     setCard(opening ? n : null);
     // In the margin the card takes its marker's place, so the focus goes on to the card.
@@ -257,10 +259,11 @@ export function ChainLayer({
     }
   };
   const closeCard = () => {
-    const n = state.current.card;
+    const n = state.current.card ?? state.current.held;
     if (n === null) return;
     const inside = frame.current?.querySelector(`[data-chain-card="${n}"]`)?.contains(focused(frame.current)) === true;
     setCard(null);
+    if (state.current.held === n) keep(null);
     // A card in the margin gives its place back to its marker, so the marker takes the focus once it shows.
     if (inside) focusNext.current = markerOf(n);
   };
@@ -283,6 +286,8 @@ export function ChainLayer({
   const chains: Chains = {
     ...shared,
     inComments,
+    kept,
+    keep,
     openPrompt: undefined,
     approve: async (chain, refused) => {
       const { n } = chain;
@@ -360,6 +365,7 @@ export function ChainLayer({
     const onSelection = now.marked.find(({ chain }) => chain.n === n)?.chain;
     setBox(null);
     paint("comment", null);
+    if (onSelection && now.held !== null && now.held !== n) keep(null);
 
     if (onSelection) {
       selectDiscussion(n);
@@ -373,11 +379,8 @@ export function ChainLayer({
     setShowing(n);
   };
 
-  // A reply that lands is news, and a notice says so of the replies out of sight. The chains about the whole review show
-  // only on the overview, so a reply on one is news here too, and its notice's Show goes there.
-  const shownHere = (chain: ChainView) => chain.n === question?.n || chain.n === state.current.card || (inComments(chain) && inView(frame.current?.querySelector(commentsCardOf(chain.n))));
-  useReplyNews(item.chains, shownHere, () => state.current.layout, say, showNotice, onShow);
-  useReplyNews(review.chains, () => false, () => "markers", say, showNotice, onShowWhole);
+  useReplyNews(item.chains, say);
+  useReplyNews(review.chains, say);
 
   // ---- where the chains sit ----
 
@@ -514,7 +517,7 @@ export function ChainLayer({
 
   // A temporary expansion replaces the lead discussion until dismissed.
   // Never stack a blank reply box for each selection in the private rail.
-  const folded = (chain: ChainView) => (chain.n !== (card ?? lead));
+  const folded = (chain: ChainView) => (chain.n !== (card ?? held ?? lead));
   const top = (n: ChainN) => spots.get(n)?.top ?? 0;
   const opened = placed.opened !== null && placed.opened.n === card ? marked.find(({ chain }) => chain.n === card)?.chain : undefined;
   return (
@@ -550,7 +553,7 @@ export function ChainLayer({
                       key={chain.n}
                       ref={watchChain}
                       chain={chain}
-                      onClose={card === chain.n && (true) ? closeCard : undefined}
+                      onClose={card === chain.n || held === chain.n ? closeCard : undefined}
                       chips={false}
                       gone={spot?.at === "gone"}
                       className="absolute inset-x-0"

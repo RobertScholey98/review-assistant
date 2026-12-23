@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 
-/** The actionable part of Work, before the sources and run history. */
+/** The actionable part of Writer details, before the sources and run history. */
 export const decisionSurface = "grid min-w-0 gap-2 rounded-lg border border-border bg-canvas p-3 wrap-anywhere";
 
 export function DecisionHeading({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
