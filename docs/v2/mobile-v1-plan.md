@@ -47,6 +47,18 @@ Files: `src/server/host.ts`, `src/server/hostLock.ts`, `src/server/hostClient.ts
 
 **Tailscale.** When the user enables phone access, run `tailscale serve --bg --https=7443 http://127.0.0.1:<port>`. Read `tailscale serve status --json` first and never reset it, because port 443 on this Mac already serves T3. Port 7443 is chosen because Tailscale Funnel cannot publish it. The listener accepts only the machine's tailnet Host name and refuses any request carrying an `Origin`.
 
+Serve was tried on this Mac on 2026-12-31 with Tailscale 1.104.4 and a throwaway server, from the Mac to its own tailnet name:
+
+- It accepts port 7443 beside the service on 443 and leaves that service as it was.
+- Events arrive as they are sent. Eight events half a second apart each arrived within 3 ms.
+- The `Host` header reaches the listener as the tailnet name with the port, `<name>.ts.net:7443`. The exact Host check has to include the port.
+- Serve does not check `Host`. A request sent to the right name with a forged `Host` header reached the server with the forged value, and `X-Forwarded-Host` carried the same forged value. The listener's own check is the only one.
+- An `Origin` header is passed through unchanged, so the listener can refuse it.
+- Serve adds `Tailscale-User-Login`, `Tailscale-User-Name` and `X-Forwarded-For` with the caller's tailnet address. A process on the same machine can send the same headers to the loopback port, which is why they are never trusted alone.
+- The tailnet IP address and the short machine name do not connect. Only the full tailnet name does.
+
+The same has not been tried from the phone.
+
 **Pairing.**
 
 1. Desktop Settings, or `review device pair`, shows a QR code with the host URL, host ID, host public key and a single-use secret valid for five minutes.
@@ -180,7 +192,7 @@ Development happens on this Mac, which iOS builds need. The Windows PC is on the
 - **Large reviews are slow on cellular.** `ReviewView` is one large object. Measure its compressed size in milestone 5 and add a smaller projection if it passes 300 KB.
 - **macOS privacy prompts.** The app is ad hoc signed, so a background host may lose access to repositories in Documents or Desktop after an update.
 
-Assumed and not yet verified: Tailscale Serve accepts port 7443 and Funnel does not; Serve preserves the Host header and streams events without buffering; `expo-secure-store` prompts for Face ID on reading a protected key in a development build; scheduled-task behaviour on Windows; the syntax highlighter runs under Hermes.
+Assumed and not yet verified: Funnel refuses port 7443 (Tailscale documents 443, 8443 and 10000 as the only Funnel ports, and it was not tried, because a mistake would publish the port); the stream is unbuffered from the phone, over a mobile network; `expo-secure-store` prompts for Face ID on reading a protected key in a development build; scheduled-task behaviour on Windows; the syntax highlighter runs under Hermes. What Serve does with port 7443, the Host header and the event stream was checked from this Mac, and [Device access](#device-access) has the results.
 
 ## Decisions
 
