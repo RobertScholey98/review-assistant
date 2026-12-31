@@ -156,7 +156,7 @@ S is about one pull request, M is two to four, L is five or more.
 | # | Delivers | Verified by | Size |
 | --- | --- | --- | --- |
 | 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request | Measured on the phone | S |
-| 2 | Host as its own process; the desktop app attaches. Merged. The unit suite passes, the built CLI ran against a real host, and `npm run verify:host` passes on macOS. Nothing has been checked on Windows. The architecture guide lists what is [not done](architecture.md#not-done). | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
+| 2 | Host as its own process; the desktop app attaches. Built. The unit suite passes, `npm run verify:host` passes with the real app, host and CLI on macOS, and the unpacked app passes `npm run verify:package:mac`. Nothing has been checked on Windows. The architecture guide lists what is [not done](architecture.md#not-done). | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
 | 3 | Sync contract and commit pins | Two-client tests, replay and crash tests, migration tests | M |
 | 4 | Device listener and pairing | Route fixture; forged Host, Origin and replay tests; revocation closes a live stream | M |
 | 5 | Phone reads reviews | A real review matches the desktop | L |
