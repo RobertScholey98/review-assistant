@@ -39,6 +39,8 @@ describe("the desktop against the real host", () => {
   // This process is the host's, so it never goes, and every wait for it is kept short. `closeMs` is how long the
   // client waits for a closing host's process before it starts another, which here would be the whole of its limit.
   const waits: Partial<ConnectWaits> = { pollMs: 20, closeMs: 100 };
+  /** What the desktop asks before it sends a host its token: whether that host's process is still there. Here it always is. */
+  const there = () => true;
 
   /** The real client, on `home` alone. Where it would start a host process it calls `start`, which by default refuses. */
   const real = (home: string, start: () => void = () => { throw new Error("This test starts no host."); }): HostClient => ({
@@ -138,7 +140,7 @@ describe("the desktop against the real host", () => {
     expect(after.uiToken).toBe(second.server.uiToken);
     expect(after.uiToken).not.toBe(before.uiToken);
     expect(await readSettings(before)).toBeNull();
-    expect(await followSettings(before, () => {})).toBe(false);
+    expect(await followSettings(before, () => {}, there)).toBe(false);
     expect((await readSettings(after))?.theme).toBe("system");
   });
 
@@ -150,7 +152,7 @@ describe("the desktop against the real host", () => {
     expect((await readSettings(at))?.theme).toBe("system");
     await save(at, { theme: "dark" });
     const got: AppSettings[] = [];
-    const following = followSettings(at, settings => void got.push(settings));
+    const following = followSettings(at, settings => void got.push(settings), there);
     await until(() => got.length === 1, "the settings saved before the stream opened");
     expect(got.map(s => s.theme)).toEqual(["dark"]);
 
@@ -163,7 +165,7 @@ describe("the desktop against the real host", () => {
     const themes = ["dark", "system", "light", "dark", "light"] as const;
     for (const theme of themes) {
       const heard: AppSettings[] = [];
-      void followSettings(at, settings => void heard.push(settings));
+      void followSettings(at, settings => void heard.push(settings), there);
       await save(at, { theme });
       await until(() => heard.at(-1)?.theme === theme, `the stream opened as ${theme} was saved`);
       expect((await readSettings(at))?.theme).toBe(theme);
@@ -181,7 +183,7 @@ describe("the desktop against the real host", () => {
     const again = await address(home, second.api);
     await save(again, { theme: "system" });
     const later: AppSettings[] = [];
-    void followSettings(again, settings => void later.push(settings));
+    void followSettings(again, settings => void later.push(settings), there);
     await until(() => later.length === 1, "the settings from the host that came back");
     expect(later.map(s => s.theme)).toEqual(["system"]);
   });
