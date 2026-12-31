@@ -46,11 +46,19 @@ The review server runs in its own background process, the host. One host serves 
 
 `startServer` in `src/server/index.ts` is the one place a server is built. The host calls it, and tests call it directly.
 
-In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. Nothing writes its stdout to disk, because the output could carry a token.
+In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. Its stderr goes to `server.log` in the home. Nothing writes its stdout to disk, because the output could carry a token.
+
+`src/server/hostClient.ts` does not pass the caller's `ELECTRON_RUN_AS_NODE` or `T3CODE_THREAD_ID` on to the host or the window. An agent inside an Electron program such as T3 can hand `ELECTRON_RUN_AS_NODE` down, which would start the window as plain Node. The host and the window outlive the thread that launched them, so neither may pass for that thread. The host clears `ELECTRON_RUN_AS_NODE` from its own environment as it starts, so an Electron app that the host starts does not come up as plain Node either.
+
+The host does not start at login, an installer does not stop it, and it does not keep the machine awake. Those are later milestones of the [mobile plan](mobile-v1-plan.md#host).
 
 ### Single instance
 
-`src/server/hostLock.ts` holds an exclusive lock on `<home>/host-lock.db` for the life of a server, through an open SQLite transaction. The operating system releases the lock when the process dies. `startServer` takes the lock before it opens `review.db` and releases it in `close()`. A second server on the same home fails with an error that names the running one.
+`src/server/hostLock.ts` holds an exclusive lock on `<home>/host-lock.db` for the life of a server, through an open SQLite transaction. The operating system releases the lock when the process dies. `startServer` takes the lock before it opens `review.db` and releases it last in `close()`.
+
+A second server on the same home fails with an error that names the running one. That holds whenever the running server answers `/health`, whether or not it has the lock. An older app takes no lock, so a server that gets the lock still asks the server that `api.json` names.
+
+A holder that does not answer `/health` is starting or closing. The second server waits for the lock, a little longer than [a close may take](#when-the-host-stops), and then fails with an error that says another process has the home.
 
 ### Discovery
 
@@ -63,21 +71,21 @@ A client finds a server through `api.json` in the home. The file carries two fie
 
 `GET /health` also answers `build`, and `clients`, the number of open UI event streams. Both are optional in the type, because an older server answers without them.
 
-`scripts/build.mjs` writes `dist/build-id` on every build, and the file ships in the packaged app. `buildId()` reads it and answers `"dev"` when it is missing.
+`scripts/build.mjs` writes `dist/build-id` on every build, and the file ships in the packaged app. `buildId()` reads it and answers `"dev"` when it is missing. A server reads its build once, as it starts, so a rebuild under a running host does not change the build that the host reports.
 
-The host tries the port it last used, which it keeps in the home, and takes a free port when that one is busy.
+The host tries the port it last used, which it reads from the `api.json` that the last host left, and takes a free port when that one is busy.
 
 A host that dies leaves a stale `api.json`. A client treats a file whose server does not answer `/health` with the same `pid` as no server.
 
 ### Host client
 
-The CLI and the desktop reach a host only through `src/server/hostClient.ts`.
+The CLI and the desktop find, start, attach to and stop a host only through `src/server/hostClient.ts`.
 
 | Function | What it does |
 | --- | --- |
-| `connectHost` | Finds the home's healthy server, or starts a host and waits for it. Concurrent starts wait behind `start.lock` in the home. |
-| `attachHost` | Asks the host for the window's address and UI token. |
-| `stopHost` | Asks the host to stop and waits for its process to go. |
+| `connectHost` | Finds the home's healthy server, or starts a host and waits for it. Concurrent starts wait behind `start.lock` in the home. With `start: false` it only looks. |
+| `attachHost` | Asks the host for the window's address and UI token. An older app's server has no such route, and the call fails with `unavailable`. |
+| `stopHost` | Asks the host to stop and waits for its process to go. It never asks a host that took the home after the caller read `api.json`. |
 | `openDesktop` | Opens the desktop app's window, which then attaches. |
 
 ### Local routes
@@ -87,9 +95,9 @@ The CLI and the desktop reach a host only through `src/server/hostClient.ts`.
 | Route | Body | Answers |
 | --- | --- | --- |
 | `POST /v1/local/attach` | `{}` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
-| `POST /v1/local/shutdown` | `{ force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while a writer, generation or test run is active, unless `force` is set. |
+| `POST /v1/local/shutdown` | `{ force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while [work is active](#when-the-host-stops), unless `force` is set. |
 
-Every attach answers the same UI token for the life of the host.
+Every attach answers the same UI token for the life of the host. A server that a test builds with `startServer` is no host. It answers the shutdown route with `unavailable`, because it stops with the process that runs it.
 
 ### Settings event
 
@@ -97,39 +105,54 @@ The UI event stream carries a `settings` event whenever a saved change touches t
 
 ### When the host stops
 
-- **A signal or a request.** The host stops on a signal, or on `POST /v1/local/shutdown`.
-- **Idle exit.** The host exits by itself after `REVIEW_HOST_IDLE_MS` with no open UI event stream, no request, and no active writer, generation or test run. The default is ten minutes, and `0` means never. Each preview build has its own home, so hosts that never stopped would leave one process per preview.
+- **A signal or a request.** The host stops on `SIGINT`, `SIGTERM` or `SIGHUP`, or on `POST /v1/local/shutdown`.
+- **Idle exit.** The host exits by itself after `REVIEW_HOST_IDLE_MS` with no open UI event stream, no unfinished request and no active work. The default is ten minutes, and `0` means never. A request that the host refuses does not count, so a window with a stale token cannot keep an idle host alive. Each preview build has its own home, so hosts that never stopped would leave one process per preview.
+
+Work is active while a stop would cut off an agent or a test run, or might. That covers a writer, a generation, a setup suggestion and tests. `active()` in `src/core/reviews.ts` decides. An assignment that waits in the queue or on the user does not count, and neither does an application that the user runs from a review. The shutdown route also counts a `POST` or `DELETE` request that has not finished.
+
+A close runs in this order.
+
+1. The host answers every request from here on with `unavailable`, ends the event streams and cuts the open connections.
+2. It closes the service and the private runtime.
+3. It lets go of the port, then of the lock, and exits.
+
+The host keeps its port until step 3, because a window sends what the user wrote to that address, and no other program may get it. A client that finds no healthy server during a close starts a new host, and the new host [waits for the lock](#single-instance).
+
+A close may take at most 14 seconds (`CLOSE_LIMIT_MS` in `src/server/index.ts`). After that the host ends its process with an error, so a close that hangs cannot keep the home from the next host. A stop that comes while the host is still starting ends the start where it can, and a start that ends this way writes no `api.json`.
 
 ### Desktop
 
-`src/electron/main.ts` builds no server. It calls `connectHost`, then `attachHost`, and loads the address it is given.
+`src/electron/main.ts` builds no server. `src/electron/hostLink.ts` finds the home's host or starts one, attaches to it, and keeps the window on a host for as long as the app runs. `src/electron/page.ts` keeps the main window's page on that host.
 
-- **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. If the host refuses because work is active, the desktop asks the user whether to wait or restart now.
-- **Older app.** A healthy server whose `api.json` has no `host` field belongs to an older app. The desktop says so and does not attach.
-- **Host lost.** When the event stream ends and the host no longer answers, the desktop connects again and reloads the window with the new address.
-- **Quit.** The desktop waits for the page to save its drafts, then exits. It does not stop the host.
+- **Attach.** The desktop calls `connectHost`, then `attachHost`, and loads the address it is given. It attaches only when the answer's port, build and address are those of the host it found, because another host can take the home between the two requests.
+- **Token.** The window loads the host's address without the UI token, then gives the page the token as a change of hash. The page keeps the token in memory and wipes it from its address. Electron prints the whole address of a failed load to stderr, which can be a log file, so the token never travels in a load.
+- **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. The desktop reads its own build from disk for each comparison, so a rebuild under an open app counts. If the host refuses because work is active, the desktop shows one question with **Restart now** and **Quit**. While the question is open, the desktop keeps asking the host to stop without force. When the work ends, the host stops, the question closes itself and the desktop starts its own host. **Restart now** forces the stop. **Quit** closes the desktop and leaves the host and its work running.
+- **Older app.** A healthy server whose `api.json` has no `host` field belongs to an older app, whose server closes with its window. The desktop says so and neither attaches to it nor stops it. A launch that finds another copy of the app open on the home quits. When that copy is an older app, the launch says the same first.
+- **Host lost.** The desktop follows the host's event stream. When the stream ends, the page loads nothing from the host and sends it nothing until the same host answers again, so another program on the old port cannot take a draft. A host whose process has gone is lost at once. A host that is alive but busy or closing gets half a minute to open the stream again. The desktop then connects again, which starts a host when none is running. On the same port and build, the page carries on with the new token and loses nothing. On another port or build, the page saves and loads again, and the desktop asks first when the page cannot save. After three hosts in a row that each last under a minute, the desktop asks before it starts another.
+- **Quit.** The desktop waits for the page to save its drafts, then exits. When the page cannot save, the desktop asks whether to keep reviewing. It does not stop the host.
 - **Folder dialog.** The preload exposes `window.reviewDesktop.pickFolder()`, which asks the main process over IPC. The renderer uses it when present and falls back to the `pickFolder` route. That route answers `unavailable` where there is no window.
-- **Settings.** The main process reads the saved settings once after it attaches, then follows the `settings` event.
+- **Settings.** The main process reads the saved settings before it makes the window, and again each time the event stream opens. After that it follows the `settings` event.
 
 ### CLI
 
-Every command connects through `connectHost`, which starts the host when none is running and opens no window.
+A command connects through `connectHost`, which starts the host when none is running and opens no window. The two exceptions are `review host status` and `review host stop`, which only look for a host.
 
 - **`review handoff` and `review new`.** Each also opens the desktop window when `/health` reports no clients. Set `REVIEW_APP=headless` to keep the window closed.
-- **`review host status`.** Reports the home's host.
-- **`review host start`.** Starts the host with no window.
-- **`review host stop [--force]`.** Asks the host to stop. The host refuses while a writer, generation or test run is active, unless you pass `--force`.
-- **An older server.** A server that an older app runs on the home still works for every command that existed before the host, because the agent routes are unchanged.
+- **`review host status`.** Reports the home's host and whether a window is open on it. For a server that an older app runs, it says so.
+- **`review host start`.** Starts the host with no window, or reports the one that is running.
+- **`review host stop [--force]`.** Asks the host to stop and waits for its process to go. With no host running it succeeds. The host refuses while work is active, unless you pass `--force`.
+- **An older server.** A server that an older app runs on the home still works for every command that existed before the host, because the agent routes are unchanged. `review host stop` fails on it and says to quit that app.
 
 ### Verification
 
-After a build, run `npm run verify:host` (`scripts/verify/host.mjs`). It checks five things.
+After a build, run `npm run verify:host` (`scripts/verify/host.mjs`). It runs six steps on a temporary home, with a real writer on a mock model.
 
-- Two launches on one home give one host.
-- A writer keeps working after its window closes.
-- A newer desktop replaces an older host.
-- The host refuses a stop while work is active, and a forced stop succeeds.
-- An idle host exits.
+1. An idle host exits, and `review host status` starts none.
+2. Two launches on one home give one host, and a third host on the same home fails and names the first.
+3. The host refuses a stop while a writer is working.
+4. Closing the window leaves the writer working, and the app, opened again, shows its reply.
+5. A desktop of another build replaces the running host.
+6. A forced stop is obeyed while a writer is working.
 
 Every verification script that starts the app or the host goes through `scripts/lib/launch.mjs`. The helper gives the run a temporary home, stops the host at the end even when the script fails, and sets `REVIEW_HOST_IDLE_MS` to 60 seconds. A script that only closed the window would leave a host running on its temporary home.
 

@@ -84,7 +84,7 @@ export function canCheck(state: AppUpdateState): boolean {
   return state.kind === "idle" || state.kind === "available" || (state.kind === "failed" && state.version === null);
 }
 
-/** The headless server has no installer to update. */
+/** For a server with no installer to update. Settings shows the reason. */
 export function updatesOff(reason: string): AppUpdates {
   const state: AppUpdateState = { kind: "off", reason };
   return { state: () => state, subscribe: () => () => {}, check: () => false, download: () => false, setAutoDownload: () => {}, install: () => false };

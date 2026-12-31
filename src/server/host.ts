@@ -6,7 +6,7 @@ import { CLOSE_LIMIT_MS, startServer, type RunningServer } from "./index";
 
 /**
  * The host: the review server as its own background process, which outlives the window and the command that started
- * it. docs/v2/host-split.md says how the desktop and the CLI find it, and when it stops.
+ * it. docs/v2/architecture.md says how the desktop and the CLI find it, and when it stops.
  */
 
 // The desktop and an installed CLI start the host with the app's own executable run as Node. An Electron app the host
@@ -62,8 +62,8 @@ process.on("SIGHUP", stop);
 
 try {
   const server = await started;
-  // scripts/lib/harness.mjs reads the address and its token from this line. The launchers send stdout nowhere, so
-  // the token never reaches disk. A host that is already stopping isn't running at any address.
+  // Only test/hostProcess.test.ts reads this line: scripts ask the signed attach route. The launchers send stdout
+  // nowhere, so the token never reaches disk. A host that is already stopping isn't running at any address.
   if (!stopped.signal.aborted) process.stdout.write(`revdoc is running at ${server.url}\n`);
 } catch (error) {
   // The start gave up because it was asked to stop, which is what the stop wanted.
