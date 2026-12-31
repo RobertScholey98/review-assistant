@@ -138,12 +138,13 @@ class SlowRuntime extends FakeRuntime {
 }
 
 /** An open event stream. `heard` is everything it has sent so far. */
-async function listen(at: Started): Promise<{ heard(): string; close(): Promise<void> }> {
+async function listen(at: Started): Promise<{ heard(): string; ended(): boolean; close(): Promise<void> }> {
   const abort = new AbortController();
   opened.push(() => abort.abort());
   const res = await fetch(`${at.url}/v1/ui/events`, { headers: { authorization: `Bearer ${at.server.uiToken}` }, signal: abort.signal });
   const reader = res.body!.getReader();
   let heard = "";
+  let over = false;
   const ended = (async () => {
     const decoder = new TextDecoder();
     for (;;) {
@@ -151,10 +152,11 @@ async function listen(at: Started): Promise<{ heard(): string; close(): Promise<
       if (done) return;
       heard += decoder.decode(value, { stream: true });
     }
-  })();
+  })().finally(() => (over = true));
   await until(() => heard.includes(": connected"), "the stream to open");
   return {
     heard: () => heard,
+    ended: () => over,
     async close() {
       abort.abort();
       await ended;
@@ -187,7 +189,10 @@ describe("attaching to a host", () => {
     const first = await attach(at);
     expect(first).toEqual({ url: at.server.url, uiToken: at.server.uiToken, port: at.server.port, build: readApi(at.home)?.build });
     expect(first.url).toBe(`http://127.0.0.1:${first.port}/#ui=${first.uiToken}`);
+    const api = readApi(at.home);
     expect((await attach(at)).uiToken).toBe(first.uiToken);
+    // A client tells one host from the next by its start time as well as its pid, so the file stays as it was written.
+    expect(readApi(at.home)).toEqual(api);
     expect((await call<UiPrefs>(at, first.uiToken, "GET", "/v1/ui/prefs")).status).toBe(200);
   });
 
@@ -645,6 +650,45 @@ describe("one server for a home", () => {
     expect(readApi(home)).toBeNull();
     const next = await start({}, home);
     expect((await healthOf(next)).pid).toBe(process.pid);
+  });
+
+  it("keeps its port until everything else has closed, and says there that it is closing", async () => {
+    const bridge = new FakeRuntime();
+    const at = await host({ bridge });
+    const { port } = at.server;
+    // A close stops a setup suggestion that is at work, and here the runtime is slow to do it.
+    const slow = gate();
+    opened.push(slow.letGo);
+    const control = bridge.control.bind(bridge);
+    bridge.control = async (...args: Parameters<typeof control>) => {
+      await slow.wait();
+      return control(...args);
+    };
+    expect((await at.server.service.suggestSetup(at.repo.root)).ok).toBe(true);
+    await at.server.service.idle();
+    const stream = await listen(at);
+
+    let over = false;
+    const closing = at.server.close().then(() => (over = true));
+    await slow.asked;
+    expect(await bad(call(at, "", "GET", health().path))).toEqual(CLOSING);
+    expect(await bad(ui(at, "POST", "/v1/ui/prefs", { inOrder: true }))).toEqual(CLOSING);
+    await until(() => stream.ended(), "the stream to end");
+    /** What another program gets when it asks for the port: null, or why it can't have it. */
+    const ask = () =>
+      new Promise<string | null>((done) => {
+        const other = createServer();
+        other.once("error", (error: NodeJS.ErrnoException) => done(error.code ?? error.message));
+        other.listen(port, "127.0.0.1", () => other.close(() => done(null)));
+      });
+    expect(await ask()).toBe("EADDRINUSE");
+    expect(over).toBe(false);
+
+    slow.letGo();
+    await closing;
+    expect(await ask()).toBeNull();
+    const next = await host({}, at.home);
+    expect(next.server.port).toBe(port);
   });
 
   it("closes once however often it is asked", async () => {

@@ -73,9 +73,9 @@ export async function takeHostLock(home: string, waitMs = 16_000, stopped?: Abor
     if (lock !== null) {
       try {
         // A free lock doesn't show that the home is free. An app older than the host split takes no lock, and a host
-        // loses its lock if anything in its process opens and closes the file. A host that is closing stops answering
-        // before it lets go, so a server that answers here is still at work on the home, whatever its file says. One
-        // that is still starting can't be seen.
+        // loses its lock if anything in its process opens and closes the file. A host that is closing refuses
+        // `/health` before it lets go, so a server that answers here is still at work on the home, whatever its file
+        // says. One that is still starting can't be seen.
         if (api !== null && api.pid !== process.pid && (await healthy(api, stopped))) throw running(api);
         // The stop may have come while that server was asked, and a start that was stopped keeps nothing.
         stopped?.throwIfAborted();
@@ -86,7 +86,7 @@ export async function takeHostLock(home: string, waitMs = 16_000, stopped?: Abor
       return lock;
     }
     if (api !== null && (await healthy(api, stopped))) throw running(api);
-    // A holder that doesn't answer is starting or closing. A closing host stops answering before it lets go, and a
+    // A holder that doesn't answer is starting or closing. A closing host refuses `/health` before it lets go, and a
     // client that finds no healthy server launches a new host into that gap, so the new host waits for the old one.
     const left = deadline - performance.now();
     if (left <= 0) throw new Error("Another revdoc process has this home and isn't answering. Quit it, then try again.");

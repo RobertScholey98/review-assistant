@@ -106,8 +106,19 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const build = buildId();
   // The lock comes before the database is opened, so two servers never write one home.
   const lock = await takeHostLock(home, undefined, options.host?.signal);
-  /** How to close each thing opened so far, in the order it was opened. */
-  const opened: (() => unknown)[] = [() => lock.release()];
+  let server: Server | null = null;
+  /**
+   * How to close each thing opened so far, last first. The port comes just before the lock, whenever it was opened: a
+   * window sends what the user wrote to this address, so no other program may get it while this one is still closing.
+   */
+  const opened: (() => unknown)[] = [
+    () => lock.release(),
+    () => new Promise<void>((done) => {
+      if (server === null) return done();
+      server.close(() => done());
+      server.closeAllConnections();
+    }),
+  ];
   try {
     mkdirSync(blobsDir(home), { recursive: true });
     const cli = cliPath();
@@ -147,25 +158,26 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       },
       () => port,
     );
-    const server: Server = createServer(http.listener);
+    const listening: Server = createServer(http.listener);
+    server = listening;
     // The app speaks plain HTTP only. A WebSocket handshake, whoever sent it, is dropped at the door.
-    server.on("upgrade", (_req, socket) => socket.destroy());
+    listening.on("upgrade", (_req, socket) => socket.destroy());
     const listen = (on: number) => new Promise<void>((done, reject) => {
-      server.once("error", reject);
-      server.listen(on, "127.0.0.1", () => done());
+      listening.once("error", reject);
+      listening.listen(on, "127.0.0.1", () => done());
     });
     // A host keeps its address from one run to the next where it can. `api.json` already holds the port, so the last
     // one is read from there.
     const last = options.host ? readApi(home)?.port : undefined;
     if (last === undefined) await listen(0);
     else await listen(last).catch(() => listen(0));
-    opened.push(() => new Promise<void>((done) => {
-      server.close(() => done());
-      // A request still open, such as a thread start waiting on T3, would otherwise hold the server up.
-      server.closeAllConnections();
-    }));
-    opened.push(() => http.closeStreams());
-    port = (server.address() as AddressInfo).port;
+    opened.push(() => {
+      // From here on every request is told that the app is closing. The ones still open, such as a thread start waiting
+      // on T3, are cut off before the store closes under them.
+      http.closeStreams();
+      listening.closeAllConnections();
+    });
+    port = (listening.address() as AddressInfo).port;
     // A client takes the file as a server to wait for, so a start that was stopped on the way here writes none.
     options.host?.signal.throwIfAborted();
     writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString(), build, ...(options.host && { host: true }) });
