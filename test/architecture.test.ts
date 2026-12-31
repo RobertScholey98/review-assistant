@@ -162,7 +162,6 @@ const noQuestion: Record<string, string> = {
   "inspection/PlainSource.tsx": "find in source and go to line",
   "inspection/WorkingCopy.tsx": "the commit subject, kept with its source draft",
   "learning/Learning.tsx": "a search box",
-  "planning/ModelPicker.tsx": "the model search",
   "progress/Activity.tsx": "a filter",
   "progress/FileList.tsx": "a filter",
   "progress/Revisit.tsx": "a search box",

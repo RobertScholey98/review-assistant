@@ -18,6 +18,7 @@ import { ProviderIcon } from "./ProviderIcon";
 import { displayModel, effortForModel, effortLabel, modelListHeight, modelOptions, pickerRows, providerName, sameModel, type Choice, type ReadModels, type Source } from "./modelCatalog";
 import { useProviders } from "./providerCache";
 import { adrift, focused as focusedIn, viewOf } from "../panes/windows";
+import { useUnsaved } from "../closing";
 
 export const ModelPreferences = createContext<{ settings: AppSettings; saveFavorites: (value: Choice[]) => void } | null>(null);
 
@@ -108,6 +109,8 @@ export function ModelPicker(props: Props) {
   const text = agent ? displayModel(agent.model, current?.id === agent.model ? current.title : undefined) : scope === "orchestrator" ? "Follow writer" : "Follow review";
   const value = customId ?? query;
   const typed = value.trim();
+  // An ID typed in full is lost with the page. A search is not worth a question, and closing the list drops both.
+  useUnsaved(open && custom && typed !== "" && typed !== agent?.model);
   const validId = MODEL.test(typed);
   const searching = !custom && !!typed;
 
