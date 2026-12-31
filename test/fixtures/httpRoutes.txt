@@ -25,6 +25,7 @@ GET ui json /v1/ui/reviews/([^/]+)/journal
 GET ui json /v1/ui/reviews/([^/]+)/learn
 GET ui json /v1/ui/reviews/([^/]+)/learn/([1-9][0-9]{0,8})
 GET ui json /v1/ui/reviews/([^/]+)/navigation
+GET ui json /v1/ui/reviews/([^/]+)/positions
 GET ui json /v1/ui/reviews/([^/]+)/session/([a-f0-9]{64})
 GET ui json /v1/ui/reviews/([^/]+)/threads/([0-9]+)/activity
 GET ui json /v1/ui/reviews/([^/]+)/workspace
@@ -71,6 +72,7 @@ POST ui json /v1/ui/reviews/([^/]+)/items/([^/]+)/open-editor
 POST ui json /v1/ui/reviews/([^/]+)/learn
 POST ui json /v1/ui/reviews/([^/]+)/learn/([1-9][0-9]{0,8})
 POST ui json /v1/ui/reviews/([^/]+)/navigation
+POST ui json /v1/ui/reviews/([^/]+)/positions
 POST ui json /v1/ui/reviews/([^/]+)/session/([a-f0-9]{64}|[0-9]{1,10})/control
 POST ui json /v1/ui/reviews/([^/]+)/source
 POST ui json /v1/ui/reviews/([^/]+)/source/commit

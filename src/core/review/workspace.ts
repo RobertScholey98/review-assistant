@@ -66,12 +66,13 @@ export class WorkspaceMarks {
             const current = this.#ctx.store.workspace(id).find(m => m.kind === "note" && m.item === mark.item);
             if (previous !== undefined && (current?.value ?? "") !== previous)
               return fail("invalid_action", "Your notes changed in another window. Keep your draft and reopen the review before saving.");
-            this.#ctx.store.mark(id, saved);
+            // An emit is heard in a later microtask, which is after the commit.
+            if (this.#ctx.store.mark(id, saved)) this.#ctx.emit({ kind: "marks", review: id });
             return ok(saved);
           });
         }
         this.#ctx.store.transaction(() => {
-          this.#ctx.store.mark(id, mark);
+          if (this.#ctx.store.mark(id, mark) && mark.kind === "read") this.#ctx.emit({ kind: "marks", review: id });
           if (mark.kind === "park") this.#ctx.store.advanceDecision(id);
         });
         if (mark.kind === "park") this.#ctx.emit({ kind: "review", review: id });

@@ -2,13 +2,16 @@ import type { AgentRuntime } from "../agentRuntime";
 import { Git } from "../git";
 import { unaskedWorktree, UNASKED_CLASS } from "../machines";
 import { Store, type ProjectRow } from "../store";
+import type { MissedEvent, RecordedEvent } from "../sync/events";
 import { fail, type Result, type ReviewId, type ReviewSummary, type Shown, type ShownThread, type UnaskedClass, type UnaskedThread } from "../types";
 
 /** Which events of one microtask stand for each other: the last of a key is the one heard. */
-function eventKey(event: ReviewsEvent): string {
+function eventKey(event: EmittedEvent): string {
   switch (event.kind) {
     case "review":
-      return `review:${event.review}`;
+    case "marks":
+    case "position":
+      return `${event.kind}:${event.review}`;
     case "worktree":
       return `worktree:${UNASKED_CLASS[event.thread]}`;
     case "reviews":
@@ -16,8 +19,18 @@ function eventKey(event: ReviewsEvent): string {
   }
 }
 
-/** What changed: a review, the list, or the news that T3 gave a thread of this kind a worktree it did not ask for. */
-export type ReviewsEvent = { readonly kind: "review"; readonly review: ReviewId } | { readonly kind: "reviews" } | { readonly kind: "worktree"; readonly thread: UnaskedThread };
+/**
+ * What changed: a review, only its read marks and notes, only where its readers are, the list, or the news that T3
+ * gave a thread of this kind a worktree it did not ask for. `reset` says that changes may have gone untold, so a
+ * listener reads everything again.
+ */
+export type ReviewsEvent = RecordedEvent | { readonly kind: "worktree"; readonly thread: UnaskedThread } | { readonly kind: "reset" };
+/** What a part of the service can say. `reset` comes from the event log alone. */
+export type EmittedEvent = Exclude<ReviewsEvent, { readonly kind: "reset" }>;
+/** Hears each event with the ID a client resumes from after it. The ID is null for an event that is not recorded. */
+export type ReviewsListener = (event: ReviewsEvent, id: string | null) => void;
+/** What a returning client is owed: the events it missed, or `reset`, and where a client that is up to date resumes from. */
+export type Resumed = { readonly cursor: string; readonly missed: readonly MissedEvent[] | "reset" };
 
 export type AdvisoryFactory = (ctx: ReviewContext) => import("../assessment/advisoryTypes").AdvisoryService;
 
@@ -41,8 +54,8 @@ export type ReviewsOptions = {
 
 /** One instance per open store. Every feature shares the same action queue, publication versions and event delivery. */
 export class ReviewContext {
-  readonly #listeners = new Set<(event: ReviewsEvent) => void>();
-  readonly #pending = new Map<string, ReviewsEvent>();
+  readonly #listeners = new Set<ReviewsListener>();
+  readonly #pending = new Map<string, EmittedEvent>();
   readonly #readers = new Map<ReviewId, { active: number; version: number }>();
   readonly #launches = new Set<Promise<void>>();
   /** How many of the launches are work, which closing the app would cut off. */
@@ -69,7 +82,7 @@ export class ReviewContext {
 
   constructor(options: Pick<ReviewsOptions, "advisory" | "dbPath" | "sharedCase" | "git" | "now" | "log" | "recovery">) {
     this.recovery=options.recovery??{};
-    this.store = new Store(options.dbPath, options.sharedCase);
+    this.store = new Store(options.dbPath, options.sharedCase, (line) => this.log(line));
     this.git = options.git ?? new Git();
     try {
       this.advisory = options.advisory?.(this);
@@ -105,10 +118,26 @@ export class ReviewContext {
     return this.#work > 0;
   }
 
-  subscribe(listener: (event: ReviewsEvent) => void): () => void {
+  subscribe(listener: ReviewsListener): () => void {
     this.#listeners.add(listener);
     this.#sayUnasked();
     return () => this.#listeners.delete(listener);
+  }
+
+  /**
+   * What a client that last heard `lastId` missed, or `reset` when the log can't say. A client that gives null has
+   * heard nothing and is owed nothing. Another connection's commit is looked for first, and every listener is told
+   * `reset` when there was one. A caller that subscribes in the same tick misses nothing in between.
+   */
+  resume(lastId: string | null): Resumed {
+    const { events } = this.store;
+    if (events.renewedForOthers()) this.#tell({ kind: "reset" }, events.cursor);
+    const missed = lastId === null ? [] : events.missed(lastId);
+    return { cursor: events.cursor, missed };
+  }
+
+  #tell(event: ReviewsEvent, id: string | null): void {
+    for (const listener of this.#listeners) listener(event, id);
   }
 
   /** Where a thread T3 answered for is. The first of each class that asked for no worktree and has one is news for the window. */
@@ -128,15 +157,28 @@ export class ReviewContext {
     }
   }
 
-  /** Listeners hear a review once per microtask, however many writes made it change. */
-  emit(event: ReviewsEvent): void {
+  /**
+   * Listeners hear a review once per microtask, however many writes made it change. The events that are recorded are
+   * written to the log first, and each is heard with its ID. When the log could not take them, listeners hear one
+   * `reset` in their place.
+   */
+  emit(event: EmittedEvent): void {
     if (event.kind === "review") this.invalidateRead(event.review);
     const key = eventKey(event);
     if (this.#pending.size === 0) {
       queueMicrotask(() => {
         const events = [...this.#pending.values()];
         this.#pending.clear();
-        for (const e of events) for (const listener of this.#listeners) listener(e);
+        // The store closes in the same tick as the context, which is before this runs.
+        if (this.#closed) return;
+        const recorded = events.filter((e) => e.kind !== "worktree");
+        const ids = recorded.length === 0 ? [] : this.store.events.record(recorded, this.at());
+        if (ids === null) this.#tell({ kind: "reset" }, this.store.events.cursor);
+        let next = 0;
+        for (const e of events) {
+          if (e.kind === "worktree") this.#tell(e, null);
+          else if (ids !== null) this.#tell(e, ids[next++]!);
+        }
       });
     }
     this.#pending.set(key, event);

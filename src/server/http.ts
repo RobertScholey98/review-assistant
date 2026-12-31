@@ -10,6 +10,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { readV1Archive } from "./v1";
+import { eventStreams } from "./eventStream";
+import { whenGone } from "./whenGone";
 import type { AppAbout } from "../core/about";
 import type { AppUpdates } from "../core/appUpdate";
 import { inspectPlan, planChoiceSchema, planInputSchema } from "../core/planning";
@@ -25,7 +27,9 @@ import { zBranded } from "../core/parse";
 import { saveProject } from "../core/verification/projects";
 import { suggestSetup } from "../core/verification/suggest";
 import { uiPrefsPatch } from "../core/prefs";
-import type { Reviews, ReviewsEvent } from "../core/reviews";
+import type { Reviews } from "../core/reviews";
+import { DESKTOP } from "../core/sync/client";
+import { parsePlace } from "../core/sync/place";
 import {
   parseBlobHash,
   parseChainN,
@@ -69,7 +73,6 @@ const ASSET_TYPES: Record<string, string> = {
   png: "image/png",
   woff2: "font/woff2",
 };
-const HEARTBEAT_MS = 15_000;
 
 const STATUS: Record<FailureCode, number> = {
   usage: 400,
@@ -372,7 +375,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   const archive = readV1Archive(options.home);
   const hasSource = (id: ReviewId) => archive?.reviews.some(review => review.id === id);
   const missingSource = { ok: false, error: { code: "invalid_action", message: "That v1 review is unavailable." } } as const;
-  const streams = new Set<ServerResponse>();
+  const streams = eventStreams(service, () => options.onUse?.());
+  const unsubscribeUpdates = updates.subscribe((state) => streams.send("update", state));
   let closing = false;
   /** Accepted requests whose handler hasn't settled or whose response hasn't closed. */
   let unfinished = 0;
@@ -675,6 +679,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const parsed = parseBody(workspaceMark, body);
         return parsed.ok ? service.mark(id, parsed.data) : parsed;
       }),
+      positions: withReview(async (id) => service.positions(id, DESKTOP)),
+      savePosition: withReview(async (id, { body }) => {
+        const place = parsePlace(body);
+        return place === null ? usage("Send a place to read from: an item, or a file with its line and the item it was opened from.") : service.savePosition(id, DESKTOP, place);
+      }),
       diff: withReview(async (id, { query }) => {
         const path = query.get("path");
         if (path === null || path === "") return usage("path is required");
@@ -724,7 +733,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const saved = service.setPrefs(patch.data);
         if (saved.ok && patch.data.settings !== undefined) {
           // The desktop's main process follows the stream too, and takes the theme from here.
-          for (const stream of streams) stream.write(`event: settings\ndata: ${JSON.stringify(saved.data.settings)}\n\n`);
+          streams.send("settings", saved.data.settings);
         }
         return saved;
       },
@@ -854,36 +863,6 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     return sameToken(token, auth === "agent" ? options.agentToken : options.uiToken);
   };
 
-  const eventData = (event: ReviewsEvent): object => {
-    switch (event.kind) {
-      case "review":
-        return { review: event.review };
-      case "worktree":
-        return { thread: event.thread };
-      case "reviews":
-        return {};
-      default:
-        return event satisfies never;
-    }
-  };
-
-  const openEvents = (res: ServerResponse) => {
-    res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
-    res.write(": connected\n\n");
-    streams.add(res);
-    const unsubscribe = service.subscribe((event) => res.write(`event: ${event.kind}\ndata: ${JSON.stringify(eventData(event))}\n\n`));
-    const unsubscribeUpdates = updates.subscribe((state) => res.write(`event: update\ndata: ${JSON.stringify(state)}\n\n`));
-    const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), HEARTBEAT_MS);
-    // The request's own close can come as soon as its headers are read, long before the stream ends.
-    whenGone(res, () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-      unsubscribeUpdates();
-      streams.delete(res);
-      options.onUse?.();
-    });
-  };
-
   async function listener(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // Set once the request is accepted, and called when its handler has settled.
     let settled: (() => void) | undefined;
@@ -898,7 +877,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
 
       const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
       if (req.method === uiEvents.method && url.pathname === uiEvents.template) {
-        return authorized(req, uiEvents.auth) ? openEvents(res) : refuse(res, "a UI token is required");
+        // The desktop hears every kind of event.
+        return authorized(req, uiEvents.auth) ? void streams.open(req, res, () => true) : refuse(res, "a UI token is required");
       }
       // A window loading its page is use of the server, though the page itself needs no token.
       if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
@@ -997,8 +977,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     listener: (req: IncomingMessage, res: ServerResponse) => void listener(req, res),
     closeStreams: () => {
       closing = true;
-      for (const res of streams) res.end();
-      streams.clear();
+      unsubscribeUpdates();
+      streams.close();
     },
     /** True while an accepted request is unfinished, a local request's body is still arriving or an event stream is open. */
     busy: () => unfinished > 0 || reading > 0 || streams.size > 0,
@@ -1033,30 +1013,6 @@ function sendPage(res: ServerResponse, type: string, body: Buffer, cache: string
 }
 
 class BodyError extends Error {}
-
-/**
- * Calls `gone` once, when the response has closed or its connection has. A response queued behind an event stream on
- * the same connection hasn't been given that connection, and on an older Node, 24.11 among them, it never says `close`
- * when the connection drops.
- */
-function whenGone(res: ServerResponse, gone: () => void): void {
-  const { socket } = res.req;
-  // One that has already gone will never say so again.
-  if (res.destroyed || socket.destroyed) return gone();
-  let over = false;
-  const once = (): void => {
-    // The connection's close can bring on the response's own while both are being told, so taking a listener off isn't
-    // enough to hear of it once.
-    if (over) return;
-    over = true;
-    // A connection outlives many responses, so nothing of this one is left on it.
-    res.off("close", once);
-    socket.off("close", once);
-    gone();
-  };
-  res.once("close", once);
-  socket.once("close", once);
-}
 
 async function readBytes(req: IncomingMessage, max: number): Promise<Buffer | BodyError> {
   const chunks: Buffer[] = [];
