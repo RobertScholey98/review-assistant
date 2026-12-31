@@ -1,7 +1,8 @@
 import type { LearnN } from "../learning/types";
 import type { BlobHash, ItemId, ReviewId, ThreadN } from "../types";
 
-export type Auth = "agent" | "ui" | "none";
+/** `local` routes carry a local signature and no bearer token; see local.ts. */
+export type Auth = "agent" | "ui" | "local" | "none";
 export type Method = "GET" | "POST" | "DELETE";
 export type Format = "json" | "upload" | "bytes" | "events";
 

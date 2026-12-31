@@ -13,6 +13,10 @@ export type ApiInfo = {
   readonly pid: number;
   readonly version: string;
   readonly startedAt: string;
+  /** True when a host process wrote the file. Absent from an older app that runs the server inside its window. */
+  readonly host?: boolean;
+  /** The build that is running, from `buildId()`. */
+  readonly build?: string;
 };
 
 const apiShape = z.object({
@@ -21,6 +25,8 @@ const apiShape = z.object({
   pid: z.number().int(),
   version: z.string(),
   startedAt: z.string(),
+  host: z.boolean().optional(),
+  build: z.string().optional(),
 });
 
 /** REVIEW_HOME, else the per-user app data folder Electron itself would pick on this platform. */
@@ -105,6 +111,15 @@ export function writeApi(home: string, info: ApiInfo): void {
 export function packageVersion(): string {
   const pkg = JSON.parse(readFileSync(new URL("package.json", packageRoot()), "utf8")) as { version?: unknown };
   return String(pkg.version ?? "0.0.0");
+}
+
+/** The build these files came from, which `scripts/build.mjs` writes on every build. A copy with none, such as a test run from source, answers `dev`. */
+export function buildId(): string {
+  try {
+    return readFileSync(new URL("dist/build-id", packageRoot()), "utf8").trim() || "dev";
+  } catch {
+    return "dev";
+  }
 }
 
 /** The `review` command's launcher in this install, which a thread's first message names for an agent without it on PATH. */

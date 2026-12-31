@@ -1,0 +1,214 @@
+# Mobile companion: plan for the first version
+
+This is the consensus of three independent plans (Fable 5.2, Opus 5.6 and Astra 6.3) written from the same brief on 2026-12-31, updated the same day with the user's decisions. [Decisions](#decisions) lists them. [Where the plans differed](#where-the-plans-differed) records each disagreement and how it was settled.
+
+## What the first version is
+
+On the phone, with the Mac or PC reachable over Tailscale, the user can:
+
+1. Pair with each machine by scanning a QR code. Each machine keeps its own reviews, and the phone lists them together.
+2. Get a "Review ready" notification when a review finishes generating.
+3. Read the overview, chapters, items, diffs, full files and images.
+4. Approve blocks, files and items, and park, note and comment.
+5. Ask the reviewing agent, send change requests to the writer, answer its prompts and approve its tool requests, and check its fixes.
+6. Run configured tests and finish under the desktop's readiness rules.
+
+Progress appears on the other device as it happens. Each device offers "Continue from Mac" or "Continue from iPhone" and never moves the other.
+
+The app is installed on the user's own iPhone from this Mac. It is not distributed. The code stays cross-platform so an Android build works too, apart from push.
+
+Left out of the first version:
+
+- Anything with the host unreachable: review packs, the outbox and offline approvals.
+- The cloud piece and access without Tailscale.
+- Push notifications on Android, and testing on an Android device.
+- Creating or planning a review, project setup, editing or reverting source.
+- Learn, private chat, the browser pane, and model and writer-access settings.
+
+## Host
+
+The host is a background process on the same Mac or PC as the checkout and the agents. Nothing in the first version runs on another server. The host cannot move to a remote server, because it reads the local git checkout and runs the agent sessions on that machine.
+
+Today the review server runs inside the desktop app and stops when the last window closes (`src/electron/main.ts`). It moves into its own process first, before any phone work, so everything after is built on the final shape.
+
+- **Process.** New `src/server/host.ts` replaces `headless.ts`. Packaged builds run it with revdoc's own executable and `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships.
+- **Single instance.** Nothing stops two servers opening one `review.db` today; `start.lock` only guards CLI launches. Add `src/server/hostLock.ts`, holding an exclusive SQLite transaction on `<home>/host-lock.db`, which the operating system releases after a crash.
+- **Attaching.** `connect()` and `launch()` move from `src/cli/main.ts` into `src/server/hostClient.ts`, shared by the CLI and Electron. Electron stops calling `startServer`. It attaches through a local route signed with the existing `authoring.key` and receives a UI token. The folder picker moves to preload IPC, and settings arrive as an event. Closing the desktop app leaves the host running.
+- **Private runtime.** `src/core/bridge/private.ts` is unchanged and becomes the host's child, so writers survive the window closing.
+- **Start at login.** A LaunchAgent on macOS and a per-user scheduled task on Windows, installed with `review host install`. A Windows Service would lack the user's Codex and Claude logins. Until this lands, opening the desktop app or running a CLI command starts the host.
+- **Upgrades.** `/health` gains a build ID. On a mismatch the desktop asks the host to restart once no writer or test is active.
+- **Sleep.** A sleeping machine is unreachable, and this Mac is set to idle-sleep after one minute. The host keeps the machine awake while a session, generation or test run is active. While a phone is paired and the machine is on mains power, it also stays awake for up to eight hours after a review becomes ready. A setting turns this off. macOS uses `caffeinate`; Windows uses a helper that calls `SetThreadExecutionState`. A closed lid still sleeps.
+
+Files: `src/server/host.ts`, `src/server/hostLock.ts`, `src/server/hostClient.ts`, `src/server/service/{macos,windows}.ts`, `src/electron/main.ts`, `src/electron/preload.ts`, `src/cli/main.ts`.
+
+## Device access
+
+**Listener.** A second HTTP server bound to `127.0.0.1` on a fixed port, open only while a device is paired or pairing is in progress. It has its own route table and serves no UI, agent or renderer routes. The existing loopback listener and its tokens are untouched.
+
+**Tailscale.** When the user enables phone access, run `tailscale serve --bg --https=7443 http://127.0.0.1:<port>`. Read `tailscale serve status --json` first and never reset it, because port 443 on this Mac already serves T3. Port 7443 is chosen because Tailscale Funnel cannot publish it. The listener accepts only the machine's tailnet Host name and refuses any request carrying an `Origin`.
+
+**Pairing.**
+
+1. Desktop Settings, or `review device pair`, shows a QR code with the host URL, host ID, host public key and a single-use secret valid for five minutes.
+2. The phone generates a signing key pair and stores the private key in the Keychain (the Keystore on Android) through `expo-secure-store`, with authentication required to read it.
+3. The phone sends its public key and the secret. The host signs its reply.
+4. The desktop shows the phone's name and a matching code, and the user clicks Allow.
+
+**Unlocking.** Opening the app reads the key, which makes the operating system ask for Face ID. The key stays in memory while the app is in use and is dropped after five minutes in the background. Nothing inside the app asks for Face ID again.
+
+**Tokens.** The phone signs a nonce for a 15-minute bearer token held in memory. A request that directs the writer also carries a signature over the method, path, body hash, operation ID and time, so it cannot be replayed.
+
+**Routes.** `Auth` in `src/core/http/route.ts` gains `"device"`. New `src/core/http/device.ts` declares `/v1/device/*`, and handlers call the same `Reviews` methods as the UI routes. A `deviceRoutes.txt` fixture pins the list.
+
+| Capability | Included, by the name of the existing UI route |
+| --- | --- |
+| `read` | review listing with local paths removed, `view`, `item`, `diff`, `source`, `history`, `workspace`, `topics`, `session`, `fixPreview`, `blob`, events |
+| `review` | `mark`; `converse` without sending; `reassess`; `act` limited to approve, unapprove, check, part, treatment, approve_chain, withdraw_chain and retry_ask; `verify` limited to check |
+| `direct` | `converse` with sending; `act` limited to send_round and retry_round; `control`, including tool approvals; `verify` limited to run_tests and stop_tests; `finish` |
+
+`diff` and `source` answer only for files in the review, at committed revisions. New routes cover pairing, the session token, reading position and the push token.
+
+Excluded: every agent route and every other UI route. That includes `saveSource`, `revert`, `deleteReview`, `writerApprovals`, `changeAgent`, the project and plan routes, `setPrefs`, `openEditor`, `pickFolder`, `navigation` (it holds desktop drafts), chat, Learn and updates, and the `set_refs`, `rename` and `settle` actions.
+
+**Storage.** A `device` table, added through `src/core/storage/migrate.ts`: name, platform, public key, the Tailscale login seen at pairing, capabilities, push token, and paired, last-seen and revoked times.
+
+**Revocation.** From desktop Settings or `review device revoke`. It drops tokens, closes open event streams and clears the push token at once.
+
+## Sync and events
+
+- **Missing events.** Read marks and notes are saved without an event (`src/core/review/workspace.ts`); only parking and file decisions tell other clients. The desktop also loads marks once per open review (`src/renderer/readingState.tsx`). Emit on every mark and reload marks on each review event.
+- **Cursors.** A `host_event(seq, kind, review_id, at)` table written when an event is emitted. The stream sends `id: <epoch>.<seq>` and honours `Last-Event-ID`. An expired cursor or a new epoch sends `reset`. Events stay "review X changed"; clients refetch. The phone also revalidates when it returns to the foreground.
+- **Idempotency.** Every device POST carries an operation ID. `device_operation(device, operation, digest, state, response)` replays a completed response and refuses the same ID with a different body. `converse`, `part` and `send_round` pass the ID on to the existing `request_operation` receipts, so a retry cannot dispatch a writer twice.
+- **Reading position.** `reading_position(review_id, client, place_json, at)`, stamped by the host. Each client writes only its own row and reads the others.
+- **Stale approval.** Today the refusal is a generic sentence (`src/core/review/approvals.ts`). Add a `stale` code with a reason (`item_rewritten`, `code_changed`, `decided_elsewhere`, `check_needed`) and the current revision and token. Nothing is approved. The phone shows what changed and asks again. Devices must always send `expected`.
+
+## Mobile app
+
+**Layout.** `mobile/` at the repository root, with its own `package.json` and lockfile so Expo's React version stays apart from the desktop's. Expo Router, TypeScript, and a development build from the start, built on this Mac with Xcode.
+
+**Shared code.** Metro watches `src/core`. Only Node-free modules are imported: the route builders, the types, `changes.ts`, `reading.ts`, `machines.ts`. The pure parts of the renderer's `diff.ts`, markdown subset, syntax colouring and decision check move into `src/core`. `test/architecture.test.ts` is extended so mobile imports cannot reach a module that uses Node.
+
+**Libraries.** TanStack Query held in memory, `expo/fetch` for the event stream, FlashList for diff rows, `expo-camera`, `expo-secure-store`, `expo-notifications`, a small JavaScript signing library, and a small on-device store for unsent drafts. No native module is written for the app, and no code is stored on the phone.
+
+**Android.** Nothing above is specific to iOS. An Android build needs only a push sender for Google's service, which is left out of the first version.
+
+| Screen | Data |
+| --- | --- |
+| Inbox, grouped by host | review listing per host |
+| Overview: intent, chapters, progress | `view`, `workspace` |
+| Item: prose, evidence, comments in place | `item`, `blob` |
+| Files and reader, including unexplained changes | `view`, `diff`, `source` |
+| Activity: notifications that link to their target | notices |
+| Writer prompt and tool approval | `session`, `control` |
+| Status and Finish | `verify`, `finish` |
+| Hosts and pairing | local |
+
+**Reading.** Inbox, then Overview, then one item per screen. A bottom bar holds Comment, Approve and Next. Next never approves. Diffs are unified, wrapped by default and virtualised, with a sticky header showing "Change 2 of 5", the explaining item and Approve block. Full file uses `diff?context=file` with unchanged regions folded. Only visible rows are highlighted.
+
+**Deciding.** Approve states its reach, such as "7 blocks in 3 files, 2 not viewed". An approval shows as pending until the host answers; nothing is approved optimistically. There is no swipe or bulk approval. A tool approval shows the full command first, and there is no "approve all".
+
+**Commenting.** Tap a line number, tap another to extend the range, then write. Comments stay anchored where they were made. Activity is an inbox that links to them, never a single thread per review. Unsent text is kept on the phone and never sent automatically later.
+
+## Notifications
+
+**Trigger.** A review is handed off only when the user asks an agent for one; the `start-review` skill stays as it is. "Ready" means the generating writer's run has ended and items exist. The existing `generating` flag clears at the first item, so it cannot be used. The notification facts are computed in the renderer today (`src/renderer/navigation/notifications.ts`); move the derivation into `src/core/notices/` with a `notice` table and per-device delivery, so each fact is pushed once.
+
+**Idempotent handoff.** A handoff for the same project, base and tip branch with an open review returns that review, so a repeated command cannot start a second paid writer thread.
+
+**Events that push.** Review ready, generation failed, writer needs an answer or a tool approval, reply received, fix ready to check, tests finished. A push is skipped when a client reported a position in that review within the last minute.
+
+**Sending.** The host calls Apple's push service directly, in one small module behind a `PushSender` interface (`src/server/push/apns.ts`), using Node's `http2` and `crypto`. The key is imported on each host with `review push setup <key.p8>`. There is no gateway, because the app is a personal install.
+
+**Payload.** Kind, review title, host ID, review ID and target. Titles show on the lock screen. No code and no comment text.
+
+**Apple Developer membership.** Push needs a paid membership, so it is required from milestone 9. Everything before that runs with free signing, where an install lasts seven days.
+
+## Security
+
+| Threat | Control |
+| --- | --- |
+| Another device or user on the tailnet | Bearer token, plus a match on the Tailscale login recorded at pairing |
+| Another process on the same machine calling the loopback port | Token required; Tailscale headers are never trusted alone |
+| Lost or stolen phone | Face ID to open the app, enforced by the Keychain; the key is dropped after five minutes in the background; revocation |
+| Photographed QR code | Single use, five minutes, confirmation on the desktop |
+| Browser or DNS rebinding | Exact Host check; any `Origin` refused |
+| Replayed request | Signed operation ID, body hash and time |
+| Hostile text in a repository | Rendered as text only; the full command shown before a tool approval |
+| A phone directing a writer that has a shell | `direct` capability; the phone sends plan IDs, never commands or paths; no route raises writer access |
+
+Each device write is recorded with the device, operation and outcome. Rate and body limits apply to the device listener.
+
+Accepted risk: someone holding the phone while the app is open and unlocked can direct the writer without a further check.
+
+## Preparing for later phases
+
+- **Pin reviewed commits** under `refs/revdoc/<review>/` at publication and at each decision, in a new `src/core/review/pins.ts`. Nothing protects them from a rebase and garbage collection today.
+- **Record what was read.** An approval stores the item revision, content hash and the base, merge-base and tip commits beside the token, with the device and operation ID. Carry-forward can then judge the version the user read.
+- **Self-contained operations.** A device write is a serialisable object with its own ID, so an outbox can queue it unchanged.
+- **Content-addressed reads.** Diff and source responses carry fingerprints, so a pack is a bundle of existing responses.
+- **Host public key in the QR code**, which gives encrypted packs a trust root.
+- **One transport interface** in the app, so a mailbox can stand in for direct HTTP.
+
+## Milestones
+
+S is about one pull request, M is two to four, L is five or more.
+
+| # | Delivers | Verified by | Size |
+| --- | --- | --- | --- |
+| 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request | Measured on the phone | S |
+| 2 | Host as its own process; the desktop app attaches | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
+| 3 | Sync contract and commit pins | Two-client tests, replay and crash tests, migration tests | M |
+| 4 | Device listener and pairing | Route fixture; forged Host, Origin and replay tests; revocation closes a live stream | M |
+| 5 | Phone reads reviews | A real review matches the desktop | L |
+| **6** | **Approve and comment: the first real change reviewed on the phone** | Approve on each device and watch the other; commit mid-read and get a stale refusal | M |
+| 7 | Start at login, upgrades and keep-awake | Reboot, crash and upgrade on macOS and Windows | M |
+| 8 | Direct the writer, approve tools, run tests, finish | The full request, fix, check and finish loop from the phone | M |
+| 9 | Push and idempotent handoff | A handoff with the phone locked gives exactly one push, showing the title | M |
+| 10 | Hardening | A 300-file review on cellular, VoiceOver, large text, a Windows host pass | M |
+
+Milestones 1 and 2 do not depend on each other. The spike needs the phone in hand; the host split can start at once. Build the split on its own branch in a separate worktree, so it does not wait for the uncommitted coordination changes on the current branch. Those changes need to land before the split merges.
+
+Development happens on this Mac, which iOS builds need. The Windows PC is on the tailnet and linked to T3 as "Rob-desktop", so the Windows checks in milestones 2, 7 and 10 can be run there.
+
+## Risks
+
+- **Reading a large diff on a phone may not feel trustworthy.** Milestone 1 measures it, and milestone 5 is built against a 300-file review.
+- **Moving the host out of the desktop app regresses the desktop.** It ships alone, as milestone 2, before any device code, and the existing desktop checks gate it.
+- **The computer sleeps or its lid closes.** Keep-awake covers idle sleep on mains power only. Offline packs are the real fix.
+- **Windows is the least proven platform.** Its packages are unverified in the delivery checklist. Milestones 2 and 7 are tested there, not only milestone 10.
+- **A listener that can direct a writer.** The capability split and the excluded routes, tested with adversarial fixtures.
+- **Large reviews are slow on cellular.** `ReviewView` is one large object. Measure its compressed size in milestone 5 and add a smaller projection if it passes 300 KB.
+- **macOS privacy prompts.** The app is ad hoc signed, so a background host may lose access to repositories in Documents or Desktop after an update.
+
+Assumed and not yet verified: Tailscale Serve accepts port 7443 and Funnel does not; Serve preserves the Host header and streams events without buffering; `expo-secure-store` prompts for Face ID on reading a protected key in a development build; scheduled-task behaviour on Windows; the syntax highlighter runs under Hermes.
+
+## Decisions
+
+Made by the user on 2026-12-31:
+
+1. **Host order.** The server moves to its own process first, before any phone work.
+2. **Distribution.** A local install on the user's own iPhone. Public release is not a goal.
+3. **Android.** The app should stay compatible; nothing iPhone-only is built in.
+4. **Apple Developer membership.** To be bought once the app works, for push and for installs that last longer than a week.
+5. **Face ID.** Only to open the app, never per action.
+6. **Tool approvals and tests from the phone.** Allowed.
+7. **Handoff.** Only when the user asks an agent for a review.
+8. **Lock screen.** Review titles are shown.
+9. **Where the work happens.** On this Mac.
+
+Still to confirm: the keep-awake default in [Host](#host), which is eight hours on mains power after a review becomes ready while a phone is paired.
+
+## Where the plans differed
+
+| Point | Fable | Opus | Astra | Settled as |
+| --- | --- | --- | --- | --- |
+| Host process | Stay inside the desktop app at first, split later | Separate process first | Separate process first | Separate process first, by the user's decision |
+| Sending pushes | Expo's push service | Direct to Apple | Direct to Apple | Direct to Apple |
+| Device credentials | Long-lived bearer token in the Keychain | Two Secure Enclave keys, one needing Face ID per use | Secure Enclave key, signed proof on every request | One signing key in the Keychain, read with Face ID when the app opens. See the note below. |
+| Reading position | A device-scoped field in `review_navigation` | New table, one row per client | New table, one shared row | New table, one row per client |
+| Event cursor | In memory | Persisted table | Persisted table | Persisted table |
+| Tool approvals on the phone | Yes, with Face ID | Yes, with Face ID | Desktop only | Yes, by the user's decision |
+| Order after first review | Push, then the writer loop | Writer loop, then push | Writer loop, then push | Writer loop, then push |
+| App location | `mobile/` | `mobile/` | `apps/mobile` workspace | `mobile/` |
+
+**Note on device credentials.** The consensus was Opus's two Secure Enclave keys. Two of the user's decisions changed that. Face ID only on opening the app removes the reason for a second key that needs Face ID per use. Staying compatible with Android rules out a module written only for iOS. The settled scheme keeps a key pair, short tokens and signed requests, and stores the private key in the platform's protected store instead of the Secure Enclave. The cost is that the key is protected by the Keychain, not bound to the hardware.

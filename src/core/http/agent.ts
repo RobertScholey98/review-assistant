@@ -27,4 +27,5 @@ export const agent = {
   importReview: post<ImportResult, ImportInput>()("/import"),
 };
 
-export const health = routesFor("none").get<{ pid: number; version: string }>()("/health");
+/** `build` and `clients`, the number of open UI event streams, are absent from a server older than the host split. */
+export const health = routesFor("none").get<{ pid: number; version: string; build?: string; clients?: number }>()("/health");
