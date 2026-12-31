@@ -1,5 +1,5 @@
 import { agent, health } from "../core/http/agent";
-import { local, type HostAttach, type HostShutdown } from "../core/http/local";
+import { local, type HostAttach, type HostIdentity, type HostShutdown } from "../core/http/local";
 import { matcher, type Auth, type Captures, type RequestFor, type Route } from "../core/http/route";
 import { ui, uiEvents } from "../core/http/ui";
 import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
@@ -50,7 +50,7 @@ import {
 const MAX_BODY_BYTES = 48 * 1024 * 1024;
 /** One image, sent as its bytes. */
 const MAX_BLOB_BYTES = 33 * 1024 * 1024;
-/** A local route's body is a flag at most, and it is read before its signature can be checked. */
+/** A local route's body names a host and holds a flag at most, and it is read before its signature can be checked. */
 const MAX_LOCAL_BYTES = 4 * 1024;
 /** How long a stop waits for its own answer to leave before it goes ahead without that. */
 const STOP_ANSWER_MS = 1000;
@@ -169,6 +169,9 @@ const importBody = z.strictObject({
   files: wireFiles,
   verdicts: z.array(z.strictObject({ item: itemId, state: z.enum(["approved", "changes", "none"]), note: z.string().default("") })).default([]),
 });
+const hostIdentity = { pid: z.number(), startedAt: z.string() };
+const attachBody = z.strictObject(hostIdentity);
+const shutdownBody = z.strictObject({ ...hostIdentity, force: z.boolean().optional() });
 const uiNewReviewBody = z.strictObject({
   path: z.string().trim().min(1),
   title: z.string(),
@@ -344,6 +347,8 @@ export type HttpOptions = {
   readonly bridge: AgentRuntime;
   readonly uiToken: string;
   readonly version: string;
+  /** When this server started, as its `api.json` gives it. With the process ID it tells this server from the one before it. */
+  readonly startedAt: string;
   /** The window's native folder dialog, or null where there's no window to show one. */
   readonly pickFolder: (() => Promise<string | null>) | null;
   /** The app's home folder, which Settings shows. */
@@ -407,6 +412,13 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     const blob = hash === null ? null : service.readBlob(hash);
     return blob ?? { ok: false, error: { code: "not_found", message: `there is no image ${params.hash}` } };
   };
+
+  /**
+   * The refusal for a local call that means another host, or null when it means this one. A port passes from one host
+   * to the next, so a caller that read `api.json` before the last host went would otherwise attach to this one or stop it.
+   */
+  const meantForAnother = (named: HostIdentity): Result<never> | null =>
+    named.pid === process.pid && named.startedAt === options.startedAt ? null : { ok: false, error: { code: "not_found", message: "That host is no longer running here." } };
 
   const routes = [
     ...register(agent, {
@@ -744,8 +756,10 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     }),
     ...register(local, {
       attach: async ({ body }) => {
-        const b = parseBody(z.strictObject({}), body);
+        const b = parseBody(attachBody, body);
         if (!b.ok) return b;
+        const other = meantForAnother(b.data);
+        if (other !== null) return other;
         const attach: HostAttach = { url: `http://127.0.0.1:${port()}/#ui=${options.uiToken}`, uiToken: options.uiToken, port: port(), build: options.build };
         return { ok: true, data: attach };
       },
@@ -753,8 +767,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       // same tick, though the stop itself waits for this answer to leave. Work that was read to its end in between
       // would otherwise start the next piece of work just before it was cut off.
       shutdown: async ({ body }): Promise<Result<HostShutdown>> => {
-        const b = parseBody(z.strictObject({ force: z.boolean().optional() }), body);
+        const b = parseBody(shutdownBody, body);
         if (!b.ok) return b;
+        // Before anything is said about this host, since none of it is the caller's to hear when it means another.
+        const other = meantForAnother(b.data);
+        if (other !== null) return other;
         if (options.stop === null) return { ok: false, error: { code: "unavailable", message: "This server stops with the app that runs it." } };
         if (b.data.force !== true && (service.active() || working > 0))
           return { ok: false, error: { code: "invalid_action", message: "An agent or a test run is still working. Wait for it to finish, or force the stop." } };

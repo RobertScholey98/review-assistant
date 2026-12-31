@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, statSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
-import { connect, createServer, type Socket } from "node:net";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer, request } from "node:http";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { health } from "../src/core/http/agent";
-import { local, type HostAttach, type HostShutdown } from "../src/core/http/local";
+import { local, type HostAttach, type HostIdentity, type HostShutdown } from "../src/core/http/local";
 import type { UiPrefs } from "../src/core/prefs";
-import type { Result } from "../src/core/types";
-import { apiFile, buildId, packageVersion, readApi } from "../src/server/appData";
+import { ok, type Result } from "../src/core/types";
+import { apiFile, buildId, checkReviewHome, markHomeServed, packageVersion, readApi, writeApi } from "../src/server/appData";
 import { localSignature } from "../src/server/authoring";
 import { takeHostLock } from "../src/server/hostLock";
 import { startServer, type ServerOptions } from "../src/server/index";
@@ -19,6 +20,7 @@ import { agent, bad, call, gate, good, seeded, ui, writerReview, type Ctx } from
 const IDLE_MS = 200;
 const STILL_WORKING = "An agent or a test run is still working. Wait for it to finish, or force the stop.";
 const CLOSING = { status: 503, code: "unavailable", message: "revdoc is closing." };
+const GONE = { status: 404, code: "not_found", message: "That host is no longer running here." };
 
 /** What a build that finished since this code was loaded would have left in `dist/build-id`. Null leaves the file as it is. */
 const built = vi.hoisted(() => ({ since: null as string | null }));
@@ -28,6 +30,7 @@ vi.mock("../src/server/appData", async (original) => {
 });
 afterEach(() => {
   built.since = null;
+  vi.unstubAllEnvs();
 });
 
 /** What each test opened, closed after it whether it passed or not. */
@@ -86,8 +89,30 @@ async function signed<T>(at: Started, request: { readonly path: string; readonly
   return { status: res.status, result: (await res.json()) as Result<T> };
 }
 
-const attach = (at: Started) => good(signed<HostAttach>(at, local.attach({})));
-const shutdown = (at: Started, force?: boolean) => signed<HostShutdown>(at, local.shutdown(force === undefined ? {} : { force }));
+/** The host a home's `api.json` names now, which is how a caller says which host it means. */
+function named(home: string): HostIdentity {
+  const api = readApi(home);
+  if (api === null) throw new Error("the home has no api.json");
+  return { pid: api.pid, startedAt: api.startedAt };
+}
+
+/** Two hosts a caller could have read about before this one started: one with another pid, one with another start time. */
+function others(home: string): readonly [string, HostIdentity][] {
+  const here = named(home);
+  return [
+    ["another pid", { ...here, pid: here.pid + 1 }],
+    ["another start time", { ...here, startedAt: new Date(Date.parse(here.startedAt) - 60_000).toISOString() }],
+  ];
+}
+
+/** Bodies that leave out part of the host, give it as the wrong type, or add to it. */
+function malformed(home: string): readonly Record<string, unknown>[] {
+  const { pid, startedAt } = named(home);
+  return [{}, { pid }, { startedAt }, { pid: String(pid), startedAt }, { pid, startedAt: Date.parse(startedAt) }, { pid: null, startedAt }, { pid, startedAt, window: 2 }];
+}
+
+const attach = (at: Started) => good(signed<HostAttach>(at, local.attach(named(at.home))));
+const shutdown = (at: Started, force?: boolean) => signed<HostShutdown>(at, local.shutdown({ ...named(at.home), ...(force !== undefined && { force }) }));
 const healthOf = (at: Started) => good(call<{ pid: number; version: string; build?: string; clients?: number }>(at, "", "GET", health().path));
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
@@ -198,14 +223,15 @@ describe("attaching to a host", () => {
 
   it("refuses a call that isn't signed for this path and this body", async () => {
     const at = await start();
-    const { path, body } = local.attach({});
+    const me = named(at.home);
+    const { path, body } = local.attach(me);
     const refused = { status: 401, code: "unauthorized" };
 
-    const bare = await fetch(`${at.url}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const bare = await fetch(`${at.url}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     expect(bare.status).toBe(401);
     expect(await bare.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
-    expect(await bad(signed(at, { path, body }, localSignature(at.home, local.shutdown({}).path, body)))).toMatchObject(refused);
-    expect(await bad(signed(at, { path, body }, localSignature(at.home, path, { force: true })))).toMatchObject(refused);
+    expect(await bad(signed(at, { path, body }, localSignature(at.home, local.shutdown(me).path, body)))).toMatchObject(refused);
+    expect(await bad(signed(at, { path, body }, localSignature(at.home, path, { ...me, pid: me.pid + 1 })))).toMatchObject(refused);
     // A signature is for a body, so a call that sends none has nothing it could cover.
     expect(await bad(call(at, "", "POST", path, undefined, localSignature(at.home, path, body)))).toMatchObject(refused);
 
@@ -216,9 +242,9 @@ describe("attaching to a host", () => {
     for (const token of [at.server.uiToken, at.agentToken]) expect(await bad(call(at, token, "POST", path, body))).toMatchObject(refused);
   });
 
-  it("refuses a signed call that names another host or comes from another site's page", async () => {
+  it("refuses a signed call sent to another address or from another site's page", async () => {
     const at = await start();
-    const { path, body } = local.attach({});
+    const { path, body } = local.attach(named(at.home));
     // `fetch` sets these two headers itself, so the call is made without it. A signature is good once, so each call has its own.
     const send = (headers: Record<string, string>) =>
       new Promise<{ status: number; result: Result<HostAttach> }>((done, reject) => {
@@ -241,30 +267,82 @@ describe("attaching to a host", () => {
     expect((await good(send({ host: here, origin: `http://${here}` }))).uiToken).toBe(at.server.uiToken);
   });
 
-  it("takes nothing but an empty object, and no more than a few kilobytes", async () => {
+  it("takes nothing but the host it means, and no more than a few kilobytes", async () => {
     const at = await start();
-    const { path } = local.attach({});
-    expect(await bad(signed(at, { path, body: { window: 2 } }))).toMatchObject({ status: 400, code: "usage" });
+    const { path } = local.attach(named(at.home));
+    for (const body of malformed(at.home)) expect(await bad(signed(at, { path, body })), JSON.stringify(body)).toMatchObject({ status: 400, code: "usage" });
     expect(await bad(signed(at, { path, body: { padding: "x".repeat(8 * 1024) } }))).toEqual({ status: 400, code: "usage", message: "the request body is over 4 KB" });
+  });
+
+  it("tells a caller that means another host that it is gone, and gives it no address or token", async () => {
+    const at = await start();
+    const { path } = local.attach(named(at.home));
+    // The whole answer is compared, so that nothing of this host comes with the refusal.
+    for (const [which, body] of others(at.home))
+      expect(await signed(at, { path, body }), which).toEqual({ status: 404, result: { ok: false, error: { code: "not_found", message: GONE.message } } });
+    // The same host still answers a caller that means it.
+    expect((await attach(at)).uiToken).toBe(at.server.uiToken);
   });
 });
 
 describe("stopping a host", () => {
   it("is unavailable from a server that no host process runs", async () => {
     const at = await start();
-    expect(await bad(shutdown(at, true))).toMatchObject({ status: 503, code: "unavailable" });
+    expect(await bad(shutdown(at, true))).toEqual({ status: 503, code: "unavailable", message: "This server stops with the app that runs it." });
+    // A caller that means another host isn't told what this one is.
+    for (const [which, other] of others(at.home)) expect(await bad(signed(at, local.shutdown({ ...other, force: true }))), which).toEqual(GONE);
     expect((await healthOf(at)).pid).toBe(process.pid);
   });
 
-  it("takes nothing but a force that is true or false, and stops nothing for anything else", async () => {
+  it("takes nothing but the host it means and a force that is true or false, and stops nothing for anything else", async () => {
     const at = await host();
     await at.server.service.idle();
-    const { path } = local.shutdown({});
-    for (const body of [{ force: true, now: true }, { when: "now" }, { force: "true" }, { force: 1 }, { force: null }])
-      expect(await bad(signed(at, { path, body })), JSON.stringify(body)).toMatchObject({ status: 400, code: "usage" });
+    const me = named(at.home);
+    const { path } = local.shutdown(me);
+    const [, other] = others(at.home)[0]!;
+    const bodies = [
+      ...malformed(at.home),
+      ...[{ force: true, now: true }, { when: "now" }, { force: "true" }, { force: 1 }, { force: null }].map((rest) => ({ ...me, ...rest })),
+      // A body that is wrong is called wrong, whichever host it names.
+      { ...other, force: true, now: true },
+      // What a caller sent before it had to say which host it meant.
+      { force: true },
+    ];
+    for (const body of bodies) expect(await bad(signed(at, { path, body })), JSON.stringify(body)).toMatchObject({ status: 400, code: "usage" });
     // A stop that had been accepted would turn this away, and it is the accepting that asks for the stop.
     expect((await healthOf(at)).pid).toBe(process.pid);
     expect(at.stops()).toBe(0);
+  });
+
+  it("stops nothing for a caller that means another host, forced or not, and then stops for one that means it", async () => {
+    const at = await host();
+    await at.server.service.idle();
+    for (const [which, other] of others(at.home))
+      for (const force of [undefined, false, true])
+        expect(await bad(signed(at, local.shutdown({ ...other, ...(force !== undefined && { force }) }))), `${which}, force ${force}`).toEqual(GONE);
+    // A stop that had been accepted would turn this away, and it is the accepting that asks for the stop.
+    expect((await healthOf(at)).pid).toBe(process.pid);
+    expect(at.stops()).toBe(0);
+
+    expect(await good(shutdown(at))).toEqual({ stopping: true });
+    await until(() => at.stops() === 1, "the stop");
+  });
+
+  it("says nothing about the work in hand to a caller that means another host", async () => {
+    const at = await host();
+    await writerReview(at, true);
+    for (const [which, other] of others(at.home)) {
+      // Whether this host is busy is for a caller that means it. One that forces the stop mustn't cut the writer off either.
+      expect(await bad(signed(at, local.shutdown(other))), which).toEqual(GONE);
+      expect(await bad(signed(at, local.shutdown({ ...other, force: true }))), which).toEqual(GONE);
+    }
+    expect(at.server.service.active()).toBe(true);
+    expect(at.stops()).toBe(0);
+    // The caller that means this host is the one told about the writer.
+    expect(await bad(shutdown(at))).toEqual({ status: 409, code: "invalid_action", message: STILL_WORKING });
+
+    expect(await good(shutdown(at, true))).toEqual({ stopping: true });
+    await until(() => at.stops() === 1, "the stop");
   });
 
   it("refuses while a writer works, unless it is forced", async () => {
@@ -311,6 +389,8 @@ describe("stopping a host", () => {
     expect(await bad(call(at, "", "GET", health().path))).toEqual(CLOSING);
     expect(await bad(ui(at, "GET", "/v1/ui/prefs"))).toEqual(CLOSING);
     expect(await bad(shutdown(at, true))).toEqual(CLOSING);
+    // Closing is said before a body is read, so a caller that means another host hears it too.
+    expect(await bad(signed(at, local.shutdown({ ...others(at.home)[0]![1], force: true })))).toEqual(CLOSING);
     expect((await fetch(`${at.url}/v1/ui/events`, { headers: { authorization: `Bearer ${at.server.uiToken}` } })).status).toBe(503);
     // A stop that doesn't hear its answer leave goes ahead a second after it was accepted. That one must not come as well.
     await pause(1500);
@@ -341,7 +421,7 @@ describe("stopping a host", () => {
     const started = bridge.started.length;
 
     // The stop's answer waits behind the stream, so the stop itself comes a second later. That is the gap a writer could start in.
-    const { path, body } = local.shutdown({});
+    const { path, body } = local.shutdown(named(at.home));
     const text = JSON.stringify(body);
     wire(at).socket.write(`${streamRequest(at)}${signedHead(at, { path, body })}Content-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`);
     // Its own answer can't be read, so that it was accepted shows in what everyone else is told.
@@ -372,7 +452,7 @@ describe("stopping a host", () => {
     const fromWindow = `POST /v1/ui/pick-folder HTTP/1.1\r\n${hostLine(at)}Authorization: Bearer ${at.server.uiToken}\r\nContent-Type: application/json\r\n`;
     // A signed call that has sent half its body, one that has sent none of it, and a window's call that has sent
     // half. Each ends its body there once the stop is accepted.
-    const callers = ([[signedHead(at, local.attach({})), "{"], [signedHead(at, local.attach({})), ""], [fromWindow, "{"]] as const).map(([head, sent]) => {
+    const callers = ([[signedHead(at, local.attach(named(at.home))), "{"], [signedHead(at, local.attach(named(at.home))), ""], [fromWindow, "{"]] as const).map(([head, sent]) => {
       const caller = wire(at);
       // The server says to go on once it has taken the request, so the stop below finds it waiting for its body.
       caller.socket.write(`${head}Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n${sent === "" ? "" : `${sent.length}\r\n${sent}\r\n`}`);
@@ -440,7 +520,7 @@ describe("stopping a host", () => {
       },
     });
     await at.server.service.idle();
-    const { path, body } = local.shutdown({});
+    const { path, body } = local.shutdown(named(at.home));
     const caller = new Worker(
       `const { workerData } = require("node:worker_threads");
       const arrived = new Int32Array(workerData.arrived);
@@ -468,7 +548,7 @@ describe("stopping a host", () => {
   it("stops within a second or so when its answer is queued behind a stream on the same connection", async () => {
     const at = await host();
     await at.server.service.idle();
-    const { path, body } = local.shutdown({});
+    const { path, body } = local.shutdown(named(at.home));
     const text = JSON.stringify(body);
     const address = `Host: 127.0.0.1:${at.server.port}\r\n`;
     const socket = connect(at.server.port, "127.0.0.1");
@@ -702,6 +782,287 @@ describe("one server for a home", () => {
   });
 });
 
+describe("the marker of a home that a server has", () => {
+  const MARKED = `private-host ${process.pid}`;
+  const marker = (home: string): string => readFileSync(join(home, "runtime-mode"), "utf8");
+  const plain = (home: string) => startServer({ home, bridge: new FakeRuntime(), trackerMs: 0, log: () => {} });
+  /** What a home holds beside the lock's file and the journal SQLite keeps with it while the lock is held. */
+  const beside = (home: string): string[] => readdirSync(home).filter((name) => !name.startsWith("host-lock.db")).sort();
+  /** Some process that is alive and isn't this one. */
+  const another = process.ppid;
+
+  /** A home that a server has had before, and that no server has now. */
+  async function usedHome(): Promise<string> {
+    const home = tempDir("review-home-");
+    await (await plain(home)).close();
+    return home;
+  }
+
+  /** A server that answers every question with `pid`, and with nothing at all for null. `onAsked` runs before each answer. */
+  async function answering(pid: number | null, onAsked = () => {}): Promise<{ readonly port: number; asked(): number }> {
+    let asked = 0;
+    const server = createHttpServer((_req, res) => {
+      asked += 1;
+      onAsked();
+      if (pid !== null) res.end(JSON.stringify({ ok: true, data: { pid } }));
+    });
+    opened.push(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+    return { port: (server.address() as AddressInfo).port, asked: () => asked };
+  }
+
+  /**
+   * A home whose `api.json` is stale, and an older app that comes up on it while a start asks after the server the file
+   * names: by the time that question is answered, the file names the older app. It answers with `pid`.
+   */
+  async function comesUpLate(home: string, pid: number | null) {
+    const name = (port: number) => writeApi(home, { port, agentToken: "agent", pid: another, version: "0.0.0", startedAt: new Date().toISOString() });
+    checkReviewHome(home, true);
+    const older = await answering(pid);
+    // Another program has the port of the server that is gone.
+    const stale = await answering(0, () => name(older.port));
+    name(stale.port);
+    return { older, stale };
+  }
+
+  it("names the server's process for as long as it has the home, and frees the home when it closes", async () => {
+    // Not even the folder is there yet.
+    const home = join(tempDir("review-home-"), "new");
+    for (const begin of [start, host]) {
+      const at = await begin({}, home);
+      // This is all that keeps out an app older than the host split: it takes a home whose marker reads exactly
+      // "private", and it looks at nothing else.
+      expect(marker(home)).not.toBe("private");
+      expect(marker(home)).toBe(MARKED);
+      await at.server.close();
+      expect(marker(home)).toBe("private");
+    }
+  });
+
+  it("frees the home when a start fails after it marked the home", async () => {
+    const home = tempDir("review-home-");
+    let seen = "";
+    const failing = startServer({
+      home,
+      bridge: new FakeRuntime(),
+      trackerMs: 0,
+      onSettings: () => {
+        seen = marker(home);
+        throw new Error("The window couldn't take the settings.");
+      },
+    });
+    await expect(failing).rejects.toThrow("The window couldn't take the settings.");
+    // The database was open by then, so the home was marked first.
+    expect(seen).toBe(MARKED);
+    expect(marker(home)).toBe("private");
+  });
+
+  it("frees the home when the stop comes during a start that had marked it", async () => {
+    const home = tempDir("review-home-");
+    const stop = new AbortController();
+    const reason = new Error("the start was stopped");
+    let seen = "";
+    const starting = startServer({
+      home,
+      bridge: new FakeRuntime(),
+      trackerMs: 0,
+      host: { idleMs: 0, stop: () => {}, signal: stop.signal },
+      onSettings: () => {
+        seen = marker(home);
+        stop.abort(reason);
+      },
+    });
+    await expect(starting).rejects.toBe(reason);
+    expect(seen).toBe(MARKED);
+    expect(marker(home)).toBe("private");
+  });
+
+  it("stays marked when a part of the close failed, and lets the next server have the home all the same", async () => {
+    const home = tempDir("review-home-");
+    const server = await startServer({
+      home,
+      bridge: new FakeRuntime(),
+      trackerMs: 0,
+      log: () => {},
+      advisory: () => ({
+        handle: async () => ok({}),
+        close: () => {
+          throw new Error("the advisory service broke");
+        },
+      }),
+    });
+    await expect(server.close()).rejects.toThrow("the advisory service broke");
+    // Something of that server may still be at work in the home, as after a crash, so an older app is kept out.
+    expect(marker(home)).toBe(MARKED);
+
+    const next = await start({}, home);
+    await next.server.close();
+    expect(marker(home)).toBe("private");
+  });
+
+  it("takes a home that a server left marked when it died, and frees it on closing", async () => {
+    const home = await usedHome();
+    writeFileSync(join(home, "runtime-mode"), `private-host ${another}`);
+    const at = await start({}, home);
+    expect(marker(home)).toBe(MARKED);
+    await at.server.close();
+    expect(marker(home)).toBe("private");
+  });
+
+  it("writes nothing to a home that isn't this runtime's, not even the lock's file", async () => {
+    const foreign: readonly (readonly [string, string])[] = [
+      // From before private profiles: a database or a running server, and no marker.
+      ["review.db", "legacy"],
+      ["api.json", "legacy"],
+      // Another runtime's marker, and markers that only look like this one's.
+      ["runtime-mode", "external"],
+      ["runtime-mode", ""],
+      ["runtime-mode", "private\n"],
+      ["runtime-mode", "private-host"],
+      ["runtime-mode", "private-host "],
+      ["runtime-mode", `private-host ${process.pid}\n`],
+      ["runtime-mode", `private-host ${process.pid} 2`],
+      ["runtime-mode", "private-host -1"],
+      ["runtime-mode", "private-host 1e3"],
+    ];
+    for (const [name, text] of foreign) {
+      const home = tempDir("review-home-");
+      writeFileSync(join(home, name), text);
+      await expect(plain(home), JSON.stringify(text)).rejects.toThrow("This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.");
+      expect(readdirSync(home)).toEqual([name]);
+      expect(readFileSync(join(home, name), "utf8")).toBe(text);
+    }
+  });
+
+  it("writes nothing when a retired runtime is asked for, to a new home or to a used one", async () => {
+    const fresh = join(tempDir("review-home-"), "new");
+    const used = await usedHome();
+    const before = readdirSync(used).sort();
+    vi.stubEnv("REVIEW_RUNTIME", "external");
+    for (const home of [fresh, used]) await expect(plain(home)).rejects.toThrow("revdoc uses its own runtime. Unset REVIEW_RUNTIME and try again.");
+    expect(existsSync(fresh)).toBe(false);
+    expect(readdirSync(used).sort()).toEqual(before);
+    expect(marker(used)).toBe("private");
+  });
+
+  it("names the one server that runs when two start at once on a new home", async () => {
+    const home = join(tempDir("review-home-"), "new");
+    const both = await Promise.allSettled([plain(home), plain(home)]);
+    const running = both.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
+    for (const server of running) opened.push(() => server.close());
+    expect(both.map((one) => one.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(both.find((one) => one.status === "rejected")?.reason).toMatchObject({ message: `revdoc is already running for this home (process ${process.pid}, port ${running[0]!.port}).` });
+    // The start that was refused has cleaned up by now, and it must not have freed the home under the other.
+    expect(marker(home)).toBe(MARKED);
+    await running[0]!.close();
+    expect(marker(home)).toBe("private");
+  });
+
+  it("writes nothing to a new home while another server holds its lock", async () => {
+    const home = tempDir("review-home-");
+    const held = await takeHostLock(home);
+    opened.push(() => held.release());
+    const stop = new AbortController();
+    const reason = new Error("the start was stopped");
+    const starting = startServer({ home, bridge: new FakeRuntime(), trackerMs: 0, host: { idleMs: 0, stop: () => {}, signal: stop.signal } });
+    starting.catch(() => {});
+    // Long enough for the start to have asked for the lock more than once.
+    await pause(500);
+    // A marker written here would be written over the one of the server that holds the lock.
+    expect(beside(home)).toEqual([]);
+    stop.abort(reason);
+    await expect(starting).rejects.toBe(reason);
+    expect(beside(home)).toEqual([]);
+  });
+
+  it("refuses a home that became another runtime's while the start waited for its lock", async () => {
+    const home = await usedHome();
+    const held = await takeHostLock(home);
+    opened.push(() => held.release());
+    const starting = plain(home);
+    starting.catch(() => {});
+    await pause(300);
+    // The folder was swapped for another runtime's while the server that had it was closing.
+    writeFileSync(join(home, "runtime-mode"), "external");
+    const before = beside(home);
+    held.release();
+    await expect(starting).rejects.toThrow("This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.");
+    expect(marker(home)).toBe("external");
+    expect(beside(home)).toEqual(before);
+  });
+
+  it("leaves a marker alone on closing when another server has marked the home since", async () => {
+    const at = await start();
+    // The home was moved away and a new one made at its path, which another host then took.
+    const theirs = `private-host ${another}`;
+    writeFileSync(join(at.home, "runtime-mode"), theirs);
+    await at.server.close();
+    expect(marker(at.home)).toBe(theirs);
+  });
+
+  // Windows doesn't let go of a folder whose files are open.
+  it.skipIf(process.platform === "win32")("closes without a failure when its home was deleted, and doesn't make the home again", async () => {
+    const at = await start();
+    rmSync(at.home, { recursive: true });
+    await at.server.close();
+    expect(existsSync(at.home)).toBe(false);
+  });
+
+  // Windows refuses to replace a file that a reader has open. Here the folder refuses it instead, for a moment.
+  it.skipIf(process.platform === "win32")("tries again when the marker can't be put in place at first", async () => {
+    const home = await usedHome();
+    // Left by a start that was cut off. It is written over, which a folder that takes no new files still allows.
+    writeFileSync(join(home, "runtime-mode.tmp"), "");
+    chmodSync(home, 0o555);
+    opened.push(() => chmodSync(home, 0o755));
+    const marking = markHomeServed(home);
+    await pause(120);
+    expect(marker(home)).toBe("private");
+    chmodSync(home, 0o755);
+    const free = await marking;
+    expect(marker(home)).toBe(MARKED);
+    await free();
+    expect(marker(home)).toBe("private");
+  });
+
+  it.skipIf(process.platform === "win32")("fails the start when the marker can't be put in place at all, and leaves the one that was there", async () => {
+    const home = await usedHome();
+    writeFileSync(join(home, "runtime-mode.tmp"), "");
+    chmodSync(home, 0o555);
+    opened.push(() => chmodSync(home, 0o755));
+    const started = performance.now();
+    await expect(markHomeServed(home)).rejects.toMatchObject({ code: "EACCES" });
+    // It gave the reader time to finish, and it didn't wait for ever.
+    expect(performance.now() - started).toBeGreaterThan(500);
+    expect(marker(home)).toBe("private");
+  });
+
+  it("finds a server that came up after the start first asked, and frees the home it had just marked", async () => {
+    const home = tempDir("review-home-");
+    const { older, stale } = await comesUpLate(home, another);
+
+    await expect(plain(home)).rejects.toThrow(`revdoc is already running for this home (process ${another}, port ${older.port}).`);
+    expect([stale.asked(), older.asked()]).toEqual([1, 1]);
+    expect(marker(home)).toBe("private");
+    // Nothing of the home was opened, and the older server's file still stands.
+    expect(readdirSync(home).sort()).toEqual(["api.json", "host-lock.db", "runtime-mode"]);
+    expect(readApi(home)?.port).toBe(older.port);
+  });
+
+  it("refuses a home whose server came up after the start first asked and is too busy to answer", async () => {
+    const home = tempDir("review-home-");
+    const { older, stale } = await comesUpLate(home, null);
+
+    await expect(plain(home)).rejects.toThrow("Another revdoc process has this home and isn't answering. Quit it, then try again.");
+    expect([stale.asked(), older.asked()]).toEqual([1, 1]);
+    expect(marker(home)).toBe("private");
+    expect(readdirSync(home).sort()).toEqual(["api.json", "host-lock.db", "runtime-mode"]);
+  });
+});
+
 describe("a host with nothing to do", () => {
   /**
    * A host that idles out after `IDLE_MS`, already kept from it by `keep`. A slow machine can let the host idle out
@@ -787,18 +1148,20 @@ describe("a host with nothing to do", () => {
   });
 
   it("stays while the body of a signed call is still arriving, and then answers the call", async () => {
-    const attaching = local.attach({});
-    const text = JSON.stringify(attaching.body);
-    const { at, held: caller } = await kept({}, async (at) => {
+    const { at, held } = await kept({}, async (at) => {
+      // Each start is another host, so the body is made for the one that was started.
+      const attaching = local.attach(named(at.home));
+      const text = JSON.stringify(attaching.body);
       const caller = wire(at);
       // The server says to go on once it has taken the request, and here it gets half the body with that.
       caller.socket.write(`${signedHead(at, attaching)}Content-Length: ${Buffer.byteLength(text)}\r\nExpect: 100-continue\r\n\r\n${text.slice(0, 1)}`);
       await until(() => caller.answer().includes("100 Continue"), "the server to take the request");
-      return caller;
+      return { caller, rest: text.slice(1) };
     });
+    const { caller } = held;
     await outlast();
     expect(at.stops()).toBe(0);
-    caller.socket.write(text.slice(1));
+    caller.socket.write(held.rest);
     await until(() => caller.answer().includes(`"uiToken":"${at.server.uiToken}"`), "the answer");
     expect(caller.answer()).toContain("HTTP/1.1 200");
     await until(() => at.stops() === 1, "the idle stop");

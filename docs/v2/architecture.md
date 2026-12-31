@@ -46,7 +46,7 @@ The review server runs in its own background process, the host. One host serves 
 
 `startServer` in `src/server/index.ts` is the one place a server is built. The host calls it, and tests call it directly.
 
-In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. Its stderr goes to `server.log` in the home. Nothing writes its stdout to disk, because the output could carry a token.
+In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. Its stderr goes to `server.log` in the home. It prints its address only to a terminal, because the address carries the UI token and any other stdout could be a log.
 
 `src/server/hostClient.ts` does not pass the caller's `ELECTRON_RUN_AS_NODE` or `T3CODE_THREAD_ID` on to the host or the window. An agent inside an Electron program such as T3 can hand `ELECTRON_RUN_AS_NODE` down, which would start the window as plain Node. The host and the window outlive the thread that launched them, so neither may pass for that thread. The host clears `ELECTRON_RUN_AS_NODE` from its own environment as it starts, so an Electron app that the host starts does not come up as plain Node either.
 
@@ -58,7 +58,11 @@ The host does not start at login, an installer does not stop it, and it does not
 
 A second server on the same home fails with an error that names the running one. That holds whenever the running server answers `/health`, whether or not it has the lock. An older app takes no lock, so a server that gets the lock still asks the server that `api.json` names.
 
-A holder that does not answer `/health` is starting or closing. The second server waits for the lock, a little longer than [a close may take](#when-the-host-stops), and then fails with an error that says another process has the home.
+A holder that does not answer `/health` is starting or closing. The second server waits for the lock, two seconds longer than [a close may take](#when-the-host-stops), and then fails with an error that says another process has the home.
+
+An app from before the host takes no lock. It opens a home only when `<home>/runtime-mode` reads exactly `private`. So a server that holds the lock writes `private-host <pid>` to that file, with its own process ID, before it opens `review.db`. A clean `close()` writes `private` back just before it releases the lock. The older app is therefore refused while a host runs, and stays refused after a host crashed or failed to close. A host that then runs on the home and stops cleanly lets the older app in again. Every build with a host accepts both values.
+
+A start also looks for an older app that is already there. It gives up when that app answers `/health`, or stays silent for the whole wait while its process lives. An older app that is quitting closes its port before its database, so a start waits up to 12 seconds for its process to go.
 
 ### Discovery
 
@@ -83,19 +87,23 @@ The CLI and the desktop find, start, attach to and stop a host only through `src
 
 | Function | What it does |
 | --- | --- |
-| `connectHost` | Finds the home's healthy server, or starts a host and waits for it. Concurrent starts wait behind `start.lock` in the home. With `start: false` it only looks. |
-| `attachHost` | Asks the host for the window's address and UI token. An older app's server has no such route, and the call fails with `unavailable`. |
-| `stopHost` | Asks the host to stop and waits for its process to go. It never asks a host that took the home after the caller read `api.json`. |
+| `connectHost` | Finds the home's healthy server, or starts a host and waits 20 seconds for it to answer. When the host is [closing](#when-the-host-stops), it first waits for that process to go, for as long as `stopHost` waits, and counts the 20 seconds from then. With `start: false` it only looks, and answers `not_found` at once when the host is closing. |
+| `attachHost` | Asks the host for the window's address and UI token. An older app's server has no such route, and the call fails with `unavailable`. A host that is not the one the caller found answers `not_found`. |
+| `stopHost` | Asks the host to stop and waits for its process to go, 17 seconds unless the caller names a time (`STOP_TIMEOUT_MS`). It waits for a host that is already closing and asks it nothing. It never asks a host that took the home after the caller read `api.json`, and answers success then, because the host it was given has gone. |
 | `openDesktop` | Opens the desktop app's window, which then attaches. |
+
+Callers that start a host at the same moment wait behind `start.lock` in the home, which holds its owner's process ID. A waiting caller takes the lock over when that process has gone, or has held the lock for longer than a start may take, and then starts the host itself. Two callers can both win in a narrow window, and the [single-instance lock](#single-instance) then decides which host serves the home.
 
 ### Local routes
 
-`src/core/http/local.ts` declares two routes under `/v1/local`, in the `local` access group. They are for programs on this machine that can read the home's `authoring.key`. Neither takes a bearer token. Each needs the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body. Attach sends an empty object, because the signature cannot cover a missing body.
+`src/core/http/local.ts` declares two routes under `/v1/local`, in the `local` access group. They are for programs on this machine that can read the home's `authoring.key`. Neither takes a bearer token. Each needs the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body.
 
 | Route | Body | Answers |
 | --- | --- | --- |
-| `POST /v1/local/attach` | `{}` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
-| `POST /v1/local/shutdown` | `{ force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while [work is active](#when-the-host-stops), unless `force` is set. |
+| `POST /v1/local/attach` | `{ pid: number; startedAt: string }` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
+| `POST /v1/local/shutdown` | `{ pid: number; startedAt: string; force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while [work is active](#when-the-host-stops), unless `force` is set. |
+
+Both bodies name the host the caller means, with the `pid` and `startedAt` of the `api.json` it read. One host can end and the next take its port between that read and the call, and the home's key signs a call to either. A host whose own process ID or start time differs answers `not_found` with `That host is no longer running here.` and does nothing else, `force` or not. Both fields are required. A body without them is a usage error, and so is one with any other field.
 
 Every attach answers the same UI token for the life of the host. A server that a test builds with `startServer` is no host. It answers the shutdown route with `unavailable`, because it stops with the process that runs it.
 
@@ -112,13 +120,13 @@ Work is active while a stop would cut off an agent or a test run, or might. That
 
 A close runs in this order.
 
-1. The host answers every request from here on with `unavailable`, ends the event streams and cuts the open connections.
+1. The host answers every request from here on with status 503 and `unavailable`, `/health` included. It ends the event streams and cuts the open connections.
 2. It closes the service and the private runtime.
 3. It lets go of the port, then of the lock, and exits.
 
-The host keeps its port until step 3, because a window sends what the user wrote to that address, and no other program may get it. A client that finds no healthy server during a close starts a new host, and the new host [waits for the lock](#single-instance).
+The host keeps its port until step 3, because a window sends what the user wrote to that address, and no other program may get it. A client that finds the host closing [waits for its process to go](#host-client) before it starts another. A host that starts beside a closing one all the same [waits for the lock](#single-instance).
 
-A close may take at most 14 seconds (`CLOSE_LIMIT_MS` in `src/server/index.ts`). After that the host ends its process with an error, so a close that hangs cannot keep the home from the next host. A stop that comes while the host is still starting ends the start where it can, and a start that ends this way writes no `api.json`.
+A close may take at most 15 seconds (`HOST_CLOSE_MS` in `src/server/hostTimes.ts`). After that the host ends its process with an error, so a close that hangs cannot keep the home from the next host. A host that waits for the lock and a client that waits for a stop take the same number and wait two seconds longer, because a stop's own answer can take up to a second to leave before the close begins. A stop that comes while the host is still starting ends the start where it can, and a start that ends this way writes no `api.json`.
 
 ### Desktop
 
@@ -137,10 +145,11 @@ A close may take at most 14 seconds (`CLOSE_LIMIT_MS` in `src/server/index.ts`).
 
 A command connects through `connectHost`, which starts the host when none is running and opens no window. The two exceptions are `review host status` and `review host stop`, which only look for a host.
 
-- **`review handoff` and `review new`.** Each also opens the desktop window when `/health` reports no clients. Set `REVIEW_APP=headless` to keep the window closed.
-- **`review host status`.** Reports the home's host and whether a window is open on it. For a server that an older app runs, it says so.
+- **`review handoff` and `review new`.** Each also opens the desktop window when the server is a host and its `/health` reports no clients. Set `REVIEW_APP=headless` to keep the window closed.
+- **`review host status`.** Reports the home's host and whether a window is open on it. For a host that is closing, it says so, and its JSON is `{ running: false, closing: true, home, pid }`. For a server that an older app runs, it says so.
 - **`review host start`.** Starts the host with no window, or reports the one that is running.
-- **`review host stop [--force]`.** Asks the host to stop and waits for its process to go. With no host running it succeeds. The host refuses while work is active, unless you pass `--force`.
+- **`review host stop [--force]`.** Asks the host to stop and waits for its process to go. It waits the same way for a host that is already closing. With no host running it succeeds. The host refuses while work is active, unless you pass `--force`.
+- **A writer's session.** `review host start` and `review host stop` fail with `invalid_action` when `REVIEW_MANAGED` or `REVIEW_WRITER_TOKEN` is set, before the command looks for a host. One writer could otherwise stop the host under every other review. `review host status` still answers.
 - **An older server.** A server that an older app runs on the home still works for every command that existed before the host, because the agent routes are unchanged. `review host stop` fails on it and says to quit that app.
 
 ### Verification

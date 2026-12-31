@@ -380,28 +380,36 @@ export function contextLines(c: AgentContext): string[] {
   ];
 }
 
-/** What `review host status` answers. `host` is false for an older app that serves the home from its own window. */
+/** A server that is serving the home. `host` is false for an older app that serves the home from its own window. */
+export type HostRunning = { readonly running: true; readonly home: string; readonly host: boolean; readonly pid: number; readonly port: number; readonly version: string; readonly build: string | null; readonly clients: number | null; readonly startedAt: string };
+
+/**
+ * What `review host status` answers. A closing host was told to stop. It serves nothing, and it holds the home until
+ * its process has gone. It is not running, so whatever reads `running` alone reads what it read before, and only such
+ * a host has `closing`.
+ */
 export type HostStatus =
   | { readonly running: false; readonly home: string }
-  | { readonly running: true; readonly home: string; readonly host: boolean; readonly pid: number; readonly port: number; readonly version: string; readonly build: string | null; readonly clients: number | null; readonly startedAt: string };
+  | { readonly running: false; readonly closing: true; readonly home: string; readonly pid: number }
+  | HostRunning;
 
 /** What `review host stop` answers. Nothing running is a stop that found nothing to do, not a failure. */
 export type HostStop = { readonly stopped: false; readonly pid: null } | { readonly stopped: true; readonly pid: number };
 
 const HOST_NOT_RUNNING = "revdoc's host is not running.";
 
-const hostFacts = (s: Extract<HostStatus, { running: true }>): string => `pid ${s.pid}, port ${s.port}, build ${s.build ?? "unknown"}`;
+const hostFacts = (s: HostRunning): string => `pid ${s.pid}, port ${s.port}, build ${s.build ?? "unknown"}`;
 
 /** What `review host status` says. An older server counts no windows, so nothing is said of them. */
 export function hostStatusLines(s: HostStatus): string[] {
-  if (!s.running) return [HOST_NOT_RUNNING];
+  if (!s.running) return ["closing" in s ? `revdoc's host is closing: pid ${s.pid}.` : HOST_NOT_RUNNING];
   if (!s.host) return [`An older revdoc app is serving this home from its own window: pid ${s.pid}, port ${s.port}.`];
   return [`revdoc's host is running: ${hostFacts(s)}.`, ...(s.clients === null ? [] : [s.clients > 0 ? "A window is open on it." : "No window is open on it."])];
 }
 
-/** What `review host start` says: the host it started, or what was running already. */
-export function hostStartLines(s: HostStatus & { readonly started: boolean }): string[] {
-  return s.running && s.started ? [`started revdoc's host: ${hostFacts(s)}.`] : hostStatusLines(s);
+/** What `review host start` says: the host it started, or what was running already. A start ends with a server that is serving the home, or in a failure. */
+export function hostStartLines(s: HostRunning & { readonly started: boolean }): string[] {
+  return s.started ? [`started revdoc's host: ${hostFacts(s)}.`] : hostStatusLines(s);
 }
 
 export function hostStopLines(s: HostStop): string[] {
