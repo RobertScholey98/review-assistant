@@ -181,7 +181,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const clearAfterSuccess = useCallback(() => setNotice(at => at === rawNotice ? null : at), [rawNotice]);
   const clearReceipt = useCallback((id: ReviewId) => setNotice(n => n?.review === id ? null : n), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
-  useUnsaved(rawNotice?.unsaved === true);
+  useUnsaved(standing.some((n) => n.unsaved === true));
   useEffect(() => {
     const ms = rawNotice?.ms ?? (rawNotice?.tone === "success" ? 5000 : null);
     if (ms === null) return;
@@ -193,6 +193,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // Completion messages outlive a keyed workspace. Keep one per absent review,
   // without keeping any callbacks bound to a retired page.
   const pendingOutcomes = useRef(new Map<ReviewId, Notice>());
+  // A failure that waits there is one the user hasn't seen, and it goes with the page.
+  useEffect(() => onDesktopClose(async () => [...pendingOutcomes.current.values()].every((n) => n.tone === "success" || n.tone === "info")), []);
   const activeReview = useRef<ReviewId | null>(null);
   useLayoutEffect(() => {
     activeReview.current = reviewId;
@@ -249,7 +251,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       if (ticket.current !== asked) return;
       const pending = resumeDrafts(memory);
       if (pending) {
-        showNotice({ title: "Learn closed before the conversation started", detail: pending, unsaved: true });
+        setStanding((all) => [...all, { title: "Learn closed before the conversation started", detail: pending, unsaved: true }]);
         memory.patch({ startingDive: null });
       }
       const top = find("[data-page-scroll]")?.scrollTop;
@@ -379,6 +381,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         const remaining = new Set(reviews.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
+          pendingOutcomes.current.delete(row.id);
           store.forget(row.id);
           if (row.id === current.current) home();
         }
@@ -490,7 +493,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       const words = takeDrafts(id);
       const comments = takeCommentDrafts(id);
       const left = [...words, ...comments];
-      if (left.length > 0) setNotice({ title: comments.length > 0 ? SETTLED_TITLE : ENDED_TITLE, detail: left.join("\n"), unsaved: true });
+      // Standing, since the next notice would take the only copy with it.
+      if (left.length > 0) setStanding((all) => [...all, { title: comments.length > 0 ? SETTLED_TITLE : ENDED_TITLE, detail: left.join("\n"), unsaved: true }]);
       void refreshList();
       if (id === current.current) setRevision((r) => r + 1);
     },
@@ -551,7 +555,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     >
       {standing.map((n) => {
         const copy = privateNotice(n);
-        return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
+        return <Toast key={n.title + "\n" + n.detail} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
       })}
     </ToastStack>
   );
