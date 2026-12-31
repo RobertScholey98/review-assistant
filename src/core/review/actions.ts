@@ -36,12 +36,13 @@ import type { ChangePlanning } from "./planning";
 import type { ReviewFixes } from "./fixes";
 import type { ReviewViews } from "./views";
 import type { ReviewApprovals } from "./approvals";
+import type { Origin } from "../sync/client";
 
 type ByKind = { [A in UserAction as A["kind"]]: A };
 type Kind = keyof ByKind;
 type Outcome = Result<null | ApprovalUndo | FixAccepted>;
 type Handlers = {
-  [K in Kind]: (review: ReviewSummary, project: ProjectRow, action: ByKind[K]) => Outcome | Promise<Outcome>;
+  [K in Kind]: (review: ReviewSummary, project: ProjectRow, action: ByKind[K], origin?: Origin) => Outcome | Promise<Outcome>;
 };
 
 type Host = {
@@ -76,10 +77,10 @@ export class ReviewActions {
    * that overtook another there would write over what the other was about to decide. A `check` writes nothing, so it
    * runs at once and waits in no queue, and a slow git never keeps a write waiting behind it.
    */
-  async act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>> {
+  async act(id: ReviewId, action: UserAction, origin?: Origin): Promise<Result<ReviewView>> {
     const run = async () => {
       const found = this.#ctx.found(id);
-      return found === null ? this.#ctx.missing(id) : this.#dispatch(found.review, found.project, action);
+      return found === null ? this.#ctx.missing(id) : this.#dispatch(found.review, found.project, action, origin);
     };
     const done = await (action.kind === "check" ? run() : this.#ctx.inTurn(id, run));
     if (!done.ok) return done;
@@ -95,7 +96,7 @@ export class ReviewActions {
       ? ok({ ...view.data, justApproved: { item, expected } }) : view;
   }
 
-  async #dispatch<K extends Kind>(review: ReviewSummary, project: ProjectRow, action: ByKind[K] & { kind: K }): Promise<Outcome> {
+  async #dispatch<K extends Kind>(review: ReviewSummary, project: ProjectRow, action: ByKind[K] & { kind: K }, origin?: Origin): Promise<Outcome> {
     const { id } = review;
     if (!Object.hasOwn(this.#handlers, action.kind)) return fail("invalid_action", "Unknown review action.");
     if (review.settledAt !== null && !ALLOWED_WHEN_SETTLED[action.kind]) return fail("invalid_action", SETTLED_REFUSAL);
@@ -104,12 +105,12 @@ export class ReviewActions {
       if (action.kind === "send_round" || action.kind === "retry_round")
         return fail("invalid_action", "This review is read-only. Copy your proposed feedback for the author.");
     }
-    return this.#handlers[action.kind](review, project, action);
+    return this.#handlers[action.kind](review, project, action, origin);
   }
 
   readonly #handlers: Handlers = {
-    approve: (review, project, action) => this.#host.approvals.approve(review, project, action),
-    unapprove: (review, project, action) => this.#host.approvals.unapprove(review, project, action),
+    approve: (review, project, action, origin) => this.#host.approvals.approve(review, project, action, origin),
+    unapprove: (review, project, action, origin) => this.#host.approvals.unapprove(review, project, action, origin),
 
     retry_start: (review, project, action) => this.#host.writers.retryStart(review, project, action.thread),
     close_thread: ({ id }, _, action) => this.#host.writers.closeThread(id, action.thread),

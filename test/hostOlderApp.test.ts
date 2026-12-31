@@ -43,6 +43,8 @@ if (missing !== null) console.warn(missing);
 /** What the older app says of a home whose marker doesn't read exactly `private`. */
 const REFUSAL = "This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.";
 const NOT_ANSWERING = "Another revdoc process has this home and isn't answering. Quit it, then try again.";
+/** What the older app says of a database that a later build has brought up to date. */
+const NEWER_DATA = /review\.db was written by a newer revdoc\. Its data is at version \d+, and this build reads up to version 19\./;
 
 const marker = (home: string): string => readFileSync(join(home, "runtime-mode"), "utf8");
 
@@ -88,6 +90,20 @@ describe.skipIf(missing !== null)("an app from before the host split", () => {
     expect(older.stdout).toBe("");
   }
 
+  /**
+   * The home is free, and the older server still gives up: the host brought the database up to date, and the older
+   * server reads none of what was added. It says so and writes nothing over the host's files.
+   */
+  async function olderOutdated(home: string): Promise<void> {
+    const files = [apiFile(home), join(home, "authoring.key"), join(home, "runtime-mode")];
+    const before = files.map((file) => readFileSync(file));
+    const older = startOlder(home);
+    expect(await ended(older)).toBe(1);
+    expect(older.stderr).toMatch(NEWER_DATA);
+    expect(older.stdout).toBe("");
+    expect(files.map((file) => readFileSync(file))).toEqual(before);
+  }
+
   /** Stops a host through the signed route, which is the clean stop that Windows has too. */
   async function stop(host: Host): Promise<void> {
     const api = await found(host);
@@ -109,13 +125,14 @@ describe.skipIf(missing !== null)("an app from before the host split", () => {
     expect(await healthOf(api.port)).toMatchObject({ ok: true, data: { pid: host.child.pid } });
   }, 60_000);
 
-  it("starts on a home whose host has stopped cleanly", async () => {
+  it("can't read a home whose host has stopped cleanly, because the host brought its data up to date", async () => {
     const home = tempDir("review-host-");
     await stop(startHost(home));
-    await olderUp(home);
+    expect(marker(home)).toBe("private");
+    await olderOutdated(home);
   }, 60_000);
 
-  it("is refused a home whose host was killed, until a host has run there and stopped cleanly", async () => {
+  it("is refused a home whose host was killed, and once a host has stopped cleanly there it is refused only for the newer data", async () => {
     const home = tempDir("review-host-");
     const killed = startHost(home);
     await found(killed);
@@ -125,7 +142,7 @@ describe.skipIf(missing !== null)("an app from before the host split", () => {
     await olderRefused(home);
 
     await stop(startHost(home));
-    await olderUp(home);
+    await olderOutdated(home);
   }, 60_000);
 
   it("keeps its home when a host starts beside it, which gives up and names it", async () => {

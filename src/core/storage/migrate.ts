@@ -4,9 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { coordinationMigrations } from "../coordination/schema";
 import { VERIFICATION_SCHEMA } from "../verification/schema";
 import { REQUEST_SCHEMA } from "../requests/schema";
+import { EVENT_SCHEMA } from "../sync/eventSchema";
+import { OPERATION_SCHEMA } from "../sync/operationSchema";
+import { RECORD_SCHEMA } from "../sync/recordSchema";
 import { reviewMigrations } from "./reviewSchema";
-
-type Migration = string | ((db: DatabaseSync) => void);
+import type { Migration } from "./step";
 
 // All features share user_version from 18 onward. Keep published steps in their original order.
 const updates: readonly Migration[] = [
@@ -14,6 +16,10 @@ const updates: readonly Migration[] = [
   // dispatch it again, so they must refuse to open this database.
   "-- Withdrawal events in review_private",
   REQUEST_SCHEMA,
+  // 20 to 22. What a second client needs: each step lives beside the code that owns it.
+  EVENT_SCHEMA,
+  OPERATION_SCHEMA,
+  RECORD_SCHEMA,
 ];
 const latest = reviewMigrations.length + updates.length;
 

@@ -4,6 +4,7 @@ import { SETTLED_REFUSAL } from "../conversation";
 import { fail, ok, type WorkspaceMark, type Result, type ReviewId } from "../types";
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
+import type { Origin } from "../sync/client";
 
 /** Stores navigation and validates reading marks against the current comparison. */
 export class WorkspaceMarks {
@@ -41,7 +42,7 @@ export class WorkspaceMarks {
     return ok(await this.#coverage.workspace(found.project.repoPath, id, live, this.#ctx.store.workspace(id)));
   }
 
-  async mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>> {
+  async mark(id: ReviewId, mark: WorkspaceMark, _origin?: Origin): Promise<Result<WorkspaceMark>> {
     return this.#ctx.inTurn(id, async (): Promise<Result<WorkspaceMark>> => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);

@@ -7,6 +7,7 @@ import { fingerprint } from "../git";
 import type { ProjectRow } from "../store";
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
+import type { Origin } from "../sync/client";
 
 type Host = {
   readonly asks: Pick<Asks, "clarification" | "status">;
@@ -31,7 +32,7 @@ export class ReviewApprovals {
     this.#recentApprovals.delete(id);
   }
 
-  async approve(review: ReviewSummary, project: ProjectRow, action: Extract<UserAction, { kind: "approve" }>): Promise<Result<ApprovalUndo | null>> {
+  async approve(review: ReviewSummary, project: ProjectRow, action: Extract<UserAction, { kind: "approve" }>, _origin?: Origin): Promise<Result<ApprovalUndo | null>> {
     const id = review.id;
     const row = this.#ctx.store.item(id, action.item);
     if (row === null) return fail("not_found", `review ${id} has no item ${action.item}`);
@@ -102,7 +103,7 @@ export class ReviewApprovals {
     return ok(undo);
   }
 
-  async unapprove(review: ReviewSummary, project: ProjectRow, action: Extract<UserAction, { kind: "unapprove" }>): Promise<Result<null>> {
+  async unapprove(review: ReviewSummary, project: ProjectRow, action: Extract<UserAction, { kind: "unapprove" }>, _origin?: Origin): Promise<Result<null>> {
     const id = review.id;
     const live = await this.#reads.liveOf(review, project, true);
     const row = this.#ctx.store.item(id, action.item);

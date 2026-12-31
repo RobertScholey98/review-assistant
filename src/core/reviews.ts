@@ -86,6 +86,7 @@ import { ReviewActions } from "./review/actions";
 import { ReviewViews } from "./review/views";
 import { ReviewIndex } from "./review/listings";
 import { ReviewApprovals } from "./review/approvals";
+import type { Origin } from "./sync/client";
 
 export type { ReviewsEvent, ReviewsOptions } from "./review/context";
 
@@ -414,8 +415,8 @@ export class Reviews {
     return this.#views.item(id, itemId);
   }
 
-  act(id: ReviewId, action: UserAction): Promise<Result<ReviewView>> {
-    return this.#actions.act(id, action);
+  act(id: ReviewId, action: UserAction, origin?: Origin): Promise<Result<ReviewView>> {
+    return this.#actions.act(id, action, origin);
   }
 
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>> {
@@ -684,8 +685,8 @@ export class Reviews {
     return this.#workspace.workspace(id);
   }
 
-  mark(id: ReviewId, mark: WorkspaceMark): Promise<Result<WorkspaceMark>> {
-    return this.#workspace.mark(id, mark);
+  mark(id: ReviewId, mark: WorkspaceMark, origin?: Origin): Promise<Result<WorkspaceMark>> {
+    return this.#workspace.mark(id, mark, origin);
   }
 
   fixPreview(id: ReviewId, chain: ChainN): Promise<Result<FixPreview>> {
