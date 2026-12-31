@@ -55,6 +55,12 @@ const WORKING = new Set(["starting", "preparing", "running"]);
 const CONFIRM_MS = 15_000;
 /** What the runtime says of a run whose session has stopped: it came out, it is still under way, or nothing can be told. */
 type Outcome = "over" | "open" | "lost";
+/**
+ * How long a session that may be at work, and that nothing here can name or ask after, counts as active. Not for ever:
+ * most starts that fail never began, and no reading could ever clear it. A writer that does run calls the `review`
+ * command, and each call counts as use of the host.
+ */
+const DOUBT_MS = 60 * 60_000;
 const LOST = "The session stopped, but the runtime can't say how its last run ended.";
 const CHECK = "Check that nothing is still writing in its checkout, then release it in Work.";
 
@@ -78,6 +84,8 @@ export class ReviewSessions {
   readonly #connection = new Map<ThreadId, "connected" | "offline">();
   /** How many starts and sends are on their way to the runtime. Each may begin a run before any row here says so. */
   #inFlight = 0;
+  /** Until when, on `performance.now()`, a session may be at work that no row is watched for and no lease stands for. */
+  #doubtUntil = 0;
   #polling = false;
 
   constructor(host: Host) {
@@ -197,6 +205,8 @@ export class ReviewSessions {
 
   /** `fix` is the assignment this is sent for. Any other session that may write is refused while its checkout has a writer. */
   async start(id: ReviewId, input: StartInput & { threadEpoch?: number; roundKind?: RoundKind; autoApprove?: boolean }, fix?: Covered): Promise<StartResult> {
+    // Closing stops the runtime. A session started now would be cut off before anything here had written that it began.
+    if (this.#host.closed()) return { kind: "failed", error: CLOSING };
     if (input.agent?.access === "write" && this.#host.writerAccess?.(id) === false)
       return { kind: "failed", error: "This agent cannot be started. Check project write access or choose Ask first." };
     const chosen = !fix && input.agent ? { ok: true as const, data: input.agent } : this.#writer(id, fix);
@@ -226,6 +236,8 @@ export class ReviewSessions {
       if (result.kind === "failed") {
         if (lease !== null && neverSent(result.error)) this.#book.endSession(lease.id, result.error);
         else if (lease !== null) this.#book.moveSession(lease.id, { state: "unknown" }, `${safeText(result.error)}. A session may have started that the app doesn't know of.`);
+        // With no lease to say so, and no thread to ask after, only the time keeps the app from closing on it.
+        else if (!neverSent(result.error)) this.#doubt();
         return result;
       }
       const run = result.run ?? null;
@@ -245,6 +257,8 @@ export class ReviewSessions {
 
   /** `fix` is the assignment this is sent for. A session may be sent more while it still works, since it takes its messages in turn. */
   async send(id: ReviewId, thread: ThreadId, message: string, fix?: Covered, roundKind?: RoundKind): Promise<SendResult> {
+    // As for a start. It is asked first, since a closed service reads no row, which would read as a session that is gone.
+    if (this.#host.closed()) return { kind: "failed", error: CLOSING };
     const before = this.#read(id, sessionKey(id, thread));
     // A thread attached by an earlier version or a handoff has no proven owner, model or access.
     // The caller starts a fresh session with the same contextual request in this case.
@@ -288,6 +302,8 @@ export class ReviewSessions {
       }
       const latest = this.#read(id, before.view.key);
       if (latest) this.#save(id, { ...latest, unsure: true });
+      // The run that took the message, if one did, has no name to watch it by, and this session holds no lease.
+      this.#doubt();
       return { kind: "failed", error: `${safeText(result.error)}. The session may still have the message, so check it before you send it again.` };
     }
     const { checkout } = before;
@@ -405,13 +421,20 @@ export class ReviewSessions {
     }
   }
 
+  /** A session may be at work from now on that nothing here can look up, so only time can end the doubt. */
+  #doubt() {
+    this.#doubtUntil = performance.now() + DOUBT_MS;
+  }
+
   /**
    * Whether closing the app would cut off a session, or may: one a start or a send is on its way to, or one whose run
    * has not been read to its end, so it may be at work, waiting on the user or out of reach. A read-only session holds
-   * no checkout, so nothing else knows that it runs.
+   * no checkout, so nothing else knows that it runs. For an hour it also counts a session that may be at work with
+   * nothing to show it: a start or a message whose reply was lost, or a stopped session the readings gave up on, when
+   * no lease stands for it.
    */
   active(): boolean {
-    return this.#inFlight > 0 || this.#watching.size > 0;
+    return this.#inFlight > 0 || this.#watching.size > 0 || performance.now() < this.#doubtUntil;
   }
 
   async #status(thread: ThreadId): Promise<StatusResult> {
@@ -813,7 +836,11 @@ export class ReviewSessions {
               watching = false;
               status = "unknown";
               // The lease speaks for a session that holds a checkout, until the user releases it.
-              if (!held) error = LOST;
+              if (!held) {
+                error = LOST;
+                // The runtime may still carry the run on by itself minutes from now, and nothing will be reading.
+                this.#doubt();
+              }
             } else if (row.run && !result.status.latestRunId) status = "starting";
             else if (held || outcome !== "over") status = "running";
             else {

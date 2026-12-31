@@ -6,7 +6,8 @@
 import type { AgentRuntime } from "../agentRuntime";
 import { randomBytes } from "node:crypto";
 import { safeText } from "../bridge/session";
-import { fail, ok, reason, type AgentChoice, type Result, type ThreadId } from "../types";
+import { neverSent } from "../coordination/types";
+import { fail, ok, reason, type AgentChoice, type Result, type StartResult, type ThreadId } from "../types";
 import { parseSetup, plainReason, suggestMessage, type SetupFacts, type SetupRun } from "./suggest";
 
 /** How long a run may take. A runtime that stopped answering reads as a run still under way, which must end some time. */
@@ -35,6 +36,8 @@ export class SetupRuns {
   readonly #host: SetupRunsHost;
   /** The last run of each checkout, by its folder. */
   readonly #jobs = new Map<string, Job>();
+  /** When the last run began whose start failed without saying whether the runtime took it. It may be at work, and nothing can stop it. */
+  #unsure: number | null = null;
 
   constructor(host: SetupRunsHost) {
     this.#host = host;
@@ -70,9 +73,13 @@ export class SetupRuns {
     if (job.state.kind === "working" && job.session) this.#host.track(this.#stop(job.session));
   }
 
-  /** Whether a run is still at work. One past its limit is over, though nothing has asked for its answer since to say so. */
+  /**
+   * Whether a run is still at work, or may be: one whose start failed without saying whether it got through counts
+   * until its limit as well. One past its limit is over, though nothing has asked for its answer since to say so.
+   */
   active(): boolean {
     const now = this.#host.now();
+    if (this.#unsure !== null && now - this.#unsure <= LIMIT_MS) return true;
     return [...this.#jobs.values()].some(job => job.state.kind === "working" && now - job.began <= LIMIT_MS);
   }
 
@@ -99,8 +106,15 @@ export class SetupRuns {
   }
 
   async #launch(job: Job, facts: () => SetupFacts): Promise<void> {
-    const started = await this.#host.bridge.start({ agent: job.agent, cwd: job.folder, worktree: null, title: "Suggest project setup", message: suggestMessage(facts()) });
-    if (started.kind === "failed") return this.#failed(job, started.error);
+    const message = suggestMessage(facts());
+    // A start that breaks off may have got through as well as one that answers with a failure.
+    const started = await this.#host.bridge.start({ agent: job.agent, cwd: job.folder, worktree: null, title: "Suggest project setup", message })
+      .catch((e: unknown): StartResult => ({ kind: "failed", error: reason(e) }));
+    if (started.kind === "failed") {
+      // Kept apart from the job, which the next run in its folder replaces.
+      if (!neverSent(started.error)) this.#unsure = Math.max(this.#unsure ?? 0, job.began);
+      return this.#failed(job, started.error);
+    }
     const session = started.run ? { thread: started.thread, run: started.run } : null;
     if (!this.#awaited(job)) return session ? this.#stop(session) : undefined;
     if (!session) return this.#failed(job, "the runtime didn't name its run.");

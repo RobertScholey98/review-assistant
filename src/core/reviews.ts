@@ -119,6 +119,8 @@ export class Reviews {
   readonly #fixes: ReviewFixes;
   readonly #feedback: ReviewFeedback;
   readonly #publication: ReviewPublication;
+  /** The one close, which a signal, a route and an idle exit may each ask for. */
+  #closing: Promise<void> | null = null;
 
   private constructor(options: ReviewsOptions) {
     this.#ctx = new ReviewContext(options);
@@ -326,28 +328,62 @@ export class Reviews {
   static open(options: ReviewsOptions): Reviews {
     mkdirSync(options.blobsDir, { recursive: true });
     const service = new Reviews(options);
-    service.#ctx.store.runHistory.recoverInterrupted();
-    for (const row of service.#ctx.store.threadsInState("starting")) service.#ctx.store.updateThread(row.review, row.n, { state: "start_failed", error: CLOSED_BEFORE_START });
-    // A thread closed while it was starting is such a start too. Every answer T3 gives is written down as an id or an
-    // error, so a closed row with neither never had one. It stays closed, and the note shows once the user reopens it.
-    for (const row of service.#ctx.store.threadsInState("closed")) {
-      if (row.threadId === null && row.error === null) service.#ctx.store.updateThread(row.review, row.n, { error: CLOSED_BEFORE_START });
+    try {
+      service.#ctx.store.runHistory.recoverInterrupted();
+      for (const row of service.#ctx.store.threadsInState("starting")) service.#ctx.store.updateThread(row.review, row.n, { state: "start_failed", error: CLOSED_BEFORE_START });
+      // A thread closed while it was starting is such a start too. Every answer T3 gives is written down as an id or an
+      // error, so a closed row with neither never had one. It stays closed, and the note shows once the user reopens it.
+      for (const row of service.#ctx.store.threadsInState("closed")) {
+        if (row.threadId === null && row.error === null) service.#ctx.store.updateThread(row.review, row.n, { error: CLOSED_BEFORE_START });
+      }
+      service.#rounds.reopen();
+      service.#asks.reopen();
+      service.#learn.reopen();
+      service.#ctx.track(service.#source.sweep().catch((e: unknown) => service.#ctx.log(`old source copies weren't cleared: ${reason(e)}`)), true);
+      return service;
+    } catch (e) {
+      // The caller never gets the service, so nothing else could close the store. Its own failure is the one to tell of.
+      void service.close().catch(() => undefined);
+      throw e;
     }
-    service.#rounds.reopen();
-    service.#asks.reopen();
-    service.#learn.reopen();
-    service.#ctx.track(service.#source.sweep().catch((e: unknown) => service.#ctx.log(`old source copies weren't cleared: ${reason(e)}`)), true);
-    return service;
   }
 
   get advisory() { return this.#ctx.advisory; }
 
+  /**
+   * Starts nothing more. From the call on, everything that asks whether the service has closed reads yes, exactly as
+   * during a close, but the store stays open until `close`. The host calls it in the tick that decides to stop, so
+   * nothing begins between the decision and the close. It may be called twice, and `active` is false after it.
+   */
+  halt(): void {
+    this.#ctx.halt();
+  }
+
+  /** Closes every part, whichever of them fail, and then rejects with the first failure. Every call gives the same promise. */
   close(): Promise<void> {
-    if (this.#ctx.closed) return this.#verification.close();
-    this.#ctx.close();
-    const ended = Promise.all([this.#verification.close(), this.#projects.close(), this.#source.close(), this.#planning.close()]).then(() => {});
-    this.#ctx.store.close();
-    return ended;
+    this.#closing ??= this.#closeAll();
+    return this.#closing;
+  }
+
+  /** Not `async`: the store must be closed by the time this returns, as callers have always been able to rely on. */
+  #closeAll(): Promise<void> {
+    const failures: unknown[] = [];
+    const attempt = <T>(part: () => T): T | undefined => {
+      try {
+        return part();
+      } catch (e) {
+        failures.push(e);
+        return undefined;
+      }
+    };
+    this.halt();
+    attempt(() => this.#ctx.close());
+    const parts = [() => this.#verification.close(), () => this.#projects.close(), () => this.#source.close(), () => this.#planning.close()].map((part) => attempt<Promise<unknown>>(part));
+    attempt(() => this.#ctx.store.close());
+    return Promise.allSettled(parts).then((settled) => {
+      for (const part of settled) if (part.status === "rejected") failures.push(part.reason);
+      if (failures.length > 0) throw failures[0];
+    });
   }
 
   home(archive?: V1Archive): Promise<Result<HomeReviews>> {
@@ -482,11 +518,14 @@ export class Reviews {
   /**
    * Whether stopping now would cut off an agent or a test run, or may. The host asks before it stops, and before it
    * exits for want of anything to do. Work counts from the moment it is accepted until its run has ended and been read.
+   * A session that may be at work with nothing to show it counts for a time: for an hour after a start or a message
+   * whose reply was lost, or after the readings gave up on a stopped session that holds no checkout, and for a setup
+   * suggestion's five minutes after its start failed that way.
    * An assignment that waits in the queue or on the user doesn't count, since it is stored and goes on at the next
-   * start. A running application doesn't either.
+   * start. A running application doesn't either. Nothing counts once the service has halted or closed.
    */
   active(): boolean {
-    // The database is closed with the service, and the coordinator reads it.
+    // Nothing more starts after a halt. The database is closed with the service, and the coordinator reads it.
     if (this.#ctx.closed) return false;
     return this.#ctx.working || this.#ctx.store.coordination.inUse() || this.#sessions.active() || this.#projects.suggesting();
   }

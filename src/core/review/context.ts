@@ -71,7 +71,13 @@ export class ReviewContext {
     this.recovery=options.recovery??{};
     this.store = new Store(options.dbPath, options.sharedCase);
     this.git = options.git ?? new Git();
-    this.advisory = options.advisory?.(this);
+    try {
+      this.advisory = options.advisory?.(this);
+    } catch (e) {
+      // Nobody gets this context, so nobody else could close the store it has just opened.
+      this.store.close();
+      throw e;
+    }
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((line) => console.error(line));
   }
@@ -188,9 +194,21 @@ export class ReviewContext {
     return turn;
   }
 
-  close(): void {
-    this.advisory?.close();
+  /**
+   * Starts nothing more. From here on everything that asks `closed` reads true, as it does once `close` has run, while
+   * the store stays open for what is already under way to finish reading. It may be called twice.
+   */
+  halt(): void {
     this.#closed = true;
-    this.#listeners.clear();
+  }
+
+  /** The advisory service closes first, since it writes to the store. The rest happens even when that throws. */
+  close(): void {
+    try {
+      this.advisory?.close();
+    } finally {
+      this.#closed = true;
+      this.#listeners.clear();
+    }
   }
 }
