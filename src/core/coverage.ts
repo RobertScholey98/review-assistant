@@ -3,7 +3,7 @@ import { exactBlobText, type Git } from "./git";
 import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
 import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, metadataFor, relatedBlock, retainedBlocks, treeChange, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
 import type { Approval, ChangeAnnotation, FileChange, FileCoverage, GitState, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
-import { itemToken } from "./sync/stale";
+import { itemDigest, itemToken } from "./sync/stale";
 
 type Item = {
   row: { id: ItemId; revision: number; hash: string };
@@ -57,11 +57,12 @@ export function decisionToken(live: Comparison, item: Item["row"], sequence = 0,
 
 /**
  * One hash of everything a decision on an item rests on, which is what `decisionToken` was before it had parts. The
- * token a finished review saved hashes this for each item, so its value must never change.
+ * token a finished review saved hashes this for each item, so its value must never change. `whatMoved` knows a token
+ * of that time by the same hash.
  */
 export function decisionDigest(git: GitState, item: Item["row"], sequence = 0, feedback?: string): string | undefined {
   if (git.kind !== "ok") return undefined;
-  return digest([item.id, item.revision, item.hash, git.baseSha, git.mergeBase, git.tipSha, sequence, feedback]);
+  return itemDigest(item, git, sequence, feedback);
 }
 
 function selection(proof: FileProof, prior: Previous): Selected {
