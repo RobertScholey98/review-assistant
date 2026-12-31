@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, screen } from "electron";
 import { LABEL_ROOM, labelPage, labelPlace, type LabelColours } from "../core/panes/label";
 import { readCarried, type Carried } from "../core/panes/window";
 import type { AppSettings } from "../core/prefs";
+import { askedBy } from "./page";
 
 /** Enough for any label until its page says how large it is. */
 const ROOMY = { width: 2 * LABEL_ROOM + 160, height: 2 * LABEL_ROOM + 40 };
@@ -12,7 +13,7 @@ type Label = { readonly window: BrowserWindow; readonly shows: string; size: { w
  * not a window of the app: it takes no focus, no press and no key, runs no script, and the app's windows never count it.
  * The page says which of four panes is being dragged and where, and what the label shows is written here.
  */
-export function registerPaneLabel(main: BrowserWindow, origin: string, look: () => { light: LabelColours; dark: LabelColours; textSize: AppSettings["textSize"] }): void {
+export function registerPaneLabel(main: BrowserWindow, origin: () => string, look: () => { light: LabelColours; dark: LabelColours; textSize: AppSettings["textSize"] }): void {
   const host = main.webContents;
   let label: Label | null = null;
   let at: Carried | null = null;
@@ -60,7 +61,7 @@ export function registerPaneLabel(main: BrowserWindow, origin: string, look: () 
     }, () => { if (label === made) end(); });
   };
 
-  const trusted = (event: Electron.IpcMainEvent) => event.sender === host && event.senderFrame === host.mainFrame && new URL(event.senderFrame.url).origin === origin;
+  const trusted = askedBy(host, origin);
   ipcMain.on("panes:carry", (event, said: unknown) => {
     const carried = trusted(event) ? readCarried(said) : null;
     if (carried) draw(carried);

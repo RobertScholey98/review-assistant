@@ -1,0 +1,428 @@
+import { EventEmitter } from "node:events";
+import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostAttach } from "../src/core/http/local";
+import { PREPARE_CLOSE } from "../src/core/types";
+import { askedBy, mainPage } from "../src/electron/page";
+
+const host = (port: number, token: string, build = "b1"): HostAttach => ({ url: `http://127.0.0.1:${port}/#ui=${token}`, uiToken: token, port, build });
+const A = host(4100, "first");
+const B = host(4200, "other");
+const HOME = "http://127.0.0.1:4100/";
+const bare = (url: string) => url.replace(/#.*$/, "");
+
+/**
+ * The window's page as the main process meets it, behaving as Electron 44 was seen to: an address that differs from the
+ * page's only by its hash moves within the page and asks the network for nothing, any other is a load that stands until
+ * the test lets it `arrive` or makes it `fail`, and a newer load aborts the one before it. The page takes a token from
+ * its hash and wipes it, as src/renderer/api.ts does.
+ */
+class Page extends EventEmitter {
+  url = "";
+  /** The token the page holds in memory. */
+  token = "";
+  destroyed = false;
+  crashed = false;
+  /** Everything asked of the page, in order: `load <address>` for the network, then `give <token>`, `save` and `reload`. */
+  readonly log: string[] = [];
+  /** The page's unsaved work: each answers false when it could not be written. */
+  writes: (() => Promise<unknown>)[] = [];
+  readonly window = new EventTarget();
+  readonly mainFrame: { url: string } | null;
+  #pending: { url: string; done: () => void; fail: (error: Error) => void } | null = null;
+
+  constructor() {
+    super();
+    const page = this;
+    this.mainFrame = { get url() { return page.url; } };
+    this.window.addEventListener(PREPARE_CLOSE, event => { (event as CustomEvent<unknown[]>).detail.push(...this.writes.map(write => write())); });
+  }
+  get loads() { return this.log.filter(line => /^(?:load|reload)/.test(line)); }
+  getURL = () => this.url;
+  isDestroyed = () => this.destroyed;
+  isCrashed = () => this.crashed;
+  loadURL = (url: string): Promise<void> => {
+    if (this.url !== "" && !this.crashed && url.includes("#") && bare(url) === bare(this.url)) {
+      this.url = url;
+      this.emit("did-navigate-in-page", {}, url, true);
+      const token = new URLSearchParams(new URL(url).hash.slice(1)).get("ui");
+      if (token) {
+        this.log.push("give " + token);
+        [this.token, this.url] = [token, bare(url)];
+      }
+      return Promise.resolve();
+    }
+    this.log.push("load " + url);
+    return this.#start(url);
+  };
+  reload = (): void => {
+    this.log.push("reload");
+    this.#start(this.url).catch(() => {});
+  };
+  executeJavaScript = (script: string): Promise<unknown> => {
+    this.log.push("save");
+    return new Function("window", "return " + script)(this.window) as Promise<unknown>;
+  };
+  #start(url: string): Promise<void> {
+    this.abort();
+    return new Promise((done, fail) => { this.#pending = { url, done, fail }; });
+  }
+  #end() {
+    const load = this.#pending;
+    if (load === null) throw new Error("No load is under way.");
+    this.#pending = null;
+    return load;
+  }
+  /** The server answers the load under way. */
+  arrive(): void {
+    const { url, done } = this.#end();
+    [this.url, this.token, this.crashed] = [url, "", false];
+    this.emit("did-navigate", {}, url, 200, "OK");
+    done();
+  }
+  /** The load under way fails. Its promise rejects with the address in it, so one left uncaught fails the run. */
+  fail(code = -102, name = "ERR_CONNECTION_REFUSED"): void {
+    const { url, fail } = this.#end();
+    // An aborted load leaves the page that was there. Any other puts Chromium's error page in its place.
+    if (code !== -3) [this.url, this.token] = [url, ""];
+    this.emit("did-fail-load", {}, code, name, url, true);
+    fail(new Error(`${name} (${code}) loading '${url}'`));
+  }
+  abort(): void {
+    if (this.#pending !== null) this.fail(-3, "ERR_ABORTED");
+  }
+  crash(reason = "crashed"): void {
+    [this.crashed, this.token] = [true, ""];
+    this.emit("render-process-gone", {}, { reason, exitCode: 1 });
+  }
+}
+
+const pages: Page[] = [];
+function setup() {
+  const page = new Page();
+  pages.push(page);
+  const state = { closing: false };
+  const lose = vi.fn(async () => true);
+  const main = mainPage(page as unknown as WebContents, { closing: () => state.closing, lose });
+  return { page, main, lose, state };
+}
+/** A window with A's page on it, token in hand. */
+async function shown() {
+  const made = setup();
+  await made.main.show(A);
+  made.page.arrive();
+  return made;
+}
+const passes = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => {
+  vi.useRealTimers();
+  // A failed load's whole address is printed by Electron, so no load may ever carry a token.
+  for (const page of pages.splice(0)) expect(page.loads.join("\n")).not.toMatch(/#|ui=|first|second|other/);
+});
+
+describe("the main window's page and its token", () => {
+  it("first loads an address without the token, and the page is then given it", async () => {
+    const { page, main } = setup();
+    expect(main.origin()).toBe("");
+    await main.show(A);
+    expect(main.origin()).toBe("http://127.0.0.1:4100");
+    expect(page.log).toEqual(["load " + HOME]);
+    page.arrive();
+    expect(page.log).toEqual(["load " + HOME, "give first"]);
+    expect([page.token, page.url]).toEqual(["first", HOME]);
+  });
+
+  it("gets it back when the page loads again", async () => {
+    const { page } = await shown();
+    page.reload();
+    page.arrive();
+    expect(page.token).toBe("first");
+    expect(page.log.slice(2)).toEqual(["reload", "give first"]);
+  });
+
+  it("is not given it by a page somewhere else, nor twice by one that came with it", async () => {
+    const { page } = await shown();
+    page.url = "http://127.0.0.1:4100/pane";
+    page.emit("did-navigate", {}, page.url, 200, "OK");
+    page.url = "http://127.0.0.1:9999/";
+    page.emit("did-navigate", {}, page.url, 200, "OK");
+    page.url = A.url;
+    page.emit("did-navigate", {}, A.url, 200, "OK");
+    expect(page.log).toEqual(["load " + HOME, "give first"]);
+  });
+});
+
+describe("a host shown to a window that has a page", () => {
+  it("does nothing when it is the same one", async () => {
+    const { page, main } = await shown();
+    await main.show({ ...A });
+    expect(page.log).toEqual(["load " + HOME, "give first"]);
+  });
+
+  it("hands a new token on the same origin and build to the page as it stands", async () => {
+    const { page, main } = await shown();
+    await main.show(host(4100, "second"));
+    expect(page.log.slice(2)).toEqual(["give second"]);
+    expect(page.token).toBe("second");
+  });
+
+  it("saves with the new token and then reloads for another build, once", async () => {
+    const { page, main } = await shown();
+    const next = host(4100, "second", "b2");
+    await main.show(next);
+    expect(page.log.slice(2)).toEqual(["give second", "save", "reload"]);
+    page.arrive();
+    expect(page.token).toBe("second");
+    await main.show(next);
+    expect(page.log.slice(5)).toEqual(["give second"]);
+  });
+
+  it("asks for the save once the page has the new token, and waits no longer than a save for one that hangs", async () => {
+    for (const hangs of [false, true]) {
+      const { page, main } = await shown();
+      const move = page.loadURL;
+      let deliver = () => {};
+      page.loadURL = url => url.includes("#") ? new Promise(done => { deliver = () => void move(url).then(done); }) : move(url);
+      void main.show(host(4100, "second", "b2"));
+      await passes(3499);
+      expect(page.log.slice(2)).toEqual([]);
+      if (!hangs) deliver();
+      await passes(hangs ? 1 : 0);
+      expect(page.log.slice(2)).toEqual([...(hangs ? [] : ["give second"]), "save", "reload"]);
+    }
+  });
+
+  it("saves against the origin the page is on before it loads another", async () => {
+    const { page, main } = await shown();
+    const during: string[] = [];
+    page.writes = [async () => { during.push(main.origin()); }];
+    await main.show(B);
+    expect(during).toEqual(["http://127.0.0.1:4100"]);
+    expect(page.log.slice(2)).toEqual(["save", "load http://127.0.0.1:4200/"]);
+    expect(main.origin()).toBe("http://127.0.0.1:4200");
+    page.arrive();
+    expect(page.token).toBe("other");
+  });
+
+  it("asks when the save is refused, and loads once the user gives the page up", async () => {
+    const { page, main, lose } = await shown();
+    page.writes = [async () => false];
+    await main.show(B);
+    expect(lose).toHaveBeenCalledTimes(1);
+    expect(page.log.slice(2)).toEqual(["save", "load http://127.0.0.1:4200/"]);
+  });
+
+  it("leaves a page the user keeps alone for a minute, then saves and asks again, loading nothing meanwhile", async () => {
+    const { page, main, lose } = await shown();
+    page.writes = [async () => false];
+    lose.mockResolvedValueOnce(false);
+    let done = false;
+    void main.show(B).then(() => { done = true; });
+    await passes(59_999);
+    expect(lose).toHaveBeenCalledTimes(1);
+    expect(page.log.slice(2)).toEqual(["save"]);
+    expect([main.origin(), page.token, done]).toEqual(["http://127.0.0.1:4100", "first", false]);
+    await passes(1);
+    expect(lose).toHaveBeenCalledTimes(2);
+    expect(page.log.slice(2)).toEqual(["save", "save", "load http://127.0.0.1:4200/"]);
+    expect(done).toBe(true);
+  });
+});
+
+describe("a page that is lost", () => {
+  it("comes back by itself after a crash, but not after its process ends cleanly", async () => {
+    const { page } = await shown();
+    page.crash("clean-exit");
+    expect(page.loads).toHaveLength(1);
+    page.crash();
+    expect(page.log.slice(2)).toEqual(["load " + HOME]);
+    page.arrive();
+    expect(page.token).toBe("first");
+  });
+
+  it("is tried again a second after a load fails", async () => {
+    const { page, main } = setup();
+    await main.show(A);
+    page.fail();
+    await passes(999);
+    expect(page.loads).toHaveLength(1);
+    await passes(1);
+    expect(page.loads).toEqual(["load " + HOME, "load " + HOME]);
+    page.fail();
+    await passes(1000);
+    page.arrive();
+    expect(page.token).toBe("first");
+    await passes(5000);
+    expect(page.loads).toHaveLength(3);
+  });
+
+  it("waits while the host is gone, and comes back when one is shown", async () => {
+    const crashed = await shown();
+    crashed.main.hold();
+    crashed.page.crash();
+    const failed = await shown();
+    failed.page.reload();
+    failed.main.hold();
+    failed.page.fail();
+    await passes(5000);
+    expect([crashed.page.loads, failed.page.loads]).toEqual([["load " + HOME], ["load " + HOME, "reload"]]);
+
+    const next = host(4100, "second");
+    for (const { page, main } of [crashed, failed]) {
+      await main.show(next);
+      expect(page.loads.at(-1)).toBe("load " + HOME);
+      page.arrive();
+      expect(page.token).toBe("second");
+    }
+  });
+
+  it("is given no token by a load that lands while the host is gone", async () => {
+    const { page, main } = setup();
+    await main.show(A);
+    main.hold();
+    page.arrive();
+    expect(page.token).toBe("");
+    await main.show(A);
+    expect(page.log).toEqual(["load " + HOME, "give first"]);
+  });
+
+  it("is not tried again after a load that was aborted, nor one in a frame", async () => {
+    const { page, main } = setup();
+    await main.show(A);
+    page.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", "http://127.0.0.1:4100/frame", false);
+    page.abort();
+    await passes(5000);
+    expect(page.loads).toHaveLength(1);
+  });
+
+  it("is loaded by nothing while the app is closing, and comes back if the user stays", async () => {
+    const crashed = await shown();
+    const failed = await shown();
+    const moved = await shown();
+    for (const { state } of [crashed, failed, moved]) state.closing = true;
+    crashed.page.crash();
+    failed.page.reload();
+    failed.page.fail();
+    await moved.main.show(host(4100, "second", "b2"));
+    await moved.main.show(B);
+    await passes(5000);
+    expect(crashed.page.loads).toEqual(["load " + HOME]);
+    expect(failed.page.loads).toEqual(["load " + HOME, "reload"]);
+    expect(moved.page.loads).toEqual(["load " + HOME]);
+
+    for (const { state } of [crashed, failed, moved]) state.closing = false;
+    await passes(1000);
+    expect(crashed.page.loads.at(-1)).toBe("load " + HOME);
+    expect(failed.page.loads.at(-1)).toBe("load " + HOME);
+    expect(moved.page.loads.at(-1)).toBe("load http://127.0.0.1:4200/");
+  });
+});
+
+describe("saving before the page goes", () => {
+  it("answers what the page's own saves answer", async () => {
+    const { page, main } = await shown();
+    expect(await main.save()).toBe(true);
+    page.writes = [async () => {}, async () => true];
+    expect(await main.save()).toBe(true);
+    page.writes = [async () => true, async () => false];
+    expect(await main.save()).toBe(false);
+    page.writes = [() => Promise.reject(new Error("offline"))];
+    expect(await main.save()).toBe(false);
+  });
+
+  it("takes nothing but true from the page", async () => {
+    const { page, main } = await shown();
+    for (const said of ["true", 1, {}, null, undefined]) {
+      page.executeJavaScript = async () => said;
+      expect(await main.save(), JSON.stringify(said)).toBe(false);
+    }
+  });
+
+  it("waits three and a half seconds for it and no longer", async () => {
+    const { page, main } = await shown();
+    page.writes = [() => new Promise(() => {})];
+    let saved: boolean | null = null;
+    void main.save().then(answer => { saved = answer; });
+    await passes(3499);
+    expect(saved).toBeNull();
+    await passes(1);
+    expect(saved).toBe(false);
+  });
+
+  it("has nothing to lose in a page that crashed, was destroyed or never loaded", async () => {
+    const never = setup();
+    const crashed = await shown();
+    crashed.page.crashed = true;
+    const destroyed = await shown();
+    destroyed.page.destroyed = true;
+    const failed = await shown();
+    failed.main.hold();
+    failed.page.reload();
+    failed.page.fail();
+    const dying = await shown();
+    dying.page.executeJavaScript = async () => { dying.page.crashed = true; throw new Error("Render frame was disposed"); };
+    for (const { main } of [never, crashed, destroyed, failed, dying]) expect(await main.save()).toBe(true);
+    for (const { page } of [never, crashed, destroyed, failed]) expect(page.log).not.toContain("save");
+  });
+
+  it("asks nothing of a page on another origin", async () => {
+    const { page, main } = await shown();
+    page.url = "http://127.0.0.1:4200/";
+    expect(await main.save()).toBe(true);
+    expect(page.log).not.toContain("save");
+  });
+});
+
+describe("who a message is taken from", () => {
+  const from = (sender: unknown, senderFrame: unknown) => ({ sender, senderFrame }) as IpcMainInvokeEvent;
+  const made = () => {
+    const page = new Page();
+    page.url = HOME;
+    let origin = "http://127.0.0.1:4100";
+    return { page, asked: askedBy(page as unknown as WebContents, () => origin), serve: (next: string) => { origin = next; } };
+  };
+
+  it("is the main frame of the app's own page", () => {
+    const { page, asked } = made();
+    expect(asked(from(page, page.mainFrame))).toBe(true);
+  });
+
+  it("is not another sender, a frame inside the page, or a frame that has gone", () => {
+    const { page, asked } = made();
+    const other = new Page();
+    other.url = HOME;
+    expect(asked(from(other, other.mainFrame))).toBe(false);
+    expect(asked(from(other, page.mainFrame))).toBe(false);
+    expect(asked(from(page, { url: HOME }))).toBe(false);
+    expect(asked(from(page, null))).toBe(false);
+    const gone = Object.assign(new Page(), { mainFrame: null, url: HOME });
+    expect(askedBy(gone as unknown as WebContents, () => "http://127.0.0.1:4100")(from(gone, null))).toBe(false);
+  });
+
+  it("is not a page on another origin, or on none", () => {
+    const { page, asked, serve } = made();
+    for (const url of ["http://127.0.0.1:4200/", "http://localhost:4100/", "https://127.0.0.1:4100/", "about:blank", "data:text/html,x", "", "not a url"]) {
+      page.url = url;
+      expect(asked(from(page, page.mainFrame)), url).toBe(false);
+    }
+    serve("");
+    for (const url of ["", "about:blank", HOME]) {
+      page.url = url;
+      expect(asked(from(page, page.mainFrame)), url).toBe(false);
+    }
+  });
+
+  it("follows the origin the app moves to", async () => {
+    const { page, main } = await shown();
+    const asked = askedBy(page as unknown as WebContents, main.origin);
+    expect(asked(from(page, page.mainFrame))).toBe(true);
+    await main.show(B);
+    expect(asked(from(page, page.mainFrame))).toBe(false);
+    page.arrive();
+    expect(asked(from(page, page.mainFrame))).toBe(true);
+    page.url = HOME;
+    expect(asked(from(page, page.mainFrame))).toBe(false);
+  });
+});

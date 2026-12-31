@@ -1,0 +1,162 @@
+import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from "electron";
+import type { HostAttach } from "../core/http/local";
+import { PREPARE_CLOSE } from "../core/types";
+
+/** How long a load that failed waits before it is tried again, and how often one put off by a close looks again. */
+const RETRY_MS = 1000;
+/** Chromium's code for a load that was stopped, as a newer load does to the one before it. */
+const ABORTED = -3;
+/** The longest the page is waited for while it saves. */
+const SAVE_MS = 3500;
+/** Long enough to copy the words out of a page that could not save them. */
+const KEEP_MS = 60_000;
+
+const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+
+function read(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+/** An address as the network is asked for it, without its hash. */
+const bare = (url: string): string | null => {
+  const address = read(url);
+  if (address !== null) address.hash = "";
+  return address?.href ?? null;
+};
+
+/**
+ * Whether a message came from the app's own page: the main frame of `page`, on the origin the app is served from now.
+ * A page in the browser pane, a frame inside the app's page and a page left over from another address are all refused.
+ */
+export const askedBy = (page: WebContents, origin: () => string) => (event: IpcMainInvokeEvent | IpcMainEvent): boolean => {
+  const frame = event.senderFrame;
+  return event.sender === page && frame !== null && frame === page.mainFrame && read(frame.url)?.origin === origin();
+};
+
+export type MainPage = {
+  /** The origin whose pages are the app's. "" before the first host. */
+  origin(): string;
+  show(address: HostAttach): Promise<void>;
+  /** The host has gone: load nothing from its address until `show`. */
+  hold(): void;
+  /** Asks the page to save what it has not. True when nothing would be lost. */
+  save(): Promise<boolean>;
+};
+
+/**
+ * The main window's page, kept on whichever host the app is attached to. The page holds the UI token in memory only and
+ * wipes it from its address, and the token never travels in a network load: Electron prints a failed load's whole
+ * address to stderr, which can be a log file. So every load asks for the address without it, and the page is then
+ * given it as a move within the page.
+ */
+export function mainPage(contents: WebContents, o: { closing: () => boolean; lose: () => Promise<boolean> }): MainPage {
+  let address: HostAttach | null = null;
+  let origin = "";
+  /** The address every load asks for. */
+  let home = "";
+  let held = false;
+  /** Nothing of the app's is on the page: nothing has loaded yet, its process has gone, or its load failed. */
+  let down = true;
+  /** The address the page on screen was last given, and the build that served it. */
+  let fed = "";
+  let built = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const take = (next: HostAttach, at: URL): void => {
+    at.hash = "";
+    [address, origin, home, held] = [next, at.origin, at.href, false];
+  };
+  /** Loads the page from the network. A close puts it off rather than drops it, in case the user stays after all. */
+  const load = (again = false): void => {
+    clearTimeout(timer);
+    if (held || address === null || contents.isDestroyed()) return;
+    if (o.closing()) return void (timer = setTimeout(load, RETRY_MS, again));
+    if (again && !down) contents.reload();
+    else void contents.loadURL(home).catch(() => {});
+  };
+  /** Gives the page its token. Only a page already at the address takes it as a move within itself. */
+  const feed = async (): Promise<void> => {
+    if (address === null || held || down || fed === address.url || contents.isDestroyed() || bare(contents.getURL()) !== home) return;
+    fed = address.url;
+    await contents.loadURL(address.url).catch(() => {});
+  };
+
+  // A page that loads again (a reload, or a renderer brought back after a crash) comes up without the token.
+  contents.on("did-navigate", (_event, at) => {
+    if (address === null || bare(at) !== home) return;
+    [down, built, fed] = [false, address.build, at];
+    void feed();
+  });
+  contents.on("render-process-gone", (_event, details) => {
+    if (details.reason === "clean-exit") return;
+    down = true;
+    load();
+  });
+  contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    if (!isMainFrame || code === ABORTED) return;
+    down = true;
+    clearTimeout(timer);
+    timer = setTimeout(load, RETRY_MS);
+  });
+
+  /** pagehide alone can be too late when the app quits or the page is replaced, so the page is asked and waited for.
+   * The only result accepted from it is a boolean. */
+  const save = async (): Promise<boolean> => {
+    if (down || contents.isDestroyed() || contents.isCrashed() || read(contents.getURL())?.origin !== origin) return true;
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const saved = contents.executeJavaScript(`(async () => {
+        const writes = [];
+        window.dispatchEvent(new CustomEvent(${JSON.stringify(PREPARE_CLOSE)}, { detail: writes }));
+        return (await Promise.all(writes)).every(result => result !== false);
+      })()`);
+      const late = new Promise<boolean>(resolve => { limit = setTimeout(() => resolve(false), SAVE_MS); });
+      return (await Promise.race([saved, late])) === true;
+    } catch {
+      return contents.isDestroyed() || contents.isCrashed();
+    } finally {
+      clearTimeout(limit);
+    }
+  };
+  /** Waits until the page may be replaced: it has saved, or the user gives up what it could not. */
+  const settled = async (): Promise<void> => {
+    while (!await save() && !await o.lose()) await wait(KEEP_MS);
+  };
+
+  return {
+    origin: () => origin,
+    async show(next) {
+      const at = new URL(next.url);
+      if (address === null || down) {
+        take(next, at);
+        return load();
+      }
+      if (at.origin === origin) {
+        // First, because the page can save to this host only with its token.
+        take(next, at);
+        const given = feed();
+        // On the same build the page keeps everything on it, reopens its own stream and saves its drafts again.
+        if (built === next.build) return;
+        // A page that has stopped answering is not waited for longer than its save would be.
+        await Promise.race([given, wait(SAVE_MS)]);
+        await settled();
+        // A page that crashed meanwhile has loaded again by itself, from this build.
+        if (built !== next.build) load(true);
+        return;
+      }
+      // Still against the origin the page is on, which stays the app's until its words are safe.
+      await settled();
+      take(next, at);
+      down = true;
+      load();
+    },
+    hold() {
+      held = true;
+      clearTimeout(timer);
+    },
+    save,
+  };
+}

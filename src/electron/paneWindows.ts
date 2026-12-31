@@ -1,5 +1,6 @@
 import { ipcMain, screen, type BrowserWindow, type BrowserWindowConstructorOptions, type HandlerDetails, type WindowOpenHandlerResponse } from "electron";
 import { isPaneRequest, PANE_PAGE, PANE_WINDOW_MIN, PANE_WINDOWS, placeDropped, placeWindow, readBounds, readPlace, type Bounds } from "../core/panes/window";
+import { askedBy } from "./page";
 
 /** Long enough that a window being dragged or resized is written down once, when it has stopped. */
 const SETTLED_MS = 250;
@@ -17,7 +18,7 @@ export type PaneWindows = {
  * moves its panes, so it runs no script of its own and has no preload. What the page may ask for is a window at the
  * one empty page, and where it would like it; everything else about the window is decided here.
  */
-export function registerPaneWindows(main: BrowserWindow, origin: string, { frame, adopt }: {
+export function registerPaneWindows(main: BrowserWindow, origin: () => string, { frame, adopt }: {
   /** How the app's windows look: the title bar, the colours and the icon. */
   frame: () => BrowserWindowConstructorOptions;
   /** Puts a new window under the rules every app window keeps. */
@@ -36,7 +37,7 @@ export function registerPaneWindows(main: BrowserWindow, origin: string, { frame
   const all = () => [...windows.values()].filter(window => !window.isDestroyed());
 
   const request: PaneWindows["request"] = (details) => {
-    if (!isPaneRequest(details, origin)) return null;
+    if (!isPaneRequest(details, origin())) return null;
     if (closing.size || windows.size + asked >= PANE_WINDOWS || windows.has(details.frameName)) return { action: "deny" };
     asked++;
     return {
@@ -81,9 +82,9 @@ export function registerPaneWindows(main: BrowserWindow, origin: string, { frame
     // It loads its page once. Anything after that has thrown away what the app drew, so the window goes with it.
     let loaded = false;
     const contents = window.webContents;
-    contents.on("will-frame-navigate", event => { if (loaded || !event.isMainFrame || event.url !== origin + PANE_PAGE) event.preventDefault(); });
+    contents.on("will-frame-navigate", event => { if (loaded || !event.isMainFrame || event.url !== origin() + PANE_PAGE) event.preventDefault(); });
     contents.on("did-navigate", (_event, url) => {
-      if (loaded || url !== origin + PANE_PAGE) return window.destroy();
+      if (loaded || url !== origin() + PANE_PAGE) return window.destroy();
       loaded = true;
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -109,7 +110,7 @@ export function registerPaneWindows(main: BrowserWindow, origin: string, { frame
   host.on("render-process-gone", clear);
   main.once("closed", clear);
 
-  const trusted = (event: Electron.IpcMainInvokeEvent) => event.sender === host && event.senderFrame === host.mainFrame && new URL(event.senderFrame.url).origin === origin;
+  const trusted = askedBy(host, origin);
   /** The main window goes by no name. */
   const named = (name: unknown) => {
     const window = name === "" ? main : typeof name === "string" ? windows.get(name) : undefined;

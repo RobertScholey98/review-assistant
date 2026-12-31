@@ -1,13 +1,14 @@
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { askedBy } from "./page";
 import { startSpeech, type SpeechSession } from "./speechRuntime";
 
 type Recording = { id: string; controller: AbortController; model?: SpeechSession };
 
-export function registerDictation(contents: WebContents, origin: string, cache: string) {
+export function registerDictation(contents: WebContents, origin: () => string, cache: string) {
   let active: Recording | undefined;
+  const asked = askedBy(contents, origin);
   function check(event: IpcMainInvokeEvent, id: string) {
-    if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
-        new URL(contents.getURL()).origin !== origin || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) {
+    if (!asked(event) || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) {
       throw new Error("Invalid dictation request.");
     }
   }

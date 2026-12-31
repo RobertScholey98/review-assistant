@@ -100,6 +100,11 @@ contextBridge.exposeInMainWorld("reviewPanes", {
   },
 });
 
+/** The folder dialog is the main process's to show. It answers the folder's path, or null when the reviewer chose none. */
+contextBridge.exposeInMainWorld("reviewDesktop", {
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke("desktop:pick-folder"),
+});
+
 ipcRenderer.on("browser:notice", (_event, kind: unknown) => {
   if (typeof kind === "string" && Object.hasOwn(PAGE_NOTICES, kind)) window.dispatchEvent(new Event("review-browser-" + kind));
 });
