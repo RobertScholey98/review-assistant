@@ -142,13 +142,21 @@ function Preview({ about, review, host, seen, close, draft, share }: {
   );
 }
 
+/** Whether two readings of an item's notes hold the same words about the same places. The order of a note's fields says nothing. */
+export function sameNotes(a: readonly Note[], b: readonly Note[]): boolean {
+  const flat = (notes: readonly Note[]) => JSON.stringify(notes, (_name, value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1))) : value);
+  return flat(a) === flat(b);
+}
+
 export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: Note }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const reading = useContext(ReadingContext);
   const { review } = host;
   const { item } = about;
   const [previous] = useState(() => reading?.notes.get(item) ?? "");
-  const [notes] = useState(() => savedNotes(item, previous, reading?.noteSources?.get(item)));
+  const [stored] = useState(() => reading?.noteSources?.get(item) ?? []);
+  const [notes] = useState(() => savedNotes(item, previous, stored));
   const [fresh] = useState<Note>(() => ({ about, seen: seenIn(review), text: "" }));
   const [index, choose] = useState(() => {
     // Opening from Status can target the second note on the same words,
@@ -170,8 +178,11 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   useUnsaved(dirty || unsent(preview));
   const save = async () => {
     if (!canSave) return;
-    if ((reading.notes.get(item) ?? "") !== previous) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
-    const mark = noteMark(item, previous, notes, index, { ...note, text: value });
+    const mark = { ...noteMark(item, previous, notes, index, { ...note, text: value }), previousNotes: stored };
+    // The same words can come to be split between other notes, or to be about another place.
+    const holds = (words: string, sources: readonly Note[]) => (reading.notes.get(item) ?? "") === words && sameNotes(reading.noteSources?.get(item) ?? [], sources);
+    // A save whose answer never came can have been stored all the same. It is sent again, so that it has an answer.
+    if (!holds(previous, stored) && !holds(mark.value, mark.notes ?? [])) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
     try {

@@ -65,7 +65,7 @@ describe("navigation writes", () => {
       files: [["src/a.ts", [0, 120]]], chapter: "c1", chapterItem: item, chapterPlaces: [], chapterLayouts: {}, treeFilter: "open", parkedViewer: { open: [] },
       viewerWidth: 520, sourceOnly: true, chatOpen: true, browserOpen: false, browserTabs: { urls: ["http://localhost:3000"], active: 0 }, paneWindows: [],
       notificationReads: ["n1"], commentAccess: { ask: true }, explainer: null, explainerOffsets: { intro: 12 }, indexFiles: true, indexOpen: false,
-      panes: { viewer: 500 }, diff: { layout: "split", wrap: false }, folds: [], inOrder: true,
+      panes: { viewer: 500 }, diff: { layout: "split", wrap: false }, folds: [], inOrder: true, offerDismissed: "phone 2026-01-01T00:00:00.000Z",
       ['chatScroll/"pencil"']: 300, ['chatModel/"pencil"']: { provider: "codex", model: "m", effort: "low" }, ['chatSeen/"pencil"']: 4,
       "panels/review-diff": [600, 400], "evidence:pencil": ["src/a.ts"], "fileIndex:pencil": true, "references:overview": { query: "lock", group: "", filter: "", top: 0 },
       "story:pencil:2:intro": true, "learn-3-position": { top: 80 },

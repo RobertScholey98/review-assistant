@@ -1,25 +1,21 @@
-import { ui, uiEvents } from "../core/http/ui";
+import { ui } from "../core/http/ui";
 import type { RequestFor } from "../core/http/route";
-import type { AppUpdateState } from "../core/appUpdate";
 import type { LearnAction, LearnN } from "../core/learning/types";
 import type { VerificationAction } from "../core/verification/types";
-import type { BlobHash, ChainN, ItemId, Result, ReviewId, ThreadN, UnaskedThread, UserAction } from "../core/types";
+import type { BlobHash, ChainN, ItemId, Result, ReviewId, ThreadN, UserAction } from "../core/types";
 import type { TopicQuery } from "../core/requests/topics";
 import { confirming, NO_ANSWER } from "./closing";
-
-type EventListeners = {
-  onReview: (id: ReviewId) => void;
-  onReviews: () => void;
-  onUpdate: (state: AppUpdateState) => void;
-  onWorktree: (thread: UnaskedThread) => void;
-  onOpen: () => void;
-};
+import { eventReader } from "./eventReader";
 
 type Client = ReturnType<typeof createApi>;
-type Optional = "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory";
+type Optional = "positions" | "savePosition" | "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory";
 export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
+/** How long a request may take before it counts as never answered. Git can be slow in a large repository, and this is well past that. */
+const LIMIT_MS = 120_000;
+/** The most that grows to while requests go on taking longer. */
+const LIMIT_MAX_MS = 3_600_000;
 
 /**
  * What a read answers, asked again every second until it does. The page stays open over a server that stops and starts
@@ -121,12 +117,13 @@ export function createApi(token: () => string) {
    * and whole body. Nothing else in the renderer can read an ID.
    */
   const operations = new Map<string, { readonly exact: string; readonly operation: string }>();
+  const { events, watched } = eventReader(headers);
 
-  async function call<T>({ method, path, body }: RequestFor<"ui", T>, keepalive = false, operation?: string): Promise<Result<T>> {
+  async function call<T>({ method, path, body }: RequestFor<"ui", T>, keepalive = false, operation?: string, signal?: AbortSignal): Promise<Result<T>> {
     try {
       const data = body === undefined ? undefined : JSON.stringify(body);
       const sent = operation === undefined ? headers() : { ...headers(), [OPERATION]: operation };
-      const res = await fetch(path, { method, headers: sent, body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
+      const res = await fetch(path, { method, headers: sent, body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000, signal });
       return (await res.json()) as Result<T>;
     } catch {
       return NO_ANSWER;
@@ -149,12 +146,12 @@ export function createApi(token: () => string) {
    * A body that names its own `operation` is sent as it is. Its ID is kept across attempts whose bodies differ, which
    * the host allows for an ID in the body and refuses for one in the header.
    */
-  function once<T>(request: RequestFor<"ui", T>): Promise<Result<T>> {
+  function once<T>(request: RequestFor<"ui", T>, signal?: AbortSignal): Promise<Result<T>> {
     const { method, path, body } = request;
     if (typeof (body as { operation?: unknown } | undefined)?.operation === "string") {
       // It is another write to its path all the same.
       operations.delete(path);
-      return call(request);
+      return call(request, false, undefined, signal);
     }
     const exact = `${method} ${path} ${JSON.stringify(body)}`;
     const before = operations.get(path);
@@ -166,7 +163,7 @@ export function createApi(token: () => string) {
       if (operations.size <= KEPT) break;
       operations.delete(oldest);
     }
-    const answer = call(request, false, operation);
+    const answer = call(request, false, operation, signal);
     // An answer that is no result at all is not the host's. Reading it throws, and the ID stays.
     void answer.then((result) => {
       if (result === NO_ANSWER || (!result.ok && result.error.code === "unauthorized")) return;
@@ -192,43 +189,6 @@ export function createApi(token: () => string) {
     return loading;
   }
 
-  /**
-   * Reconnect after a dropped stream. Each open may need a refresh for events missed in between. Each attempt reads the
-   * token, so the stream comes back by itself once a server that started again has handed over its own.
-   */
-  async function events({ onReview, onReviews, onUpdate, onWorktree, onOpen }: EventListeners, signal: AbortSignal): Promise<void> {
-    while (!signal.aborted) {
-      try {
-        // EventSource can't send the bearer header, so the stream is read with fetch.
-        const res = await fetch(uiEvents.template, { method: uiEvents.method, headers: headers(), signal });
-        const reader = res.body?.getReader();
-        if (!res.ok || reader === undefined) throw new Error(`events answered ${res.status}`);
-        onOpen();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let end: number;
-          while ((end = buffer.indexOf("\n\n")) >= 0) {
-            const event = buffer.slice(0, end);
-            buffer = buffer.slice(end + 2);
-            const data = /^data: (.*)$/m.exec(event)?.[1];
-            if (data === undefined) continue;
-            if (/^event: review$/m.test(event)) onReview((JSON.parse(data) as { review: ReviewId }).review);
-            else if (/^event: reviews$/m.test(event)) onReviews();
-            else if (/^event: update$/m.test(event)) onUpdate(JSON.parse(data) as AppUpdateState);
-            else if (/^event: worktree$/m.test(event)) onWorktree((JSON.parse(data) as { thread: UnaskedThread }).thread);
-          }
-        }
-      } catch {
-        if (signal.aborted) return;
-      }
-      await new Promise((r) => setTimeout(r, RECONNECT_MS));
-    }
-  }
-
   /** The desktop app opens the dialog itself, because the server runs in a process with no window. Without the app the server is still asked. */
   async function pickFolder(): Promise<Result<{ readonly path: string | null }>> {
     const desktop = (globalThis as { reviewDesktop?: Desktop }).reviewDesktop;
@@ -242,6 +202,35 @@ export function createApi(token: () => string) {
 
   function bind<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>, keepalive = false) {
     return (...args: Args) => call(build(...args), keepalive);
+  }
+
+  /**
+   * A request that others wait behind. One that is never answered would hold them up for good, so it fails in the end.
+   * The next one to the same route then gets twice as long, or one that is only slow would be given up each time.
+   * `mine` says which of them is a write the user made. That one goes out with an operation ID, and one that was given
+   * up keeps its ID, so the host applies it once when it is made again.
+   */
+  function limited<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>, mine: (...args: NoInfer<Args>) => boolean = () => false) {
+    let limit = LIMIT_MS;
+    return async (...args: Args): Promise<Result<T>> => {
+      const ms = limit;
+      const end = new AbortController();
+      const timer = setTimeout(() => {
+        limit = Math.min(Math.max(limit, ms * 2), LIMIT_MAX_MS);
+        end.abort();
+      }, ms);
+      try {
+        const request = build(...args);
+        return await (mine(...args) ? once(request, end.signal) : call(request, false, undefined, end.signal));
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+  }
+
+  /** A read that an event makes the page do. The stream reader hears when it fails, and has everything read again. */
+  function read<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>) {
+    return watched(limited(build));
   }
 
   /**
@@ -267,7 +256,7 @@ export function createApi(token: () => string) {
   }
 
   return {
-    home: bind(ui.home),
+    home: read(ui.home),
     session: bind(ui.session),
     control: own(ui.control),
     topics: own((id: ReviewId, input: TopicQuery) => ui.topics(id, input), (_id, input) => input.kind === "rename"),
@@ -299,18 +288,21 @@ export function createApi(token: () => string) {
     revert: own(ui.revert),
     reassess: own((id: ReviewId, token: string, reopen: readonly ItemId[]) => ui.reassess(id, { token, reopen })),
     newReview: own(ui.newReview),
-    view: bind(ui.view),
-    item: bind(ui.item),
-    workspace: bind(ui.workspace),
+    view: read(ui.view),
+    item: read(ui.item),
+    workspace: read(ui.workspace),
     coordinate: own(ui.coordinate),
     source: (id: ReviewId, path: string, fingerprint: string) => call(ui.source(id, { path, fingerprint })),
     saveSource: own((id: ReviewId, path: string, revision: string, text: string, subject?: string) =>
       ui.saveSource(id, { path, revision, text, subject })),
-    navigation: bind(ui.navigation),
+    navigation: read(ui.navigation),
     saveNavigation: bind(ui.saveNavigation, true),
-    // A mark is counted where it is queued, in readingState, which is before its turn to be sent. The app marks an item
-    // read by itself.
-    mark: write(ui.mark, (_id, mark) => mark.kind !== "read"),
+    // A mark is counted where it is queued, in workspace/marks, which is before its turn to be sent. The app marks an item
+    // read by itself, so that mark carries no operation ID.
+    mark: limited(ui.mark, (_id, mark) => mark.kind !== "read"),
+    positions: read(ui.positions),
+    // Where the user is reading is kept for their other devices. It is nothing they wrote, so a close never waits for it.
+    savePosition: bind(ui.savePosition, true),
     imports: (id: ReviewId, path: string, revision: string) => call(ui.imports(id, { path, revision })),
     diff: (id: ReviewId, path: string, thread?: ThreadN, full?: boolean) =>
       call(ui.diff(id, { path, thread, context: full ? "file" : undefined })),

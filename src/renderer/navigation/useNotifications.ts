@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReviewId, ReviewListing, ReviewView } from "../../core/types";
 import type { Api } from "../api";
+import { BackgroundReads } from "./backgroundReads";
 import { activityFacts, type Fact } from "./notifications";
 import { strings } from "./state";
 import type { NavigationStore, ReviewMemory } from "./storage";
@@ -13,8 +14,6 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
-  const active = useRef(current);
-  active.current = current;
   const receive = useCallback((memory: ReviewMemory, facts: Fact[]) => {
     // Carry old dismissals forward before a clarification or fix becomes
     // ordinary conversation history and loses its former classification.
@@ -25,45 +24,15 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
 
   // view() can involve Git. Reuse the active workspace, coalesce bursts and
   // read only one inactive review at a time.
-  const queue = useRef(new Set<ReviewId>());
-  const running = useRef(false);
-  const mounted = useRef(true);
-  const drain = useCallback(async () => {
-    if (running.current) return;
-    running.current = true;
-    setPending(true);
-    while (queue.current.size && mounted.current) {
-      const id = queue.current.values().next().value!;
-      queue.current.delete(id);
-      if (id === active.current) continue;
-      try {
-        const [memory, result] = await Promise.all([store.load(id), api.view(id)]);
-        if (!mounted.current || id === active.current || queue.current.has(id)) continue;
-        if (result.ok && result.data.review.id === id) receive(memory, activityFacts(result.data));
-        else setFailed(true);
-      } catch {
-        if (mounted.current) setFailed(true);
-      }
-    }
-    running.current = false;
-    if (mounted.current) setPending(false);
-  }, [api, store, receive]);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const changed = useCallback((id: ReviewId) => {
-    if (id === active.current) return;
-    queue.current.add(id);
-    timer.current ??= setTimeout(() => {
-      timer.current = null;
-      void drain();
-    }, 500);
-  }, [drain]);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, []);
+  const read = useRef<(id: ReviewId) => Promise<() => void>>(undefined);
+  read.current = async (id) => {
+    const row = await readRow(api, store, id);
+    return () => { if (row) receive(row.memory, row.facts); };
+  };
+  const [reads] = useState(() => new BackgroundReads((id) => read.current!(id), () => setFailed(true), setPending));
+  useLayoutEffect(() => reads.opened(current), [reads, current]);
+  useEffect(() => reads.start(), [reads]);
+  const changed = useCallback((id: ReviewId) => reads.changed(id), [reads]);
   // Populate the badge on Home as well, without waiting for a click. A
   // routine refresh of the review list must not rescan every checkout.
   const known = useRef(new Set<ReviewId>());
@@ -71,18 +40,17 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
     if (!reviews) return;
     const live = new Set(reviews.filter(r => r.settledAt === null).map(r => r.id));
     for (const id of live) if (!known.current.has(id)) changed(id);
-    for (const id of queue.current) if (!live.has(id)) queue.current.delete(id);
+    reads.keep(live);
     known.current = live;
-  }, [reviews, changed]);
+  }, [reviews, changed, reads]);
   // Opening the bell refreshes even a review whose events went by during a disconnected stream.
   const show = (next: boolean) => {
     setOpen(next);
     if (!next) return;
     setFailed(false);
-    for (const review of reviews ?? []) if (review.settledAt === null && review.id !== current) queue.current.add(review.id);
-    void drain();
+    void reads.now((reviews ?? []).filter(r => r.settledAt === null && r.id !== current).map(r => r.id));
   };
-  const read = (id: ReviewId, key: string) => {
+  const markOne = (id: ReviewId, key: string) => {
     const memory = rows.get(id)?.memory;
     if (!memory) return;
     if (!markRead(memory, [key])) return;
@@ -90,7 +58,17 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
     setRows(old => new Map(old));
   };
   const inbox = useMemo(() => notificationFeed(reviews ?? [], rows), [reviews, rows]);
-  return { open, show, inbox, pending, failed, read, changed, receive };
+  return { open, show, inbox, pending, failed, read: markOne, changed, receive };
+}
+
+/** What a review has to notify of. Null for one that is archived or deleted, which has nothing. Throws when it can't be read. */
+export async function readRow(api: Pick<Api, "view">, store: Pick<NavigationStore, "load">, id: ReviewId): Promise<Row | null> {
+  const [memory, result] = await Promise.all([store.load(id).catch(() => null), api.view(id)]);
+  if (memory && result.ok && result.data.review.id === id) return { memory, facts: activityFacts(result.data) };
+  const over = (view: typeof result) => (view.ok ? view.data.review.settledAt !== null : view.error.code === "not_found");
+  // The review can be deleted after its view was answered and before the rest was.
+  if (over(result) || (memory === null && over(await api.view(id)))) return null;
+  throw new Error("The review couldn't be read.");
 }
 
 /** Unread belongs to a specific event in a specific review. Reading it never

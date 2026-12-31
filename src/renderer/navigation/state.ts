@@ -2,12 +2,15 @@ import { FOLD_SECTIONS, parseChainN, parseItemId, type ChainN, type ItemId, type
 import type { UiPrefs } from "../../core/prefs";
 import type { Page } from "../ReviewWorkspace";
 import { CHAIN_FILTERS } from "../commentsPage";
+import type { FilePlaces } from "../inspection/position";
 import { readTabs, type ViewerTabs } from "../viewerTabs";
 import type { Fields } from "./storage";
 
 const BACK_MAX = 50;
 export const overview = { kind: "overview" } as const;
-type Stop = { topic?:ChainN; page: Page; tabs: ViewerTabs; top?: number };
+/** Where the user was when they went on from another device's place: the tab of the file they were in, or none on a page, and what the panel remembered of the files that Back puts back. */
+export type Left = { readonly tab: string | null; readonly files: FilePlaces };
+type Stop = { topic?:ChainN; page: Page; tabs: ViewerTabs; top?: number; left?: Left };
 export type Route = { page: Page; tabs: ViewerTabs; back: readonly Stop[]; restored?: Stop };
 
 export function record(value: unknown): Fields {
@@ -32,6 +35,15 @@ function readPage(value: unknown): Page | null {
   return at ? { kind: "comments", filter, at } : { kind: "comments", filter };
 }
 
+function readLeft(value: unknown): Left | null {
+  const { tab, files } = record(value);
+  if ((tab !== null && typeof tab !== "string") || !Array.isArray(files)) return null;
+  return { tab, files: files.flatMap((row: unknown): FilePlaces => {
+    const [key, at] = Array.isArray(row) ? row : [];
+    return typeof key === "string" && Array.isArray(at) && offset(at[0]) && offset(at[1]) ? [[key, [at[0], at[1]]]] : [];
+  }) };
+}
+
 export function readRoute({ page, tabs, back }: Fields): Route {
   return {
     page: readPage(page) ?? overview,
@@ -40,15 +52,37 @@ export function readRoute({ page, tabs, back }: Fields): Route {
       const row = record(value);
       const page = readPage(row.page);
       const topic=typeof row.topic==="number" && parseChainN(row.topic);
-      return page ? [{ page,...(topic && {topic}), tabs: readTabs(row.tabs), top: offset(row.top) ? row.top : undefined }] : [];
+      const left = readLeft(row.left);
+      return page ? [{ page,...(topic && {topic}), tabs: readTabs(row.tabs), top: offset(row.top) ? row.top : undefined, ...(left && { left }) }] : [];
     }) : [],
   };
+}
+
+/**
+ * What the places kept with Back stops may take, and what the stops may take with them, in bytes. A save of the review's
+ * layout is refused whole beyond 2,000,000, and other parts of the layout can go with the stops.
+ */
+const LEFT_BYTES = 200_000;
+const BACK_BYTES = 1_500_000;
+const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** The oldest stops that there is no room for forget where their files stood. Back still goes to their page and tabs. */
+export function bounded(back: Route["back"]): Route["back"] {
+  if (!back.some((stop) => stop.left)) return back;
+  const bare = back.map(({ left: _, ...stop }) => stop);
+  let room = Math.min(LEFT_BYTES, BACK_BYTES - bytes(bare));
+  return back.map((_, n) => {
+    const i = back.length - 1 - n;
+    const { left } = back[i]!;
+    if (left) room -= bytes(left);
+    return room >= 0 ? back[i]! : bare[i]!;
+  }).reverse();
 }
 
 export function visit(at: Route, page: Page, replace = false, top?: number, detour = false): Route {
   if (!detour && JSON.stringify(at.page) === JSON.stringify(page)) return at;
   const stop = { page: at.page, tabs: at.tabs, top };
-  return { page, tabs: at.tabs, back: replace ? at.back : [...at.back, stop].slice(-BACK_MAX) };
+  return { page, tabs: at.tabs, back: replace ? at.back : bounded([...at.back, stop].slice(-BACK_MAX)) };
 }
 
 export function previous(at: Route): Route {

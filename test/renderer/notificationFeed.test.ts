@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import type { ReviewId, ReviewListing, ReviewView } from "../../src/core/types";
+import type { ReviewId, ReviewListing, ReviewView, Result } from "../../src/core/types";
 import { activityFacts, statusFacts } from "../../src/renderer/navigation/notifications";
 import { ReviewMemory } from "../../src/renderer/navigation/storage";
-import { activitySections, notificationFeed } from "../../src/renderer/navigation/useNotifications";
+import { activitySections, notificationFeed, readRow } from "../../src/renderer/navigation/useNotifications";
 
 const first = "2026-12-18T18:01:00Z";
 const next = "2026-12-18T18:02:00Z";
@@ -55,4 +55,23 @@ it("keeps service handles out of the preview and targets the exact session", () 
     attention: [{ id: "session", at: next, kind: "request", target: { kind: "session", key }, title: "Respond", detail: key }] } as unknown as ReviewView;
   const [row] = activityFacts(source);
   expect(row).toMatchObject({ detail: "Writer · this session", target: { work: { kind: "session", key } } });
+});
+
+it("reads what a review has to notify of, and nothing of one that went before all of it was read", async () => {
+  const id = "a" as ReviewId;
+  const memory = new ReviewMemory({}, id, {}, () => {});
+  const ok = (view: ReviewView): Result<ReviewView> => ({ ok: true, data: view });
+  const no = (code: "not_found" | "unavailable"): Result<ReviewView> => ({ ok: false, error: { code, message: "No." } });
+  const settled = { ...review, review: { ...review.review, settledAt: next } };
+  /** The view's answers in turn, and whether what the page keeps of the review could be read. */
+  const read = (views: Result<ReviewView>[], kept = true) =>
+    readRow({ view: async () => views.shift()! }, { load: async () => { if (!kept) throw new Error("This review isn't here."); return memory; } }, id);
+  expect(await read([ok(review)])).toEqual({ memory, facts: activityFacts(review) });
+  expect(await read([no("not_found")])).toBeNull();
+  // Its view was answered, and it was archived and deleted before the rest was.
+  expect(await read([ok(settled)], false)).toBeNull();
+  expect(await read([ok(review), no("not_found")], false)).toBeNull();
+  await expect(read([ok(review), ok(review)], false)).rejects.toThrow();
+  await expect(read([no("unavailable"), no("unavailable")], false)).rejects.toThrow();
+  await expect(read([no("unavailable")])).rejects.toThrow();
 });

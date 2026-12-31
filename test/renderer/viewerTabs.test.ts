@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BlobHash, FileChange, ItemId, ItemView, Shot, StoredImage, ThreadN } from "../../src/core/types";
 import type { ViewerState } from "../../src/renderer/Viewer";
-import { closeTab, dropTabs, followItem, itemDiffs, NO_TABS, openTab, replaceTab, shownTab, type ViewerTabs } from "../../src/renderer/viewerTabs";
+import { closeTab, dropTabs, followItem, itemDiffs, NO_TABS, openTab, readTabs, replaceTab, shownTab, type ViewerTabs } from "../../src/renderer/viewerTabs";
 
 const change = (path: string, from: string | null = null): FileChange => ({ path, added: 1, removed: 0, status: from === null ? "modified" : "renamed", binary: false, from });
 const image: StoredImage = { blob: "0".repeat(64) as BlobHash, name: "a.png" };
@@ -84,6 +84,27 @@ describe("the viewer's tabs", () => {
     expect(onB.active).toBe(0);
     expect(paths(followItem({ open: [diff("src/two.ts", "b")], active: 0 }, A, false))).toEqual(["src/one.ts@a"]);
     expect(paths(followItem({ open: [shot("b")], active: 0 }, A, false))).toEqual(["shot 0@a"]);
+  });
+
+  it("keeps the line the user was sent to when the tab that follows them to the item is the same file", () => {
+    // A link to line 271 of an item's file, taken while another item's file was open.
+    const cited: ViewerState = { kind: "diff", path: "src/one.ts", item: A.id, thread: null, focusLine: 271, focusRequest: 9 };
+    const sent = openTab({ open: [diff("src/two.ts", "b")], active: 0 }, cited);
+    const next = followItem(sent, A, false);
+    expect(paths(next)).toEqual(["src/one.ts@a"]);
+    expect(shownTab(next)).toBe(cited);
+    // The followed tab is the one shown when the cited one stands behind it, and it stays as it was.
+    const behind = followItem({ ...sent, active: 0 }, A, false);
+    expect([paths(behind), shownTab(behind)]).toEqual([["src/one.ts@a"], diff("src/one.ts", "a")]);
+  });
+
+  it("keeps a pinned tab over the same file listed again, shown or not", () => {
+    const pinned: ViewerState = { kind: "diff", path: "src/one.ts", item: null, thread: null, pinned: true };
+    const cited: ViewerState = { kind: "diff", path: "src/one.ts", item: A.id, thread: null, focusLine: 271, focusRequest: 9 };
+    const first = readTabs({ open: [pinned, cited, diff("src/two.ts", "b")], active: 1 });
+    expect([first.open.length, shownTab(first)]).toEqual([2, pinned]);
+    const second = readTabs({ open: [cited, pinned], active: 0 });
+    expect([second.open.length, shownTab(second)]).toEqual([1, pinned]);
   });
 
   it("shuts an item's own tabs on the overview and keeps a thread's branch and the sidebar's files", () => {

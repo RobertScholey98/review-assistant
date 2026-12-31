@@ -69,7 +69,12 @@ export function itemDiffs(item: ItemView): ViewerState[] {
 
 type Entry = { readonly state: ViewerState; readonly shown: boolean };
 
-/** Views in order with the one to show marked. A view listed twice keeps its first tab, which takes the mark if either had it. */
+const pinned = (state: ViewerState | undefined): boolean => state?.kind === "diff" && !!state.pinned;
+
+/**
+ * Views in order with the one to show marked. A view listed twice keeps its first tab, which takes the mark if either
+ * had it. The tab holds the pinned one of the two, or else the one to show: it can carry the line the user was sent to.
+ */
 function settle(entries: readonly Entry[], fallback: number): ViewerTabs {
   const open: ViewerState[] = [];
   const at = new Map<string, number>();
@@ -80,7 +85,7 @@ function settle(entries: readonly Entry[], fallback: number): ViewerTabs {
     if (was === undefined) {
       at.set(key, open.length);
       open.push(state);
-    } else if (state.kind === "diff" && state.pinned) {
+    } else if (pinned(state) || (shown && !pinned(open[was]))) {
       open[was] = state;
     }
     if (shown && active === -1) active = was ?? open.length - 1;

@@ -8,6 +8,8 @@ import { OperationBook } from "./sync/operations";
 import { projectEnvironment } from "./verification/projects";
 import { ReviewRecords } from "./storage/records";
 import { migrate } from "./storage/migrate";
+import { EventLog } from "./sync/events";
+import { PositionRows } from "./sync/positions";
 import { DatabaseSync } from "node:sqlite";
 import { DecisionHistory } from "./decisions/history";
 import { PinRows } from "./storage/pinRows";
@@ -359,13 +361,15 @@ export class Store {
   readonly pins: PinRows;
   readonly runHistory: RunHistory;
   readonly coordination: Coordinator;
+  readonly events: EventLog;
+  readonly positions: PositionRows;
 
   /**
    * Opens the database and brings it to this build's schema. A database that already holds data is copied beside itself
    * first, as it was, since a migration can't be undone, and is not migrated when the copy can't be made. One written by
-   * a newer build is refused.
+   * a newer build is refused. `log` takes a line when an event could not be recorded.
    */
-  constructor(path: string, sharedCase = false) {
+  constructor(path: string, sharedCase = false, log: (line: string) => void = (line) => console.error(line)) {
     this.#db = new DatabaseSync(path);
     try {
       // The RC desktop and offline lab can briefly contend for a case's
@@ -389,6 +393,9 @@ export class Store {
           return !!chain && this.records.get(id, "disposition", String(n)) === requestState(this, chain).disposition;
         });
       });
+      // Its tables come with the migration, and it starts from what the database holds once that is over.
+      this.events = new EventLog(this.#db, log);
+      this.positions = new PositionRows(this.#db);
     } catch (e) {
       this.#db.close();
       throw e;
@@ -421,7 +428,8 @@ export class Store {
       this.#db.exec("COMMIT");
       return out;
     } catch (e) {
-      this.#db.exec("ROLLBACK");
+      // SQLite has already rolled back after some failures, a full disk among them.
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
       throw e;
     }
   }
@@ -1259,10 +1267,12 @@ export class Store {
   workspace(id: ReviewId): WorkspaceMark[] {
     return this.#all("SELECT value_json FROM ui_pref WHERE instr(key, ?) = 1", `workspace:${id}:`).map((row) => JSON.parse(str(row.value_json)) as WorkspaceMark);
   }
-  mark(id: ReviewId, mark: WorkspaceMark): void {
+  /** Stores the mark, or removes it when its value is empty. Answers whether what is stored changed. */
+  mark(id: ReviewId, mark: WorkspaceMark): boolean {
     const key = `workspace:${id}:${mark.kind}:${mark.kind === "file" ? mark.path : mark.item}`;
-    if (!mark.value || (Array.isArray(mark.value) && !mark.value.length)) this.#run("DELETE FROM ui_pref WHERE key = ?", key);
-    else this.setPref(key, mark);
+    if (!mark.value || (Array.isArray(mark.value) && !mark.value.length)) return this.#wrote("DELETE FROM ui_pref WHERE key = ?", key);
+    return this.#wrote(`INSERT INTO ui_pref(key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+      WHERE ui_pref.value_json IS NOT excluded.value_json`, key, JSON.stringify(mark));
   }
 
   prefRows(): { key: string; json: string }[] {

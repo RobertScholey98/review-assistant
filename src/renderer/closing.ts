@@ -30,6 +30,9 @@ export const NO_ANSWER: Extract<Result<never>, { ok: false }> = {
   error: { code: "unavailable", message: "revdoc's server didn't answer. If it happens again, restart the app." },
 };
 
+/** Whether the server never answered, so that nobody knows if the write was applied. A token it refused is no answer either. */
+export const noAnswer = (result: Result<unknown>): boolean => !result.ok && (result === NO_ANSWER || result.error.code === "unauthorized");
+
 async function safe(): Promise<boolean> {
   const before = undone;
   let drained: boolean;
@@ -100,7 +103,7 @@ export function confirming<R extends Result<unknown>>(key: string, write: Promis
   // A write that threw had no answer either.
   void finishing(write.catch((): Result<unknown> => NO_ANSWER), (result) => {
     if (result.ok) unanswered.delete(key);
-    else if (result === NO_ANSWER || result.error.code === "unauthorized") unanswered.add(key);
+    else if (noAnswer(result)) unanswered.add(key);
     return result.ok;
   });
   return write;

@@ -68,6 +68,7 @@ import type { UiPrefs, UiPrefsPatch } from "./prefs";
 import { Rounds } from "./rounds";
 import type { ProjectRow } from "./store";
 import { type ReviewsEvent, type ReviewsOptions, ReviewContext } from "./review/context";
+import type { Resumed } from "./review/context";
 import { standOf, ReviewReadings } from "./review/readings";
 import { ReviewProjects } from "./review/projects";
 import { ReviewCompletion } from "./review/completion";
@@ -79,6 +80,7 @@ import { ChangePlanning } from "./review/planning";
 import { ReviewHistory } from "./review/history";
 import { Operations } from "./sync/operations";
 import { WorkspaceMarks } from "./review/workspace";
+import { ReviewPositions } from "./review/positions";
 import { ReviewFixes } from "./review/fixes";
 import { ReviewFeedback } from "./review/feedback";
 import { permits, type MutationGrant } from "./review/authority";
@@ -88,6 +90,8 @@ import { ReviewViews } from "./review/views";
 import { ReviewIndex } from "./review/listings";
 import { ReviewApprovals } from "./review/approvals";
 import type { Origin } from "./sync/client";
+import type { ClientId } from "./sync/client";
+import type { ReadingPlace, ReadingPosition } from "./sync/place";
 
 export type { ReviewsEvent, ReviewsOptions } from "./review/context";
 
@@ -120,6 +124,7 @@ export class Reviews {
   readonly operations: Operations;
   readonly #history: ReviewHistory;
   readonly #workspace: WorkspaceMarks;
+  readonly #positions: ReviewPositions;
   readonly #fixes: ReviewFixes;
   readonly #feedback: ReviewFeedback;
   readonly #publication: ReviewPublication;
@@ -288,6 +293,7 @@ export class Reviews {
     });
     this.#history = new ReviewHistory(this.#ctx, this.#reads, (id) => this.#views.view(id));
     this.#workspace = new WorkspaceMarks(this.#ctx, this.#reads, coverage);
+    this.#positions = new ReviewPositions(this.#ctx);
     this.#fixes = new ReviewFixes(this.#ctx, this.#reads, {
       coverage,
       rounds: this.#rounds,
@@ -542,8 +548,12 @@ export class Reviews {
     return this.#ctx.working || this.#ctx.store.coordination.inUse() || this.#sessions.active() || this.#projects.suggesting();
   }
 
-  subscribe(listener: (event: ReviewsEvent) => void): () => void {
+  subscribe(listener: (event: ReviewsEvent, id: string | null) => void): () => void {
     return this.#ctx.subscribe(listener);
+  }
+
+  resume(lastId: string | null): Resumed {
+    return this.#ctx.resume(lastId);
   }
 
   editorFiles(id: ReviewId, itemId: ItemId): Promise<Result<EditorFiles>> {
@@ -692,6 +702,14 @@ export class Reviews {
 
   mark(id: ReviewId, mark: WorkspaceMark, origin?: Origin): Promise<Result<WorkspaceMark>> {
     return this.#workspace.mark(id, mark, origin);
+  }
+
+  positions(id: ReviewId, client: ClientId): Result<ReadingPosition[]> {
+    return this.#positions.positions(id, client);
+  }
+
+  savePosition(id: ReviewId, client: ClientId, place: ReadingPlace): Result<ReadingPosition[]> {
+    return this.#positions.savePosition(id, client, place);
   }
 
   fixPreview(id: ReviewId, chain: ChainN): Promise<Result<FixPreview>> {

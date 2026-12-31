@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Coverage } from "../coverage";
 import { fileIdentity } from "../decisions/ranges";
 import { SETTLED_REFUSAL } from "../conversation";
@@ -58,24 +59,27 @@ export class WorkspaceMarks {
             return fail("invalid_action", "Choose a matching question or change request from this conversation.");
         }
         if (mark.kind === "note") {
-          const { previous, ...saved } = mark;
+          const { previous, previousNotes, ...saved } = mark;
           if (saved.notes && (saved.value !== saved.notes.map(n => n.text).join("\n\n") ||
             saved.notes.some(n => n.about.item !== mark.item || !n.text.trim() ||
               (n.about.kind === "diff" && n.about.diff.lines && n.about.diff.lines.from > n.about.diff.lines.to)) ||
             JSON.stringify(saved.notes).length > 160000)) return fail("invalid_action", "Check each note and its source before saving.");
           return this.#ctx.store.effect(origin, () => {
             const current = this.#ctx.store.workspace(id).find(m => m.kind === "note" && m.item === mark.item);
-            if (previous !== undefined && (current?.value ?? "") !== previous)
+            const notes = (current?.kind === "note" && current.notes) || [];
+            // Saved again after an answer that never came. What the user saw before the first save is no longer stored.
+            if ((current?.value ?? "") === saved.value && isDeepStrictEqual(notes, saved.notes ?? [])) return ok(saved);
+            if ((previous !== undefined && (current?.value ?? "") !== previous) || (previousNotes !== undefined && !isDeepStrictEqual(notes, previousNotes)))
               return fail("invalid_action", "Your notes changed in another window. Keep your draft and reopen the review before saving.");
-            this.#ctx.store.mark(id, saved);
+            // An emit is heard in a later microtask, which is after the commit.
+            if (this.#ctx.store.mark(id, saved)) this.#ctx.emit({ kind: "marks", review: id });
             return ok(saved);
           });
         }
-        this.#ctx.store.effect(origin, () => {
-          this.#ctx.store.mark(id, mark);
-          if (mark.kind === "park") this.#ctx.store.advanceDecision(id);
-        });
-        if (mark.kind === "park") this.#ctx.emit({ kind: "review", review: id });
+        if (mark.kind === "park") return this.#park(id, mark, origin);
+        // The write was asked for whether or not it changed the row, so its operation counts as applied either way.
+        const { changed } = this.#ctx.store.effect(origin, () => ({ changed: this.#ctx.store.mark(id, mark) }));
+        if (changed) this.#ctx.emit({ kind: "marks", review: id });
         return ok(mark);
       }
       const { review, project } = found;
@@ -104,6 +108,26 @@ export class WorkspaceMarks {
       if (!decision) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
       await this.#ctx.pins.hold(id);
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
+    });
+  }
+
+  /**
+   * Parks an item or takes it back. A reminder that changed since the user saw it is not written over. A mark that is
+   * stored already is answered as saved whatever the user saw, since it can be one sent again after no answer came.
+   */
+  #park(id: ReviewId, { previous, ...mark }: Extract<WorkspaceMark, { kind: "park" }>, origin?: Origin): Result<WorkspaceMark> {
+    const { store } = this.#ctx;
+    return store.effect(origin, (): Result<WorkspaceMark> => {
+      const current = store.workspace(id).find((m) => m.kind === "park" && m.item === mark.item);
+      const held = current?.kind === "park" ? current.reminder ?? null : false;
+      if (isDeepStrictEqual(held, mark.value ? mark.reminder ?? null : false)) return ok(mark);
+      if (previous !== undefined && !isDeepStrictEqual(held, previous))
+        return fail("invalid_action", "This reminder changed in another window. Check it before you try again.");
+      store.mark(id, mark);
+      store.advanceDecision(id);
+      // An emit is heard in a later microtask, which is after the commit.
+      this.#ctx.emit({ kind: "review", review: id });
+      return ok(mark);
     });
   }
 }
