@@ -11,7 +11,8 @@ import { BUSY_MESSAGE, closeFakes, FAKE_BUILD, fakeHome, startFakeHost, type Fak
 /**
  * The `review` command against a fake host, run in this process. docs/v2/host-split.md holds the contract, and its
  * "CLI" section is what is tested here. No test may start a real host or open the real desktop app, so the host client
- * is mocked in two places: the step that spawns a host is one the test controls, and `openDesktop` only records.
+ * is mocked in two places: the step that spawns a host is one the test controls, and `openDesktop` only records. A
+ * third mock only shortens a wait, for the one test of a host that never goes.
  */
 
 const handles = vi.hoisted(() => ({
@@ -20,6 +21,8 @@ const handles = vi.hoisted(() => ({
     throw new Error("no starter is set");
   },
   openDesktop: vi.fn<(home: string, env?: NodeJS.ProcessEnv) => void>(),
+  /** How long a stop waits for a host's process to go. Null leaves the client's own wait, which is longer than a test may take. */
+  stopMs: null as number | null,
 }));
 
 vi.mock("../src/server/hostClient", async (importOriginal) => {
@@ -30,6 +33,9 @@ vi.mock("../src/server/hostClient", async (importOriginal) => {
     // The real connecting code with the spawn replaced. The waits are short, and still long enough for a fake host to come up on a slow machine.
     connectHost: (options: import("../src/server/hostClient").ConnectOptions = {}) =>
       original.connectWith((home, env) => handles.start(home, env), options, { startMs: 5000, exitGraceMs: 200, pollMs: 10 }),
+    // The real stop. Only its wait is shortened, and only for a test that asks.
+    stopHost: (home: string, api: import("../src/server/appData").ApiInfo, options: { readonly force?: boolean } = {}) =>
+      original.stopHost(home, api, handles.stopMs === null ? options : { ...options, timeoutMs: handles.stopMs }),
   };
 });
 
@@ -72,6 +78,7 @@ beforeEach(() => {
   // This run may itself be inside a T3 thread, or a shell that revdoc manages, and the command reads all of these.
   for (const name of ["REVIEW_APP", "REVIEW_RUNTIME", "REVIEW_MANAGED", "REVIEW_WRITER_TOKEN", "T3CODE_THREAD_ID"]) delete process.env[name];
   handles.start = refuseToStart;
+  handles.stopMs = null;
   handles.openDesktop.mockReset();
 });
 
@@ -86,8 +93,8 @@ afterEach(async () => {
   expect(unasked.splice(0)).toEqual([]);
 });
 
-/** Runs one command in this process and answers what it printed and its exit code. */
-async function run(...argv: string[]): Promise<Run> {
+/** Keeps what is printed while `body` runs, and answers it with what `body` answered. */
+async function printedBy<T>(body: () => Promise<T>): Promise<{ readonly value: T; readonly out: string; readonly err: string }> {
   if (process.env.REVIEW_HOME !== home) throw new Error("REVIEW_HOME is not this test's temp home, so the command is not run");
   let out = "";
   let err = "";
@@ -99,12 +106,30 @@ async function run(...argv: string[]): Promise<Run> {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(keep((text) => (out += text)));
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(keep((text) => (err += text)));
   try {
-    const code = await runCli(argv);
-    return { code, out, err };
+    return { value: await body(), out, err };
   } finally {
     stdout.mockRestore();
     stderr.mockRestore();
   }
+}
+
+/** Runs one command in this process and answers what it printed and its exit code. */
+async function run(...argv: string[]): Promise<Run> {
+  const { value: code, out, err } = await printedBy(() => runCli(argv));
+  return { code, out, err };
+}
+
+/**
+ * Runs `first`, and `second` beside it from the moment `when` holds, as a person does from two terminals. It answers
+ * both exit codes, and what the two printed between them in the order it was printed.
+ */
+async function overlapping(first: readonly string[], when: () => boolean, second: readonly string[]): Promise<{ readonly codes: readonly number[]; readonly out: string; readonly err: string }> {
+  const { value: codes, out, err } = await printedBy(async () => {
+    const one = runCli(first);
+    await vi.waitFor(() => expect(when()).toBe(true), { timeout: 5000, interval: 5 });
+    return Promise.all([one, runCli(second)]);
+  });
+  return { codes, out, err };
 }
 
 /** What a run with --json answered: its exit code and the one line it printed on stdout, parsed. */
@@ -136,10 +161,28 @@ function starter(options: FakeHostOptions = {}): { readonly homes: string[]; rea
   };
 }
 
+/**
+ * A starter as `starter` gives, which also records, each time it is asked for a host, whether `old` was still alive. A
+ * host holds its home until its process has gone, so a host started while `old` lived could only wait on it.
+ */
+function starterAfter(old: FakeHost, options: FakeHostOptions = {}): ReturnType<typeof starter> & { readonly oldAlive: boolean[] } {
+  const started = starter(options);
+  const bringUp = handles.start;
+  const oldAlive: boolean[] = [];
+  handles.start = (startHome, env) => {
+    oldAlive.push(alive(old.pid));
+    return bringUp(startHome, env);
+  };
+  return { ...started, oldAlive };
+}
+
 /** Each request the server saw, as its method and its path without the query. */
 const seen = (host: FakeHost): string[] => host.requests.map((r) => `${r.method} ${r.path.split("?")[0]}`);
 
 const sent = (host: FakeHost, route: string) => host.requests.filter((r) => `${r.method} ${r.path.split("?")[0]}` === route).map((r) => ({ body: r.body, signed: r.signed }));
+
+/** What a stop names beside its force: the host it is meant for, so one that reaches a host which has since taken the port stops nothing. */
+const meant = (host: FakeHost) => ({ pid: host.api.pid, startedAt: host.api.startedAt });
 
 function alive(pid: number): boolean {
   try {
@@ -174,6 +217,12 @@ const olderStatusOf = (host: FakeHost) => ({ ...statusOf(host), host: false, bui
 
 const runningLine = (host: FakeHost): string => `revdoc's host is running: pid ${host.pid}, port ${host.port}, build ${FAKE_BUILD}.\n`;
 const olderLine = (host: FakeHost): string => `An older revdoc app is serving this home from its own window: pid ${host.pid}, port ${host.port}.\n`;
+const closingLine = (host: FakeHost): string => `revdoc's host is closing: pid ${host.pid}.\n`;
+const stoppedLine = (host: FakeHost): string => `stopped revdoc's host (pid ${host.pid}).\n`;
+const startedLine = (host: FakeHost): string => `started revdoc's host: pid ${host.pid}, port ${host.port}, build ${FAKE_BUILD}.\n`;
+
+/** How long a closing fake takes to go where a test waits for it. Long enough that the command is already waiting on it, even on a slow machine. */
+const GOES_AFTER_MS = 400;
 
 describe("how a command reaches the host", () => {
   it("starts the host for this home when none is running, and opens no window", async () => {
@@ -214,6 +263,22 @@ describe("how a command reaches the host", () => {
     expect(asJson).toEqual({ code: 3, json: { ok: false, error: { code: "unavailable", message: expect.stringContaining("the host is not built") } } });
     const { message } = (asJson.json as { error: { message: string } }).error;
     expect(await run("list", "--project", project)).toEqual({ code: 3, out: "", err: `error unavailable: ${message}\n` });
+  });
+
+  it("waits for a host that is closing to go, and is served by the host started after it", async () => {
+    const old = await serve();
+    old.beginClose(GOES_AFTER_MS);
+    const started = starterAfter(old);
+
+    expect(await run("list", "--project", project)).toEqual({ code: 0, out: "no reviews in this project. Start one with review handoff\n", err: "" });
+    // One host was started, and only once the closing one had let go of the home.
+    expect(started.oldAlive).toEqual([false]);
+    const host = await started.host();
+    expect(host.pid).not.toBe(old.pid);
+    expect(seen(host)).toContain("GET /v1/agent/reviews");
+    // The closing host was asked for nothing but its health, so the command was not put to it only to be refused.
+    expect([...new Set(seen(old))]).toEqual(["GET /health"]);
+    expect(readApi(home)).toEqual(host.api);
   });
 });
 
@@ -279,6 +344,24 @@ describe.each(MAKERS)("review $name and the desktop window", ({ name, route, out
 
     expect(await make()).toEqual({ code: 0, out, err: "" });
     expect(sent(host, route)).toHaveLength(1);
+    expect(handles.openDesktop).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing on a server that is not a host, though it counts no window open, and prints the same", async () => {
+    // A server that a program runs inside itself. The desktop attaches only to a host, so a window could show nothing of it.
+    const host = await serve({ embedded: true, clients: 0 });
+
+    // The starter in place refuses, so a host started beside it would fail the command.
+    expect(await make()).toEqual({ code: 0, out, err: "" });
+    expect(sent(host, route)).toEqual([{ body: body(project), signed: true }]);
+    expect(handles.openDesktop).not.toHaveBeenCalled();
+    expectStillServing(host);
+  });
+
+  it("answers the same JSON from a server that is not a host, and opens nothing", async () => {
+    await serve({ embedded: true, clients: 0 });
+
+    expect(answer(await make("--json"))).toEqual({ code: 0, json: { ok: true, data } });
     expect(handles.openDesktop).not.toHaveBeenCalled();
   });
 
@@ -431,6 +514,32 @@ describe("review host status", () => {
     expect(await run("host", "status")).toEqual({ code: 0, out: NOT_RUNNING, err: "" });
   });
 
+  it("says a host that was told to stop is closing, with its pid, exits 0 and starts nothing", async () => {
+    const host = await serve();
+    host.beginClose();
+    const before = holds();
+
+    // The starter in place refuses, so a host started to answer would fail the command.
+    expect(await run("host", "status")).toEqual({ code: 0, out: closingLine(host), err: "" });
+    expect(answer(await run("host", "status", "--json"))).toEqual({ code: 0, json: { ok: true, data: { running: false, closing: true, home, pid: host.pid } } });
+    // It was asked for its health and nothing else, and it is still closing on the home as it was.
+    expect([...new Set(seen(host))]).toEqual(["GET /health"]);
+    expect(alive(host.pid)).toBe(true);
+    expect(holds()).toEqual(before);
+    expect(holds()).not.toContain("start.lock");
+    expect(readApi(home)).toEqual(host.api);
+  });
+
+  it("says the host is not running once a closing host has gone, as for a home nothing ever served", async () => {
+    const host = await serve();
+    host.beginClose();
+    expect((await run("host", "status")).out).toBe(closingLine(host));
+    await host.close();
+
+    expect(await run("host", "status")).toEqual({ code: 0, out: NOT_RUNNING, err: "" });
+    expect(answer(await run("host", "status", "--json"))).toEqual({ code: 0, json: { ok: true, data: { running: false, home } } });
+  });
+
   it("reports a running host with no window open on it", async () => {
     const host = await serve({ clients: 0 });
 
@@ -542,6 +651,20 @@ describe("the agent token", () => {
     expect(printed).toContain(`pid ${host.pid}, port ${host.port}`);
     expect(printed).not.toContain(host.api.agentToken);
   });
+
+  it("never appears in what review host prints of a closing host", async () => {
+    const host = await serve();
+    host.beginClose();
+
+    const runs = [await run("host", "status"), await run("host", "status", "--json")];
+    host.beginClose(GOES_AFTER_MS);
+    runs.push(await run("host", "stop", "--json"));
+    const printed = runs.map((r) => r.out + r.err).join("");
+    // The api.json the command read for it holds the token, and the output did describe this host.
+    expect(printed).toContain(`pid ${host.pid}`);
+    expect(printed).toContain(`"pid":${host.pid}`);
+    expect(printed).not.toContain(host.api.agentToken);
+  });
 });
 
 describe("review host start", () => {
@@ -589,6 +712,30 @@ describe("review host start", () => {
     expect(await run("host", "start")).toEqual({ code: 0, out: olderLine(host), err: "" });
     expect(answer(await run("host", "start", "--json"))).toEqual({ code: 0, json: { ok: true, data: { ...olderStatusOf(host), started: false } } });
   });
+
+  it("waits for a host that is closing to go, then starts a host and names the new one", async () => {
+    const old = await serve();
+    old.beginClose(GOES_AFTER_MS);
+    const started = starterAfter(old);
+
+    const result = await run("host", "start");
+    const host = await started.host();
+    // One host was started, and only once the closing one had let go of the home.
+    expect(started.oldAlive).toEqual([false]);
+    expect(host.pid).not.toBe(old.pid);
+    expect(result).toEqual({ code: 0, out: startedLine(host), err: "" });
+    expect(readApi(home)).toEqual(host.api);
+  });
+
+  it("answers the host it started after a closing one as JSON, with started true", async () => {
+    const old = await serve();
+    old.beginClose(GOES_AFTER_MS);
+    const started = starterAfter(old);
+
+    const result = answer(await run("host", "start", "--json"));
+    expect(result).toEqual({ code: 0, json: { ok: true, data: { ...statusOf(await started.host(), 0), started: true } } });
+    expect(started.oldAlive).toEqual([false]);
+  });
 });
 
 describe("review host stop", () => {
@@ -604,7 +751,7 @@ describe("review host stop", () => {
     const result = await run("host", "stop");
     expect(alive(host.pid)).toBe(false);
     expect(result).toEqual({ code: 0, out: `stopped revdoc's host (pid ${host.pid}).\n`, err: "" });
-    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: {}, signed: true }]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: meant(host), signed: true }]);
   });
 
   it("answers the pid it stopped as JSON", async () => {
@@ -621,6 +768,54 @@ describe("review host stop", () => {
     expect(await run("host", "stop")).toEqual({ code: 0, out: NOT_RUNNING, err: "" });
   });
 
+  it.each([
+    { name: "review host stop", argv: ["host", "stop"] },
+    { name: "review host stop --force", argv: ["host", "stop", "--force"] },
+  ])("$name waits for a host that is already closing to go, asks it for no stop, and says it stopped", async ({ argv }) => {
+    const host = await serve();
+    host.beginClose(GOES_AFTER_MS);
+
+    const result = await run(...argv);
+    // The home is free only now, which is what a caller that starts something next needs to know.
+    expect(alive(host.pid)).toBe(false);
+    expect(result).toEqual({ code: 0, out: stoppedLine(host), err: "" });
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([]);
+  });
+
+  it("answers the pid of a closing host it waited for as JSON", async () => {
+    const host = await serve();
+    host.beginClose(GOES_AFTER_MS);
+
+    expect(answer(await run("host", "stop", "--json"))).toEqual({ code: 0, json: { ok: true, data: { stopped: true, pid: host.pid } } });
+    expect(alive(host.pid)).toBe(false);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([]);
+  });
+
+  it("is harmless a second time while the host is still closing from the first, and both wait for it to go", async () => {
+    // With stopsAhead the fake keeps its port and refuses as closing from the first stop on, which is what a real host
+    // does for as long as its close takes. So the second stop finds a closing host, and not a port nothing listens on.
+    const host = await serve({ stopsAhead: true, stopDelayMs: GOES_AFTER_MS });
+
+    const both = await overlapping(["host", "stop"], () => host.stopped, ["host", "stop"]);
+    expect(alive(host.pid)).toBe(false);
+    expect(both).toEqual({ codes: [0, 0], out: stoppedLine(host) + stoppedLine(host), err: "" });
+    // The first asked. The second found the host closing and asked nothing.
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: meant(host), signed: true }]);
+  });
+
+  it("exits 3 with the client's failure when a closing host outstays the wait, and does not say it stopped", async () => {
+    const host = await serve();
+    // With no time given the fake never goes, as a host whose close is stuck.
+    host.beginClose();
+    handles.stopMs = 300;
+    const message = `revdoc's host (pid ${host.pid}) didn't stop within 0.3 s.`;
+
+    expect(await run("host", "stop")).toEqual({ code: 3, out: "", err: `error unavailable: ${message}\n` });
+    expect(answer(await run("host", "stop", "--json"))).toEqual({ code: 3, json: { ok: false, error: { code: "unavailable", message } } });
+    expect(alive(host.pid)).toBe(true);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([]);
+  });
+
   it("hands back a busy host's refusal with how to force it, exits 1 and leaves the host running", async () => {
     const host = await serve({ busy: true });
     const message = `${BUSY_MESSAGE} Run review host stop --force to stop it anyway.`;
@@ -635,7 +830,7 @@ describe("review host stop", () => {
     const host = await serve({ busy: true });
 
     expect(await run("host", "stop", "--force")).toEqual({ code: 0, out: `stopped revdoc's host (pid ${host.pid}).\n`, err: "" });
-    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { force: true }, signed: true }]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { ...meant(host), force: true }, signed: true }]);
     expect(alive(host.pid)).toBe(false);
   });
 
@@ -643,7 +838,7 @@ describe("review host stop", () => {
     const host = await serve({ busy: true });
 
     expect(answer(await run("host", "stop", "--force", "--json"))).toEqual({ code: 0, json: { ok: true, data: { stopped: true, pid: host.pid } } });
-    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { force: true }, signed: true }]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { ...meant(host), force: true }, signed: true }]);
     expect(alive(host.pid)).toBe(false);
   });
 
@@ -664,6 +859,149 @@ describe("review host stop", () => {
     expect(await run("host", "stop")).toEqual({ code: 3, out: "", err: `error unavailable: ${OLDER_APP}\n` });
     expect(answer(await run("host", "stop", "--json"))).toEqual({ code: 3, json: { ok: false, error: { code: "unavailable", message: OLDER_APP } } });
     expect(alive(host.pid)).toBe(true);
+  });
+});
+
+const STOP_CLOSED = "A writer can't stop revdoc's host. Only the person running revdoc can.";
+const START_CLOSED = "A writer can't start revdoc's host. Only the person running revdoc can.";
+
+/** What marks a session as a writer's. revdoc gives every writer REVIEW_MANAGED, and its run's grant in REVIEW_WRITER_TOKEN where the run has one. */
+const WRITERS = [
+  { marked: "REVIEW_MANAGED", env: { REVIEW_MANAGED: "1" } },
+  { marked: "REVIEW_WRITER_TOKEN", env: { REVIEW_WRITER_TOKEN: "the-grant-of-one-run" } },
+  { marked: "REVIEW_MANAGED and REVIEW_WRITER_TOKEN", env: { REVIEW_MANAGED: "1", REVIEW_WRITER_TOKEN: "the-grant-of-one-run" } },
+];
+
+const STOPS = [
+  { name: "review host stop", argv: ["host", "stop"] },
+  { name: "review host stop --force", argv: ["host", "stop", "--force"] },
+];
+
+// A stop is signed with the home's key and not with a run's grant, so a server could not tell a writer's stop from the
+// user's. The command itself refuses, and these tests hold it to refusing before it reaches a server at all.
+describe.each(WRITERS)("review host in a writer's session, marked by $marked", ({ env }) => {
+  // The file's beforeEach has already taken both variables out, and its afterEach puts the environment back.
+  beforeEach(() => {
+    Object.assign(process.env, env);
+  });
+
+  it.each(STOPS)("refuses $name with exit 1 and the reason on stderr, asks the host nothing, and the host goes on serving", async ({ argv }) => {
+    const host = await serve();
+    const before = holds();
+
+    expect(await run(...argv)).toEqual({ code: 1, out: "", err: `error invalid_action: ${STOP_CLOSED}\n` });
+    // Not even its health, so nothing that could carry a signature reached it.
+    expect(host.requests).toEqual([]);
+    expectStillServing(host);
+    expect(holds()).toEqual(before);
+  });
+
+  it.each(STOPS)("answers $name --json with the refusal as one line on stdout, exits 1 and asks the host nothing", async ({ argv }) => {
+    const host = await serve();
+
+    expect(answer(await run(...argv, "--json"))).toEqual({ code: 1, json: { ok: false, error: { code: "invalid_action", message: STOP_CLOSED } } });
+    expect(host.requests).toEqual([]);
+    expectStillServing(host);
+  });
+
+  it("leaves a host that has a writer at work running when asked to stop it with --force, and says nothing of forcing", async () => {
+    const host = await serve({ busy: true });
+
+    expect(await run("host", "stop", "--force")).toEqual({ code: 1, out: "", err: `error invalid_action: ${STOP_CLOSED}\n` });
+    // Without --force the server's own refusal would gain a line on how to force it. This one must not.
+    expect(await run("host", "stop")).toEqual({ code: 1, out: "", err: `error invalid_action: ${STOP_CLOSED}\n` });
+    expect(host.requests).toEqual([]);
+    expectStillServing(host);
+  });
+
+  it("refuses review host start with exit 1 when nothing is running, starts no host and leaves the home holding only what it held", async () => {
+    const before = holds();
+
+    // The starter in place refuses, so a start would fail this test.
+    expect(await run("host", "start")).toEqual({ code: 1, out: "", err: `error invalid_action: ${START_CLOSED}\n` });
+    expect(answer(await run("host", "start", "--json"))).toEqual({ code: 1, json: { ok: false, error: { code: "invalid_action", message: START_CLOSED } } });
+    // So no start.lock, no server.log and no api.json.
+    expect(holds()).toEqual(before);
+    expect(before).toEqual(["runtime-mode"]);
+  });
+
+  it("refuses review host start when a host is already running, and asks it nothing", async () => {
+    const host = await serve();
+    const before = holds();
+
+    expect(await run("host", "start")).toEqual({ code: 1, out: "", err: `error invalid_action: ${START_CLOSED}\n` });
+    expect(answer(await run("host", "start", "--json"))).toEqual({ code: 1, json: { ok: false, error: { code: "invalid_action", message: START_CLOSED } } });
+    expect(host.requests).toEqual([]);
+    expectStillServing(host);
+    expect(holds()).toEqual(before);
+  });
+
+  it("refuses stop and start for a closing host too, asks it nothing and starts nothing", async () => {
+    const host = await serve();
+    host.beginClose();
+    const before = holds();
+
+    // The starter in place refuses, so a start would fail this test.
+    for (const argv of [["host", "stop"], ["host", "stop", "--force"]]) expect(await run(...argv)).toEqual({ code: 1, out: "", err: `error invalid_action: ${STOP_CLOSED}\n` });
+    expect(await run("host", "start")).toEqual({ code: 1, out: "", err: `error invalid_action: ${START_CLOSED}\n` });
+    // Not even its health, so the refusal came before the command looked for a host, closing or not.
+    expect(host.requests).toEqual([]);
+    expect(alive(host.pid)).toBe(true);
+    expect(holds()).toEqual(before);
+  });
+
+  it("still reports a closing host with review host status", async () => {
+    const host = await serve();
+    host.beginClose();
+
+    expect(await run("host", "status")).toEqual({ code: 0, out: closingLine(host), err: "" });
+    expect(answer(await run("host", "status", "--json"))).toEqual({ code: 0, json: { ok: true, data: { running: false, closing: true, home, pid: host.pid } } });
+  });
+
+  it("still reports a running host with review host status", async () => {
+    const host = await serve({ clients: 0 });
+
+    expect(await run("host", "status")).toEqual({ code: 0, out: `${runningLine(host)}No window is open on it.\n`, err: "" });
+    expect(answer(await run("host", "status", "--json"))).toEqual({ code: 0, json: { ok: true, data: statusOf(host, 0) } });
+    expectStillServing(host);
+  });
+
+  it("still says with review host status that the host is not running, for a home nothing serves", async () => {
+    expect(await run("host", "status")).toEqual({ code: 0, out: NOT_RUNNING, err: "" });
+    expect(answer(await run("host", "status", "--json"))).toEqual({ code: 0, json: { ok: true, data: { running: false, home } } });
+  });
+
+  it.each([
+    { name: "review host bogus", argv: ["host", "bogus"], message: 'review host takes status, start or stop, not "bogus"' },
+    { name: "review host status --force", argv: ["host", "status", "--force"], message: "--force only applies to review host stop" },
+    { name: "review host start --force", argv: ["host", "start", "--force"], message: "--force only applies to review host stop" },
+  ])("answers $name with its usage error and exit 2, as it does for anyone", async ({ argv, message }) => {
+    expect(await run(...argv)).toEqual({ code: 2, out: "", err: `error usage: ${message}\n` });
+    expect(answer(await run(...argv, "--json"))).toEqual({ code: 2, json: { ok: false, error: { code: "usage", message } } });
+  });
+});
+
+describe("a session with REVIEW_MANAGED and REVIEW_WRITER_TOKEN set to nothing", () => {
+  beforeEach(() => {
+    process.env.REVIEW_MANAGED = "";
+    process.env.REVIEW_WRITER_TOKEN = "";
+  });
+
+  it("is not a writer's, so review host stop stops the host as before", async () => {
+    const host = await serve();
+
+    expect(await run("host", "stop")).toEqual({ code: 0, out: `stopped revdoc's host (pid ${host.pid}).\n`, err: "" });
+    expect(sent(host, "POST /v1/local/shutdown")).toHaveLength(1);
+    expect(alive(host.pid)).toBe(false);
+  });
+
+  it("is not a writer's, so review host start starts a host as before", async () => {
+    const started = starter();
+
+    const result = await run("host", "start");
+    const host = await started.host();
+    expect(result).toEqual({ code: 0, out: `started revdoc's host: pid ${host.pid}, port ${host.port}, build ${FAKE_BUILD}.\n`, err: "" });
+    expect(started.homes).toEqual([home]);
   });
 });
 
