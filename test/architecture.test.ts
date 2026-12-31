@@ -138,3 +138,88 @@ describe("application import boundaries", () => {
     expect(violations(speech, 'import "../../runtime/apps/server/src/orchestration";')).toHaveLength(1);
   });
 });
+
+// Words typed into the page go with it when the app closes, unless closing asks first (src/renderer/closing.ts). A file
+// that draws a text field asks with useUnsaved, or is on one of the two lists below.
+
+/** A field whose words are held by another file. That file asks for them. */
+const heldBy: Record<string, string> = {
+  "learning/FollowUp.tsx": "learning/Document.tsx",
+  "planning/PlanEditor.tsx": "NewReview.tsx",
+};
+/** A field that needs no question, and why: its words are kept as they are typed, or they are not words to keep. */
+const noQuestion: Record<string, string> = {
+  "Comments.tsx": "a read-only copy of saved comments",
+  "Home.tsx": "a search box",
+  "browser/BrowserPane.tsx": "the browser's address",
+  "chat/ChatPane.tsx": "the message and the pending comment, kept in the review's memory. chat/useDictation asks for words still being heard",
+  "components/ui/sidebar.tsx": "the shared field itself",
+  "components/ui/textarea.tsx": "the shared field itself",
+  "document/References.tsx": "a search box",
+  "feedback/WordsBox.tsx": "a comment draft, kept in the review's memory, which App drains",
+  "inspection/CodeInput.tsx": "a source draft, kept in the review's memory by inspection/draft",
+  "inspection/Imports.tsx": "a filter",
+  "inspection/PlainSource.tsx": "find in source and go to line",
+  "inspection/WorkingCopy.tsx": "the commit subject, kept with its source draft",
+  "learning/Learning.tsx": "a search box",
+  "planning/ModelPicker.tsx": "the model search",
+  "progress/Activity.tsx": "a filter",
+  "progress/FileList.tsx": "a filter",
+  "progress/Revisit.tsx": "a search box",
+  "verification/Finish.tsx": "the pull request draft, kept by draftBuffer, which this file drains with onDesktopClose",
+  "verification/ReviewedFiles.tsx": "a search box",
+};
+
+const notWords = /\btype="(checkbox|radio|file|range|color)"/;
+/** Whether a source file draws something words can be typed into. */
+function hasTextField(source: string): boolean {
+  if (/<textarea\b|<Textarea\b|<Input\b|\bcontentEditable\b(?!=\{false\})/.test(source)) return true;
+  return [...source.matchAll(/<input\b[\s\S]*?\/>/g)].some(([tag]) => !notWords.test(tag));
+}
+const asks = (source: string) => /\buseUnsaved\(/.test(source);
+
+/** What is wrong with the two lists for these sources, by path under src/renderer. */
+function unguardedFields(sources: Record<string, string>, held = heldBy, exempt = noQuestion): string[] {
+  const errors: string[] = [];
+  for (const [file, source] of Object.entries(sources)) {
+    const listed = file in held || file in exempt;
+    if (hasTextField(source) && !asks(source) && !listed) errors.push(file + " has a text field and neither uses useUnsaved nor is listed");
+    if (listed && !hasTextField(source)) errors.push(file + " is listed and has no text field");
+    if (listed && asks(source)) errors.push(file + " is listed and uses useUnsaved");
+  }
+  for (const file of [...Object.keys(held), ...Object.keys(exempt)]) if (!(file in sources)) errors.push(file + " is listed and doesn't exist");
+  for (const file of Object.keys(held)) if (file in exempt) errors.push(file + " is on both lists");
+  for (const [file, holder] of Object.entries(held)) {
+    if (!asks(sources[holder] ?? "")) errors.push(file + " says " + holder + " holds its words, which doesn't use useUnsaved");
+  }
+  return errors;
+}
+
+describe("words typed into the page", () => {
+  it("asks before closing over every text field, or says who keeps its words", () => {
+    const dir = join(root, "src/renderer");
+    const sources = Object.fromEntries(readdirSync(dir, { recursive: true, encoding: "utf8" })
+      .filter(name => /\.tsx?$/.test(name))
+      .map(name => [name.split(sep).join("/"), readFileSync(join(dir, name), "utf8")]));
+    expect(unguardedFields(sources).sort()).toEqual([]);
+  });
+
+  it("recognises a text field, and a list entry that has gone stale", () => {
+    expect(hasTextField('<input type="checkbox" checked={on} onChange={e => set(e.target.checked)} />')).toBe(false);
+    expect(hasTextField('<input ref={input} hidden\n  type="file" />')).toBe(false);
+    expect(hasTextField('<input type="color" value={hex} /> <input value={hex} />')).toBe(true);
+    expect(hasTextField('<span contentEditable={false} />')).toBe(false);
+    expect(hasTextField('<div contentEditable={!posting} role="textbox" />')).toBe(true);
+    expect(hasTextField("<InputPrimitive type={type} />")).toBe(false);
+
+    const field = "<Textarea value={words} />";
+    const asking = "useUnsaved(words !== saved); " + field;
+    expect(unguardedFields({ "A.tsx": field }, {}, {})).toHaveLength(1);
+    expect(unguardedFields({ "A.tsx": asking, "B.tsx": '<Input type="search" />', "C.tsx": field }, { "C.tsx": "A.tsx" }, { "B.tsx": "a search box" })).toEqual([]);
+    // Each way an entry outlives its reason: the field went, the file went, the file asks for itself, the holder stopped asking.
+    expect(unguardedFields({ "B.tsx": "<p />" }, {}, { "B.tsx": "a search box" })).toHaveLength(1);
+    expect(unguardedFields({}, {}, { "B.tsx": "a search box" })).toHaveLength(1);
+    expect(unguardedFields({ "B.tsx": asking }, {}, { "B.tsx": "a search box" })).toHaveLength(1);
+    expect(unguardedFields({ "A.tsx": field + " // useUnsaved", "C.tsx": field }, { "C.tsx": "A.tsx" }, { "A.tsx": "a search box" })).toHaveLength(1);
+  });
+});
