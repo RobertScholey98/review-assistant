@@ -4,21 +4,19 @@
 // packaged app.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { _electron as electron } from "playwright";
-import { removeQuietly, requireBuilt, root, sleep } from "./harness.mjs";
+import { requireBuilt, root, sleep } from "./harness.mjs";
+import { launchRun } from "./launch.mjs";
 
 requireBuilt("dist/electron/main.cjs", "dist/renderer/index.html");
 export const shots = process.env.REVIEW_SHOTS;
-const packaged = process.env.REVIEW_PACKAGED;
 if (shots) mkdirSync(shots, { recursive: true });
-export const temp = mkdtempSync(join(tmpdir(), "verify-pane-"));
-const home = join(temp, "home");
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(T3CODE_|REVIEW_|GIT_|ELECTRON_|CLAUDE|CODEX_|OPENAI_|ANTHROPIC_)/.test(k)));
-Object.assign(env, { HOME: temp, PATH: temp + ":" + env.PATH, REVIEW_HOME: home, REVIEW_RUNTIME: "private" });
+// The app's server is a host that outlives its window, so the run starts the app and stops what the app leaves behind.
+const run = launchRun("verify-pane-", { env: ({ dir }) => ({ HOME: dir, PATH: dir + delimiter + process.env.PATH }) });
+export const temp = run.dir;
+const { home, env } = run;
 const routes = { "zero-threshold": "/settings/alerts", cooldown: "/reports?team=fleet#totals" };
 const fixture = join(root, "scripts/verify/browser-fixture.mjs");
 export const USUAL = ["review", "diff", "chat", "browser"];
@@ -42,7 +40,7 @@ export const until = async (read, what, ms = 10000) => {
 export const main = (fn, arg) => app.evaluate(fn, arg);
 /** Starts the app, with what a native menu, the system browser or a crash would do recorded rather than done. */
 export async function start() {
-  app = await electron.launch({ ...(packaged ? { executablePath: packaged } : { args: [root] }), env, colorScheme: null, timeout: 30000 });
+  app = await run.app();
   child = app.process();
   page = await app.firstWindow();
   page.setDefaultTimeout(8000);
@@ -70,6 +68,8 @@ export async function start() {
     const set = webContents.setBackgroundThrottling.bind(webContents);
     webContents.setBackgroundThrottling = (value) => { globalThis.throttled = value; set(value); };
   });
+  // The window loads the address its host gives it, and a script reads the app's origin from it.
+  await until(() => /^http/.test(page.url()), "the window to load the app", 30000);
 }
 
 // ---- windows ----
@@ -205,8 +205,10 @@ export async function explain() {
   }
 }
 
+/** Quits the app as the reviewer does. The host stays, with all it holds, for the app that starts next. */
+export const quit = () => run.closeApp();
+
+/** Closes the app, stops the host and removes the run's folder. */
 export async function finish() {
-  await Promise.race([app?.close().catch(() => {}), sleep(8000)]);
-  if (child && child.exitCode === null) child.kill("SIGKILL");
-  removeQuietly(temp);
+  await run.finish();
 }

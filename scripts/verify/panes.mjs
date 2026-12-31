@@ -12,22 +12,19 @@
 // packaged app. It prints VERIFIED, or exits non-zero with what failed.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { _electron as electron } from "playwright";
-import { removeQuietly, requireBuilt, root, sleep } from "../lib/harness.mjs";
+import { requireBuilt, root, sleep } from "../lib/harness.mjs";
+import { launchRun } from "../lib/launch.mjs";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 
 requireBuilt("dist/electron/main.cjs", "dist/renderer/index.html");
 const shots = process.env.REVIEW_SHOTS;
-const packaged = process.env.REVIEW_PACKAGED;
 if (shots) mkdirSync(shots, { recursive: true });
-const temp = mkdtempSync(join(tmpdir(), "verify-panes-"));
-const home = join(temp, "home");
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(T3CODE_|REVIEW_|GIT_|ELECTRON_|CLAUDE|CODEX_|OPENAI_|ANTHROPIC_)/.test(k)));
-Object.assign(env, { HOME: temp, PATH: temp + ":" + env.PATH, REVIEW_HOME: home, REVIEW_RUNTIME: "private" });
+// The app's server is a host that outlives its window, so the run starts the app and stops what the app leaves behind.
+const run = launchRun("verify-panes-", { env: ({ dir }) => ({ HOME: dir, PATH: dir + delimiter + process.env.PATH }) });
+const { dir: temp, home, env } = run;
 const fixture = join(root, "scripts/verify/browser-fixture.mjs");
 const LEAST = { review: 352, diff: 340, chat: 304, browser: 320 };
 const USUAL = ["review", "diff", "chat", "browser"];
@@ -35,14 +32,13 @@ const names = { review: "Review", diff: "Diff", chat: "Chat", browser: "Browser"
 
 let step = "starting";
 const say = (name) => { step = name; console.log("· " + name); };
-let app, child, page;
+let app, page;
 try {
   // No real agent is reachable: the providers on PATH are stubs that fail.
   for (const bin of ["codex", "claude"]) writeFileSync(join(temp, bin), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const seeded = execFileSync(process.execPath, [join(root, "scripts/seed-reading.mjs")], { env: { ...env, REVIEW_SEED_ROUTES: JSON.stringify({ "zero-threshold": "/settings/alerts" }) }, encoding: "utf8" });
   const seed = JSON.parse(/^SEED (.+)$/m.exec(seeded)[1]);
-  app = await electron.launch({ ...(packaged ? { executablePath: packaged } : { args: [root] }), env, colorScheme: null, timeout: 30000 });
-  child = app.process();
+  app = await run.app();
   page = await app.firstWindow();
   page.setDefaultTimeout(10000);
   const issues = [];
@@ -523,7 +519,5 @@ try {
   if (page && shots) await capturePrivate(page, { path: join(shots, "fail.png"), scale: "css" }).catch(() => {});
   throw error;
 } finally {
-  await Promise.race([app?.close().catch(() => {}), sleep(8000)]);
-  if (child && child.exitCode === null) child.kill("SIGKILL");
-  removeQuietly(temp);
+  await run.finish();
 }

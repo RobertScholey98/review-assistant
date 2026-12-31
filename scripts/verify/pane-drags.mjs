@@ -681,10 +681,13 @@ try {
     return Object.assign({}, ...all);
   }, [appOrigin + "/pane?planted", "file:///etc/hosts", "chrome://version/", origin + "/reports?planted"]);
   assert.deepEqual(Object.values(states).map((state) => state.length > 100), [true, true, true, true], "each has a state to plant");
-  await main(({ app }, port) => {
-    const seen = globalThis.planted = { requests: [], moves: [] };
+  await main(({ app, webContents }, [id, port]) => {
+    const seen = globalThis.planted = { requests: [], sent: [], served: false, moves: [] };
+    // A server in the app's host is in a process nothing here can listen in, so what the pane's session sends is seen as it leaves.
+    webContents.fromId(id).session.webRequest.onSendHeaders(({ url }) => { seen.sent.push(url); });
     const server = process._getActiveHandles().find((handle) => { try { return String(handle.address?.()?.port) === port && handle.listenerCount("request") > 0; } catch { return false; } });
-    server.prependListener("request", (req) => seen.requests.push(req.url));
+    // A server in this process is asked what arrived as well.
+    if (server) { seen.served = true; server.prependListener("request", (req) => seen.requests.push(req.url)); }
     app.on("web-contents-created", (_event, contents) => {
       if (contents.getType() !== "webview") return;
       contents.on("did-start-navigation", (event) => seen.moves.push(["start", event.url]));
@@ -692,10 +695,13 @@ try {
       const { navigationHistory } = contents, restore = navigationHistory.restore.bind(navigationHistory);
       navigationHistory.restore = (history) => restore(globalThis.smuggled ?? history);
     });
-  }, new URL(appOrigin).port);
+  }, [was, new URL(appOrigin).port]);
   await page.evaluate(() => fetch("/pane?seen").then(() => 1));
   const seen = () => main(() => globalThis.planted);
-  assert.deepEqual((await seen()).requests.filter((url) => /seen|planted/.test(url)), ["/pane?seen"], "a request that arrives is seen to");
+  const { served } = await seen();
+  if (served) assert.deepEqual((await seen()).requests.filter((url) => /seen|planted/.test(url)), ["/pane?seen"], "a request that arrives is seen to");
+  await inGuest('fetch("/settings?seen").then(() => 1)');
+  assert.ok((await seen()).sent.includes(origin + "/settings?seen"), "a request the pane sends is seen to");
   for (const [inside, pageState] of Object.entries(states)) {
     await main(() => { globalThis.planted.moves.length = 0; });
     await planted([{ url: real, pageState }], 0);
@@ -716,7 +722,8 @@ try {
     await putAway();
   }
   await main(() => { globalThis.smuggled = null; });
-  assert.deepEqual((await seen()).requests.filter((url) => /planted/.test(url)), [], "and the app's server is asked for nothing");
+  if (served) assert.deepEqual((await seen()).requests.filter((url) => /planted/.test(url)), [], "and the app's server is asked for nothing");
+  assert.deepEqual((await seen()).sent.filter((url) => url.startsWith(appOrigin)), [], "nor does the pane send it anything");
   await page.locator("[data-browser-notice] button").first().click();
   // A page can put a megabyte in every entry it makes. Each is copied while the app waits, so no more than a few are.
   await main(({ webContents }, id) => { Object.assign(webContents.fromId(id).navigationHistory, globalThis.own); }, was);
