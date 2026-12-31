@@ -59,8 +59,8 @@ async function ask(api: ApiInfo, stopped?: AbortSignal): Promise<ServerState> {
   const limit = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
   try {
     const res = await fetch(`http://127.0.0.1:${api.port}${health.template}`, { method: health.method, signal: stopped ? AbortSignal.any([stopped, limit]) : limit });
-    const body = (await res.json()) as { ok?: boolean; data?: { pid?: number } };
-    return body.ok === true && body.data?.pid === api.pid ? "answers" : "gone";
+    const body = (await res.json()) as { ok?: boolean; data?: { pid?: number } } | null;
+    return body?.ok === true && body.data?.pid === api.pid ? "answers" : "gone";
   } catch (error) {
     if (!alive(api.pid)) return "gone";
     // A port that nothing listens on refuses at once, so running out of time means that something took the call.
@@ -151,7 +151,9 @@ export async function takeHostLock(home: string, waitMs = LOCK_WAIT_MS, stopped?
       // The stop may have come while that server was asked. A start that was stopped keeps nothing, and the end of the
       // question must not read as a server that doesn't answer.
       stopped?.throwIfAborted();
-      if (state === "quitting") quitBy ??= Math.min(deadline, performance.now() + OLDER_QUIT_MS);
+      // It gets this long from when it was first seen, whatever is left of the wait. One that was silent for most of the
+      // wait and then quits is still at work when the wait ends, and the start gives up.
+      if (state === "quitting") quitBy ??= performance.now() + OLDER_QUIT_MS;
       const quit = state === "quitting" && quitBy !== null && performance.now() >= quitBy;
       if (lock !== null && (state === "gone" || quit)) return lock;
     } catch (error) {

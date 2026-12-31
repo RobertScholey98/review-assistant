@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { apiFile, writeApi, type ApiInfo } from "../src/server/appData";
 import { takeHostLock, type HostLock } from "../src/server/hostLock";
 import { disposeTemps, tempDir } from "./helpers";
@@ -246,11 +246,8 @@ describe("the lock on a review home", () => {
     expect(await refused(home, 1600)).toBe(NOT_ANSWERING);
     expect(silent.asked()).toBe(2);
 
-    // With the port closed the server is gone. No wait is allowed, so a lock the refused start had kept would fail this.
-    for (const server of servers.splice(0)) {
-      server.close();
-      server.closeAllConnections();
-    }
+    // Without the file there is no server to ask. No wait is allowed, so a lock the refused start had kept would fail this.
+    rmSync(apiFile(home));
     await take(home, 0);
   });
 
@@ -292,9 +289,29 @@ describe("the lock on a review home", () => {
     const home = tempDir("review-home-");
     // The file is stale and its process ID was given to another program, which may run for as long as the machine does.
     writeApi(home, api(await deadPort(), living));
-    const began = performance.now();
-    await take(home, 600);
-    expect(performance.now() - began).toBeGreaterThanOrEqual(590);
+    // The clock the wait is timed on is moved on, so that the test doesn't take as long as the wait does.
+    const real = performance.now.bind(performance);
+    let ahead = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => real() + ahead);
+    onTestFinished(() => clock.mockRestore());
+    let taken = false;
+    const taking = take(home).then(() => (taken = true));
+    await new Promise((done) => setTimeout(done, 500));
+    ahead = 10_000;
+    await new Promise((done) => setTimeout(done, 500));
+    expect(taken).toBe(false);
+    ahead = 12_000;
+    await taking;
+  });
+
+  it("doesn't take the home of an older app that began to quit just before the wait was over", async () => {
+    const home = tempDir("review-home-");
+    const { child } = await other("serve");
+    writeApi(home, api(await deadPort(), child.pid!));
+    expect(await refused(home, 600)).toBe(NOT_ANSWERING);
+    await end(child);
+    // No wait is allowed here, so a lock the refused start had kept would fail this.
+    await take(home, 0);
   });
 
   it("doesn't wait when a host wrote the file, since a host holds the lock until it is done", async () => {
@@ -311,6 +328,7 @@ describe("the lock on a review home", () => {
       ["another process answers there", async () => (await answering(() => healthOf(living + 1))).port],
       ["a host that is closing answers there", async () => (await answering(() => JSON.stringify({ ok: false, error: { code: "unavailable", message: "revdoc is closing." } }))).port],
       ["what answers there is no server of this kind", async () => (await answering(() => "<html></html>")).port],
+      ["what answers there says nothing", async () => (await answering(() => "null")).port],
     ];
     for (const [what, port] of gone) {
       const home = tempDir("review-home-");
