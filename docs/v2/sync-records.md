@@ -117,7 +117,7 @@ Each row of `review_decision` says what the user had on screen, in columns of it
 
 `comparison` in the row's JSON is the comparison a decision is bound to. For an approval and a file decision it is the same as the columns. For the reopening of an item, the JSON keeps the comparison, the revision and the files of the approval that was withdrawn, and the columns say what the user saw when they reopened it.
 
-**Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen.
+**Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen. It does so too when it brings back an approval that came with an imported guide, because that approval has no row. The newest row then says withdrawn while the item shows as approved.
 
 **Marks on files.** A mark names the file's version by its fingerprint and says nothing of the comparison. When another file changed between reading and marking, the columns hold the newer comparison, in which this file is the same.
 
