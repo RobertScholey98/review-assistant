@@ -31,7 +31,9 @@ import {
   RENAME,
   writerReview,
   seeded,
+  rows,
 } from "./httpHarness";
+import { pinned } from "./pinsHarness";
 
 describe("an agent writes a review and the window reads it", () => {
   it("goes from an empty review to chapters, items, files and images", async () => {
@@ -206,6 +208,21 @@ describe("an agent writes a review and the window reads it", () => {
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, base: "--all" }))).toMatchObject({ status: 400, code: "usage" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, path: tempDir("review-plain-") }))).toMatchObject({ status: 404, code: "not_found" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, title: "  " }))).toMatchObject({ status: 400 });
+  });
+});
+
+describe("a commit whose pins git has yet to write", () => {
+  it("is told to the window first, so a reading that began before it isn't shown while git works", async () => {
+    const ctx = await setup();
+    const told: number[] = [];
+    // What git holds of the review when the window hears of a change with the item stored.
+    const stop = ctx.server.service.subscribe((event) => {
+      if (event.kind === "review" && rows(ctx, "SELECT id FROM item").length > 0) told.push(pinned(ctx.repo.root).length);
+    });
+    await seeded(ctx);
+    stop();
+    expect(told[0]).toBe(0);
+    expect(pinned(ctx.repo.root)).toHaveLength(2);
   });
 });
 
