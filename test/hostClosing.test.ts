@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
@@ -10,14 +10,12 @@ import { local } from "../src/core/http/local";
 import type { Failure } from "../src/core/types";
 import type { ApiInfo } from "../src/server/appData";
 import { localSignature } from "../src/server/authoring";
-import { connectHost, connectWith, hostHealth, stopHost, type ConnectWaits, type StartedHost } from "../src/server/hostClient";
+import { connectHost, connectWith, hostClosing, hostHealth, stopHost, type ConnectWaits, type StartedHost } from "../src/server/hostClient";
 import { disposeTemps, tempDir, until } from "./helpers";
 
 /**
  * The host client and the verification scripts' launcher against the real host while it closes, which neither side's
- * own tests could reach: the client's ran against a stand-in, and the host's against no client. A test marked
- * `it.fails` shows a fault that is known and not fixed yet. The line above it says what turns it green, and the mark
- * goes when that lands.
+ * own tests could reach: the client's ran against a stand-in, and the host's against no client.
  *
  * The host here is src/server/host.ts, bundled the way scripts/build.mjs bundles it, with one thing replaced. Its
  * runtime is the fake one, whose close takes as long as `HOST_TEST_CLOSE_MS` says. A close waits for the runtime, so
@@ -133,9 +131,20 @@ function alive(pid: number): boolean {
   }
 }
 
+/**
+ * Whether the process has ended. A host this test started stays in the process table, where a signal still reaches
+ * it, until Node has collected it. The verification scripts count such a process as gone, and so does this.
+ */
+function ended(pid: number): boolean {
+  if (!alive(pid)) return true;
+  if (process.platform === "win32") return false;
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  return state.status !== 0 || state.stdout.trim().startsWith("Z");
+}
+
 /** Asks the host to stop as the client does, and answers what it said, without waiting for the process. */
 async function askToStop(home: string, api: ApiInfo): Promise<unknown> {
-  const { method, path, body } = local.shutdown({});
+  const { method, path, body } = local.shutdown({ pid: api.pid, startedAt: api.startedAt });
   const res = await fetch(`http://127.0.0.1:${api.port}${path}`, {
     method,
     headers: { "content-type": "application/json", "x-review-grant": localSignature(home, path, body) },
@@ -200,8 +209,10 @@ it("refuses with 503 and unavailable while it closes, and keeps its port and its
     connection: "close",
     body: { ok: false, error: { code: "unavailable", message: "revdoc is closing." } },
   });
-  // The client reads that as no server at all, which is where the faults below begin.
+  // A closing host is no server to use, so the client's look at its health answers null, and a caller that only looks
+  // is told at once that no host runs. The client tells it from a host that has gone by the process, which is there.
   expect(await hostHealth(api)).toBeNull();
+  expect(await hostClosing(api)).toBe(true);
   expect(await connectHost({ home, env: envFor(home), start: false })).toEqual({ code: "not_found", message: "revdoc's host isn't running." });
   expect(alive(api.pid)).toBe(true);
   expect(await askForPort(api.port)).toBe("EADDRINUSE");
@@ -211,9 +222,7 @@ it("refuses with 503 and unavailable while it closes, and keeps its port and its
   expect(await askForPort(api.port)).toBeNull();
 }, 60_000);
 
-// Fails until `connectWith` in src/server/hostClient.ts waits for a closing host's process before it starts one, and
-// counts its start limit from then.
-it.fails("gives a caller that arrives during a close the host that replaces it, within the caller's own start limit", async () => {
+it("gives a caller that arrives during a close the host that replaces it, within the caller's own start limit", async () => {
   const home = tempDir("review-host-closing-");
   const closeMs = 5000;
   const first = start(home, closeMs);
@@ -221,37 +230,54 @@ it.fails("gives a caller that arrives during a close the host that replaces it, 
   expect(await askToStop(home, api)).toEqual({ ok: true, data: { stopping: true } });
   const asked = Date.now();
 
-  // The start limit is shorter than what is left of the close, and long enough for a host to start on a free home.
-  // A host started at once is still waiting for the home's lock when the caller gives up, and comes up after that.
+  // The start limit is shorter than what is left of the close, and long enough for a host to start on a free home. A
+  // host started at once would still be waiting for the home's lock when the caller gave up. So the caller gets a host
+  // only if it waits for the old process before it starts one, and counts its limit from then.
   const next = starter(api.pid);
   const startMs = 4000;
   const result = await connect(home, next.start, { startMs });
   expect(Date.now() - asked).toBeGreaterThan(closeMs - 1500);
   expect(next.started).toHaveLength(1);
-  // Today this is `revdoc didn't start within 4 s`, and the second host was started while the first was there.
   expect({ result: isFailure(result) ? result.message : "a host", startedBesideTheOld: next.stillThere }).toEqual({ result: "a host", startedBesideTheOld: [false] });
 }, 60_000);
 
-// Fails until `stopHost` in src/server/hostClient.ts waits by default for as long as a close may take.
-it.fails("counts a host that takes the whole of its close limit as stopped, with the wait a stop has by default", async () => {
+it("counts a host that takes the whole of its close limit as stopped, with the wait a stop has by default", async () => {
   const home = tempDir("review-host-closing-");
   // A close that never ends, which the host's own limit ends with exit code 1.
   const first = start(home, "never");
   const api = await found(home, first);
 
-  // Today this is `didn't stop within 10 s`, four seconds before the host goes.
+  // A wait shorter than the limit would answer that the host didn't stop, some seconds before it goes.
   const result = await stopHost(home, api);
   expect(result.ok ? "stopped" : result.error.message).toBe("stopped");
   await until(() => first.exit !== undefined, "the host to end");
   expect(first.exit).toBe(1);
 }, 90_000);
 
-// A stop that finds the host healthy, and whose shutdown request is then refused with `revdoc is closing.` because
-// another stop was accepted in between, hands that refusal back as a failed stop. Two stops at once did this in one
-// run here and not in others, so it is no test yet: it needs a way to hold the second request until the first is in.
-// The fix is in `stopHost` in src/server/hostClient.ts: take that refusal as the stop it asked for, and wait for the
-// process.
-it.todo("counts a host as stopped for a stop that another stop got in ahead of");
+it("counts a host as stopped for both of two stops made at once, and for neither before its process has gone", async () => {
+  const home = tempDir("review-host-closing-");
+  const first = start(home, 1500);
+  const api = await found(home, first);
+  const stop = async () => {
+    const result = await stopHost(home, api);
+    return { result: result.ok ? "stopped" : result.error.message, gone: !alive(api.pid) };
+  };
+
+  // One stop is accepted. The other finds the host closing, or is refused with `revdoc is closing.`, or loses its
+  // connection as the close begins, and which of the three it is depends on timing that this test does not set.
+  // test/hostClient.test.ts sets each against the stand-in. Whichever it is here, the host is doing what was asked.
+  const began = Date.now();
+  expect(await Promise.all([stop(), stop()])).toEqual([
+    { result: "stopped", gone: true },
+    { result: "stopped", gone: true },
+  ]);
+  expect(Date.now() - began).toBeGreaterThan(1000);
+
+  // A stop made once the close is over finds no process, and that is a stop too.
+  expect((await stopHost(home, api)).ok).toBe(true);
+  await until(() => first.exit !== undefined, "the host to end");
+  expect(first.exit).toBe(0);
+}, 60_000);
 
 it("is waited for by the verification scripts' stop, which answers stopped once its process has gone", async () => {
   const home = tempDir("review-host-closing-");
@@ -266,6 +292,20 @@ it("is waited for by the verification scripts' stop, which answers stopped once 
   await until(() => host.exit !== undefined, "the host to end");
   expect(host.exit).toBe(0);
   expect(await scripts.stopHost(home)).toBe("none");
+}, 60_000);
+
+it("has gone by the time the verification scripts' stop answers, though its close is quick and its port goes first", async () => {
+  // A host with nothing to close lets go of its port some milliseconds before its process ends. A script that took
+  // the silent port for no host would remove the home's folder, or start a host there, under that process.
+  for (let round = 0; round < 5; round++) {
+    const home = tempDir("review-host-closing-");
+    const host = start(home);
+    const api = await found(home, host);
+    expect(await askToStop(home, api)).toEqual({ ok: true, data: { stopping: true } });
+
+    const answer = await scripts.stopHost(home);
+    expect({ answer, ended: ended(api.pid) }).toEqual({ answer: expect.stringMatching(/^(stopped|none)$/), ended: true });
+  }
 }, 60_000);
 
 it("is stopped by the verification scripts' stop within the wait it has, though its close takes the whole limit", async () => {

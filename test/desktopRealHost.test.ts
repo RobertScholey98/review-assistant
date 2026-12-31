@@ -6,7 +6,7 @@ import { fail, type Result } from "../src/core/types";
 import { attachDesktop, stillThere, type AskRestart, type HostClient, type Outcome } from "../src/electron/hostLink";
 import { followSettings, readSettings } from "../src/electron/hostSettings";
 import { buildId, readApi, type ApiInfo } from "../src/server/appData";
-import { attachHost, connectWith, stopHost, type ConnectWaits } from "../src/server/hostClient";
+import { attachHost, connectWith, hostHealth, stopHost, type ConnectWaits } from "../src/server/hostClient";
 import { startServer, type RunningServer } from "../src/server/index";
 import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, tempDir, until } from "./helpers";
@@ -36,8 +36,9 @@ describe("the desktop against the real host", () => {
     return { home, server, api };
   }
 
-  // This process is the host's, so it never goes, and every wait for it is kept short.
-  const waits: Partial<ConnectWaits> = { pollMs: 20 };
+  // This process is the host's, so it never goes, and every wait for it is kept short. `closeMs` is how long the
+  // client waits for a closing host's process before it starts another, which here would be the whole of its limit.
+  const waits: Partial<ConnectWaits> = { pollMs: 20, closeMs: 100 };
 
   /** The real client, on `home` alone. Where it would start a host process it calls `start`, which by default refuses. */
   const real = (home: string, start: () => void = () => { throw new Error("This test starts no host."); }): HostClient => ({
@@ -173,6 +174,10 @@ describe("the desktop against the real host", () => {
     await first.server.close();
     expect(await following).toBe(true);
     const second = await host(home);
+    // The desktop looks for its host before it attaches, and so does this. Both hosts ran in this process, which has
+    // not yet had a turn to see that the first one dropped its connections. A request sent straight onto a kept one is
+    // reset. The look tries again on a new connection, and an attach, which is a POST, does not.
+    await until(async () => (await hostHealth(second.api)) !== null, "the host that came back to answer");
     const again = await address(home, second.api);
     await save(again, { theme: "system" });
     const later: AppSettings[] = [];

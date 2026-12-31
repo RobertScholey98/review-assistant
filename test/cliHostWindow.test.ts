@@ -151,11 +151,9 @@ describe.each(MAKERS)("review %s against the real host's count of windows", (nam
 
   // A server that `startServer` runs with no `host` option, as tests do, writes an api.json with no `host` and still
   // counts its windows, so its `/health` says 0. The desktop attaches to no such server (`attachDesktop` in
-  // src/electron/hostLink.ts), so the window that opens can only say that an older app is running. A test that
-  // forgets REVIEW_APP=headless also opens the real app on the machine that runs it.
-  // Fails until `openWindowIfNoneOpen` in src/cli/commands.ts opens a window only for a server whose api.json says
-  // `host`.
-  it.fails("opens nothing on a server that is not a host, though it counts no windows", async () => {
+  // src/electron/hostLink.ts), so a window opened on one could only say that an older app is running, and a test that
+  // forgot REVIEW_APP=headless would open the real app on the machine that runs it.
+  it("opens nothing on a server that is not a host, though it counts no windows", async () => {
     const { home, server } = await serve("in-process");
     expect(readApi(home)).not.toHaveProperty("host");
     expect(await clients(server)).toBe(0);
