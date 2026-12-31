@@ -1,8 +1,9 @@
-// What the verify scripts and the demo seed share: a temp folder, the built CLI, the window's routes as a client, git
-// in a temp repo, pictures made without a dependency, and the window's steps' waits, sizes and selections. Starting
-// and stopping the app and its host is in launch.mjs, which imports this file.
+// What the verify scripts and the demo seed share: a temp folder, the built CLI, the window's routes as a client, a
+// WebSocket handshake by hand, git in a temp repo, pictures made without a dependency, and the window's steps' waits,
+// sizes and selections. Starting and stopping the app and its host is in launch.mjs, which imports this file.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,6 +88,23 @@ export function uiClient(server) {
     },
   };
 }
+
+/**
+ * Asks the server on `port` for a WebSocket, as a page's worker does, and answers how many bytes came back before the
+ * server hung up.
+ */
+export const handshake = (port) => new Promise((done, failed) => {
+  let bytes = 0, asked = false;
+  const socket = connect(port, "127.0.0.1", () => {
+    asked = true;
+    socket.write(`GET /?from=script HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+  });
+  socket.on("data", (chunk) => { bytes += chunk.length; });
+  // A server may hang up with a reset, which is no byte either. A server that can't be reached has not hung up.
+  socket.on("error", (error) => { if (!asked) failed(error); });
+  socket.on("close", () => done(bytes));
+  socket.setTimeout(5000, () => { failed(new Error("the server kept the handshake open")); socket.destroy(); });
+});
 
 // ---- git ----
 
