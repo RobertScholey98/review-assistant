@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,10 +73,16 @@ export function checkReviewHome(home: string, initialise = false): void {
   if (!existsSync(marker) && !existsSync(dbFile(home)) && !existsSync(apiFile(home))) {
     if (!initialise) return;
     mkdirSync(home, { recursive: true });
+    // Two processes can start on a new home at the same moment. The marker is renamed into place whole, so neither
+    // can read it between its creation and its first write and take the home for another runtime's.
+    const temp = `${marker}.${process.pid}.tmp`;
+    writeFileSync(temp, profile);
     try {
-      writeFileSync(marker, profile, { flag: "wx" });
+      renameSync(temp, marker);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      rmSync(temp, { force: true });
+      // Windows can refuse to replace a marker the other process is reading. Its marker says the same.
+      if (!existsSync(marker)) throw error;
     }
   }
   const stored = existsSync(marker) ? readFileSync(marker, "utf8") : "external";
