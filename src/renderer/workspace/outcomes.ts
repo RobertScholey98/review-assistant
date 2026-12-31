@@ -1,3 +1,4 @@
+import { useCallback, useLayoutEffect, useRef } from "react";
 import type { ReviewId } from "../../core/types";
 import type { Notice } from "../notice";
 
@@ -29,4 +30,20 @@ export function reviewOutcomes() {
     /** Whether no failure waits that the user hasn't seen. */
     seen: (): boolean => ![...waiting.values()].some(failed),
   };
+}
+
+/**
+ * Says why a step was refused in the part of the page that asked for it, with `show`. Once that part has gone it is a
+ * notice for the review instead, which is held for a review the user has left.
+ */
+export function useRefusal(review: ReviewId, showNotice?: (notice: Notice) => void) {
+  const gone = useRef(false);
+  useLayoutEffect(() => {
+    gone.current = false;
+    return () => { gone.current = true; };
+  }, []);
+  return useCallback((title: string, detail: string, show?: () => void) => {
+    if (gone.current && showNotice) showNotice({ review, title, detail });
+    else show?.();
+  }, [review, showNotice]);
 }

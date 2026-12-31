@@ -11,12 +11,19 @@ import type { Progress } from "./Changes";
 import { pendingEntries, retryPlanning } from "./model";
 import { commentLabel } from "./work";
 import { checkBatch, useBatch } from "./useBatch";
+import { useRefusal } from "../workspace/outcomes";
 
 export function Pending({ progress: p, compact }: { progress: Progress; compact: boolean }) {
   const { review, api } = p;
   const batch = useBatch(review);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // The dialog can close and the review be left while the batch is on its way.
+  const refusal = useRefusal(review.review.id, p.showNotice);
+  const refuse = (why: string) => {
+    refusal("Couldn't send the round", why, () => setError(why));
+    return false;
+  };
   const pending = pendingEntries(review);
   const count = pending.length;
   const retry = retryPlanning(review);
@@ -28,17 +35,13 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
     setNotice("");
     try {
       const blocked = await checkBatch(api, review.review.id, key);
-      if (blocked) {
-        setError(progressLabel(blocked));
-        return false;
-      }
+      if (blocked) return refuse(progressLabel(blocked));
       const r = await api.act(review.review.id, { kind: "send_round", operation:crypto.randomUUID(),batchToken: review.batchToken });
-      if (!r.ok) { setError(progressLabel(r.error.message)); return false; }
+      if (!r.ok) return refuse(progressLabel(r.error.message));
       setNotice("Requests sent. Updates appear in Activity.");
       return true;
     } catch {
-      setError("Couldn’t confirm the send. Check Writer details before trying again.");
-      return false;
+      return refuse("Couldn’t confirm the send. Check Writer details before trying again.");
     } finally {
       p.refresh();
     }

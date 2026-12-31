@@ -41,7 +41,7 @@ export default function ReviewProgress({ review, checkpoint, next, onClose, onIt
   };
   const verify: Verify | undefined = onVerify && review.review.settledAt === null ? (destination) => visit(() => onVerify(destination)) : undefined;
   const p: Progress = {
-    api, review, journal,
+    api, review, journal, showNotice: noteHost?.showNotice,
     refresh: () => { reload((n) => n + 1); onRefresh?.(); },
     learn: onLearn && ((n) => visit(() => onLearn(n))),
     overview: () => visit(onOverview),
