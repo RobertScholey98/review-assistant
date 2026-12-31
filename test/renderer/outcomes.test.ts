@@ -1,5 +1,4 @@
-import { createElement, type ReactElement, type ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import type { ReactElement, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Result, ReviewId, ReviewView } from "../../src/core/types";
 import type { Api } from "../../src/renderer/api";
@@ -7,6 +6,7 @@ import type { VerificationAction } from "../../src/core/verification/types";
 import type { Notice } from "../../src/renderer/notice";
 import type { Progress } from "../../src/renderer/progress/Changes";
 import { reviewOutcomes } from "../../src/renderer/workspace/outcomes";
+import { drawn, propsOf, undrawn } from "./drawn";
 
 const left = "r_example1" as ReviewId;
 const other = "r_example2" as ReviewId;
@@ -73,67 +73,8 @@ describe("a step whose part of the page has gone by the time it is refused", () 
     files: [], threads: [], sync: { round: null }, tighten: null, completedAt: null, service: null, ownership: "mine",
   } as unknown as ReviewView;
 
-  afterEach(() => {
-    vi.doUnmock("react");
-    vi.unstubAllGlobals();
-    vi.resetModules();
-  });
+  afterEach(undrawn);
 
-  type Props = Record<string, unknown>;
-  /** The props of the first element in what a component drew that `is` the one looked for. */
-  function propsOf(node: ReactNode, is: (props: Props) => boolean): Props | undefined {
-    if (Array.isArray(node)) return node.map((child) => propsOf(child as ReactNode, is)).find(Boolean);
-    const props = (node as ReactElement<Props> | null)?.props;
-    if (!props || typeof props !== "object") return undefined;
-    return is(props) ? props : propsOf(props["children"] as ReactNode, is);
-  }
-
-  /**
-   * Draws a part without a DOM. Its state and refs last from one drawing to the next, effects run at once and only the
-   * first time, and `leave` is what React does as the part unmounts. `find` returns what the user then presses, or
-   * nothing while it isn't there yet.
-   */
-  async function drawn<T>(load: () => Promise<T>, find: (part: T, showNotice: (notice: Notice) => void) => (() => void) | undefined) {
-    vi.resetModules();
-    vi.stubGlobal("window", Object.assign(new EventTarget(), { document: new EventTarget() }));
-    const leaves: (() => void)[] = [];
-    const cells: unknown[] = [];
-    let at = 0;
-    let first = true;
-    const cell = <V>(initial: () => V): [V, number] => {
-      const n = at++;
-      if (!(n in cells)) cells[n] = initial();
-      return [cells[n] as V, n];
-    };
-    vi.doMock("react", async (load) => {
-      const run = (effect: () => void | (() => void)) => {
-        const stop = first && effect();
-        if (stop) leaves.push(stop);
-      };
-      return {
-        ...(await load<typeof import("react")>()), useEffect: run, useLayoutEffect: run,
-        useRef: (value: unknown) => cell(() => ({ current: value }))[0],
-        useState: (value: unknown) => {
-          const [now, n] = cell(() => (typeof value === "function" ? (value as () => unknown)() : value));
-          return [now, (next: unknown) => { cells[n] = typeof next === "function" ? (next as (old: unknown) => unknown)(cells[n]) : next; }];
-        },
-      };
-    });
-    const part = await load();
-    const showNotice = vi.fn<(notice: Notice) => void>();
-    let press: (() => void) | undefined;
-    const Draw = () => {
-      press = find(part, showNotice);
-      return null;
-    };
-    await vi.waitFor(() => {
-      at = 0;
-      renderToStaticMarkup(createElement(Draw));
-      first = false;
-      expect(press).toBeDefined();
-    });
-    return { send: press!, showNotice, leave: () => { for (const leave of leaves) leave(); } };
-  }
   const pending = (api: Partial<Api>) => drawn(() => import("../../src/renderer/progress/Conversations"), ({ Pending }, showNotice) => {
     const progress = { api, review, refresh: vi.fn(), showNotice } as unknown as Progress;
     return propsOf(Pending({ progress, compact: true }), (props) => "data-status-send" in props)!["onClick"] as () => void;

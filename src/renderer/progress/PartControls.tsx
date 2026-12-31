@@ -7,7 +7,8 @@ import { useSends } from "../feedback/chainActions";
 import { seenIn } from "../feedback/conversation";
 import type { Progress } from "./Changes";
 import { HistoryButton } from "../history/History";
-import { useUnsaved } from "../closing";
+import { notMade, useUnsaved } from "../closing";
+import { madeLine, madeNotice } from "../notice";
 
 const states: Record<string, string> = {
   pending: "Pending",
@@ -60,7 +61,7 @@ export function PartControls({
   atItem,
   resolutionOnly,
 }: {
-  progress: Pick<Progress, "review" | "api" | "item" | "refresh" | "chain" | "activity">;
+  progress: Pick<Progress, "review" | "api" | "item" | "refresh" | "chain" | "activity" | "showNotice">;
   part: RequestPart;
   parts: readonly RequestPart[];
   atItem?: ItemId;
@@ -70,6 +71,7 @@ export function PartControls({
   const [mode, setMode] = useState<Edit>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [note, setNote] = useState("");
   const [chosen, choose] = useState(() => p.targets.flatMap((t) => (t.current ? [{ item: t.item, revision: t.current }] : [])));
   const [pieces, split] = useState(p.quote);
   const [why, reason] = useState("");
@@ -96,6 +98,7 @@ export function PartControls({
     sending.current = true;
     setBusy(true);
     setError("");
+    setNote("");
     try {
       const response = await api.act(review.review.id, {
         ...detail,
@@ -105,7 +108,13 @@ export function PartControls({
         expected: p.expected,
         comparison: review.requestBasis,
       });
-      if (!response.ok) return setError(response.error.message);
+      const refused = notMade(response);
+      if (refused) return setError(refused.message);
+      // Made all the same. The refresh below usually draws this part anew, so the review's notice says it where there is one.
+      if (!response.ok) {
+        if (progress.showNotice) progress.showNotice(madeNotice(response.error, review.review.id));
+        else setNote(madeLine(response.error));
+      }
       operation.current = undefined;
       if (detail.action === "follow_up" && sends.drafts.get(draft) === words) {
         sends.delivery.write(draft, "");
@@ -360,6 +369,11 @@ export function PartControls({
       {error && (
         <p role="alert" className="text-danger">
           {error}
+        </p>
+      )}
+      {note && (
+        <p role="status" className="text-xs text-fg-muted">
+          {note}
         </p>
       )}
     </section>

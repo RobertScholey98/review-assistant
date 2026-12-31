@@ -17,7 +17,7 @@ export function ChooseRequest({ chain }: { chain: ChainView }) {
   const { review, api, refresh } = ctx.host;
   const parts = chain.parts ?? [];
   const open = parts.filter(part => part.state === "open");
-  const progress = { review, api, refresh, item: ctx.openItem, chain: links.topic, activity: links.activity };
+  const progress = { review, api, refresh, item: ctx.openItem, chain: links.topic, activity: links.activity, showNotice: ctx.host.showNotice };
   return <details className="min-w-0 open:w-full" data-choose-request={chain.n}
     onToggle={event => { if (event.target === event.currentTarget) setExpanded(event.currentTarget.open); }}>
     <summary className="cursor-pointer rounded-sm text-xs font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring">
@@ -36,10 +36,11 @@ export function LinkedRequests({ item }: { item: ItemId }) {
   if (!ctx || !links) return null;
   const { topic, activity } = links;
   const { review, api, refresh } = ctx.host;
-  const p: Pick<Progress, "review" | "api" | "item" | "refresh" | "chain" | "activity"> = {
+  const p: Pick<Progress, "review" | "api" | "item" | "refresh" | "chain" | "activity" | "showNotice"> = {
     review,
     api,
     refresh,
+    showNotice: ctx.host.showNotice,
     item: ctx.openItem,
     chain: topic,
     activity,

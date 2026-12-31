@@ -79,7 +79,7 @@ type Host = {
   readonly writers: Pick<ReviewWriters, "retryStart" | "closeThread" | "reopenThread">;
   readonly fixes: Pick<ReviewFixes, "acceptFix">;
   readonly blobs: Pick<ReviewBlobs, "removeFile">;
-  readonly approvals: Pick<ReviewApprovals, "approve" | "forget" | "unapprove">;
+  readonly approvals: Pick<ReviewApprovals, "approve" | "forget" | "holdsUndo" | "unapprove">;
   readonly views: Pick<ReviewViews, "view">;
 };
 
@@ -149,8 +149,10 @@ export class ReviewActions {
       ...(receipt !== null && { receipt }),
       // A fix that put the approval back says so only while the approval stands.
       ...(fix && { fixAccepted: fixed === "approved" ? fix : { chain: fix.chain, item: fix.item, restored: false, reason: NOT_RESTORED[fixed] } }),
-      // The quick undo is offered only while the item still stands as that approval left it.
-      ...(undo && standing(undo.item)?.decisionToken === undo.expected && standing(undo.item)?.approval.state === "approved" && { justApproved: { item: undo.item, expected: undo.expected } }),
+      // The quick undo is offered only while the item still stands as that approval left it, and while the review's one
+      // undo is still this approval's. Another approval made while this answer was read has taken it.
+      ...(undo && standing(undo.item)?.decisionToken === undo.expected && standing(undo.item)?.approval.state === "approved"
+        && this.#host.approvals.holdsUndo(id, undo.item, undo.expected) && { justApproved: { item: undo.item, expected: undo.expected } }),
     });
   }
 

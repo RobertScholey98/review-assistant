@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { ChainN, ListedChain, UserAction } from "../../core/types";
+import type { ChainN, Failure, ListedChain, UserAction } from "../../core/types";
 import type { Cursor, Topic, TopicEvent, TopicGroup } from "../../core/requests/topics";
 import { writerQuestions, type MessageFilter } from "../commentsPage";
 import { ChainContext, chainActions, useSends } from "../feedback/chainActions";
@@ -12,7 +12,8 @@ import type { Progress } from "./Changes";
 import { RevisionLink } from "./RevisionLink";
 import { PartControls } from "./PartControls";
 import { activityWaiting } from "./model";
-import { useUnsaved } from "../closing";
+import { notMade, useUnsaved } from "../closing";
+import { madeLine, madeNotice } from "../notice";
 
 const groups: Record<TopicGroup, string> = { needs: "Needs you", working: "Working", pending: "Pending", resolved: "Resolved" };
 const positions = new Map<string, number>();
@@ -160,7 +161,7 @@ function History({ p, topic, chain }: { p: Progress; topic: Topic; chain: Listed
   );
 }
 
-function TopicPane({ p, topic, chain, back }: { back: () => void } & TopicProps) {
+export function TopicPane({ p, topic, chain, back }: { back: () => void } & TopicProps) {
   const [rename, setRename] = useState<{ title: string; expected: string }>();
   const [notice, say] = useState("");
   const [error, fail] = useState("");
@@ -170,10 +171,15 @@ function TopicPane({ p, topic, chain, back }: { back: () => void } & TopicProps)
   if (!p.api) return null;
   const api = p.api;
   const id = p.review.review.id;
+  // A change the server made and could not answer with. The review's notice says so where there is one, since the words
+  // of the next step take this pane's own line.
+  const unread = (error: Failure) => (p.showNotice ? p.showNotice(madeNotice(error, id)) : say(madeLine(error)));
   const tell = async (action: UserAction) => {
     const result = await api.act(id, action);
     p.refresh();
-    return result.ok ? null : result.error.message;
+    const refused = notMade(result);
+    if (!refused && !result.ok) unread(result.error);
+    return refused ? refused.message : null;
   };
   const actions = chainActions({
     api,
@@ -194,7 +200,9 @@ function TopicPane({ p, topic, chain, back }: { back: () => void } & TopicProps)
     fail("");
     try {
       const result = await api.topics(id, { kind: "rename", chain: topic.chain, ...rename });
-      if (!result.ok) return fail(result.error.message);
+      const refused = notMade(result);
+      if (refused) return fail(refused.message);
+      if (!result.ok) unread(result.error);
       setRename(undefined);
       p.refresh();
     } catch {

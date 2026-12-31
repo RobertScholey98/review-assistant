@@ -37,7 +37,8 @@ export function reviewOutcomes() {
 
 /**
  * Says why a step was refused in the part of the page that asked for it, with `show`. Once that part has gone it is a
- * notice for the review instead, which is held for a review the user has left.
+ * notice for the review instead, which is held for a review the user has left. `tone` is given for what is no refusal:
+ * a change the server made and could not answer with is said the same way, as news.
  */
 export function useRefusal(review: ReviewId, showNotice?: (notice: Notice) => void) {
   const gone = useRef(false);
@@ -45,8 +46,8 @@ export function useRefusal(review: ReviewId, showNotice?: (notice: Notice) => vo
     gone.current = false;
     return () => { gone.current = true; };
   }, []);
-  return useCallback((title: string, detail: string, show?: () => void) => {
-    if (gone.current && showNotice) showNotice({ review, title, detail });
+  return useCallback((title: string, detail: string, show?: () => void, tone?: Notice["tone"]) => {
+    if (gone.current && showNotice) showNotice({ review, title, detail, ...(tone && { tone }) });
     else show?.();
   }, [review, showNotice]);
 }

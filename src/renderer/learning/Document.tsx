@@ -16,7 +16,8 @@ import { providerName } from "../progress/labels";
 import { LearnIntegration } from "./integration";
 import { activeQuestion, addQuotes, askAction, learnMemory, passageDifference, questionTitle, readDraft, revisionSummary, selectedQuotes, withSuggestion, type Draft, type Position } from "./model";
 import { find, focused, listen, viewOf } from "../panes/windows";
-import { useUnsaved } from "../closing";
+import { notMade, useUnsaved } from "../closing";
+import { madeLine } from "../notice";
 
 type Props = {
   api: Api;
@@ -37,6 +38,8 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   const [n, setN] = useState(typeof target === "number" ? target : undefined);
   const [doc, update] = useState<LearnView | undefined>(() => review.learning?.find((d) => d.n === n));
   const [error, fail] = useState("");
+  // What is no failure: a change the server made and could not answer with. Apart from `error`, which stops the polling.
+  const [note, say] = useState("");
   const [busy, setBusy] = useState(false);
   const [history, toggle] = useState(false);
   const lastChange = useRef<HTMLElement | undefined>(undefined);
@@ -82,7 +85,10 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
         if (!live) return;
         setDraft(next);
         setN(num);
-      } else if (live) fail(privateProblem(r.error.message));
+      }
+      // Opened all the same, with no number to show it by. The library lists it once the review is read again.
+      else if (live && r.error.code === "applied") say(madeLine(r.error));
+      else if (live) fail(privateProblem(r.error.message));
     });
     return () => { live = false; };
   }, [start]);
@@ -99,13 +105,22 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
       setBusy(true);
     }
     fail("");
+    if (action) say("");
     const sent = load("draft", n);
+    let again = false;
     try {
       const result = await api.learn(id, n, action);
       if (ticket !== seq.current) return;
-      if (!result.ok) return fail(privateProblem(result.error.message));
-      if (current && current.n === result.data.current?.parent) setPrevious(current);
-      update(result.data);
+      const refused = notMade(result);
+      if (refused) return fail(privateProblem(refused.message));
+      if (result.ok) {
+        if (current && current.n === result.data.current?.parent) setPrevious(current);
+        update(result.data);
+      } else {
+        // Done all the same, with no document to show for it. It is read again once this request has ended.
+        say(madeLine(result.error));
+        again = true;
+      }
       // Closing, reopening and editing another draft while the request travels must not clear it.
       if (action?.kind === "ask" && load("draft", n) === sent) edit({ text: "", quotes: [] });
       if (action?.kind === "restore" && history && page.current === focused(page.current)) toggle(false);
@@ -114,6 +129,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
       if (ticket === seq.current) fail("Couldn’t read the explanation. Reload before trying again.");
     } finally {
       if (action) { pending.current = false; setBusy(false); }
+      if (again) void request();
     }
   };
   const tip = review.git.kind === "ok" ? review.git.tipSha : undefined;
@@ -228,6 +244,7 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
       {error && <div role="alert" className="flex max-h-shot shrink-0 items-center gap-2 overflow-auto px-4 py-2 text-sm text-danger wrap-anywhere">{error}
         {n && <Button size="xs" onClick={() => void request()}>Reload</Button>}
       </div>}
+      {note && <p role="status" className="shrink-0 px-4 py-2 text-sm text-fg-muted wrap-anywhere" data-learn-made>{note}</p>}
       <div ref={page} tabIndex={0} aria-label={history ? "Revision history" : "Explanation"} className="scroll-gutter relative min-h-0 flex-auto overflow-y-auto overscroll-contain px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-learn-intro:grow-0" data-learn-scroll data-learn-intro={!current || undefined}>
         <div className={current ? "mx-auto grid max-w-measure min-w-0 gap-5" : "grid min-w-0"} data-learn={n}>
           {history && doc ? (

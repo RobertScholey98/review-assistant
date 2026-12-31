@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import { PREPARE_CLOSE, type Result } from "../core/types";
+import { PREPARE_CLOSE, type Failure, type Result } from "../core/types";
 
 /**
  * What the desktop app would lose if it quit now, or loaded the page again on a new address. It asks the page first, and
@@ -38,6 +38,9 @@ export const noAnswer = (result: Result<unknown>): boolean => !result.ok && (res
  * which is a failure only of the answer.
  */
 export const made = (result: Result<unknown>): boolean => result.ok || result.error.code === "applied";
+
+/** Why a write was not made, or null for one that was. A caller that gets null and no data has an `applied` answer. */
+export const notMade = (result: Result<unknown>): Failure | null => (result.ok || result.error.code === "applied" ? null : result.error);
 
 async function safe(): Promise<boolean> {
   const before = undone;

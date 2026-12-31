@@ -4,9 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FixPreview } from "../src/core/decisions/fixes";
 import { ReviewPins } from "../src/core/review/pins";
 import { ReviewViews } from "../src/core/review/views";
+import { Verification, type Completion } from "../src/core/verification";
 import { fail, type ChainN, type CommitResult, type ItemId, type NewReviewResult, type Result, type ReviewId, type ReviewView, type ThreadId } from "../src/core/types";
 import { dbFile } from "../src/server/appData";
-import { act, agent, CONSTANTS, good, itemJson, manifest, PR, refresh, RENAME, restarted, rows, seeded, serve, setup, stopServer, TestGit, ui, view, type Ctx } from "./httpHarness";
+import { act, agent, CONSTANTS, gate, good, itemJson, manifest, PR, refresh, RENAME, restarted, rows, seeded, serve, setup, stopServer, TestGit, ui, view, type Ctx } from "./httpHarness";
 
 /**
  * Writes that were made and whose answer went wrong: the view could not be read after the write, the host died between
@@ -15,6 +16,7 @@ import { act, agent, CONSTANTS, good, itemJson, manifest, PR, refresh, RENAME, r
  */
 
 const ITEM = "app-constants" as ItemId;
+const OTHER = "rename-helper" as ItemId;
 const ID = "faults:operation-1";
 const WORDS = "Change the colour";
 
@@ -153,6 +155,89 @@ describe("a check, which writes nothing", () => {
   });
 });
 
+const runs = (ctx: Ctx) => rows(ctx, "SELECT outcome FROM verification_run");
+
+/** A review of a project that has a test command, and the request that runs it as the window sends it. */
+async function testable(): Promise<{ ctx: Ctx; id: ReviewId; path: string; body: Body }> {
+  const ctx = await setup();
+  ctx.repo.write("package.json", JSON.stringify({ private: true, scripts: { test: "node check.cjs" } }));
+  ctx.repo.write("check.cjs", "require('assert').ok(require('fs').existsSync('src/app.ts'));\n");
+  ctx.repo.commit("Add a test command");
+  const id = await seeded(ctx);
+  const path = `${base(id)}/verify`;
+  const plan = (await good(ui<Completion>(ctx, "POST", path, { kind: "check" }))).verification!.plans.find((p) => p.purpose === "test")!;
+  return { ctx, id, path, body: { kind: "run_tests", plan: plan.id, token: plan.token } };
+}
+
+/** Makes the state of the checks throw when it is read, from the moment `made` finds the run, until `readable` is called. */
+function checksThrow(made: () => boolean) {
+  const read = Verification.prototype.view;
+  let on = true;
+  vi.spyOn(Verification.prototype, "view").mockImplementation(async function (this: Verification, target) {
+    if (on && made()) throw new Error("The checkout could not be read.");
+    return read.call(this, target);
+  });
+  return { readable: () => void (on = false) };
+}
+
+const UNREAD = [
+  { what: "the review cannot be read", unread: unreadable },
+  { what: "the state of the checks cannot be read", unread: checksThrow },
+];
+
+describe.each(UNREAD)("a test command that was started, when $what afterwards", ({ unread }) => {
+  it("answers that it was done, records it as done, and gives the checks to the same ID sent again without running it again", async () => {
+    const { ctx, id, path, body } = await testable();
+    const reading = unread(() => runs(ctx).length > 0);
+
+    const first = await send<Completion>(ctx, path, body, ID);
+    expect(first).toMatchObject(APPLIED);
+    expect(runs(ctx)).toHaveLength(1);
+    expect(operations(ctx)).toEqual([{ operation: ID, kind: "run_tests", state: "done", outcome_json: '{"ok":true}' }]);
+    expect(ctx.logged.filter((line) => line.includes(`review ${id}: run_tests was done`))).toHaveLength(1);
+
+    // While the checks still cannot be read, the same ID is answered the same, and nothing runs.
+    expect(await send<Completion>(ctx, path, body, ID)).toEqual(first);
+    expect(runs(ctx)).toHaveLength(1);
+    expect(operations(ctx)).toEqual([{ operation: ID, kind: "run_tests", state: "done", outcome_json: '{"ok":true}' }]);
+
+    reading.readable();
+    await vi.waitFor(() => expect(runs(ctx)).toEqual([{ outcome: "passed" }]), { timeout: 15_000 });
+    const again = await send<Completion>(ctx, path, body, ID);
+    expect(again.status, JSON.stringify(again.result)).toBe(200);
+    expect(data(again).verification?.tests[0]?.run?.outcome).toBe("passed");
+    expect(runs(ctx)).toHaveLength(1);
+    expect(operations(ctx)).toHaveLength(1);
+  });
+
+  it("answers that it was done to a request with no ID too", async () => {
+    const { ctx, path, body } = await testable();
+    const reading = unread(() => runs(ctx).length > 0);
+    expect(await send<Completion>(ctx, path, body)).toMatchObject(APPLIED);
+    expect(runs(ctx)).toHaveLength(1);
+    expect(operations(ctx)).toEqual([]);
+    reading.readable();
+    await vi.waitFor(() => expect(runs(ctx)).toEqual([{ outcome: "passed" }]), { timeout: 15_000 });
+  });
+});
+
+describe("a test command that could not be started", () => {
+  it("is refused and recorded as refused, whether or not the review can be read", async () => {
+    const { ctx, path, body } = await testable();
+    unreadable(() => true);
+    const refused = { status: 409, result: { ok: false, error: { code: "invalid_action", message: expect.stringMatching(/changed since it was shown/) } } };
+    const first = await send<Completion>(ctx, path, { ...body, token: "wrong" }, ID);
+    expect(first).toMatchObject(refused);
+    expect(runs(ctx)).toEqual([]);
+    const [row] = operations(ctx);
+    expect(row).toMatchObject({ operation: ID, kind: "run_tests", state: "done" });
+    expect(JSON.parse(String(row!.outcome_json))).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    expect(await send<Completion>(ctx, path, { ...body, token: "wrong" }, ID)).toEqual(first);
+    expect(await send<Completion>(ctx, path, { ...body, token: "wrong" })).toMatchObject(refused);
+    expect(runs(ctx)).toEqual([]);
+  });
+});
+
 /** A request on the item that waits to be sent, and the view that shows it. */
 async function requested(ctx: Ctx, id: ReviewId): Promise<ReviewView> {
   await good(ui(ctx, "POST", `${base(id)}/chains`, { about: { kind: "item", item: ITEM }, text: WORDS }));
@@ -181,6 +266,60 @@ describe("what only one answer says", () => {
     // The undo the first answer offered is refused there, so nothing a replay could offer would have worked.
     const undo = await send(ctx, actions(id), { kind: "unapprove", ...first.justApproved, restore: true }, "faults:undo-1");
     expect(undo).toMatchObject({ status: 409, result: { ok: false, error: { code: "invalid_action", message: expect.stringMatching(/quick undo is no longer available/) } } });
+  });
+
+  it("offers no quick undo with an approval's answer once another approval has taken the review's one undo", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const bodies = { first: await approval(ctx, id, ITEM), second: await approval(ctx, id, OTHER) };
+    // The first approval is made, and its answer waits where it reads the view.
+    const read = ReviewViews.prototype.view;
+    const held = gate();
+    vi.spyOn(ReviewViews.prototype, "view").mockImplementationOnce(async function (this: ReviewViews, ...args) {
+      await held.wait();
+      return read.apply(this, args);
+    });
+    const first = send(ctx, actions(id), bodies.first, ID);
+    let second: ReviewView;
+    try {
+      await held.asked;
+      second = data(await send(ctx, actions(id), bodies.second, "faults:operation-2"));
+    } finally {
+      held.letGo();
+    }
+    const answer = data(await first);
+    expect("justApproved" in answer).toBe(false);
+    expect(second.justApproved?.item).toBe(OTHER);
+    expect([ITEM, OTHER].map((item) => itemOf(answer, item).approval.state)).toEqual(["approved", "approved"]);
+
+    // The undo that was offered is one the host does, and the first approval stands. Asking whether the first approval's
+    // undo was there took nothing away.
+    const undone = data(await send(ctx, actions(id), { kind: "unapprove", ...second.justApproved, restore: true }, "faults:undo-2"));
+    expect([ITEM, OTHER].map((item) => itemOf(undone, item).approval.state)).toEqual(["approved", "none"]);
+  });
+
+  it("offers no quick undo with the same ID sent again, though an earlier build's row kept one", async () => {
+    let ctx = await setup();
+    const id = await seeded(ctx);
+    const body = await approval(ctx, id);
+    const first = data(await send(ctx, actions(id), body, ID));
+    expect(first.justApproved?.item).toBe(ITEM);
+    // What the earlier build kept of an approval's answer.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.prepare("UPDATE client_operation SET outcome_json = ? WHERE operation = ?").run(JSON.stringify({ ok: true, kept: { justApproved: first.justApproved } }), ID);
+    } finally {
+      db.close();
+    }
+
+    // This host could still do the undo, and a replay offers none all the same.
+    const again = data(await send(ctx, actions(id), body, ID));
+    expect("justApproved" in again).toBe(false);
+    expect(itemOf(again).approval.state).toBe("approved");
+
+    // The next host could not do it, and offers none either.
+    ctx = await restarted(ctx);
+    expect("justApproved" in data(await send(ctx, actions(id), body, ID))).toBe(false);
   });
 
   it("gives a send's receipt from the review's receipts when the first answer could not be read", async () => {

@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { Store } from "../src/core/store";
 import { DESKTOP, type ClientId } from "../src/core/sync/client";
-import { OPERATION_KEEP_MS, OUTCOME_MAX_BYTES, Operations, readOperation, requestDigest, runningNames, RUNNING_MAX, type Write } from "../src/core/sync/operations";
+import { OPERATION_KEEP_MS, OUTCOME_MAX_BYTES, Operations, readOperation, requestDigest, type Write } from "../src/core/sync/operations";
 import { fail, ok, type ProjectId, type Result, type ReviewId } from "../src/core/types";
 import { disposeTemps, tempDir } from "./helpers";
 
@@ -466,35 +466,6 @@ describe("a write that was made, whose answer cannot be read again", () => {
     expect(first).toMatchObject({ ok: false, error: { code: "invalid_action" } });
     expect(await runner.run(write)).toEqual(first);
     expect(calls).toEqual({ run: 1, rebuilt: [] });
-  });
-});
-
-describe("the writes a process is running", () => {
-  it("are named by client while they run, and no longer once they have ended", async () => {
-    const b = bench();
-    const runner = b.host();
-    const held = gate();
-    const slow = (operation: string, client: ClientId = DESKTOP) => runner.run(counted({ operation, client }, async () => {
-      await held.wait;
-      return ok({ n: 1 });
-    }).write);
-    expect(runner.running(DESKTOP)).toEqual([]);
-    const answers = [slow("operation-1"), slow("operation-2"), slow("operation-3", PHONE)];
-    expect(runner.running(DESKTOP)).toEqual(["operation-1", "operation-2"]);
-    expect(runner.running(PHONE)).toEqual(["operation-3"]);
-    // Another host's runner runs none of them.
-    expect(b.host().running(DESKTOP)).toEqual([]);
-    held.open();
-    await Promise.all(answers);
-    expect([runner.running(DESKTOP), runner.running(PHONE)]).toEqual([[], []]);
-  });
-
-  it("are written as a list of IDs, as a star when they are too many, and not at all when there are none", () => {
-    const ids = Array.from({ length: RUNNING_MAX + 1 }, (_, n) => `operation-${n}`);
-    expect(runningNames([])).toBeNull();
-    expect(runningNames(ids.slice(0, 2))).toBe("operation-0,operation-1");
-    expect(runningNames(ids.slice(0, RUNNING_MAX))).toBe(ids.slice(0, RUNNING_MAX).join(","));
-    expect(runningNames(ids)).toBe("*");
   });
 });
 

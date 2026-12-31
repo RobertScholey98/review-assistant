@@ -20,7 +20,8 @@ import { WriterFields } from "./planning/WriterFields";
 import { Comparison, PlanIdentity } from "./planning/Comparison";
 import { PlanEditor, Questions } from "./planning/PlanEditor";
 import { useInspection, useWriter } from "./planning/useInspection";
-import { useUnsaved } from "./closing";
+import { notMade, useUnsaved } from "./closing";
+import { madeNotice, type Notice } from "./notice";
 
 /** How long the folder box rests before the folder is read, so each keystroke of a typed path isn't a git call. */
 const READ_MS = 400;
@@ -56,7 +57,7 @@ function BranchSelect({ label, value, onChange, branches, disabled, data }: { la
   );
 }
 
-export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus, reviews = [], legacy, initialPath = "" }: {
+export function NewReviewDialog({ api, open, onOpenChange, onStarted, showNotice, finalFocus, reviews = [], legacy, initialPath = "" }: {
   initialPath?: string;
   legacy?: V1Review;
   finalFocus?: () => HTMLElement | boolean;
@@ -65,7 +66,9 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
 
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onStarted: (review: ReviewId) => void;
+  /** The new review, or null for one the server started and could not answer with. `showNotice` has said so by then. */
+  onStarted: (review: ReviewId | null) => void;
+  showNotice: (notice: Notice) => void;
 }) {
   const [path, setPath] = useState(initialPath);
   const pathInput = useRef<HTMLInputElement>(null);
@@ -177,7 +180,8 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
             ...(access === "auto" && { autoApprove: accessChoice ? "once" as const : "default" as const }),
             ...(legacy && { regeneratedFrom: legacy.id }),
           });
-      if (!result.ok) return setError(result.error.message);
+      const refused = notMade(result);
+      if (refused) return setError(refused.message);
       close();
       setDraft(null);
       choose(undefined);
@@ -186,7 +190,8 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
       setUrl("");
       // The folder stays for the next review. It went into this one, so it is no longer something to lose.
       setGiven({ path, base, tip });
-      onStarted(result.data.review);
+      if (!result.ok) showNotice(madeNotice(result.error));
+      onStarted(result.ok ? result.data.review : null);
     } catch (error) {
       setError(error instanceof Error ? error.message : "The review could not be started.");
     } finally {

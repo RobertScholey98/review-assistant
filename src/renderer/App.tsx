@@ -12,7 +12,7 @@ import { answered, type Api } from "./api";
 import { paintAppearance } from "./appearance/applyReviewTheme";
 import { chosenTheme, nativeThemeSource, selectedPair } from "../core/appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
-import { confirming, NO_ANSWER, onDesktopClose, useUnsaved } from "./closing";
+import { confirming, made, NO_ANSWER, notMade, onDesktopClose, useUnsaved } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { Projects } from "./Projects";
 import { HomeOverview } from "./Home";
@@ -21,7 +21,7 @@ import { clampWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ModelPreferences } from "./planning/ModelPicker";
 import { providerCache } from "./planning/providerCache";
 import { NewReviewDialog } from "./NewReview";
-import { answerNotice, failedTitle, privateNotice, worktreeNotice, type Notice } from "./notice";
+import { answerNotice, failedTitle, madeNotice, privateNotice, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
 import { WindowControls } from "./navigation/Controls";
 import { resumeDrafts } from "./navigation/drafts";
@@ -86,8 +86,9 @@ export function countWritten(patch: UiPrefsPatch, sent: Promise<Result<UiPrefs>>
   const written = WRITTEN.filter((name) => patch.settings?.[name] !== undefined);
   if (written.length === 0) return;
   // Most settings show nothing when their save is refused, and the editor that held the words has closed by then.
-  // So the user has seen a refusal no more than a missing answer, and it counts like one.
-  const counted = sent.then((result): Result<UiPrefs> => (result.ok ? result : NO_ANSWER));
+  // So the user has seen a refusal no more than a missing answer, and it counts like one. A save the server made and
+  // could not answer with was made.
+  const counted = sent.then((result): Result<UiPrefs> => (made(result) ? result : NO_ANSWER));
   for (const name of written) void confirming("prefs " + name, counted);
 }
 
@@ -126,7 +127,7 @@ export function App({ api }: { api: Api }) {
           if (latest.ok) setPrefs(p => applyPrefs(p ?? NO_PREFS, { settings: { insights: latest.data.settings.insights ?? [] } }));
         }
         if (remember && result.ok) setPrefs(p => applyPrefs(p ?? NO_PREFS, { settings: { insights: result.data.settings.insights ?? [] } }));
-        return result.ok;
+        return made(result);
       }, () => false);
       saving.current = saved;
       return saved;
@@ -599,7 +600,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
                   regenerate: review => { setNewSource(review); setNewOpen(true); },
                   settle: async id => {
                     const result = await api.settleV1(id);
-                    if (!result.ok) return setNotice({ title: "Couldn’t settle the v1 review", detail: result.error.message });
+                    const refused = notMade(result);
+                    if (refused) return setNotice({ title: "Couldn’t settle the v1 review", detail: refused.message });
+                    if (!result.ok) setNotice(madeNotice(result.error));
                     void refreshList();
                   },
                 }}
@@ -662,9 +665,9 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           about={about}
           updates={updateActions}
         />
-        <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} />
-        <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} />
-        {projectsOpen && <Projects api={api} reviews={reviews ?? []} close={() => setProjectsOpen(false)}
+        <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} showNotice={showNotice} />
+        <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} showNotice={showNotice} />
+        {projectsOpen && <Projects api={api} reviews={reviews ?? []} close={() => setProjectsOpen(false)} showNotice={showNotice}
           create={path => { setProjectsOpen(false); setNewSource(path); setNewOpen(true); }}
           launch={id => { setProjectsOpen(false); openReview(id, { page: { kind: "overview" }, verify: "application" }); }}
         />}
@@ -680,9 +683,12 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
             setNewOpen(open);
             if (!open && legacy) setNewSource("");
           }}
+          showNotice={showNotice}
           onStarted={(id) => {
             setHomeQuery("");
             void refreshList();
+            // Started all the same when the answer names no review. The list shows it.
+            if (id === null) return;
             openReview(id);
             started.current = { id, ticket: ticket.current };
           }}

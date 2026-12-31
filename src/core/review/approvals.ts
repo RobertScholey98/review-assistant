@@ -1,5 +1,5 @@
 import { requestState } from "./requests";
-import { fail, ok, type ChainN, type Failure, type Result, type ReviewId, type ReviewSummary, type StaleReason, type UserAction } from "../types";
+import { fail, ok, type ChainN, type Failure, type ItemId, type Result, type ReviewId, type ReviewSummary, type StaleReason, type UserAction } from "../types";
 import type { Asks } from "../asks";
 import { type Coverage, decisionToken } from "../coverage";
 import { beforeApproval, type ApprovalUndo } from "../decisions/undo";
@@ -32,6 +32,15 @@ export class ReviewApprovals {
 
   forget(id: ReviewId): void {
     this.#recentApprovals.delete(id);
+  }
+
+  /**
+   * Whether the review's one quick undo is the one for this approval, and has not expired. A later approval in the
+   * review takes its place, and then this approval's undo would be refused. It changes nothing.
+   */
+  holdsUndo(id: ReviewId, item: ItemId, expected: string): boolean {
+    const undo = this.#recentApprovals.get(id);
+    return undo !== undefined && undo.item === item && undo.expected === expected && Date.now() <= undo.expires;
   }
 
   async approve(review: ReviewSummary, project: ProjectRow, action: Extract<UserAction, { kind: "approve" }>, origin?: Origin): Promise<Result<ApprovalUndo | null>> {

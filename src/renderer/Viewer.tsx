@@ -12,6 +12,8 @@ import { BlockedHint, Hint } from "@/components/ui/tooltip";
 import type { DiffPrefs } from "../core/prefs";
 import type { ChainN, FileChange, ItemId, ItemListing, ItemView, ReviewView, Shot, StoredImage, ThreadN } from "../core/types";
 import type { Api } from "./api";
+import { notMade } from "./closing";
+import { madeNotice, type Notice } from "./notice";
 import { FullFile } from "./FullFile";
 import { HistoryDialog } from "./history/History";
 import { ImpactButton } from "./history/Impacts";
@@ -242,6 +244,7 @@ export function Viewer({
   onItem,
   onApproveItem,
   onSaved,
+  showNotice,
   onConflict,
   onChain,
   zones = false,
@@ -255,6 +258,8 @@ export function Viewer({
   api: Api;
   /** Refresh the workspace and its decisions after a local commit. */
   onSaved?: () => void;
+  /** The review's notices, for a change made here that the server could not answer with. */
+  showNotice?: (notice: Notice) => void;
   onConflict?: () => void;
   review: ReviewView;
   orderedItems?: readonly ItemListing[];
@@ -503,7 +508,7 @@ export function Viewer({
               {citationMoved && actual === local ? "Committed locally" : <CommitDetails label="Committed locally" entries={[["Local commit", local]]} />}
             </span>}
             {!!impacts?.length && <div className="ml-auto flex flex-wrap items-center gap-1">
-              {impacts.map(impact => <ImpactButton key={impact.token} api={api} review={id} impact={impact} onItem={onItem} onSaved={() => onSaved?.()} />)}
+              {impacts.map(impact => <ImpactButton key={impact.token} api={api} review={id} impact={impact} onItem={onItem} onSaved={() => onSaved?.()} showNotice={showNotice} />)}
             </div>}
           </div>
         )}
@@ -597,8 +602,9 @@ export function Viewer({
           key={editing.path} id={id} path={editing.path} line={editing.line}
           api={api} onConflict={onConflict} fingerprint={fingerprint ?? editing.fingerprint} wrap={prefs.wrap} wrapControl={wrap}
           onClose={() => { setEditor(null); pane.current?.focus({ preventScroll: true }); }}
+          showNotice={showNotice}
           onSaved={(sha) => {
-            setCommitted({ path: state.path, sha });
+            if (sha !== null) setCommitted({ path: state.path, sha });
             setEditor((current) => current === editing ? null : current);
             setAttempt((n) => n + 1);
             onSaved?.();
@@ -639,7 +645,10 @@ export function Viewer({
             direct={state.thread===null && !review.review.settledAt && file?.gap && file.fingerprint===fingerprint ? {
               gap:file.gap,inspected:!!file.coverage?.approved,drafts:gapDrafts,save:async action=>{
                 const saved=await api.act(id,action);
-                if(!saved.ok) throw Error(saved.error.message);
+                const refused=notMade(saved);
+                if(refused) throw Error(refused.message);
+                // Recorded all the same. The review is read again below, which shows it.
+                if(!saved.ok) showNotice?.(madeNotice(saved.error,id));
                 onSaved?.();
               }
             }:undefined}
@@ -690,7 +699,7 @@ export function Viewer({
       }}>
       {importPicker}
       {historical && <HistoryDialog api={api} review={id} path={historical} layout={layout} onClose={() => setHistorical(undefined)}
-        onSaved={(sha) => { setCommitted({ path: historical, sha }); setAttempt((n) => n + 1); onSaved?.(); }}
+        onSaved={(sha) => { if (sha !== null) setCommitted({ path: historical, sha }); setAttempt((n) => n + 1); onSaved?.(); }}
         onChain={onChain && ((n) => {
           const anchor = review.itemChains.find((chain) => chain.n === n)?.anchor;
           onChain(anchor && anchor.kind !== "review" ? anchor.item : null, n);

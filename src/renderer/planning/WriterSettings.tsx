@@ -8,12 +8,17 @@ import { privateLabel } from "../navigation/copy";
 import { RunApprovals } from "./RunApprovals";
 import { WriterFields } from "./WriterFields";
 import { MODEL } from "../../core/bridge/models";
-import { useUnsaved } from "../closing";
+import { notMade, useUnsaved } from "../closing";
+import { madeNotice, type Notice } from "../notice";
 import { writer } from "./choices";
 
-type Props = { api: Api; view: ReviewView; setup: AgentSetup; close: () => void; refresh: () => void };
+type Props = {
+  api: Api; view: ReviewView; setup: AgentSetup; close: () => void; refresh: () => void;
+  /** The review's notices, for a change the server made and could not answer with. The dialog closes over it as over any other. */
+  showNotice?: (notice: Notice) => void;
+};
 
-export function WriterSettings({ api, view, setup, close, refresh }: Props) {
+export function WriterSettings({ api, view, setup, close, refresh, showNotice }: Props) {
   const policy = view.sessions?.find(session => session.approvals)?.approvals;
   const [opened] = useState(() => ({ token: setup.token, agent: view.agent, policy }));
   const [first] = useState(() => opened.agent ?? writer("codex"));
@@ -37,8 +42,12 @@ export function WriterSettings({ api, view, setup, close, refresh }: Props) {
     setWorking(true);
     try {
       const result = await api.changeAgent(view.review.id, { token: opened.token, agent: { ...agent, access, model }, retry: restart });
-      if (result.ok) close();
-      else setError(result.error.message);
+      const refused = notMade(result);
+      if (refused) setError(refused.message);
+      else {
+        if (!result.ok) showNotice?.(madeNotice(result.error, view.review.id));
+        close();
+      }
     } catch {
       setError("Couldn’t confirm the change. Check Writer details before trying again.");
     } finally {

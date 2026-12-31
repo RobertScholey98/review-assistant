@@ -13,10 +13,12 @@ import type { ReviewId, ReviewListing } from "../core/types";
 import type { Api } from "./api";
 import { displayModel } from "./planning/modelCatalog";
 import { useSetupSuggestion } from "./useSetupSuggestion";
-import { useUnsaved } from "./closing";
+import { notMade, useUnsaved } from "./closing";
+import { madeNotice, type Notice } from "./notice";
 
-function Editor({ api, project, back, saved }: {
-  api: Api; project?: Project; back: () => void; saved: (project: Project) => void;
+/** `saved` gets null for a project the server saved and could not answer with. `showNotice` has said so by then. */
+function Editor({ api, project, back, saved, showNotice }: {
+  api: Api; project?: Project; back: () => void; saved: (project: Project | null) => void; showNotice?: (notice: Notice) => void;
 }) {
   const [path, setPath] = useState(project?.path ?? "");
   const [access, setAccess] = useState(project?.writerAccess ?? "auto");
@@ -66,8 +68,10 @@ function Editor({ api, project, back, saved }: {
         id: project?.id, path, environment: custom && env.success ? env.data : null,
         ...(access !== (project?.writerAccess ?? "auto") && { writerAccess: access }),
       });
-      if (!r.ok) setError(r.error.message);
-      else saved(r.data);
+      const refused = notMade(r);
+      if (refused) return setError(refused.message);
+      if (!r.ok) showNotice?.(madeNotice(r.error));
+      saved(r.ok ? r.data : null);
     } finally { setBusy(false); }
   };
   return <>
@@ -143,26 +147,28 @@ function Editor({ api, project, back, saved }: {
   </>;
 }
 
-export function ProjectSetup({ api, project, onSaved }: { api: Api; project: Project; onSaved: () => void }) {
+export function ProjectSetup({ api, project, onSaved, showNotice }: { api: Api; project: Project; onSaved: () => void; showNotice?: (notice: Notice) => void }) {
   const [open, setOpen] = useState(false);
   return <>
     <Button size="xs" variant="ghost" data-project-settings onClick={() => setOpen(true)}><Settings2 aria-hidden />Project setup</Button>
     {open && <Dialog open onOpenChange={setOpen}>
       <DialogContent size="form">
-        <Editor api={api} project={project} back={() => setOpen(false)} saved={() => { setOpen(false); onSaved(); }} />
+        <Editor api={api} project={project} back={() => setOpen(false)} saved={() => { setOpen(false); onSaved(); }} showNotice={showNotice} />
       </DialogContent>
     </Dialog>}
   </>;
 }
 
 /** A project remembers how to start. The chosen review supplies the exact checkout. */
-export function Projects({ api, reviews, close, create, launch }: {
+export function Projects({ api, reviews, close, create, launch, showNotice }: {
   api: Api; reviews: readonly ReviewListing[]; close: () => void; create: (path: string) => void; launch: (id: ReviewId) => void;
+  showNotice?: (notice: Notice) => void;
 }) {
   const [projects, setProjects] = useState<Project[]>();
   const [error, setError] = useState("");
   const [selected, select] = useState<Project>();
   const [editing, edit] = useState(false);
+  const [turn, reload] = useState(0);
   useEffect(() => {
     let active = true;
     void api.projects().then(r => {
@@ -171,14 +177,19 @@ export function Projects({ api, reviews, close, create, launch }: {
       else setError(r.error.message);
     });
     return () => { active = false; };
-  }, [api]);
+  }, [api, turn]);
   const active = reviews.filter(r => r.projectId === selected?.id && !r.settledAt);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent size="form" data-projects>
-      {editing ? <Editor api={api} project={selected} back={() => edit(false)} saved={project => {
+      {editing ? <Editor api={api} project={selected} back={() => edit(false)} showNotice={showNotice} saved={project => {
+        edit(false);
+        // Saved with no project in the answer: the list is read again, and shows it.
+        if (project === null) {
+          select(undefined);
+          return reload(n => n + 1);
+        }
         select(project);
         setProjects(rows => [project, ...(rows ?? []).filter(p => p.id !== project.id)]);
-        edit(false);
       }} /> : selected ? <>
         <DialogHeader heading={selected.name}>
           <Button variant="ghost" onClick={() => select(undefined)}><ArrowLeft aria-hidden />Projects</Button>

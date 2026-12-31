@@ -299,7 +299,7 @@ export function Entry({ chain, entry, note = null, answers = null, quote = null,
           {direct && <DirectQuestion chain={chain.n} question={direct} />}
           {chains && identity && entry.kind === "reply" && (
             <ReplyQuestion key={identity} identity={identity} api={chains.host.api} review={chains.host.review} chain={chain.n} entry={entry.seq} compact={!!inline && !linkedWriter && !!details?.requestLabel}
-              label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} />
+              label={name} requestLabel={details?.requestLabel} quote={details?.text ?? entry.text} refresh={chains.host.refresh} showNotice={chains.host.showNotice} />
           )}
         </div>
         <div data-chat-bubble={mine ? "user" : undefined}

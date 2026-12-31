@@ -6,6 +6,7 @@ import { DialogBody, DialogDescription, DialogFooter } from "@/components/ui/dia
 import type { ReviewView } from "../../core/types";
 import type { AdvisoryAction, AdvisoryEntry, AdvisoryPreview, AdvisoryRun, Assessor } from "../../core/assessment/advisoryTypes";
 import type { Api } from "../api";
+import { madeLine } from "../notice";
 
 const names = { sonnet: "Sonnet 5.6 Medium", opus: "Opus 5.6 High" };
 const stages = { inventory: "Reading the changes", comparison: "Checking the guide", editor: "Selecting warnings" };
@@ -137,17 +138,27 @@ export function AdvisoryPanel({
   const [model, choose] = useState<Assessor>("sonnet");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  // What is no failure: a step the server took and could not answer with.
+  const [note, setNote] = useState("");
   const [reload, refresh] = useState(0);
   const seq = useRef(0);
   const running = run?.state === "running";
   const report = running ? undefined : run?.report;
   async function request(action: AdvisoryAction) {
     const own = ++seq.current;
-    if (action.kind !== "status") setBusy(true);
+    if (action.kind !== "status") {
+      setBusy(true);
+      setNote("");
+    }
     setError("");
     const result = await call(id, action);
     if (own !== seq.current) return;
     setBusy(false);
+    if (!result.ok && result.error.code === "applied") {
+      // Done all the same, with no run to show for it. It says so, and the run is read again.
+      setNote(madeLine(result.error));
+      return request({ kind: "status" });
+    }
     if (!result.ok) {
       setError(result.error.message);
       setPreview(undefined);
@@ -183,6 +194,7 @@ export function AdvisoryPanel({
               unchanged.
             </DialogDescription>
           </div>
+          {note && <p role="status" className="text-fg-muted">{note}</p>}
           {error && (
             <div role="alert">
               <p className="text-danger">{error}</p>

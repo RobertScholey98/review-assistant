@@ -10,6 +10,8 @@ import { SavedRun } from "../SessionActivity";
 import { appearsActive } from "./session";
 import { progressLabel, sessionTitle } from "./labels";
 import { leaseText, mayRelease } from "./model";
+import { notMade } from "../closing";
+import { madeNotice } from "../notice";
 
 type Props = { progress: Progress; lease: Lease };
 
@@ -37,7 +39,10 @@ function Confirmation({ progress: p, lease, session }: Props & { session?: Revie
     setError("");
     try {
       const result = await p.api.coordinate(id, { kind: "release_session", operation: lease.holder.id, confirmedStopped: true });
-      if (!result.ok) setError(progressLabel(result.error.message));
+      const refused = notMade(result);
+      if (refused) setError(progressLabel(refused.message));
+      // Released all the same. The refresh below takes this lease off the page, so the review's notice says it.
+      else if (!result.ok) p.showNotice?.(madeNotice(result.error, id));
     } catch {
       setError("Couldn’t confirm the checkout was released. Check its status before trying again.");
     } finally {

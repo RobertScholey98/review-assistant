@@ -15,6 +15,7 @@ import { SETTLED_REFUSAL } from "../conversation";
 import {
   fail,
   ok,
+  reason,
   type FileView,
   type Result,
   type ReviewId,
@@ -23,6 +24,8 @@ import {
 import type { ReviewReadings } from "./readings";
 import type { ReviewContext } from "./context";
 import type { ReviewSettings } from "./settings";
+import type { Origin } from "../sync/client";
+import { unread } from "../sync/operations";
 
 export type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
 
@@ -46,7 +49,11 @@ export class ReviewCompletion {
     this.#host = host;
   }
 
-  async verify(id: ReviewId, action?: VerificationAction): Promise<Result<Completion>> {
+  /**
+   * With no action it reads the review's checks and writes nothing. With one it does the action first. The action is
+   * the write, and it is made once the command is accepted, whatever the reading after it does.
+   */
+  async verify(id: ReviewId, action?: VerificationAction, origin?: Origin): Promise<Result<Completion>> {
     if (!action) return this.#completion(id);
     return this.#ctx.inTurn(id, async (): Promise<Result<Completion>> => {
       const found = this.#ctx.found(id);
@@ -58,8 +65,20 @@ export class ReviewCompletion {
         return fail("invalid_action", "Check out the reviewed branch or exact commit before running a command.");
       const result = await this.#host.verification.act(verificationTarget(review, live, project), action);
       if (!result.ok) return result;
+      // The command was accepted, so its row says so now, before any reading that can fail.
+      if (origin) this.#ctx.store.operations.applied(origin);
       this.#ctx.changed(id);
-      return this.#completion(id);
+      // A reading that fails must not answer as the command's failure, so the answer says it was done and how to see it.
+      let answer: Result<Completion>;
+      try {
+        answer = await this.#completion(id);
+      } catch (e) {
+        answer = fail("internal", reason(e));
+      }
+      if (answer.ok) return answer;
+      // The client is told only that it was done. Why the checks couldn't be read is for the server log.
+      this.#ctx.log(`review ${id}: ${action.kind} was done, and the review's checks couldn't be read afterwards: ${answer.error.message}`);
+      return unread();
     });
   }
 

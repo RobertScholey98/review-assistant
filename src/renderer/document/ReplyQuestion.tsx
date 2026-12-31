@@ -16,13 +16,16 @@ import { preferredModel } from "../../core/prefs";
 import { displayModel, effortLabel } from "../planning/modelCatalog";
 import { providerName } from "../progress/labels";
 import { sendOnChord } from "../sendOnChord";
-import { useUnsaved } from "../closing";
+import { notMade, useUnsaved } from "../closing";
+import { madeNotice, type Notice } from "../notice";
 import type { AgentChoice, ChainN, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { viewOf } from "../panes/windows";
 
-export function ReplyQuestion({ api, review, chain, entry, identity, quote, label = "Original reply", requestLabel, refresh, savedOnly = false, compact = false }: {
+export function ReplyQuestion({ api, review, chain, entry, identity, quote, label = "Original reply", requestLabel, refresh, showNotice, savedOnly = false, compact = false }: {
   api: Api; review: ReviewView; chain: ChainN; entry: number; identity: string; quote: string; label?: string; requestLabel?: string; refresh: () => void;
+  /** The review's notices, for a question the server took and could not answer with. The dialog closes over it as over any other. */
+  showNotice?: (notice: Notice) => void;
   savedOnly?: boolean;
   compact?: boolean;
 }) {
@@ -86,7 +89,9 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
       const text = ["Regarding reply " + entry + ":", ...excerpt.split("\n").map(line => "> " + line),
         words, ...(result?.state === "ready" ? ["An independent reviewer said:", ...result.text.split("\n").map(line => "> " + line), "What do you think?"] : [])].join("\n");
       const r = await api.converse(review.review.id, { chain, text, access: "read-only" });
-      if (!r.ok) { fail(r.error.message); return; }
+      const refused = notMade(r);
+      if (refused) { fail(refused.message); return; }
+      if (!r.ok) showNotice?.(madeNotice(r.error, review.review.id));
       if (!result || question.trim() === words) write("");
       close();
       refresh();

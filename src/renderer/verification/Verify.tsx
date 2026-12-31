@@ -9,7 +9,7 @@ import { Hint } from "@/components/ui/tooltip";
 import type { ReviewView } from "../../core/types";
 import type { Blocker, Completion, VerificationAction } from "../../core/verification/types";
 import type { Api } from "../api";
-import type { Notice } from "../notice";
+import { MADE_TITLE, madeLine, type Notice } from "../notice";
 import { useRefusal } from "../workspace/outcomes";
 import { Commit } from "./Revision";
 import { ProjectSetup } from "../Projects";
@@ -83,7 +83,8 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
   const [state, setState] = useState<Completion>();
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [error, setError] = useState<{ message: string; action: boolean }>();
+  // `made` marks what is no failure: a command the server ran and could not answer with. It reads as news, not as an alert.
+  const [error, setError] = useState<{ message: string; action: boolean; made?: true }>();
   const refusal = useRefusal(id, showNotice);
   const focused = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -132,7 +133,22 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
       const r = action?.kind === "finish" ? await api.finish(id, action.token)
         : action?.kind === "suggest" ? await api.suggestDraft(id, action.token)
         : await api.verify(id, action);
-      if (serial.current !== turn) return r.ok ? undefined : void lost(r.error.message);
+      const unread = action && !r.ok && r.error.code === "applied" ? r.error : null;
+      if (serial.current !== turn) {
+        if (unread) {
+          refusal(MADE_TITLE, unread.message, undefined, "info");
+          onRefresh();
+        } else if (!r.ok) lost(r.error.message);
+        return;
+      }
+      if (unread) {
+        // Done all the same, with no state to show for it. The checks are read again once this request has ended, and
+        // the review with them. What the dialog shows stays meanwhile, since nothing failed.
+        setError({ message: madeLine(unread), action: true, made: true });
+        updated.current = true;
+        onRefresh();
+        return;
+      }
       if (!r.ok) {
         setError({ message: r.error.message, action: !!action });
         invalidate();
@@ -270,7 +286,8 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
           </Hint>
         </DialogHeader>
         <DialogBody key={tab} data-verify-page={tab} className="min-w-0 content-start gap-3 wrap-anywhere">
-          {error && <p role="alert" className="text-danger wrap-anywhere">{error.message}</p>}
+          {error && (error.made ? <p role="status" className="text-fg-muted wrap-anywhere" data-verify-made>{error.message}</p>
+            : <p role="alert" className="text-danger wrap-anywhere">{error.message}</p>)}
           {changed && <p role="status" className="text-warning">The comparison changed. Use Refresh checks to load the new revision.</p>}
           {!state ? (!error && <p className="flex items-center gap-2 text-fg-muted"><Spinner />Checking this revision…</p>) :
             changed ? null :
@@ -314,7 +331,7 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
             )}
           {application && <div hidden={!shown} className="grid min-w-0 content-start gap-3" data-application>
             <ServiceCommands data={application} route={route} execute={execute} busy={busy || !shown}
-              items={review.items} setup={<ProjectSetup api={api} onSaved={refresh}
+              items={review.items} setup={<ProjectSetup api={api} onSaved={refresh} showNotice={showNotice}
                 project={{ id: review.project.id, name: review.project.name, path: review.project.repoPath, environment: application.environment ?? null }} />} />
           </div>}
         </DialogBody>

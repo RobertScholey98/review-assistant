@@ -9,6 +9,7 @@ import { Truncate } from "@/components/ui/truncate";
 import type { LearnN, LearnStart, LearnView } from "../../core/learning/types";
 import type { ItemId, ReviewView, SectionId } from "../../core/types";
 import type { Api } from "../api";
+import { made } from "../closing";
 import { LearnIntegration } from "./integration";
 import { privateProblem, seenIn, targetName } from "../feedback/conversation";
 import { activeQuestion, explanationSubject, itemExplanation, learnHint, learnMemory, learnStatus, learnTitle, matches, readDraft } from "./model";
@@ -37,7 +38,7 @@ export function useLearning(props: Props, initial?: LearnN, dismiss?: () => void
   const serial = useRef(0);
   const open = (target: Target, question?: string) => {
     const start = typeof target === "object" ? api.openLearn(review.review.id, target) : undefined;
-    if (start) void start.then((r) => { if (r.ok) refresh(); });
+    if (start) void start.then((r) => { if (made(r)) refresh(); });
     setActive({ target, question, serial: ++serial.current, start });
   };
   const { memory } = useContext(LearnIntegration);

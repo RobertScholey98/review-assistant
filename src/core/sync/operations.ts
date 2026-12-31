@@ -6,15 +6,6 @@ import type { ClientId, Origin } from "./client";
 
 /** The request header a client gives a write's ID in. */
 export const OPERATION_HEADER = "x-review-operation";
-/**
- * The response header that names the caller's writes this host is running now, by their IDs with commas between, or
- * `*` when they are too many to name. An answer without it says none is running.
- */
-export const RUNNING_HEADER = "x-review-running";
-/** The most IDs `RUNNING_HEADER` names. */
-export const RUNNING_MAX = 64;
-/** What `RUNNING_HEADER` says of these IDs, or null when there are none and the header is left out. */
-export const runningNames = (ids: readonly string[]): string | null => (ids.length === 0 ? null : ids.length > RUNNING_MAX ? "*" : ids.join(","));
 /** The form of an ID. A UUID fits. */
 export const OPERATION_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 
@@ -290,16 +281,6 @@ export class Operations {
         return Promise.resolve(refusal);
       }
     }
-  }
-
-  /** The IDs of this client's writes that this process is running now. */
-  running(client: ClientId): readonly string[] {
-    const ids: string[] = [];
-    for (const key of this.#running.keys()) {
-      const [by, operation] = JSON.parse(key) as [ClientId, string];
-      if (by === client) ids.push(operation);
-    }
-    return ids;
   }
 
   #track<T>(key: string, digest: string, answer: Promise<Result<T>>): Promise<Result<T>> {
