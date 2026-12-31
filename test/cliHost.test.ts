@@ -141,6 +141,9 @@ const seen = (host: FakeHost): string[] => host.requests.map((r) => `${r.method}
 
 const sent = (host: FakeHost, route: string) => host.requests.filter((r) => `${r.method} ${r.path.split("?")[0]}` === route).map((r) => ({ body: r.body, signed: r.signed }));
 
+/** What a stop names beside its force: the host it is meant for, so one that reaches a host which has since taken the port stops nothing. */
+const meant = (host: FakeHost) => ({ pid: host.api.pid, startedAt: host.api.startedAt });
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -604,7 +607,7 @@ describe("review host stop", () => {
     const result = await run("host", "stop");
     expect(alive(host.pid)).toBe(false);
     expect(result).toEqual({ code: 0, out: `stopped revdoc's host (pid ${host.pid}).\n`, err: "" });
-    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: {}, signed: true }]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: meant(host), signed: true }]);
   });
 
   it("answers the pid it stopped as JSON", async () => {
@@ -635,7 +638,7 @@ describe("review host stop", () => {
     const host = await serve({ busy: true });
 
     expect(await run("host", "stop", "--force")).toEqual({ code: 0, out: `stopped revdoc's host (pid ${host.pid}).\n`, err: "" });
-    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { force: true }, signed: true }]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { ...meant(host), force: true }, signed: true }]);
     expect(alive(host.pid)).toBe(false);
   });
 
@@ -643,7 +646,7 @@ describe("review host stop", () => {
     const host = await serve({ busy: true });
 
     expect(answer(await run("host", "stop", "--force", "--json"))).toEqual({ code: 0, json: { ok: true, data: { stopped: true, pid: host.pid } } });
-    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { force: true }, signed: true }]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { ...meant(host), force: true }, signed: true }]);
     expect(alive(host.pid)).toBe(false);
   });
 

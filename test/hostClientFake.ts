@@ -12,7 +12,8 @@ import { authoring } from "../src/server/authoring";
 /**
  * A stand-in for the host that docs/v2/host-split.md describes, for tests of the host client and of the `review`
  * command. The real host is another team's and may not be in the checkout, so this answers `/health` and the two
- * `/v1/local` routes the way the contract says a host does, and the way today's server does for an older app.
+ * `/v1/local` routes the way the contract says a host does, and the way today's server does for an older app. Both
+ * local routes take the pid and start time of the host the caller means, and a fake that is another host refuses.
  */
 
 export type FakeHostOptions = {
@@ -30,6 +31,12 @@ export type FakeHostOptions = {
   readonly lingers?: boolean;
   /** Shutdown is accepted, but the connection drops before any answer, as it would from a host that closed too eagerly. */
   readonly dropsReply?: boolean;
+  /**
+   * What /health reports in place of the host's own pid. It stands for the moment when the host a caller means has
+   * answered health and gone, and this one has since taken its port: the caller saw the old host's pid there, and
+   * its next request reaches this host. api.json and the local routes still go by the host's own pid.
+   */
+  readonly healthPid?: number;
   /** Extra JSON routes, keyed like "POST /v1/agent/handoff". The handler gets the parsed body and the request headers. */
   readonly routes?: Readonly<Record<string, (body: unknown, headers: IncomingHttpHeaders) => Result<unknown>>>;
 };
@@ -48,7 +55,7 @@ export type FakeRequest = {
 export type FakeHost = {
   readonly home: string;
   readonly port: number;
-  /** The stand-in process's pid, which api.json and /health both name. */
+  /** The stand-in process's pid, which api.json names, and /health too unless `healthPid` says otherwise. */
   readonly pid: number;
   /** What the fake wrote to api.json. */
   readonly api: ApiInfo;
@@ -67,6 +74,9 @@ export type FakeHost = {
 
 /** The build every fake host says it runs. */
 export const FAKE_BUILD = "fake-build";
+
+/** What a fake host says to a local request that names another host than itself. */
+export const GONE_MESSAGE = "That host is no longer running here.";
 
 /** What a busy fake host says when it refuses to stop. */
 export const BUSY_MESSAGE = "A writer is working. Stop it first, or force the host to stop.";
@@ -128,6 +138,7 @@ function statusOf(result: Result<unknown>): number {
   if (result.ok) return 200;
   if (result.error.code === "unauthorized") return 401;
   if (result.error.code === "invalid_action") return 409;
+  if (result.error.code === "not_found") return 404;
   return 400;
 }
 
@@ -192,11 +203,16 @@ async function launchFake(options: FakeHostOptions): Promise<FakeHost> {
 
     const key = `${method} ${path}`;
     if (key === "GET /health") {
-      return send(res, { ok: true, data: older ? { pid, version } : { pid, version, build: FAKE_BUILD, clients: host.clients } });
+      const said = options.healthPid ?? pid;
+      return send(res, { ok: true, data: older ? { pid: said, version } : { pid: said, version, build: FAKE_BUILD, clients: host.clients } });
     }
     const local = key === "POST /v1/local/attach" || key === "POST /v1/local/shutdown";
     if (local && !older) {
       if (!signed) return send(res, { ok: false, error: { code: "unauthorized", message: "A local signature over the path and body is required." } });
+      // Both routes name the host the caller means. Another host than this one gets nothing: no token, and no stop.
+      const named = typeof body === "object" && body !== null ? (body as { pid?: unknown; startedAt?: unknown }) : {};
+      if (typeof named.pid !== "number" || typeof named.startedAt !== "string") return send(res, usage("pid and startedAt are required"));
+      if (named.pid !== host.api.pid || named.startedAt !== host.api.startedAt) return send(res, { ok: false, error: { code: "not_found", message: GONE_MESSAGE } });
       if (key === "POST /v1/local/attach") {
         return send(res, { ok: true, data: { url: `http://127.0.0.1:${host.port}/#ui=${uiToken}`, uiToken, port: host.port, build: FAKE_BUILD } });
       }

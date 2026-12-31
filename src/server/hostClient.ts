@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { health } from "../core/http/agent";
 import { local, type HostAttach } from "../core/http/local";
-import type { RequestFor } from "../core/http/route";
+import type { Method, RequestFor } from "../core/http/route";
 import { installedExecutable } from "../core/installedApp";
 import { packageRoot } from "../core/packageRoot";
 import { fail, ok, reason, type Failure, type Result } from "../core/types";
@@ -50,11 +50,51 @@ export type ConnectWaits = { readonly startMs: number; readonly exitGraceMs: num
 
 const HEALTH_TIMEOUT_MS = 1500;
 const LOCAL_TIMEOUT_MS = 10_000;
-const STOP_TIMEOUT_MS = 10_000;
+/**
+ * How long `stopHost` waits for a host to go unless the caller names a time. A host may take `CLOSE_LIMIT_MS`
+ * (14 s, in ./index) to close, after up to `STOP_ANSWER_MS` (1 s, in ./http) for its answer to leave, and it exits
+ * cleanly at the end of that. This must stay above their sum, or a stop is reported as failed for a host that then
+ * goes. The two figures are named and not imported, because importing ./index would pull the whole server into the
+ * CLI and the desktop.
+ */
+export const STOP_TIMEOUT_MS = 20_000;
 const STOP_POLL_MS = 100;
 const WAITS: ConnectWaits = { startMs: 20_000, exitGraceMs: 3000, pollMs: 150 };
 
 const OLDER_APP: Failure = { code: "unavailable", message: "An older revdoc app is serving this home from its own window. Quit that app, then try again." };
+
+/**
+ * What pins git to one repository: git's own list of repository-local variables (`git rev-parse --local-env-vars`)
+ * less its three configuration entries, plus GIT_NAMESPACE and GIT_INTERNAL_SUPER_PREFIX. A caller that a git hook
+ * started has these set for its own repository. The host outlives that caller and serves every later one, so with
+ * them git would resolve the first caller's repository whatever project a later caller named. The rest of git's
+ * variables say who the user is and how their git is configured (GIT_CONFIG_*, GIT_AUTHOR_*, GIT_COMMITTER_*,
+ * GIT_SSH*, GIT_ASKPASS and the like), not where a repository is. They hold for every project, and a release
+ * candidate's cases set some on purpose, so they are passed on.
+ */
+const GIT_REPOSITORY_ENV: readonly string[] = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+  "GIT_GRAFT_FILE",
+  "GIT_SHALLOW_FILE",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_INTERNAL_SUPER_PREFIX",
+];
+
+/**
+ * The names a launch never inherits, in upper case. An agent running inside an Electron host such as T3 can pass
+ * ELECTRON_RUN_AS_NODE down, which would make the window start as plain Node. The host and the app outlive the thread
+ * that launched them and start threads of their own, so they must not pass for that thread either.
+ */
+const NOT_INHERITED: ReadonlySet<string> = new Set(["ELECTRON_RUN_AS_NODE", "T3CODE_THREAD_ID", ...GIT_REPOSITORY_ENV]);
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
@@ -99,11 +139,11 @@ function installed({ root, platform }: LaunchFrom): string | null {
 
 /** The environment a launched host or window runs in. `asNode` makes an Electron executable run a script as plain Node. */
 function launchEnv(home: string, env: NodeJS.ProcessEnv, asNode: boolean): NodeJS.ProcessEnv {
-  // An agent running inside an Electron host such as T3 can pass ELECTRON_RUN_AS_NODE down, which would make the window
-  // start as plain Node. The host and the app outlive the thread that launched them and start threads of their own, so
-  // they must not pass for that thread either.
-  const { ELECTRON_RUN_AS_NODE: _, T3CODE_THREAD_ID: __, ...rest } = env;
-  const out: NodeJS.ProcessEnv = asNode ? { ...rest, ELECTRON_RUN_AS_NODE: "1" } : rest;
+  // Windows reads environment names without regard to case, and this copy of the environment is a plain object that
+  // does not, so a name is dropped however it is spelled. The caller's own environment is left as it is.
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) if (!NOT_INHERITED.has(name.toUpperCase())) out[name] = value;
+  if (asNode) out.ELECTRON_RUN_AS_NODE = "1";
   // REVIEW_HOME is set only when this environment would not lead to `home` by itself. The updater and the v1 import
   // both read a set REVIEW_HOME as an isolated home, which turns updates off and skips the import.
   if (resolve(reviewHome(out)) !== resolve(home)) out.REVIEW_HOME = home;
@@ -158,6 +198,64 @@ function startHost(home: string, env: NodeJS.ProcessEnv): StartedHost {
   return { exited: () => exited };
 }
 
+/** Whether a process with this pid exists. Signal 0 only tests, and works on Windows too. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    // Only "no such process" means gone. A process this user may not signal is still there.
+    return (e as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** The home's start lock as it is now: the text that names its owner, and when it was made. Null when there is none. */
+function lockNow(lock: string): { readonly owner: string; readonly mtimeMs: number } | null {
+  try {
+    return { owner: readFileSync(lock, "utf8"), mtimeMs: statSync(lock).mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Takes the home's start lock when it is free or stale, and answers whether this caller now owns it. A lock names its
+ * owner's pid. It is stale when that process has gone, since a starter that died before its host came up would
+ * otherwise hold every later caller off, or when it is older than the start limit, which covers an owner that is
+ * stuck and a pid that has passed to another program. Text that is not a pid tells nothing about the owner, and a
+ * lock is empty for a moment while its owner writes it, so such a lock is judged by its age alone. A lock that is
+ * missing is free: its owner has finished, and the caller has just looked for a server and found none.
+ *
+ * A stale lock is read again and removed only if it is still the same one, and the lock is then made with "wx", so
+ * of the callers that find it stale together the one whose create succeeds owns it and the rest keep waiting. Two can
+ * still both win in a narrow window, when one reads the stale lock again just before another removes it and makes its
+ * own, and then removes that one. Both then start a host, and the host's own single-instance lock is the final word
+ * on which of them serves the home.
+ */
+function takeLock(lock: string, startMs: number): boolean {
+  const make = (): boolean => {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (make()) return true;
+  const held = lockNow(lock);
+  if (held !== null) {
+    const pid = /^[1-9][0-9]*$/.test(held.owner) ? Number(held.owner) : null;
+    const stale = (pid !== null && !alive(pid)) || Date.now() - held.mtimeMs > startMs;
+    if (!stale) return false;
+    const still = lockNow(lock);
+    if (still !== null) {
+      if (still.owner !== held.owner || still.mtimeMs !== held.mtimeMs) return false;
+      rmQuietly(lock);
+    }
+  }
+  return make();
+}
+
 /**
  * Finds the home's healthy server, or starts a host and waits for it to answer. It does not call `configureLaunch`:
  * the CLI and the desktop each apply that to their environment before they call.
@@ -194,21 +292,8 @@ export async function connectWith(
     return { code: "unavailable", message: `couldn't create ${home}: ${reason(e)}` };
   }
   const lock = join(home, "start.lock");
-  let owner = false;
-  try {
-    writeFileSync(lock, String(process.pid), { flag: "wx" });
-    owner = true;
-  } catch {
-    // Another caller is starting the host. A lock older than the start timeout is left over from a crash.
-    // A lock that vanished meanwhile means its owner finished starting, so waiting below finds the host.
-    const held = statSync(lock, { throwIfNoEntry: false });
-    if (held !== undefined && Date.now() - held.mtimeMs > startMs) {
-      try {
-        writeFileSync(lock, String(process.pid));
-        owner = true;
-      } catch {}
-    }
-  }
+  // A caller that doesn't get the lock waits for the host its owner is starting, and looks at the lock again on every poll.
+  let owner = takeLock(lock, startMs);
   try {
     let started: StartedHost | null = null;
     if (owner) {
@@ -218,7 +303,7 @@ export async function connectWith(
         return { code: "unavailable", message: `couldn't start revdoc's host: ${reason(e)}` };
       }
     }
-    const deadline = Date.now() + startMs;
+    let deadline = Date.now() + startMs;
     let exitSeen: number | null = null;
     while (Date.now() < deadline) {
       // The pid `current` named counts too. A server that was only slow to answer is still the home's server, and
@@ -229,6 +314,22 @@ export async function connectWith(
         // Another starter's host may be the one that answers, so a host that stopped is given a moment before giving up.
         exitSeen ??= Date.now();
         if (Date.now() - exitSeen >= exitGraceMs) return { code: "unavailable", message: `revdoc's host stopped while it was starting; see ${logFile(home)}` };
+      }
+      // No server answers yet. The lock's owner may have died before it started a host, finished without bringing
+      // one up, or held the lock past the start limit, and waiting on would then end in a failure that a retry cures.
+      if (!owner && takeLock(lock, startMs)) {
+        owner = true;
+        // The previous owner may have removed its lock a moment after its host came up, which is after this poll
+        // looked. That server is the home's, and the `finally` gives the lock up.
+        const up = readApi(home);
+        if (up !== null && (await hostHealth(up)) !== null) return up;
+        try {
+          started = start(home, env);
+        } catch (e) {
+          return { code: "unavailable", message: `couldn't start revdoc's host: ${reason(e)}` };
+        }
+        // The time already spent waiting on the other starter doesn't count against a host started only now.
+        deadline = Date.now() + startMs;
       }
       await sleep(pollMs);
     }
@@ -250,20 +351,41 @@ function envelope<T>(text: string): Result<T> | null {
   return null;
 }
 
+/**
+ * The host a local request is meant for, as the api.json the caller was given names it. A host whose own pid or start
+ * time differs refuses the request with `not_found`. Nothing a client checks first can rule out that the host it
+ * means exits and another takes its port before the request arrives, so the host that receives it has the last say.
+ */
+type Meant = { readonly pid: number; readonly startedAt: string };
+
+const meant = (api: ApiInfo): Meant => ({ pid: api.pid, startedAt: api.startedAt });
+
+/** What a shutdown carries. `force` stops a host that has work running. */
+type Shutdown = Meant & { readonly force?: true };
+
+/**
+ * A local route as this file asks it: where it is, and what it answers, which its builder's result carries. The
+ * builder itself is not called. ../core/http/local is changing what it declares the two bodies to be, and the bodies
+ * typed above have to compile against it before that change and after. A local route has no parameters, so its
+ * template is its path.
+ */
+type LocalRoute<T> = { readonly method: Method; readonly template: string } & ((...body: never[]) => RequestFor<"local", T>);
+
 /** Posts one local route with a local signature and no bearer token. `reached` is false when no reply came back at all. */
-async function post<T>(home: string, api: ApiInfo, request: RequestFor<"local", T>): Promise<{ readonly result: Result<T>; readonly reached: boolean }> {
+async function post<T>(home: string, api: ApiInfo, route: LocalRoute<T>, body: Meant): Promise<{ readonly result: Result<T>; readonly reached: boolean }> {
+  const path = route.template;
   let grant: string;
   try {
-    grant = localSignature(home, request.path, request.body);
+    grant = localSignature(home, path, body);
   } catch {
     return { result: fail("unavailable", `Couldn't read the local key in ${home}. Check the review home.`), reached: true };
   }
   let text: string;
   try {
-    const res = await fetch(`http://127.0.0.1:${api.port}${request.path}`, {
-      method: request.method,
+    const res = await fetch(`http://127.0.0.1:${api.port}${path}`, {
+      method: route.method,
       headers: { "content-type": "application/json", "x-review-grant": grant },
-      body: JSON.stringify(request.body),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(LOCAL_TIMEOUT_MS),
     });
     text = await res.text();
@@ -273,26 +395,18 @@ async function post<T>(home: string, api: ApiInfo, request: RequestFor<"local", 
   const result = envelope<T>(text);
   if (result === null) return { result: fail("unavailable", "revdoc gave an answer that couldn't be read."), reached: true };
   // A server without this route is an older app that runs the server inside its window. It answers an unknown route
-  // with a usage failure that starts "no route".
-  if (!result.ok && (result.error.code === "not_found" || (result.error.code === "usage" && result.error.message.startsWith("no route "))))
-    return { result: { ok: false, error: OLDER_APP }, reached: true };
+  // with a usage failure that starts "no route". It never answers `not_found`, which is a host saying that it is not
+  // the one the request was meant for, and that goes back to the caller as it is.
+  if (!result.ok && result.error.code === "usage" && result.error.message.startsWith("no route ")) return { result: { ok: false, error: OLDER_APP }, reached: true };
   return { result, reached: true };
 }
 
-/** Whether a process with this pid exists. Signal 0 only tests, and works on Windows too. */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    // Only "no such process" means gone. A process this user may not signal is still there.
-    return (e as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-/** Asks a running host for the window's address and UI token. Fails with `unavailable` on a server that has no host routes. */
+/**
+ * Asks a running host for the window's address and UI token. Fails with `unavailable` on a server that has no host
+ * routes, and with the host's own `not_found` when the host that answers is not the one `api` names.
+ */
 export async function attachHost(home: string, api: ApiInfo): Promise<Result<HostAttach>> {
-  return (await post(home, api, local.attach({}))).result;
+  return (await post(home, api, local.attach, meant(api))).result;
 }
 
 /**
@@ -306,12 +420,17 @@ function replaced(home: string, given: ApiInfo): boolean {
 
 /**
  * Asks the host it was given to stop and waits until its process has gone. A refusal while work is active comes back
- * as `invalid_action`. A host that has taken the home since `api` was read is never asked and never waited for.
+ * as `invalid_action`. A host that has taken the home since `api` was read is never stopped and never waited for:
+ * the given one has gone, which is what was asked, so the answer is success.
  */
 export async function stopHost(home: string, api: ApiInfo, options: { readonly force?: boolean; readonly timeoutMs?: number } = {}): Promise<Result<null>> {
   const timeoutMs = options.timeoutMs ?? STOP_TIMEOUT_MS;
   // Only one host can serve a home, so once another has taken it the one given has gone. A host tries the port it last
-  // used, so the newer one usually listens where the given one did, and a shutdown sent there would stop the wrong host.
+  // used, so the newer one usually listens where the given one did. A shutdown names the host it is meant for, so the
+  // newer one would refuse it, and that refusal is what keeps it safe. This check and the health check below can both
+  // pass and the given host still be replaced before the shutdown arrives, so neither is a guarantee. They are kept
+  // because they answer without asking a stranger anything, and because what holds the port may be another program
+  // altogether, which checks no names.
   if (replaced(home, api)) return ok(null);
   let unheard: { readonly ok: false; readonly error: Failure } | null = null;
   if ((await hostHealth(api)) === null) {
@@ -319,7 +438,12 @@ export async function stopHost(home: string, api: ApiInfo, options: { readonly f
     // goes there. A host that has already gone ends the wait below at once, and one on its way out ends it shortly.
     unheard = fail("unavailable", `revdoc's host (pid ${api.pid}) isn't answering.`);
   } else {
-    const { result, reached } = await post(home, api, local.shutdown(options.force === true ? { force: true } : {}));
+    const body: Shutdown = options.force === true ? { ...meant(api), force: true } : meant(api);
+    const { result, reached } = await post(home, api, local.shutdown, body);
+    // The host that answered is not the one given: that one went after it answered health, and this one has taken its
+    // port since. The given host has stopped, which is what was asked. The process is not waited for, because the pid
+    // may by now be the answering host's, and api.json may not name that host yet.
+    if (!result.ok && reached && result.error.code === "not_found") return ok(null);
     if (!result.ok && reached) return result;
     if (!result.ok) unheard = result;
   }

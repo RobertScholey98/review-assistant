@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -5,8 +6,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Failure } from "../src/core/types";
 import { logFile, writeApi, type ApiInfo } from "../src/server/appData";
-import { attachHost, connectHost, connectWith, hostHealth, stopHost, type ConnectOptions, type ConnectWaits, type StartedHost } from "../src/server/hostClient";
-import { BUSY_MESSAGE, closeFakes, fakeHome, startFakeHost, type FakeHost, type FakeHostOptions, type FakeRequest } from "./hostClientFake";
+import { attachHost, connectHost, connectWith, hostHealth, STOP_TIMEOUT_MS, stopHost, type ConnectOptions, type ConnectWaits, type StartedHost } from "../src/server/hostClient";
+import { CLOSE_LIMIT_MS } from "../src/server/index";
+import { BUSY_MESSAGE, closeFakes, fakeHome, GONE_MESSAGE, startFakeHost, type FakeHost, type FakeHostOptions, type FakeRequest } from "./hostClientFake";
 
 /**
  * The host client against a fake host. No test here may start a real host or open the real desktop app, so the start
@@ -20,6 +22,37 @@ const NOT_RUNNING: Failure = { code: "not_found", message: "revdoc's host isn't 
 const OLDER_APP: Failure = { code: "unavailable", message: "An older revdoc app is serving this home from its own window. Quit that app, then try again." };
 
 const lockOf = (home: string): string => join(home, "start.lock");
+
+/**
+ * What a start lock held by a starter that is still running says. The test's own pid stands for that starter's: all
+ * the client can tell about a lock's owner is whether its process is alive, and this one is.
+ */
+const LIVE_OWNER = String(process.pid);
+
+/** The pid of a process that ran and has gone, as a starter that died leaves in its lock. */
+async function deadPid(): Promise<number> {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
+  await new Promise<void>((resolve, reject) => {
+    child.once("exit", () => resolve());
+    child.once("error", reject);
+  });
+  if (child.pid === undefined) throw new Error("the short process had no pid");
+  return child.pid;
+}
+
+/** The host a local request names: the pid and start time of the api it was made for. */
+const meant = (api: ApiInfo): { pid: number; startedAt: string } => ({ pid: api.pid, startedAt: api.startedAt });
+
+/**
+ * The moment a client's checks cannot see. Host A answered health and went, host B has since taken its port, and
+ * api.json still names A. `b` answers health with A's pid, which is a live one so that nothing can pass for A going.
+ */
+async function overtaken(): Promise<{ readonly a: ApiInfo; readonly b: FakeHost }> {
+  const b = await startFakeHost({ healthPid: process.pid });
+  const a: ApiInfo = { ...b.api, pid: process.pid, startedAt: new Date(Date.parse(b.api.startedAt) - 60_000).toISOString() };
+  writeApi(b.home, a);
+  return { a, b };
+}
 
 /** An environment that leads to `home` and to no other, so a client that ignored the home it was given still could not reach the real one. */
 const envFor = (home: string): NodeJS.ProcessEnv => ({ REVIEW_HOME: home });
@@ -261,7 +294,7 @@ describe("starting the home's host", () => {
 
   it("waits for another starter's host while that starter's lock is fresh, and leaves the lock to it", async () => {
     const home = fakeHome();
-    writeFileSync(lockOf(home), "424242");
+    writeFileSync(lockOf(home), LIVE_OWNER);
     // Younger than the start limit, so its owner may still be starting.
     const aWhileAgo = new Date(Date.now() - 2000);
     utimesSync(lockOf(home), aWhileAgo, aWhileAgo);
@@ -273,23 +306,29 @@ describe("starting the home's host", () => {
     expect(calls).toEqual([]);
     expect(theirs).toHaveLength(1);
     expect(api).toEqual(theirs[0]?.api);
-    expect(readFileSync(lockOf(home), "utf8")).toBe("424242");
+    // A caller that took the lock would have removed it as it finished.
+    expect(readFileSync(lockOf(home), "utf8")).toBe(LIVE_OWNER);
   });
 
   it("gives up at the start limit when a fresh lock's owner never brings a host up, without starting one", async () => {
     const home = fakeHome();
-    writeFileSync(lockOf(home), "424242");
+    writeFileSync(lockOf(home), LIVE_OWNER);
+    // The limit is also what a lock is aged against, and a lock made before the caller arrived passes it a moment
+    // before the caller's own wait ends, when the caller would take it over. This one is dated ahead, so it stays
+    // fresh for the whole wait.
+    const ahead = new Date(Date.now() + 5000);
+    utimesSync(lockOf(home), ahead, ahead);
     const { start, calls } = starter();
 
-    // The limit is also what a lock is aged against, so it leaves room for a slow machine to reach the lock while it is still fresh.
     expect(await connect(home, start, {}, { startMs: 500 })).toEqual({ code: "unavailable", message: `revdoc didn't start within 0.5 s; see ${logFile(home)}` });
     expect(calls).toEqual([]);
-    expect(readFileSync(lockOf(home), "utf8")).toBe("424242");
+    expect(readFileSync(lockOf(home), "utf8")).toBe(LIVE_OWNER);
   });
 
-  it("takes over a lock older than the start limit, which a crashed starter left, and starts the host", async () => {
+  it("takes over a lock older than the start limit, whose owner is still running, and starts the host", async () => {
     const home = fakeHome();
-    writeFileSync(lockOf(home), "424242");
+    // The owner is alive, so it is the lock's age alone that gives it up.
+    writeFileSync(lockOf(home), LIVE_OWNER);
     const longAgo = new Date(Date.now() - 60_000);
     utimesSync(lockOf(home), longAgo, longAgo);
     const { start, calls, up } = starter();
@@ -297,6 +336,130 @@ describe("starting the home's host", () => {
     const api = await connect(home, start);
     expect(calls).toHaveLength(1);
     expect(api).toEqual(up[0]?.api);
+    expect(existsSync(lockOf(home))).toBe(false);
+  });
+
+  it("takes over a fresh lock whose owner's process has gone, at once, and starts the host", async () => {
+    const home = fakeHome();
+    // A starter that died between making its lock and starting its host. The lock is new, so only its owner tells.
+    writeFileSync(lockOf(home), String(await deadPid()));
+    const { start, calls, up } = starter();
+
+    const began = Date.now();
+    const api = await connect(home, start);
+    const took = Date.now() - began;
+    expect(calls).toHaveLength(1);
+    expect(up).toHaveLength(1);
+    expect(api).toEqual(up[0]?.api);
+    // It did not wait the start limit out behind a starter that could never bring a host up.
+    expect(took).toBeLessThan(WAITS.startMs / 2);
+    expect(existsSync(lockOf(home))).toBe(false);
+  });
+
+  it("takes a fresh lock whose text is no pid only once it is older than the start limit", async () => {
+    const home = fakeHome();
+    // Nothing can be told about this owner, so the lock is left to it while it is fresh.
+    writeFileSync(lockOf(home), "not a pid");
+    const ahead = new Date(Date.now() + 5000);
+    utimesSync(lockOf(home), ahead, ahead);
+    const { start, calls, up } = starter();
+
+    expect(await connect(home, start, {}, { startMs: 300 })).toEqual({ code: "unavailable", message: `revdoc didn't start within 0.3 s; see ${logFile(home)}` });
+    expect(calls).toEqual([]);
+    expect(readFileSync(lockOf(home), "utf8")).toBe("not a pid");
+
+    const longAgo = new Date(Date.now() - 60_000);
+    utimesSync(lockOf(home), longAgo, longAgo);
+    const api = await connect(home, start);
+    expect(calls).toHaveLength(1);
+    expect(api).toEqual(up[0]?.api);
+    expect(existsSync(lockOf(home))).toBe(false);
+  });
+
+  it("takes the lock and starts a host when the lock goes while it waits and no server has come up", async () => {
+    const home = fakeHome();
+    writeFileSync(lockOf(home), LIVE_OWNER);
+    const { start, calls, up } = starter();
+    // Its owner gave up without bringing a host up, as one does whose host failed to start.
+    later(100, () => rmSync(lockOf(home)));
+
+    const began = Date.now();
+    const api = await connect(home, start);
+    const took = Date.now() - began;
+    expect(calls).toHaveLength(1);
+    expect(up).toHaveLength(1);
+    expect(api).toEqual(up[0]?.api);
+    // The lock was still held when the wait began, so the host was started in the loop and not at the first look.
+    expect(took).toBeGreaterThanOrEqual(90);
+    expect(existsSync(lockOf(home))).toBe(false);
+  });
+
+  it("takes over a lock that passes the start limit while it waits, and answers the host it then starts", async () => {
+    const home = fakeHome();
+    writeFileSync(lockOf(home), LIVE_OWNER);
+    // Fresh for the first 300 ms of the wait, and past the limit for the rest of it.
+    const madeAt = new Date(Date.now() - 700);
+    utimesSync(lockOf(home), madeAt, madeAt);
+    const { start, calls, up } = starter();
+
+    const api = await connect(home, start, {}, { startMs: 1000 });
+    expect(calls).toHaveLength(1);
+    expect(up).toHaveLength(1);
+    expect(api).toEqual(up[0]?.api);
+    expect(existsSync(lockOf(home))).toBe(false);
+  });
+
+  it("gives a host it starts after taking the lock over the whole start limit, counted from then", async () => {
+    const home = fakeHome();
+    writeFileSync(lockOf(home), LIVE_OWNER);
+    const madeAt = new Date(Date.now() - 1000);
+    utimesSync(lockOf(home), madeAt, madeAt);
+    // The lock passes the 2 s limit about 1 s in, and the host answers some 1.2 s after that. That is later than the
+    // 2 s the caller began with, and well inside the 2 s its own host is due.
+    const { start, calls, up } = starter({ afterMs: 1200 });
+
+    const began = Date.now();
+    const api = await connect(home, start, {}, { startMs: 2000 });
+    const took = Date.now() - began;
+    expect(calls).toHaveLength(1);
+    expect(api).toEqual(up[0]?.api);
+    expect(took).toBeGreaterThanOrEqual(2000);
+  });
+
+  it("starts nothing, and leaves no lock, when a server has come up by the time it takes the lock while waiting", async () => {
+    const home = fakeHome();
+    writeFileSync(lockOf(home), LIVE_OWNER);
+    let removed = false;
+    // The other starter's server, which starts to answer in the moment between this caller's look for a server and
+    // its taking the lock: it is healthy only once the first lock has gone and the caller has made its own.
+    const port = await plainServer((_req, res) => {
+      const up = removed && existsSync(lockOf(home));
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(up ? { ok: true, data: { pid: process.pid, version: "0.0.0" } } : { ok: false, error: { code: "unavailable", message: "not up yet" } }));
+    });
+    const theirs: ApiInfo = { port, agentToken: "none", pid: process.pid, version: "0.0.0", startedAt: new Date().toISOString() };
+    writeApi(home, theirs);
+    later(100, () => {
+      removed = true;
+      rmSync(lockOf(home));
+    });
+    const { start, calls } = starter();
+
+    expect(await connect(home, start)).toEqual(theirs);
+    expect(calls).toEqual([]);
+    expect(existsSync(lockOf(home))).toBe(false);
+  });
+
+  it("starts one host for two callers behind a lock whose owner's process has gone, and gives both the same server", async () => {
+    const home = fakeHome();
+    writeFileSync(lockOf(home), String(await deadPid()));
+    const { start, calls, up } = starter({ afterMs: 100 });
+
+    const [first, second] = await Promise.all([connect(home, start), connect(home, start)]);
+    expect(calls).toHaveLength(1);
+    expect(up).toHaveLength(1);
+    expect(first).toEqual(up[0]?.api);
+    expect(second).toEqual(up[0]?.api);
     expect(existsSync(lockOf(home))).toBe(false);
   });
 
@@ -404,12 +567,17 @@ describe("attaching to a host", () => {
     });
   });
 
-  it("signs an empty object with the home's key and sends no bearer token", async () => {
+  it("names the host it means and nothing else, signs that with the home's key and sends no bearer token", async () => {
     const host = await startFakeHost();
 
     await attachHost(host.home, host.api);
     const request = last(host);
-    expect({ method: request.method, path: request.path, body: request.body, signed: request.signed }).toEqual({ method: "POST", path: "/v1/local/attach", body: {}, signed: true });
+    expect({ method: request.method, path: request.path, body: request.body, signed: request.signed }).toEqual({
+      method: "POST",
+      path: "/v1/local/attach",
+      body: { pid: host.api.pid, startedAt: host.api.startedAt },
+      signed: true,
+    });
     expect(request.headers.authorization).toBeUndefined();
     expect(request.headers["content-type"]).toBe("application/json");
   });
@@ -426,6 +594,17 @@ describe("attaching to a host", () => {
   it("says an older app is serving the home when the server has no attach route", async () => {
     const host = await startFakeHost({ older: true });
     expect(await attachHost(host.home, host.api)).toEqual({ ok: false, error: OLDER_APP });
+  });
+
+  it("hands back the refusal of a host that has taken the port since the one it means answered, and gets no token", async () => {
+    const { a, b } = await overtaken();
+
+    const result = await attachHost(b.home, a);
+    expect(result).toEqual({ ok: false, error: { code: "not_found", message: GONE_MESSAGE } });
+    expect(JSON.stringify(result)).not.toContain(b.uiToken);
+    // It was asked, in the name of the host that has gone.
+    const request = last(b);
+    expect({ path: request.path, body: request.body, signed: request.signed }).toEqual({ path: "/v1/local/attach", body: meant(a), signed: true });
   });
 
   it("hands back the host's own refusal of a signature made with another home's key", async () => {
@@ -463,7 +642,7 @@ describe("stopping a host", () => {
 
     expect(await stopHost(host.home, host.api)).toEqual({ ok: false, error: { code: "invalid_action", message: BUSY_MESSAGE } });
     const request = last(host);
-    expect({ method: request.method, path: request.path, body: request.body, signed: request.signed }).toEqual({ method: "POST", path: "/v1/local/shutdown", body: {}, signed: true });
+    expect({ method: request.method, path: request.path, body: request.body, signed: request.signed }).toEqual({ method: "POST", path: "/v1/local/shutdown", body: meant(host.api), signed: true });
     expect(host.stopped).toBe(false);
     expect(alive(host.pid)).toBe(true);
     expect(await hostHealth(host.api)).not.toBeNull();
@@ -480,7 +659,7 @@ describe("stopping a host", () => {
     expect(alive(host.pid)).toBe(false);
     expect(took).toBeGreaterThanOrEqual(250);
     const request = last(host);
-    expect({ path: request.path, body: request.body, signed: request.signed }).toEqual({ path: "/v1/local/shutdown", body: { force: true }, signed: true });
+    expect({ path: request.path, body: request.body, signed: request.signed }).toEqual({ path: "/v1/local/shutdown", body: { ...meant(host.api), force: true }, signed: true });
     expect(request.headers.authorization).toBeUndefined();
     expect(host.stopped).toBe(true);
   });
@@ -489,7 +668,9 @@ describe("stopping a host", () => {
     const host = await startFakeHost();
 
     expect(await stopHost(host.home, host.api)).toEqual({ ok: true, data: null });
-    expect(last(host).body).toEqual({});
+    // The host it means and nothing else: no `force` at all, not one that is false.
+    expect(last(host).body).toEqual(meant(host.api));
+    expect(Object.keys(last(host).body as object).sort()).toEqual(["pid", "startedAt"]);
     expect(host.stopped).toBe(true);
     expect(alive(host.pid)).toBe(false);
   });
@@ -575,6 +756,31 @@ describe("stopping a host", () => {
     expect(other.stopped).toBe(false);
     expect(alive(other.pid)).toBe(true);
     expect(await hostHealth(other.api)).not.toBeNull();
+  });
+
+  it("leaves running a host that took the port after the one it was given answered health, and counts the given one as stopped", async () => {
+    // Every check the client can make passes: api.json names A, and health answers with A's pid. Only B knows it is not A.
+    const { a, b } = await overtaken();
+
+    const began = Date.now();
+    const result = await stopHost(b.home, a, { force: true });
+    const took = Date.now() - began;
+    expect(result).toEqual({ ok: true, data: null });
+    // B was asked, in A's name, and refused.
+    const request = last(b);
+    expect({ path: request.path, body: request.body, signed: request.signed }).toEqual({ path: "/v1/local/shutdown", body: { ...meant(a), force: true }, signed: true });
+    expect(b.stopped).toBe(false);
+    expect(alive(b.pid)).toBe(true);
+    // B still serves the home.
+    expect(await attachHost(b.home, b.api)).toMatchObject({ ok: true, data: { uiToken: b.uiToken } });
+    // A's pid is alive, so a wait for its process would have run to the time limit.
+    expect(took).toBeLessThan(3000);
+  });
+
+  it("waits longer by default than a host is allowed to take to close and exit", () => {
+    // 1000 is STOP_ANSWER_MS in src/server/http.ts, which is not exported: how long a host lets its answer to the
+    // shutdown leave before it begins the close that CLOSE_LIMIT_MS bounds.
+    expect(STOP_TIMEOUT_MS).toBeGreaterThan(CLOSE_LIMIT_MS + 1000);
   });
 
   it("stops waiting once another host takes the home", async () => {
