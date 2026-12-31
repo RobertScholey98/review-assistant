@@ -4,6 +4,8 @@ import type { AppUpdateState } from "../core/appUpdate";
 import type { LearnAction, LearnN } from "../core/learning/types";
 import type { VerificationAction } from "../core/verification/types";
 import type { BlobHash, ChainN, ItemId, Result, ReviewId, ThreadN, UnaskedThread, UserAction } from "../core/types";
+import type { TopicQuery } from "../core/requests/topics";
+import { confirming, NO_ANSWER } from "./closing";
 
 type EventListeners = {
   onReview: (id: ReviewId) => void;
@@ -76,6 +78,29 @@ export function followAddress(page: Address, start: (asked: Asked) => void): boo
   return token !== "";
 }
 
+/** What a request made again carries anew: what the user was looking at when they made it. */
+const ANEW = new Set(["expected", "token", "batchToken", "comparison", "seen"]);
+
+/**
+ * What a write asked for, by which a close tells the write that succeeded from the one that had no answer. It leaves out
+ * what the same request carries anew when it is made again, so that a second attempt answers for the first even after
+ * the review has moved on. Only the body's own fields are left out, never one inside another. Never asked of an
+ * attachment, whose data would be kept in it.
+ */
+export function writeKey({ method, path, body }: Pick<RequestFor<"ui", unknown>, "method" | "path" | "body">): string {
+  const fields = (body ?? {}) as Record<string, unknown>;
+  const anew = (name: string, value: unknown) =>
+    ANEW.has(name) ||
+    // A string is the id of one attempt. A number names a session, which is what is written.
+    (name === "operation" && typeof value === "string") ||
+    // A chat send's key is random. Every other key names what is written.
+    (name === "key" && fields.kind === "send") ||
+    // The revision the user was reading, except the one a Learn document is put back to.
+    (name === "revision" && fields.kind !== "restore");
+  const asked = Object.entries(fields).filter(([name, value]) => !anew(name, value));
+  return `${method} ${path} ${JSON.stringify(Object.fromEntries(asked))}`;
+}
+
 /**
  * `token` is read for every request, so one that changes under an open page is used from the next request on. Nothing
  * else in the renderer can read it.
@@ -90,7 +115,7 @@ export function createApi(token: () => string) {
       const res = await fetch(path, { method, headers: headers(), body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
       return (await res.json()) as Result<T>;
     } catch {
-      return { ok: false, error: { code: "unavailable", message: "revdoc's server didn't answer. If it happens again, restart the app." } };
+      return NO_ANSWER;
     }
   }
 
@@ -162,58 +187,73 @@ export function createApi(token: () => string) {
     return (...args: Args) => call(build(...args), keepalive);
   }
 
+  /**
+   * A write the user made. A close waits for its answer, and asks when the write failed meanwhile or was never answered.
+   * `mine` leaves out what shares the route and isn't one: a read, or what the app sends by itself.
+   */
+  function own<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>, mine: (...args: NoInfer<Args>) => boolean = () => true) {
+    return (...args: Args) => {
+      const request = build(...args);
+      const answer = call(request);
+      return mine(...args) ? confirming(writeKey(request), answer) : answer;
+    };
+  }
+
   return {
     home: bind(ui.home),
     session: bind(ui.session),
-    control: bind(ui.control),
-    topics: (id:ReviewId,input:import("../core/requests/topics").TopicQuery)=>call(ui.topics(id,input)),
+    control: own(ui.control),
+    topics: own((id: ReviewId, input: TopicQuery) => ui.topics(id, input), (_id, input) => input.kind === "rename"),
     journal: (id: ReviewId, before?: number) => call(ui.journal(id, { before })),
     activity: bind(ui.activity),
-    chat: bind(ui.chat),
+    chat: own(ui.chat, (_id, action) => action.kind !== "attach" && action.kind !== "detach"),
     chatFile: bind(ui.chatFile),
-    converse: bind(ui.converse),
-    openLearn: bind(ui.openLearn),
-    learn: (id: ReviewId, n: LearnN, action?: LearnAction) => call(action === undefined ? ui.learn(id, n) : ui.learnAction(id, n, action)),
+    converse: own(ui.converse),
+    openLearn: own(ui.openLearn),
+    learn: own((id: ReviewId, n: LearnN, action?: LearnAction) => (action === undefined ? ui.learn(id, n) : ui.learnAction(id, n, action)), (_id, _n, action?) => action !== undefined),
     learnList: bind(ui.learnList),
-    writerApprovals: bind(ui.writerApprovals),
-    changeAgent: bind(ui.changeAgent),
+    writerApprovals: own(ui.writerApprovals),
+    changeAgent: own(ui.changeAgent),
     agentDefaults: bind(ui.agentDefaults),
     models: (start?: boolean) => call(start ? ui.startModels({ start: true }) : ui.models()),
-    verify: (id: ReviewId, action?: VerificationAction) => call(ui.verify(id, action ?? { kind: "check" })),
+    // Without an action it is the app's own look at the checks, and a route is only read.
+    verify: own((id: ReviewId, action?: VerificationAction) => ui.verify(id, action ?? { kind: "check" }), (_id, action?) => action !== undefined && action.kind !== "check_route"),
     adaptWriting: (id: ReviewId, insight: number, open: ItemId | null) => call(ui.adaptWriting(id, { insight, open })),
-    dismissAdaptation: (id: ReviewId, item: ItemId) => call(ui.dismissAdaptation(id, { item })),
+    dismissAdaptation: own((id: ReviewId, item: ItemId) => ui.dismissAdaptation(id, { item })),
     fixPreview: (id: ReviewId, chain: ChainN) => call(ui.fixPreview(id, { chain })),
-    advisory: bind(ui.advisory),
+    advisory: own(ui.advisory, (_id, action) => action.kind === "start" || action.kind === "stop" || action.kind === "disagree"),
     advice: bind(ui.advice),
     suggestDraft: (id: ReviewId, token: string) => call(ui.suggestDraft(id, { token })),
-    finish: (id: ReviewId, token: string) => call(ui.finish(id, { token })),
+    finish: own((id: ReviewId, token: string) => ui.finish(id, { token })),
     inspectPlan: bind(ui.inspectPlan),
-    createPlan: bind(ui.createPlan),
+    createPlan: own(ui.createPlan),
     history: bind(ui.history),
-    revert: bind(ui.revert),
-    reassess: (id: ReviewId, token: string, reopen: readonly ItemId[]) => call(ui.reassess(id, { token, reopen })),
-    newReview: bind(ui.newReview),
+    revert: own(ui.revert),
+    reassess: own((id: ReviewId, token: string, reopen: readonly ItemId[]) => ui.reassess(id, { token, reopen })),
+    newReview: own(ui.newReview),
     view: bind(ui.view),
     item: bind(ui.item),
     workspace: bind(ui.workspace),
-    coordinate: bind(ui.coordinate),
+    coordinate: own(ui.coordinate),
     source: (id: ReviewId, path: string, fingerprint: string) => call(ui.source(id, { path, fingerprint })),
-    saveSource: (id: ReviewId, path: string, revision: string, text: string, subject?: string) =>
-      call(ui.saveSource(id, { path, revision, text, subject })),
+    saveSource: own((id: ReviewId, path: string, revision: string, text: string, subject?: string) =>
+      ui.saveSource(id, { path, revision, text, subject })),
     navigation: bind(ui.navigation),
     saveNavigation: bind(ui.saveNavigation, true),
+    // A mark is counted where it is queued, in readingState, which is before its turn to be sent.
     mark: bind(ui.mark),
     imports: (id: ReviewId, path: string, revision: string) => call(ui.imports(id, { path, revision })),
     diff: (id: ReviewId, path: string, thread?: ThreadN, full?: boolean) =>
       call(ui.diff(id, { path, thread, context: full ? "file" : undefined })),
     openEditor: bind(ui.openEditor),
-    act: bind(ui.act),
-    startChain: bind(ui.startChain),
-    startAsk: bind(ui.startAsk),
-    deleteReview: bind(ui.deleteReview),
+    // The app looks at git by itself, with the same action as the button that asks it to.
+    act: own(ui.act, (_id, action) => action.kind !== "check"),
+    startChain: own(ui.startChain),
+    startAsk: own(ui.startAsk),
+    deleteReview: own(ui.deleteReview),
     blobUrl,
     projects: bind(ui.projects),
-    saveProject: bind(ui.saveProject),
+    saveProject: own(ui.saveProject),
     setupModel: bind(ui.setupModel),
     suggestSetup: (path: string) => call(ui.suggestSetup({ path })),
     readSetup: bind(ui.readSetup),
@@ -222,7 +262,7 @@ export function createApi(token: () => string) {
     pickFolder,
     prefs: bind(ui.prefs),
     setPrefs: bind(ui.setPrefs),
-    settleV1: (id: ReviewId) => call(ui.settleV1(id, {})),
+    settleV1: own((id: ReviewId) => ui.settleV1(id, {})),
     about: bind(ui.about),
     update: bind(ui.update),
     checkUpdate: bind(ui.checkUpdate),

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ui } from "../../src/core/http/ui";
 import type { LearnN } from "../../src/core/learning/types";
-import type { BlobHash, ReviewId } from "../../src/core/types";
-import { answered, createApi, followAddress, type Asked } from "../../src/renderer/api";
+import { PREPARE_CLOSE, type BlobHash, type ChainN, type ItemId, type ReviewId } from "../../src/core/types";
+import { answered, createApi, followAddress, writeKey, type Asked } from "../../src/renderer/api";
 
 const id = "r_example1" as ReviewId;
 const base = "/v1/ui/reviews/" + id;
@@ -193,5 +193,132 @@ it("asks a first read again until a server that went away answers, and says once
     expect(read).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+const item = "pencil" as ItemId;
+
+it("gives the same key to a write made again, and its own to each thing written", () => {
+  const same = (a: Parameters<typeof writeKey>[0], b: Parameters<typeof writeKey>[0]) => expect(writeKey(a)).toBe(writeKey(b));
+  const apart = (a: Parameters<typeof writeKey>[0], b: Parameters<typeof writeKey>[0]) => expect(writeKey(a)).not.toBe(writeKey(b));
+  same(ui.act(id, { kind: "approve", item, expected: "a" }), ui.act(id, { kind: "approve", item, expected: "b" }));
+  apart(ui.act(id, { kind: "approve", item, expected: "a" }), ui.act(id, { kind: "unapprove", item, expected: "a" }));
+  apart(ui.act(id, { kind: "approve", item }), ui.act("r_example2" as ReviewId, { kind: "approve", item }));
+  same(ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "b", operation: "two" }));
+  same(ui.finish(id, { token: "a" }), ui.finish(id, { token: "b" }));
+
+  // A part's key names the part, and what the user was comparing is only what they saw.
+  const part = (key: string, comparison: string) => ui.act(id, { kind: "part", action: "resolve", key, comparison, operation: comparison, expected: comparison });
+  same(part("p1", "a"), part("p1", "b"));
+  apart(part("p1", "a"), part("p2", "a"));
+  // A chat send's key is random, and so is new each time.
+  const say = (key: string, text: string) => ui.chat(id, { kind: "send", item, key, parts: [{ text }] });
+  same(say("one", "Why?"), say("two", "Why?"));
+  apart(say("one", "Why?"), say("one", "How?"));
+  // A session's number is what is released.
+  apart(ui.coordinate(id, { kind: "release_session", operation: 1, confirmedStopped: true }), ui.coordinate(id, { kind: "release_session", operation: 2, confirmedStopped: true }));
+
+  const words = (revision: number, tip: string) => ui.converse(id, { chain: 3 as ChainN, text: "Rename it.", access: "ask" as never, revision, seen: { tip, base: null }, operation: tip });
+  same(words(1, "a"), words(2, "b"));
+  const source = (revision: string, text: string) => ui.saveSource(id, { path: "src/a.ts", revision, text });
+  same(source("a".repeat(64), "one"), source("b".repeat(64), "one"));
+  apart(source("a".repeat(64), "one"), source("a".repeat(64), "two"));
+  // The one revision that names what is written: the version a Learn document is put back to.
+  apart(ui.learnAction(id, 2 as LearnN, { kind: "restore", revision: 1 }), ui.learnAction(id, 2 as LearnN, { kind: "restore", revision: 2 }));
+  // Only the body's own fields are left out.
+  apart(ui.newReview({ token: "a", details: { token: "a" } } as never), ui.newReview({ token: "a", details: { token: "b" } } as never));
+  expect(writeKey(ui.deleteReview(id))).toBe("DELETE " + base + " {}");
+});
+
+/** A page whose server answers with `answer`, or not at all when that throws. `close` asks it as the main process does. */
+async function open(answer: (path: string, body: Record<string, unknown>) => unknown) {
+  vi.resetModules();
+  const window = new EventTarget();
+  vi.stubGlobal("window", window);
+  const send = vi.fn(async (path: string, init: RequestInit) => Response.json(await answer(path, init.body ? JSON.parse(String(init.body)) : {})));
+  vi.stubGlobal("fetch", send);
+  const { createApi } = await import("../../src/renderer/api");
+  const { NO_ANSWER } = await import("../../src/renderer/closing");
+  const close = async () => {
+    // Whatever just ended has been counted once the page has had a turn.
+    await new Promise((turn) => setTimeout(turn, 0));
+    const answers: Promise<unknown>[] = [];
+    window.dispatchEvent(new CustomEvent(PREPARE_CLOSE, { detail: answers }));
+    return (await Promise.all(answers)).every((result) => result !== false);
+  };
+  return { api: createApi(() => "window"), send, close, NO_ANSWER };
+}
+const offline = () => { throw new TypeError("fetch failed"); };
+
+it("has a close ask about a write the server never answered, until the same write is made again and succeeds", async () => {
+  let up = false;
+  const { api, close, NO_ANSWER } = await open(() => (up ? { ok: true, data: null } : offline()));
+  // The one object, so that it can be told from the server saying unavailable.
+  expect(await api.act(id, { kind: "approve", item, expected: "a" })).toBe(NO_ANSWER);
+  expect(await api.home()).toBe(NO_ANSWER);
+  expect(await close()).toBe(false);
+  up = true;
+  expect((await api.act(id, { kind: "close_thread", thread: 1 as never })).ok).toBe(true);
+  expect(await close()).toBe(false);
+  expect((await api.act(id, { kind: "approve", item, expected: "b" })).ok).toBe(true);
+  expect(await close()).toBe(true);
+});
+
+it("holds a close for a write on its way, and asks when it is refused meanwhile", async () => {
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => { answer = resolve; });
+  const { api, close } = await open(async () => {
+    await waiting;
+    return { ok: false, error: { code: "invalid_action", message: "The item changed." } };
+  });
+  const write = api.converse(id, { chain: 3 as ChainN, text: "Rename it.", access: "ask" as never });
+  const closing = close();
+  expect(await Promise.race([closing, new Promise((turn) => setTimeout(turn, 40, "waiting"))])).toBe("waiting");
+  answer();
+  expect((await write).ok).toBe(false);
+  expect(await closing).toBe(false);
+  expect(await close()).toBe(true);
+});
+
+it("counts neither what the app sends by itself nor a read, on the routes that also carry the user's writes", async () => {
+  const { api, send, close } = await open(offline);
+  await api.act(id, { kind: "check" });
+  await api.verify(id);
+  await api.verify(id, { kind: "check_route", run: "r1", route: "/" });
+  await api.learn(id, 2 as LearnN);
+  await api.topics(id, { kind: "list" });
+  await api.advisory(id, { kind: "status" });
+  await api.advisory(id, { kind: "preview", model: "sonnet" });
+  await api.chat(id, { kind: "attach", item, file: { id: "f1", name: "a.png", mimeType: "image/png", sizeBytes: 3, type: "image", data: "AAAA" } });
+  await api.chat(id, { kind: "detach", item, id: "f1" });
+  await api.mark(id, { kind: "read", item, value: true });
+  await api.saveNavigation(id, { page: "overview" });
+  await api.setPrefs({ inOrder: true });
+  await api.suggestDraft(id, "t");
+  await api.adaptWriting(id, 1, null);
+  expect(send).toHaveBeenCalledTimes(14);
+  expect(await close()).toBe(true);
+});
+
+it("counts each of the user's writes on those routes", async () => {
+  const writes: ((api: ReturnType<typeof createApi>) => Promise<unknown>)[] = [
+    (api) => api.act(id, { kind: "rename", title: "Locks" }),
+    (api) => api.verify(id, { kind: "require_tests", plan: "unit", required: true }),
+    (api) => api.learn(id, 2 as LearnN, { kind: "undo" }),
+    (api) => api.topics(id, { kind: "rename", chain: 3 as ChainN, expected: "a", title: "Locks" }),
+    (api) => api.advisory(id, { kind: "disagree", run: "r1", slot: 0, value: true }),
+    (api) => api.advisory(id, { kind: "stop", run: "r1" }),
+    (api) => api.chat(id, { kind: "send", item, key: "k", parts: [{ text: "Why?" }] }),
+    (api) => api.finish(id, "t"),
+    (api) => api.reassess(id, "t", []),
+    (api) => api.saveSource(id, "src/a.ts", "a".repeat(64), "one"),
+    (api) => api.settleV1(id),
+    (api) => api.dismissAdaptation(id, item),
+    (api) => api.deleteReview(id),
+  ];
+  for (const write of writes) {
+    const { api, close } = await open(offline);
+    await write(api);
+    expect(await close(), String(write)).toBe(false);
   }
 });
