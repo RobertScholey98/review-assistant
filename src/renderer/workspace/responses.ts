@@ -1,4 +1,12 @@
-import type { Failure, Result, ReviewId, ReviewView } from "../../core/types";
+import type { Failure, Result, ReviewId, ReviewView, UserAction } from "../../core/types";
+
+/**
+ * Whether a refusal says the window shows something that has moved, so the review and the item are read again. A stale
+ * refusal always does. A refused approval or reopening does whatever its reason, as the item may have changed under it.
+ */
+export function outdates(error: Failure, request: UserAction): boolean {
+  return error.code === "stale" || (error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove"));
+}
 
 /** One response order per keyed workspace. A failed action owns its notice, but has no view to apply. */
 export class ReviewResponses {

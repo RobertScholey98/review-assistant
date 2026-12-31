@@ -27,7 +27,8 @@ export function issueLine(i: Issue): string {
 }
 
 export function failureLines(error: Failure): string[] {
-  const head = `error ${error.code}: ${error.message}`;
+  // A stale refusal names what moved before its sentence.
+  const head = `error ${error.code}: ${error.code === "stale" ? `${error.reason}: ` : ""}${error.message}`;
   return error.code === "validation_failed" ? [...error.issues.map(issueLine), head] : [head];
 }
 

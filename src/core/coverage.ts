@@ -2,7 +2,8 @@ import { scopeOf,scopeChange } from "./decisions/scope";
 import { exactBlobText, type Git } from "./git";
 import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
 import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, metadataFor, relatedBlock, retainedBlocks, treeChange, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
-import type { Approval, ChangeAnnotation, FileChange, FileCoverage, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
+import type { Approval, ChangeAnnotation, FileChange, FileCoverage, GitState, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
+import { itemToken } from "./sync/stale";
 
 type Item = {
   row: { id: ItemId; revision: number; hash: string };
@@ -51,7 +52,16 @@ class DerivedCache<T> {
 
 export function decisionToken(live: Comparison, item: Item["row"], sequence = 0, feedback?:string): string | undefined {
   if (live.git.kind !== "ok") return undefined;
-  return digest([item.id, item.revision, item.hash, live.git.baseSha, live.git.mergeBase, live.git.tipSha, sequence,feedback]);
+  return itemToken(item, live.git, sequence, feedback);
+}
+
+/**
+ * One hash of everything a decision on an item rests on, which is what `decisionToken` was before it had parts. The
+ * token a finished review saved hashes this for each item, so its value must never change.
+ */
+export function decisionDigest(git: GitState, item: Item["row"], sequence = 0, feedback?: string): string | undefined {
+  if (git.kind !== "ok") return undefined;
+  return digest([item.id, item.revision, item.hash, git.baseSha, git.mergeBase, git.tipSha, sequence, feedback]);
 }
 
 function selection(proof: FileProof, prior: Previous): Selected {

@@ -110,7 +110,8 @@ describe("private learning and completion through the window", () => {
     const restored = await act(ctx, id, reverse);
     expect(restored.items.find(i => i.id === before.id)?.approval.state).toBe("none");
     expect(restored.itemChains[0]?.state).toBe(before.chains[0]?.state);
-    expect((await refused(ctx, id, reverse)).code).toBe("invalid_action");
+    // The first undo recorded a decision, so the receipt's token is an old one.
+    expect(await refused(ctx, id, reverse)).toMatchObject({ code: "stale", message: expect.stringMatching(/made or undone/) });
     expect((await itemView(ctx, id, about.item)).chains[0]?.entries).toEqual(before.chains[0]?.entries);
   });
 
@@ -121,7 +122,7 @@ describe("private learning and completion through the window", () => {
     const before = await itemView(ctx, id, about.item);
     const approved = await act(ctx, id, { kind: "approve", item: before.id, expected: before.decisionToken, advance: true });
     await good(ui(ctx, "POST", url + "/conversation", { chain, text: "And the other exports?", access: "read-only" }));
-    expect((await refused(ctx, id, { kind: "unapprove", ...approved.justApproved, restore: true })).code).toBe("invalid_action");
+    expect(await refused(ctx, id, { kind: "unapprove", ...approved.justApproved, restore: true })).toMatchObject({ code: "stale", message: expect.stringMatching(/to check on this item changed/) });
     const result = await itemView(ctx, id, about.item);
     expect(result.approval.state).toBe("approved");
     expect(result.chains[0]?.entries.at(-1)?.text).toBe("And the other exports?");
@@ -270,7 +271,7 @@ describe("private learning and completion through the window", () => {
       const action={kind:"treatment",decision:"direct",operation:crypto.randomUUID(),expected:file.gap.expected,path,
         reason:"Inspected the entire patch against the stated behaviour."} as const;
       await act(ctx,id,action);
-      expect((await refused(ctx,id,{...action,operation:crypto.randomUUID()})).message).toMatch(/moved/);
+      expect(await refused(ctx,id,{...action,operation:crypto.randomUUID()})).toMatchObject({code:"stale",message:expect.stringMatching(/made or undone/)});
     }
     await mark({ kind: "park", item: "app-constants", value: true });
     expect((await verify()).readiness.blockers.map((b) => b.code)).toEqual(["item_parked"]);

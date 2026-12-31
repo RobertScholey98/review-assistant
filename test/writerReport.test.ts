@@ -233,7 +233,8 @@ it("boundary: refuses aggregate Resolve after the writer's commit is reverted in
   });
   git(ctx.repo.root, "revert", "--no-edit", sha);
   expect(await refused(ctx, id, { kind: "approve_chain", chain: 1, expected: after.itemChains[0]!.expected })).toMatchObject({
-    code: "invalid_action",
+    code: "stale",
+    message: expect.stringMatching(/code changed/),
   });
   expect((await view(ctx, id)).itemChains[0]!.parts!.find((p) => p.key === first)?.state).toBe("open");
 });
