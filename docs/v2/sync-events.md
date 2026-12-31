@@ -91,9 +91,9 @@ A position whose item has gone is answered with `place: null` and keeps its time
 
 ### On the desktop
 
-The desktop writes its place when the user opens an item or a file, or scrolls in a file. What the page does by itself, such as restoring a review or following an item with its tabs, is not a move. The first move is written at once. Later ones are written a second after the last of them, and every five seconds while they go on. A failed write is dropped. A position is not the user's words, so the app never asks about it before closing.
+The desktop writes its place when the user opens an item or a file, or scrolls in a file. What the page does by itself, such as restoring a review or following an item with its tabs, is not a move. A file is the place only once the panel shows it, so one that is slow to load is written when it has loaded, and one that fails is never written. The first move is written at once. Later ones are written a second after the last of them, and every five seconds while they go on. A failed write is dropped. A position is not the user's words, so the app never asks about it before closing.
 
-When the newest position of another client is newer than the desktop's own, a strip at the foot of the review offers "Continue from" that client. Nothing moves until the user takes it, and Back returns to where they were. The strip is not shown for a place the desktop is already at, for one that can no longer be opened, or for one the user has dismissed. In a settled review a file place is not offered, since a settled review shows no files.
+When the newest position of another client is newer than the desktop's own, a strip at the foot of the review offers "Continue from" that client. Nothing moves until the user takes it, and Back returns to where they were. The strip is not shown for a place the desktop is already at, for one whose item has gone, or for one the user has dismissed. A dismissal is kept with the review. In a settled review a file place is not offered, since a settled review shows no files.
 
 A position is an offer and not a decision. If two clients write within the same second, the later write to arrive counts as the newer one.
 

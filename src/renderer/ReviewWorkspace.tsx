@@ -299,7 +299,7 @@ export function ReviewWorkspace({
   } = layout;
   const { order, panels, wrap } = mainDesk;
   const { offer, opened, dismiss: dismissOffer, taken } = useReadingPlace({
-    api, reviewId, review: view, positionsTurn, itemId, viewer, jump, pane: slots.diff, files: filePositions, restored: route.restored?.tabs,
+    api, reviewId, review: view, memory, positionsTurn, itemId, viewer, jump, pane: slots.diff, files: filePositions, restored: route.restored,
   });
   // A page link anywhere in the review opens here, over whatever dialog offered it.
   const openInBrowser = useCallback((url: string) => {
@@ -310,7 +310,7 @@ export function ReviewWorkspace({
   const running = view?.service?.state.kind === "ready" ? view.service.state : null;
   const [copyOrigin, usualPort] = [running?.origin, running?.moved?.from];
   const runningCopy = useMemo(() => copyOrigin && usualPort ? { usual: usualPort, origin: copyOrigin } : null, [copyOrigin, usualPort]);
-  const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view, `${revision} ${marksTurn}`);
+  const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view, `${revision} ${marksTurn}`, refreshView);
   const settled = view !== null && view.review.settledAt !== null;
   const scroller = useRef<HTMLDivElement>(null);
   const visitPage = useCallback((page: Page, replace = false, top = scroller.current?.scrollTop) => {

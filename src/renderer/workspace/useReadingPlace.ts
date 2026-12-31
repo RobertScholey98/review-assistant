@@ -4,24 +4,34 @@ import type { ItemId, ReviewId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { fileMemory, restoreFile, visibleLine, type FilePlaces, type Positions } from "../inspection/position";
 import type { Target } from "../navigation/notifications";
+import type { Route } from "../navigation/state";
+import type { ReviewMemory } from "../navigation/storage";
 import { isElement, listen } from "../panes/windows";
 import type { ViewerState } from "../Viewer";
 import { tabKey, type ViewerTabs } from "../viewerTabs";
-import { FileScrolls, offered, offerKey, opensIn, PAGE, placeAt, PlaceWriter, PositionList, type Move, type Offer } from "./readingPlace";
+import { arrival, backTo, FileScrolls, offered, offerKey, opensIn, PAGE, placeAt, PlaceWriter, PositionList, type Awaited, type Move, type Offer } from "./readingPlace";
+
+/** The file's lines in the panel, once it shows them: not while its diff is loading, and not when that failed. */
+function shownFile(pane: HTMLElement): HTMLElement | null {
+  const body = pane.querySelector<HTMLElement>("[data-viewer-body]");
+  return body !== null && body.querySelector("[data-diff-loading], [data-diff-failed]") === null ? body : null;
+}
 
 /**
  * Keeps where the desktop is reading for the user's other devices, and offers the newest place of another one.
  *
- * A place is written after a move, and a move is something the user did: the open item changed, they opened a file or
- * chose its tab, which the workspace reports through `opened`, or they scrolled in it. What the page does by itself is
- * no move: the route it restores when the review opens, tabs that follow an item, a scroll put back. A position is no
- * words the user would lose, so nothing here asks before the app closes. A position that arrives changes the offer and
- * nothing else.
+ * A place is written after a move, and a move is something the user did: the open item changed, they went Back, they
+ * scrolled in a file, or they opened a file or chose its tab, which the workspace reports through `opened`. A file is
+ * where they are only once the panel shows it, so opening one becomes a move when its lines arrive, however long that
+ * takes, and never if it fails. What the page does by itself is no move: the route it restores when the review opens,
+ * tabs that follow an item, a scroll put back. A position is no words the user would lose, so nothing here asks before
+ * the app closes. A position that arrives changes the offer and nothing else.
  */
-export function useReadingPlace({ api, reviewId, review, positionsTurn, itemId, viewer, jump, pane, files, restored }: {
+export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, itemId, viewer, jump, pane, files, restored }: {
   api: Api;
   reviewId: ReviewId;
   review: ReviewView | null;
+  memory: ReviewMemory;
   positionsTurn: number;
   itemId: ItemId | null;
   /** The tab the panel shows. */
@@ -30,27 +40,26 @@ export function useReadingPlace({ api, reviewId, review, positionsTurn, itemId, 
   /** What holds the file panel, in whichever window. */
   pane: HTMLElement;
   files: Positions;
-  /** The tabs of the Back stop the route last returned to. */
-  restored: ViewerTabs | undefined;
+  /** The Back stop the route last returned to. */
+  restored: Route["restored"];
 }) {
   const [positions, setPositions] = useState<readonly ReadingPosition[]>([]);
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const [scrolls] = useState(() => new FileScrolls());
   const shown = useRef({ itemId, viewer });
   const move = useRef<Move | null>(null);
   const writer = useRef<PlaceWriter | null>(null);
   const list = useRef<PositionList | null>(null);
 
-  const here = useCallback(() => placeAt(move.current, shown.current.itemId, shown.current.viewer, () => {
-    const body = pane.querySelector<HTMLElement>("[data-viewer-body]");
+  const here = useCallback(() => {
+    const body = shownFile(pane);
     // A file that hasn't scrolled is at its start.
-    return body && body.scrollTop > 0 ? visibleLine(body) ?? null : null;
-  }), [pane]);
+    return placeAt(move.current, shown.current.itemId, body ? shown.current.viewer : null, () => (body && body.scrollTop > 0 ? visibleLine(body) ?? null : null));
+  }, [pane]);
 
   useLayoutEffect(() => {
     const { positions: read, savePosition: save } = api;
     const heard = new PositionList(read && (() => read(reviewId)), setPositions);
-    const written = new PlaceWriter(here, (place) => save ? heard.answer(save(reviewId, place)) : Promise.resolve(false));
+    const written = new PlaceWriter(here, (place) => save && heard.answer(save(reviewId, place)));
     list.current = heard;
     writer.current = written;
     const flush = () => written.flush();
@@ -73,49 +82,95 @@ export function useReadingPlace({ api, reviewId, review, positionsTurn, itemId, 
     move.current = next;
     writer.current?.moved();
   }, []);
-  // A link can open an item and a file in it in one step. The file is then where the user went, so the item's change
-  // just after it is no move to the page.
-  const withFile = useRef(false);
+
+  // A file the user opened, until the panel shows it. Its lines can come long after, so the panel is watched for them.
+  const awaited = useRef<Awaited | null>(null);
+  const watch = useRef<MutationObserver | null>(null);
+  const forget = useCallback(() => {
+    awaited.current = null;
+    watch.current?.disconnect();
+    watch.current = null;
+  }, []);
+  const arrive = useCallback(() => {
+    const waiting = awaited.current;
+    if (waiting === null) return;
+    const state = arrival(waiting, shown.current.viewer, shownFile(pane) !== null);
+    if (state === "later") return;
+    if (state === "loading") {
+      awaited.current = { tab: waiting.tab };
+      if (watch.current === null) {
+        watch.current = new MutationObserver(arrive);
+        watch.current.observe(pane, { childList: true, subtree: true });
+      }
+      return;
+    }
+    forget();
+    if (state === "shown") moved({ kind: "file", tab: waiting.tab });
+  }, [pane, moved, forget]);
+  useLayoutEffect(() => forget, [forget]);
+
   /** The user opened this in the panel, chose its tab, or stepped to it. Nothing means they shut the panel. */
   const opened = useCallback((state: ViewerState | null) => {
+    forget();
     if (state?.kind !== "diff") return moved(PAGE);
     const tab = tabKey(state);
-    // A file scrolls to its place once it has loaded, which is when its line can be read.
-    scrolls.acted(tab);
-    withFile.current = true;
-    setTimeout(() => { withFile.current = false; });
-    moved({ kind: "file", tab });
-  }, [moved, scrolls]);
+    const { viewer } = shown.current;
+    // Until the page draws what was opened, the panel still holds the last file's lines.
+    awaited.current = state === viewer ? { tab } : { tab, from: viewer };
+    writer.current?.waits();
+    arrive();
+  }, [moved, forget, arrive]);
 
-  // The item the review opens at is where the route was left, so only a change from it is a move.
-  const item = useRef(itemId);
-  useLayoutEffect(() => {
-    shown.current = { itemId, viewer };
-    if (item.current === itemId) return;
-    item.current = itemId;
-    moved(withFile.current && move.current ? move.current : PAGE);
-  }, [itemId, viewer, moved]);
   // A link or a notification the user clicked brought them here, to the item the review opens at too.
   const followed = useRef<Target | undefined>(undefined);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!jump || jump === followed.current) return;
     followed.current = jump;
-    if (!withFile.current) moved(PAGE);
+    moved(PAGE);
   }, [jump, moved]);
+  // Continuing in a file the panel has open moves it there, and Back has to put it where it was. Each Back stop made
+  // that way keeps what the panel remembered of the file, by the tabs it will restore. The panel reads a file's saved
+  // places as it draws, so they go back before it does.
+  const [detours] = useState(() => new WeakMap<ViewerTabs, FilePlaces>());
+  const last = useRef({ itemId, restored });
+  const left = restored !== undefined && restored !== last.current.restored ? detours.get(restored.tabs) : undefined;
+  if (left !== undefined) restoreFile(files, left);
+  // The item the review opens at is where the route was left, so only a change from it is a move. Back is one even to
+  // the same item: it puts back the file and the line the user left.
+  useLayoutEffect(() => {
+    shown.current = { itemId, viewer };
+    const before = last.current;
+    last.current = { itemId, restored };
+    if (restored !== undefined && restored !== before.restored) {
+      detours.delete(restored.tabs);
+      const tab = backTo(move.current, viewer);
+      forget();
+      if (tab !== null) awaited.current = { tab };
+      moved(PAGE);
+    } else if (itemId !== before.itemId) {
+      // A file opened in the same step as the item is still to come. One the page drew before this was left behind.
+      if (awaited.current !== null && !("from" in awaited.current)) forget();
+      moved(PAGE);
+    }
+    arrive();
+  }, [itemId, viewer, restored, moved, forget, arrive, detours]);
 
   useEffect(() => {
     const tab = () => {
       const { viewer } = shown.current;
       return viewer?.kind === "diff" ? tabKey(viewer) : null;
     };
-    const inFile = (event: Event) => isElement(event.target) && event.target.closest("[data-viewer-body]") !== null;
-    const act = (event: Event) => {
+    // The panel's buttons and keys step through the file from outside its lines.
+    const act = () => {
       const key = tab();
-      if (key !== null && inFile(event)) scrolls.acted(key);
+      if (key !== null) scrolls.acted(key);
     };
+    // Only a press on the file itself can be holding its scrollbar.
     const press = (event: Event) => {
       const key = tab();
-      if (key !== null && inFile(event)) scrolls.pressed(key);
+      if (key === null) return;
+      if (isElement(event.target) && event.target.closest("[data-viewer-body]") !== null) scrolls.pressed(key);
+      else scrolls.acted(key);
     };
     const release = () => scrolls.released();
     // The end of a scrollbar's drag isn't always heard. A pointer that moves with no button down has let go.
@@ -125,17 +180,14 @@ export function useReadingPlace({ api, reviewId, review, positionsTurn, itemId, 
       if (key !== null && isElement(event.target) && event.target.matches("[data-viewer-body]") && scrolls.scrolled(key)) moved({ kind: "file", tab: key });
     };
     const quiet = { capture: true, passive: true };
-    pane.addEventListener("wheel", act, quiet);
-    pane.addEventListener("touchmove", act, quiet);
-    pane.addEventListener("keydown", act, quiet);
+    const acts = ["wheel", "touchmove", "keydown", "click"];
+    for (const type of acts) pane.addEventListener(type, act, quiet);
     pane.addEventListener("pointerdown", press, quiet);
     pane.addEventListener("pointermove", idle, quiet);
     pane.addEventListener("scroll", scroll, quiet);
     const stops = [listen("window", "pointerup", release, true), listen("window", "pointercancel", release, true)];
     return () => {
-      pane.removeEventListener("wheel", act, quiet);
-      pane.removeEventListener("touchmove", act, quiet);
-      pane.removeEventListener("keydown", act, quiet);
+      for (const type of acts) pane.removeEventListener(type, act, quiet);
       pane.removeEventListener("pointerdown", press, quiet);
       pane.removeEventListener("pointermove", idle, quiet);
       pane.removeEventListener("scroll", scroll, quiet);
@@ -151,25 +203,26 @@ export function useReadingPlace({ api, reviewId, review, positionsTurn, itemId, 
     const next = here();
     setAt((old) => (samePlace(old, next) ? old : next));
   }, [others, positions, itemId, viewer, here]);
+  // The review's memory keeps the dismissal, so the same offer isn't made again when the review is next opened.
+  const [dismissed, setDismissed] = useState(() => (typeof memory.fields.offerDismissed === "string" ? memory.fields.offerDismissed : null));
   const opens = useMemo(() => opensIn(review), [review]);
   const offer = useMemo(() => offered(positions, at, opens, dismissed), [positions, at, opens, dismissed]);
-  const dismiss = useCallback((position: ReadingPosition) => setDismissed((old) => new Set(old).add(offerKey(position))), []);
+  const dismiss = useCallback((position: ReadingPosition) => {
+    setDismissed(offerKey(position));
+    memory.patch({ offerDismissed: offerKey(position) });
+  }, [memory]);
 
-  // Continuing in a file the panel has open moves it there, and Back has to put it where it was. The panel reads a
-  // file's saved places as it draws, so they go back before it does.
-  const detour = useRef<{ readonly tabs: ViewerTabs; readonly file: FilePlaces } | null>(null);
-  if (detour.current !== null && restored === detour.current.tabs) restoreFile(files, detour.current.file);
-  useLayoutEffect(() => {
-    if (detour.current !== null && restored === detour.current.tabs) detour.current = null;
-  }, [restored]);
   /** The user continued from an offer, with these tabs open. It is a move like any other, and the offer has done its work. */
   const taken = useCallback((offer: Offer, tabs: ViewerTabs) => {
     dismiss(offer);
     const { place } = offer;
-    if (place.kind === "item") return moved(PAGE);
-    detour.current = { tabs, file: fileMemory(files, place.path) };
+    if (place.kind === "item") {
+      forget();
+      return moved(PAGE);
+    }
+    detours.set(tabs, fileMemory(files, place.path));
     opened({ kind: "diff", path: place.path, thread: null, item: null });
-  }, [dismiss, moved, opened, files]);
+  }, [dismiss, opened, moved, forget, files, detours]);
 
   return { offer, opened, dismiss, taken };
 }

@@ -10,7 +10,7 @@ import type { ViewerState } from "../../src/renderer/Viewer";
 import { NO_TABS, openTab, shownTab, tabKey } from "../../src/renderer/viewerTabs";
 import { ContinueFrom } from "../../src/renderer/workspace/ContinueFrom";
 import {
-  continued, FileScrolls, LONGEST_MS, MOMENT_MS, offered, offerKey, opensIn, PAGE, PAUSE_MS, placeAt, PlaceWriter, PositionList, SETTLE_MS,
+  arrival, backTo, continued, FileScrolls, LONGEST_MS, MOMENT_MS, offered, offerKey, opensIn, PAGE, PAUSE_MS, placeAt, PlaceWriter, PositionList, SETTLE_MS,
   type Move, type Offer,
 } from "../../src/renderer/workspace/readingPlace";
 
@@ -40,13 +40,10 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("when the desktop's place is written", () => {
-  function writing(answer: () => boolean = () => true) {
+  function writing() {
     const at: { place: ReadingPlace | null } = { place: item(first) };
     const sent: ReadingPlace[] = [];
-    const writer = new PlaceWriter(() => at.place, async (place) => {
-      sent.push(place);
-      return answer();
-    });
+    const writer = new PlaceWriter(() => at.place, (place) => sent.push(place));
     return { at, sent, writer };
   }
 
@@ -129,28 +126,35 @@ describe("when the desktop's place is written", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("doesn't send the place it last wrote again", () => {
+  it("writes a place again that it wrote before, since another device may have read since", () => {
     const { at, sent, writer } = writing();
     writer.moved();
     vi.advanceTimersByTime(SETTLE_MS + PAUSE_MS);
     at.place = { ...item(first) };
     writer.moved();
     vi.advanceTimersByTime(SETTLE_MS);
+    expect(sent).toEqual([item(first), item(first)]);
+  });
+
+  it("sets no write for a file that is still to show, and writes where the user is if they leave meanwhile", () => {
+    const { sent, writer } = writing();
+    writer.waits();
+    vi.advanceTimersByTime(60_000);
+    expect(sent).toEqual([]);
+    writer.flush();
+    expect(sent).toEqual([item(first)]);
+    writer.flush();
     expect(sent).toHaveLength(1);
   });
 
-  it("drops a write that failed and writes the same place at the next move", async () => {
-    let working = false;
-    const { sent, writer } = writing(() => working);
+  it("writes a file at once when it shows after a long wait", () => {
+    const { at, sent, writer } = writing();
+    writer.waits();
+    vi.advanceTimersByTime(30_000);
+    at.place = file("src/a.ts", 350);
     writer.moved();
-    await vi.advanceTimersByTimeAsync(SETTLE_MS + PAUSE_MS);
-    expect(sent).toHaveLength(1);
-    working = true;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sent).toHaveLength(1);
-    writer.moved();
-    await vi.advanceTimersByTimeAsync(SETTLE_MS);
-    expect(sent).toEqual([item(first), item(first)]);
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(sent).toEqual([file("src/a.ts", 350)]);
   });
 
   it("writes nothing where there is no place, as on the overview", () => {
@@ -170,7 +174,7 @@ describe("a scroll of a file", () => {
     expect(new FileScrolls().scrolled(tab)).toBe(false);
   });
 
-  it("is the user's for a moment after a wheel, a touch or a key in the file", () => {
+  it("is the user's for a moment after a wheel, a touch, a key or a click in the file's panel", () => {
     const scrolls = new FileScrolls();
     scrolls.acted(tab);
     vi.advanceTimersByTime(MOMENT_MS);
@@ -229,6 +233,11 @@ describe("the place that is written", () => {
     expect(placeAt(PAGE, first, shot, line)).toEqual(item(first));
   });
 
+  it("is the open item while the file's lines are loading or failed to, when the panel shows nothing", () => {
+    expect(placeAt(inFile(diff("src/a.ts", first)), first, null, line)).toEqual(item(first));
+    expect(placeAt(inFile(diff("src/a.ts")), null, null, line)).toBeNull();
+  });
+
   it("is nothing on the overview with no file", () => {
     expect(placeAt(PAGE, null, null, line)).toBeNull();
     expect(placeAt(PAGE, null, diff("src/a.ts"), line)).toBeNull();
@@ -236,9 +245,50 @@ describe("the place that is written", () => {
   });
 });
 
+describe("a file the user opened", () => {
+  const before = diff("src/a.ts", first);
+  const opened = { ...before, focusLine: 120, focusRequest: 7 } as ViewerState;
+  const tab = tabKey(opened);
+
+  it("is no place yet while the page still shows what it did, even the same file's own lines", () => {
+    expect(arrival({ tab, from: before }, before, true)).toBe("later");
+    expect(arrival({ tab, from: null }, null, false)).toBe("later");
+  });
+
+  it("is awaited while its lines are loading, and after it failed", () => {
+    expect(arrival({ tab, from: before }, opened, false)).toBe("loading");
+    expect(arrival({ tab }, opened, false)).toBe("loading");
+  });
+
+  it("is a place once its lines are shown, however late", () => {
+    expect(arrival({ tab, from: before }, opened, true)).toBe("shown");
+    expect(arrival({ tab }, before, true)).toBe("shown");
+  });
+
+  it("is given up once the panel shows something else or shuts", () => {
+    expect(arrival({ tab }, diff("src/b.ts", second), true)).toBe("gone");
+    expect(arrival({ tab, from: before }, null, false)).toBe("gone");
+    expect(arrival({ tab }, { kind: "shot", item: first, index: 0, side: "both" }, true)).toBe("gone");
+    expect(arrival({ tab }, diff("src/a.ts", null, 3), true)).toBe("gone");
+  });
+});
+
+describe("going Back", () => {
+  it("waits for the file it shows when the user's last move was in a file", () => {
+    expect(backTo(inFile(diff("src/b.ts")), diff("src/a.ts", first))).toBe(tabKey(diff("src/a.ts")));
+  });
+
+  it("is to the item when the last move was to a page, or no file is shown", () => {
+    expect(backTo(PAGE, diff("src/a.ts", first))).toBeNull();
+    expect(backTo(null, diff("src/a.ts", first))).toBeNull();
+    expect(backTo(inFile(diff("src/a.ts")), null)).toBeNull();
+    expect(backTo(inFile(diff("src/a.ts")), { kind: "shot", item: first, index: 0, side: "both" })).toBeNull();
+  });
+});
+
 describe("the offer to continue", () => {
   const opens = opensIn(review([first, second]));
-  const none = new Set<string>();
+  const none = null;
   const mine = position(DESKTOP, item(first), "2026-06-01T08:00:00.000Z");
   const phone = position(PHONE, item(second), "2026-06-01T08:30:00.000Z");
 
@@ -274,7 +324,7 @@ describe("the offer to continue", () => {
   });
 
   it("is none once dismissed, until the same device reads somewhere later", () => {
-    const dismissed = new Set([offerKey(phone)]);
+    const dismissed = offerKey(phone);
     expect(offered([mine, phone], item(first), opens, dismissed)).toBeNull();
     const later = position(PHONE, item(second), "2026-06-01T08:45:00.000Z");
     expect(offered([mine, later], item(first), opens, dismissed)).toEqual(later);
@@ -282,7 +332,7 @@ describe("the offer to continue", () => {
 
   it("never falls back to an older position when the newest isn't offered", () => {
     const tablet = position(TABLET, file("src/a.ts", 7), "2026-06-01T08:10:00.000Z");
-    expect(offered([mine, tablet, phone], item(first), opens, new Set([offerKey(phone)]))).toBeNull();
+    expect(offered([mine, tablet, phone], item(first), opens, offerKey(phone))).toBeNull();
     expect(offered([mine, tablet, { ...phone, place: null }], item(first), opens, none)).toBeNull();
     expect(offered([mine, tablet, phone], item(second), opens, none)).toBeNull();
   });
@@ -346,26 +396,6 @@ describe("the positions as last heard", () => {
     const heard = vi.fn();
     new PositionList(undefined, heard).refresh();
     expect(heard).not.toHaveBeenCalled();
-  });
-
-  it("change only the offer when another device's position arrives: nothing is written and the route stays", async () => {
-    const { list, heard, answer } = reading();
-    const sent: ReadingPlace[] = [];
-    const writer = new PlaceWriter(() => item(first), (place) => {
-      sent.push(place);
-      return list.answer(Promise.resolve(ok([])));
-    });
-    const route: Route = { page: { kind: "item", item: first }, tabs: NO_TABS, back: [] };
-    const before = JSON.stringify(route);
-    const offer = () => offered(heard.at(-1) ?? [], item(first), opensIn(review([first, second])), new Set());
-    expect(offer()).toBeNull();
-    list.refresh();
-    await answer(ok(late));
-    expect(offer()).toEqual(late[0]);
-    await vi.advanceTimersByTimeAsync(60_000);
-    writer.close();
-    expect(sent).toEqual([]);
-    expect(JSON.stringify(route)).toBe(before);
   });
 });
 
@@ -495,22 +525,35 @@ describe("the line being read in a file", () => {
 });
 
 describe("a file's saved places", () => {
-  it("go back as they were after a visit elsewhere in the file, and other files keep theirs", () => {
-    // The panel's keys: a scroll for each layout, the panned window, the layout chosen, and the citation last shown.
-    const scroll = JSON.stringify(["r_1", "src/a.ts", null, "base..tip", undefined, "unified"]);
-    const mode = "mode:" + JSON.stringify(["r_1", "src/a.ts", null, "base..tip", undefined]);
-    const focus = "focus:" + tabKey(diff("src/a.ts"));
-    const other = JSON.stringify(["r_1", "src/b.ts", null, "base..tip", undefined, "file"]);
-    const positions = { current: new Map<string, [number, number]>([[scroll, [840, 3]], [scroll + ":window", [12, 0]], [mode, [1, 0]], [focus, [7, 20]], [other, [100, 1]], ["layout", [1, 0]]]) };
-    const before = fileMemory(positions, "src/a.ts");
-    expect(before.map(([key]) => key)).toEqual([scroll, scroll + ":window", mode, focus]);
+  // The panel's keys: a scroll for each layout, the panned window, the layout chosen, and the citation last shown.
+  const scroll = (path: string, thread: number | null = null, mode = "unified") => JSON.stringify(["r_1", path, thread, "base..tip", undefined, mode]);
+  const mode = (path: string) => "mode:" + JSON.stringify(["r_1", path, null, "base..tip", undefined]);
+  const focus = (path: string, thread: number | null = null) => "focus:" + tabKey(diff(path, null, thread));
 
-    positions.current.set(scroll, [60, 0]).set(mode, [0, 0]).set(focus, [99, 300]).set(other, [555, 4]).set("layout", [2, 0]);
+  it("go back as they were after a visit elsewhere in the file, and other files keep theirs", () => {
+    const [a, other] = [scroll("src/a.ts"), scroll("src/b.ts", null, "file")];
+    const positions = { current: new Map<string, [number, number]>([
+      [a, [840, 3]], [a + ":window", [12, 0]], [mode("src/a.ts"), [1, 0]], [focus("src/a.ts"), [7, 20]], [other, [100, 1]], ["layout", [1, 0]],
+    ]) };
+    const before = fileMemory(positions, "src/a.ts");
+    expect(before.map(([key]) => key)).toEqual([a, a + ":window", mode("src/a.ts"), focus("src/a.ts")]);
+
+    positions.current.set(a, [60, 0]).set(mode("src/a.ts"), [0, 0]).set(focus("src/a.ts"), [99, 300]).set(other, [555, 4]).set("layout", [2, 0]);
     restoreFile(positions, before);
-    expect(positions.current.get(scroll)).toEqual([840, 3]);
-    expect(positions.current.get(mode)).toEqual([1, 0]);
-    expect(positions.current.get(focus)).toEqual([7, 20]);
+    expect(positions.current.get(a)).toEqual([840, 3]);
+    expect(positions.current.get(mode("src/a.ts"))).toEqual([1, 0]);
+    expect(positions.current.get(focus("src/a.ts"))).toEqual([7, 20]);
     expect(positions.current.get(other)).toEqual([555, 4]);
     expect(positions.current.get("layout")).toEqual([2, 0]);
+  });
+
+  it("are those of that path alone: not of a file whose path ends with it, a thread's diff of it, or a screenshot", () => {
+    const others = [
+      scroll("lib/a.ts"), scroll("lib/a.ts") + ":window", mode("lib/a.ts"), focus("lib/a.ts"), scroll("a.tsx"), mode("a.tsx"),
+      scroll("a.ts", 3), focus("a.ts", 3), JSON.stringify(["r_1", "shot:a.ts:0", "both", "fit"]), "layout", "a.ts",
+    ];
+    const own = [scroll("a.ts"), scroll("a.ts", null, "plain") + ":window", mode("a.ts"), focus("a.ts")];
+    const positions = { current: new Map<string, [number, number]>([...others, ...own].map((key) => [key, [1, 1]])) };
+    expect(fileMemory(positions, "a.ts").map(([key]) => key)).toEqual(own);
   });
 });

@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from "react";
+import { tabKey } from "../viewerTabs";
 
 export type Positions = RefObject<Map<string, [number, number]>>;
 
@@ -53,11 +54,26 @@ export function visibleLine(body: HTMLElement | null) {
 /** One file's saved places: its layout, the citation it last showed, and its scroll in each layout. */
 export type FilePlaces = readonly (readonly [string, [number, number]])[];
 
+/**
+ * The file a key is about when it is one the panel keeps for the review's own comparison of it: the comparison and its
+ * layout as JSON for a scroll, the same with `:window` after it for the panned window, and `mode:` before the
+ * comparison for the layout chosen. A thread's diff of the same path is another file.
+ */
+function comparedPath(key: string): string | null {
+  const json = key.startsWith("mode:") ? key.slice(5) : key.endsWith(":window") ? key.slice(0, -7) : key;
+  if (!json.startsWith("[")) return null;
+  try {
+    const parts: unknown = JSON.parse(json);
+    return Array.isArray(parts) && typeof parts[1] === "string" && parts[2] === null ? parts[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What the panel remembers of a file, to put back with `restoreFile` after a visit elsewhere in it. */
 export function fileMemory(positions: Positions, path: string): FilePlaces {
-  // Every key that is about a file holds its path, as JSON or as it is.
-  const name = JSON.stringify(path).slice(1, -1);
-  return [...positions.current].filter(([key]) => key.includes(name));
+  const cited = "focus:" + tabKey({ kind: "diff", path, thread: null, item: null });
+  return [...positions.current].filter(([key]) => key === cited || comparedPath(key) === path);
 }
 
 export function restoreFile(positions: Positions, places: FilePlaces) {

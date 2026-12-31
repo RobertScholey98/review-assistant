@@ -22,22 +22,32 @@ let asked = [];
 /** Whether the event stream can be reached, and an ID to offer in place of the page's own. */
 let reachable = true;
 let forged = null;
+/** What becomes of a read of a file's diff: how long it is held, and whether it fails. */
+let diffHeld = 0;
+let diffFails = false;
 const streams = new Set();
 const proxy = createServer((req, res) => {
   const stream = req.url === EVENTS;
-  if (stream && !reachable) return void res.destroy();
+  const diff = req.url.includes("/diff?");
+  if ((stream && !reachable) || (diff && diffFails)) return void res.destroy();
   asked.push({ method: req.method, path: req.url, from: req.headers["last-event-id"] ?? null });
   const headers = { ...req.headers, host: new URL(app.origin).host };
   if (headers.origin) headers.origin = app.origin;
   if (stream && forged !== null) headers["last-event-id"] = forged;
-  const onward = request(app.origin + req.url, { method: req.method, headers }, (answer) => {
-    res.writeHead(answer.statusCode, answer.headers);
-    answer.pipe(res);
-  });
-  onward.on("error", () => res.destroy());
-  res.on("close", () => { onward.destroy(); streams.delete(res); });
+  const forward = () => {
+    if (res.destroyed) return;
+    const onward = request(app.origin + req.url, { method: req.method, headers }, (answer) => {
+      res.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(res);
+    });
+    onward.on("error", () => res.destroy());
+    res.on("close", () => onward.destroy());
+    req.pipe(onward);
+  };
+  res.on("close", () => streams.delete(res));
   if (stream) streams.add(res);
-  req.pipe(onward);
+  if (diff && diffHeld) setTimeout(forward, diffHeld);
+  else forward();
 });
 await new Promise((done) => proxy.listen(0, "127.0.0.1", done));
 const cut = () => { reachable = false; for (const res of streams) res.destroy(); };
@@ -55,6 +65,15 @@ const until = async (what, test) => {
     await pause(100);
   }
   throw new Error("Timed out waiting for " + what);
+};
+/** Compares once what `read` answers has come to `expected`, or after five seconds whatever it answers then. */
+const comes = async (label, read, expected) => {
+  let observed = await read();
+  for (let i = 0; i < 50 && !isDeepStrictEqual(observed, expected); i++) {
+    await pause(100);
+    observed = await read();
+  }
+  same(label, observed, expected);
 };
 try {
   const repo = initRepo(join(temp, "app"));
@@ -163,19 +182,50 @@ try {
   same("After a reset the page reads everything again", [reads("") > 0, reads("/workspace") > 0, reads("/positions") > 0], [true, true, true]);
   forged = null;
 
-  // Where the page is reading, and where it is offered to go on.
+  // Where the page is reading. A file is the place once its lines are shown, however long they take.
+  const place = async () => (await mine())?.place ?? null;
+  const inLong = (line) => ({ kind: "file", path: "src/long.ts", line, item: "alpha" });
+  const offers = () => find("[data-continue-from]").count();
+  const back = async () => {
+    await find("[data-page-scroll]").focus();
+    await page.keyboard.press("Alt+ArrowLeft");
+  };
+  const wheel = async (by) => {
+    const box = await find("[data-viewer-body]").boundingBox();
+    const from = (await body()).top;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, by);
+    await until("the file to scroll", async () => (await body()).top !== from);
+    await until("the scrolled line", async () => (await place())?.line === (await body()).line);
+    return body();
+  };
+  const take = async (to) => {
+    phone(to);
+    await wait("[data-continue-from]");
+    await click("[data-continue]");
+    await gone("[data-continue-from]");
+  };
+  diffHeld = 1500;
   await click("[data-excerpt-location]");
+  await wait("[data-diff-loading]");
+  await pause(700);
+  same("A file that is still loading is not the place", await place(), { kind: "item", item: "alpha" });
   await wait("[data-viewer-body] [data-new]");
-  await pause(2500);
-  same("A cited line is the one written", [(await body()).line, (await mine()).place], [350, { kind: "file", path: "src/long.ts", line: 350, item: "alpha" }]);
-  const box = await find("[data-viewer-body]").boundingBox();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.wheel(0, -2400);
-  await pause(1700);
-  const resting = await body();
+  diffHeld = 0;
+  await comes("A cited line is the one written, though its file came late", place, inLong(350));
+  same("The cited line is where the file stands", (await body()).line, 350);
+  const up = await wheel(-2400);
+  same("Scrolling the file is a move", [up.line < 350, await place()], [true, inLong(up.line)]);
+  // Long enough after the wheel that the scroll to come can only be the button's.
+  await pause(1200);
+  await click('[aria-label="Previous change"]');
+  await comes("A button of the panel that moves the file is a move", place, inLong(null));
+  const resting = await wheel(2400);
   const before = await mine();
-  same("Scrolling the file is a move", [resting.line < 350, before.place], [true, { kind: "file", path: "src/long.ts", line: resting.line, item: "alpha" }]);
-  phone({ kind: "file", path: "src/long.ts", line: 120, item: "alpha" });
+  same("The file rests in its middle", [resting.line > 50, before.place], [true, inLong(resting.line)]);
+
+  // Where it is offered to go on, and how Back undoes that.
+  phone(inLong(150));
   await wait("[data-continue-from]");
   await shot("offer", "The offer to continue");
   await pause(1500);
@@ -183,21 +233,63 @@ try {
     [await body(), await page.evaluate(() => !!document.activeElement?.closest("[data-continue-from]")), (await mine()).at], [resting, false, before.at]);
   await click("[data-continue]");
   await gone("[data-continue-from]");
-  await wait('[data-new="120"]');
-  await pause(2500);
-  same("Taking it reveals the line, and the page is then the newest there", [(await body()).line, (await positions())[0].mine, (await mine()).place.line], [120, true, 120]);
-  await find("[data-page-scroll]").focus();
-  await page.keyboard.press("Alt+ArrowLeft");
-  await pause(700);
-  same("Back returns to where the file was", Math.abs((await body()).top - resting.top) <= 2, true);
+  await comes("Taking it reveals the line and writes it", async () => [(await body()).line, await place()], [150, inLong(150)]);
+  same("The page is then the newest", (await positions())[0].mine, true);
+  await take(inLong(80));
+  await comes("A second offer taken from there", async () => [(await body()).line, await place()], [80, inLong(80)]);
+  await back();
+  await comes("Back returns to the first offer's line, which is then the place", async () => [(await body()).line, await place()], [150, inLong(150)]);
+  await back();
+  await comes("Back again returns to where the user was, on the same item", async () => [Math.abs((await body()).top - resting.top) <= 2, await place()], [true, inLong(resting.line)]);
+
+  // A place the other device has read past since is written again when the user goes back to it.
+  await click("[data-overview-entry]");
+  await wait("[data-overview]");
+  await click('[data-item-row="alpha"]');
+  await wait('[data-item-page="alpha"] h1');
+  await comes("The item is the place", place, { kind: "item", item: "alpha" });
   phone({ kind: "item", item: "beta" });
   await wait("[data-continue-from]");
-  await click("[data-continue]");
-  await wait('[data-item-page="beta"] h1');
-  await find("[data-page-scroll]").focus();
-  await page.keyboard.press("Alt+ArrowLeft");
+  await click("[data-overview-entry]");
+  await wait("[data-overview]");
+  await click('[data-item-row="alpha"]');
   await wait('[data-item-page="alpha"] h1');
-  await pause(1500);
+  await comes("Going back to it on purpose makes the page the newest again, and the offer goes",
+    async () => [(await positions())[0].mine, await place(), await offers()], [true, { kind: "item", item: "alpha" }, 0]);
+
+  // A dismissed offer stays dismissed when the review is opened again.
+  phone({ kind: "item", item: "beta" });
+  await wait("[data-continue-from]");
+  await click("[data-continue-dismiss]");
+  await gone("[data-continue-from]");
+  await click("[data-title-home]");
+  await wait('[data-review-card="' + id + '"]');
+  await page.goto("about:blank");
+  asked = [];
+  await page.goto(app.server.url.replace(app.origin, "http://127.0.0.1:" + proxy.address().port));
+  await click('[data-review-card="' + id + '"] [data-card-open]');
+  await wait('[data-item-page="alpha"] h1');
+  await until("the positions to be read", () => reads("/positions") > 0);
+  await pause(400);
+  same("A dismissed offer is not made again when the review is opened again", [(await positions())[0].mine, await offers()], [false, 0]);
+
+  // A file that can't be read is nowhere to be. One that loads when asked again is.
+  diffFails = true;
+  await click('[data-item-row="beta"]');
+  await wait('[data-item-page="beta"] h1');
+  await click('[data-item-page="beta"] [data-excerpt-location]');
+  await wait("[data-diff-failed]");
+  await pause(700);
+  same("A file that failed to load is not the place", await place(), { kind: "item", item: "beta" });
+  diffFails = false;
+  await click("[data-diff-failed] button");
+  await comes("It is once it loads on another try", place, { kind: "file", path: "src/other.ts", line: null, item: "beta" });
+
+  // An offer in another item's file, taken with this item's file open.
+  await take(inLong(271));
+  await wait('[data-item-page="alpha"] h1');
+  await comes("An offer across items opens its file at its line", async () => [(await body()).line, await place()], [271, inLong(271)]);
+
   await click('[data-item-row="beta"]');
   await click("[data-title-home]");
   await until("the position left behind", async () => (await mine()).place?.item === "beta");

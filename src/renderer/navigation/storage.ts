@@ -22,7 +22,7 @@ const PLACES = new Set([
   "page", "back", "tabs", "tab", "guide", "passages", "files", "chapter", "chapterItem", "chapterPlaces", "chapterLayouts",
   "treeFilter", "parkedViewer", "viewerWidth", "sourceOnly", "chatOpen", "browserOpen", "browserTabs", "paneWindows",
   "notificationReads", "commentAccess", "explainer", "explainerOffsets", "indexFiles", "indexOpen",
-  "panes", "diff", "folds", "inOrder",
+  "panes", "diff", "folds", "inOrder", "offerDismissed",
 ]);
 const PLACE_GROUPS = /^(?:chatScroll\/|chatModel\/|chatSeen\/|panels\/|evidence:|fileIndex:|references:|story:|learn-\d+-position$)/;
 
