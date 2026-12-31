@@ -39,6 +39,7 @@ async function listen(handle: Handler) {
   return { address, asked, server };
 }
 
+const there = () => true;
 const settings = (over: Partial<AppSettings>): AppSettings => ({ ...DEFAULT_SETTINGS, ...over });
 const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const json = (res: ServerResponse, status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(body));
@@ -139,7 +140,7 @@ describe("following the host's settings", () => {
     const dark = settings({ theme: "dark" });
     const { address, asked, stream } = await host(saved(dark));
     const { got, hear, until } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     await until(1);
     expect(got).toEqual([dark]);
     // The stream is asked for first, so a change saved after the prefs answer has an event to arrive by.
@@ -153,7 +154,7 @@ describe("following the host's settings", () => {
   it("tells each saved change as its event arrives", async () => {
     const { address, stream } = await host(saved(settings({ theme: "dark" })));
     const { got, hear, until } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     await until(1);
     const res = await stream;
     res.write(frame("settings", settings({ theme: "light" })));
@@ -171,7 +172,7 @@ describe("following the host's settings", () => {
     const old = settings({ theme: "dark" });
     const { address, stream } = await host((req, res) => (asks++ === 0 ? held.resolve(res) : saved(old)(req, res)));
     const { got, hear, until } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     const [res, prefs] = await Promise.all([stream, held.promise]);
     res.write(frame("settings", settings({ theme: "light" })));
     await until(1);
@@ -189,7 +190,7 @@ describe("following the host's settings", () => {
   it("reads frames split anywhere, even inside a character", async () => {
     const { address, stream } = await host(refused);
     const { got, hear, until } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     const first = settings({ theme: "dark", modelGuidance: "Søren's naïve model — 日本語 ☃ 🎉" });
     const second = settings({ theme: "light", modelGuidance: "übergröße\n\n€" });
     const res = await stream;
@@ -211,7 +212,7 @@ describe("following the host's settings", () => {
   it("skips other events, comments and frames that do not read", async () => {
     const { address, stream } = await host(refused);
     const { got, hear, until } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     const good = settings({ theme: "dark", notifications: "off" });
     const res = await stream;
     res.write([
@@ -240,7 +241,7 @@ describe("following the host's settings", () => {
     const refusal = defer<void>();
     const { address, asked, stream } = await host((req, res) => refused(req, res.once("finish", () => refusal.resolve())));
     const { got, hear, until } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     const res = await stream;
     await refusal.promise;
     res.write(frame("settings", settings({ theme: "light" })));
@@ -257,7 +258,7 @@ describe("following the host's settings", () => {
     const following = followSettings(address, value => {
       hear(value);
       if (value.theme === "dark") throw new Error("the theme could not be applied");
-    });
+    }, there);
     const res = await stream;
     res.write(frame("settings", settings({ theme: "dark" })) + frame("settings", settings({ theme: "light" })));
     await until(2);
@@ -269,7 +270,7 @@ describe("following the host's settings", () => {
   it("is true when an open stream breaks", async () => {
     const { address, stream } = await host(saved(DEFAULT_SETTINGS));
     const { hear, until } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     await until(1);
     (await stream).destroy();
     expect(await following).toBe(true);
@@ -296,7 +297,7 @@ describe("following the host's settings", () => {
         events(res, 200, "text/event-stream");
       });
       const { got, hear } = listener();
-      expect(await followSettings(address, hear), `answer ${n}`).toBe(false);
+      expect(await followSettings(address, hear, there), `answer ${n}`).toBe(false);
       // Neither the redirect nor the prefs route was followed, so the token went nowhere else.
       expect(asked, `answer ${n}`).toEqual([{ url: EVENTS, authorization: "Bearer secret" }]);
       expect(got, `answer ${n}`).toEqual([]);
@@ -307,7 +308,7 @@ describe("following the host's settings", () => {
     for (const type of ["text/event-stream", "Text/Event-Stream;charset=UTF-8", "text/event-stream ; charset=utf-8"]) {
       const { address } = await listen((req, res) => (req.url === PREFS ? refused(req, res) : res.writeHead(200, { "content-type": type }).end(frame("settings", settings({ theme: "dark" })))));
       const { got, hear } = listener();
-      expect(await followSettings(address, hear), type).toBe(true);
+      expect(await followSettings(address, hear, there), type).toBe(true);
       expect(got.map(s => s.theme), type).toEqual(["dark"]);
     }
   });
@@ -316,7 +317,7 @@ describe("following the host's settings", () => {
     const { address, server } = await listen(refused);
     await new Promise(done => server.close(done));
     const { got, hear } = listener();
-    expect(await followSettings(address, hear)).toBe(false);
+    expect(await followSettings(address, hear, there)).toBe(false);
     expect(got).toEqual([]);
   });
 
@@ -325,7 +326,7 @@ describe("following the host's settings", () => {
     const { address, asked } = await listen(() => arrived.resolve());
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let settled = false;
-    const following = followSettings(address, () => {}).finally(() => { settled = true; });
+    const following = followSettings(address, () => {}, there).finally(() => { settled = true; });
     await arrived.promise;
     await vi.advanceTimersByTimeAsync(4999);
     expect(settled).toBe(false);
@@ -340,7 +341,7 @@ describe("following the host's settings", () => {
     const { got, hear, until } = listener();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let settled = false;
-    const following = followSettings(address, hear).finally(() => { settled = true; });
+    const following = followSettings(address, hear, there).finally(() => { settled = true; });
     const res = await stream;
     // The prefs route is asked only once the headers have been read, which is when their limit stops counting.
     await opened.promise;
@@ -354,12 +355,22 @@ describe("following the host's settings", () => {
     expect(await following).toBe(true);
   });
 
+  it("asks for nothing more once the process has died, though the stream opened", async () => {
+    const { address, asked, stream } = await host(saved(DEFAULT_SETTINGS));
+    const { got, hear } = listener();
+    const following = followSettings(address, hear, () => false);
+    (await stream).end();
+    expect(await following).toBe(true);
+    expect(asked.map(({ url }) => url)).toEqual([EVENTS]);
+    expect(got).toEqual([]);
+  });
+
   it("drops a prefs answer that comes after the stream has ended", async () => {
     const held = defer<ServerResponse>();
     let asks = 0;
     const { address, stream } = await host((req, res) => (asks++ === 0 ? held.resolve(res) : saved(DEFAULT_SETTINGS)(req, res)));
     const { got, hear } = listener();
-    const following = followSettings(address, hear);
+    const following = followSettings(address, hear, there);
     const [res, prefs] = await Promise.all([stream, held.promise]);
     res.end();
     expect(await following).toBe(true);

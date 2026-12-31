@@ -278,16 +278,19 @@ async function run(): Promise<void> {
       }) === 0 ? "restart" : "quit",
     }),
     show: async (address, running) => {
-      // Read before the window is made, so it comes up in the user's colours. The stream brings every change after.
-      if (settings === null) {
+      // Read before the window is made, so it comes up in the user's colours. The stream brings every change after. Once
+      // the host's process has gone another program can take its port, so it is looked for before the token is sent, and
+      // again after each wait.
+      if (settings === null && running()) {
         const saved = await readSettings(address);
         if (saved !== null) apply(saved);
       }
       await staying();
+      if (!running()) return;
       open();
       await page?.show(address, running);
     },
-    read: address => followSettings(address, apply),
+    read: (address, running) => followSettings(address, apply, running),
     lost: () => page?.hold(),
     // A close under way is waited out first, so the answer is not an old one by the time it is used.
     there: async (host) => { await staying(); return stillThere(home, host.api, client); },

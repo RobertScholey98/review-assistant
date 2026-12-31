@@ -47,8 +47,11 @@ function settingsIn(frame: string): AppSettings | null {
   }
 }
 
-/** Tells `hear` the settings now and after each saved change, until the host's event stream ends. False when it never opened. */
-export async function followSettings(address: HostAttach, hear: (settings: AppSettings) => void): Promise<boolean> {
+/**
+ * Tells `hear` the settings now and after each saved change, until the host's event stream ends. False when it never
+ * opened. `running` says whether the host's process is still there: once it isn't, another program can have its port.
+ */
+export async function followSettings(address: HostAttach, hear: (settings: AppSettings) => void, running: () => boolean): Promise<boolean> {
   const stream = new AbortController();
   // Only the headers are timed: an open stream says nothing new for as long as nothing changes. Node's fetch ends a
   // body that is silent for five minutes, which the host's heartbeat keeps from happening.
@@ -70,7 +73,7 @@ export async function followSettings(address: HostAttach, hear: (settings: AppSe
     opened = true;
     // A change saved while no stream was open sent its event to nobody. An event that arrives before this answer is
     // newer than it, and an answer that comes after the stream has ended would race the next stream's.
-    void readSettings(address).then(saved => { if (saved !== null && !heard && !stream.signal.aborted) tell(saved); });
+    if (running()) void readSettings(address).then(saved => { if (saved !== null && !heard && !stream.signal.aborted) tell(saved); });
     const decoder = new TextDecoder();
     let buffer = "";
     for await (const chunk of res.body) {
