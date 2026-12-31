@@ -318,7 +318,9 @@ export function createPrivateRuntime(options: Options) {
   }
 
   const writerGrant = (token: string) => active?.connected ? grants.get(createHash("sha256").update(token).digest("hex")) ?? null : null;
-  const bridge = { writerGrant, ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models } satisfies AgentRuntime;
+  // A credential is kept after its turn has ended, so a thread named here may have stopped. The caller asks.
+  const writerThreads = () => active?.connected ? Array.from(grants.values(), (grant) => grant.thread) : [];
+  const bridge = { writerGrant, writerThreads, ...threads, defaultAgent, providerChoice: choiceFor, start, activity, answer, control, models } satisfies AgentRuntime;
 
   return {
     bridge, ready, register,

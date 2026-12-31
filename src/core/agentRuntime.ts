@@ -11,6 +11,8 @@ export interface AgentRuntime {
 
   /** Private runtime attestation, separate from identifiers reported by a caller. */
   writerGrant?(token: string): { thread: ThreadId; run: string } | null;
+  /** The threads the runtime has given a writer's credential, which it does as each writer's turn begins. One may have stopped since. */
+  writerThreads?(): readonly ThreadId[];
   start(input: StartInput): Promise<StartResult>;
   send(thread: ThreadId, message: string): Promise<SendResult>;
   status(thread: ThreadId): Promise<StatusResult>;

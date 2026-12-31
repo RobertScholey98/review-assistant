@@ -522,9 +522,11 @@ export class Reviews {
   /**
    * Whether stopping now would cut off an agent or a test run, or may. The host asks before it stops, and before it
    * exits for want of anything to do. Work counts from the moment it is accepted until its run has ended and been read.
-   * A session that may be at work with nothing to show it counts for a time: for an hour after a start or a message
-   * whose reply was lost, or after the readings gave up on a stopped session that holds no checkout, and for a setup
-   * suggestion's five minutes after its start failed that way.
+   * A session that may be at work with nothing to show it counts until the runtime says that nothing runs in it and
+   * nothing will: a stopped session the readings gave up on that holds no checkout, a session a message may have
+   * reached, and a writer the runtime has after a start whose reply was lost. What can't be asked about yet counts by
+   * the time alone: such a start for ten minutes, such a message until its run shows or ten minutes pass, and a setup
+   * suggestion that failed while its run may go on until its five minutes are up.
    * An assignment that waits in the queue or on the user doesn't count, since it is stored and goes on at the next
    * start. A running application doesn't either. Nothing counts once the service has closed.
    */

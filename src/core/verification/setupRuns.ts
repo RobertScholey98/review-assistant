@@ -36,7 +36,10 @@ export class SetupRuns {
   readonly #host: SetupRunsHost;
   /** The last run of each checkout, by its folder. */
   readonly #jobs = new Map<string, Job>();
-  /** When the last run began whose start failed without saying whether the runtime took it. It may be at work, and nothing can stop it. */
+  /**
+   * When the last run began that failed here while it may be at work in the runtime, with nothing here to stop it: its
+   * start didn't say whether the runtime took it or named no run, or the runtime may start its failed run again.
+   */
   #unsure: number | null = null;
 
   constructor(host: SetupRunsHost) {
@@ -74,8 +77,9 @@ export class SetupRuns {
   }
 
   /**
-   * Whether a run is still at work, or may be: one whose start failed without saying whether it got through counts
-   * until its limit as well. One past its limit is over, though nothing has asked for its answer since to say so.
+   * Whether a run is still at work, or may be. One that failed here while the runtime may still run it counts until its
+   * limit as well: its start didn't say whether it got through or named no run, or its run failed and the runtime may
+   * start that again. One past its limit is over, though nothing has asked for its answer since to say so.
    */
   active(): boolean {
     const now = this.#host.now();
@@ -111,14 +115,20 @@ export class SetupRuns {
     const started = await this.#host.bridge.start({ agent: job.agent, cwd: job.folder, worktree: null, title: "Suggest project setup", message })
       .catch((e: unknown): StartResult => ({ kind: "failed", error: reason(e) }));
     if (started.kind === "failed") {
-      // Kept apart from the job, which the next run in its folder replaces.
-      if (!neverSent(started.error)) this.#unsure = Math.max(this.#unsure ?? 0, job.began);
+      if (!neverSent(started.error)) this.#mayGoOn(job);
       return this.#failed(job, started.error);
     }
     const session = started.run ? { thread: started.thread, run: started.run } : null;
+    // A run with no name can't be asked for its answer, and can't be stopped either.
+    if (!session) this.#mayGoOn(job);
     if (!this.#awaited(job)) return session ? this.#stop(session) : undefined;
     if (!session) return this.#failed(job, "the runtime didn't name its run.");
     job.session = session;
+  }
+
+  /** The job fails here while its run may be at work in the runtime. Kept apart from the job, which the next run in its folder replaces. */
+  #mayGoOn(job: Job): void {
+    this.#unsure = Math.max(this.#unsure ?? 0, job.began);
   }
 
   async #collect(job: Job, { thread, run }: NonNullable<Job["session"]>): Promise<void> {
@@ -127,7 +137,10 @@ export class SetupRuns {
     if (!this.#awaited(job)) return;
     if (answer?.ok === false && answer.error.code !== "unavailable") return this.#failed(job, answer.error.message);
     if (answer?.ok && answer.data) {
-      if (answer.data.kind === "failed") return this.#failed(job, answer.data.error);
+      if (answer.data.kind === "failed") {
+        if (answer.data.mayResume) this.#mayGoOn(job);
+        return this.#failed(job, answer.data.error);
+      }
       const parsed = parseSetup(answer.data.text);
       job.state = parsed.ok ? { kind: "ready", suggestion: parsed.data } : { kind: "failed", error: parsed.error.message };
       return;
