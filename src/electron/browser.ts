@@ -2,6 +2,7 @@ import { app, ipcMain, session, shell, type BrowserWindow, type NavigationEntry,
 import { guestKeyAction, guestMayLoad, guestMayOpen, guestRequestBlocked, isBrowserPartition, type PageNotice } from "../core/browser/browser";
 import { keepHistories, returningToken, type PageHistory, type PagePast } from "../core/browser/history";
 import { pageContextMenu } from "./browserMenu";
+import { askedBy } from "./page";
 import { refusePrinting } from "./browserPrint";
 
 /** Each project's session, hardened once, before the first page in it exists. A guest in any other is closed. */
@@ -19,13 +20,17 @@ const NOTED_MS = 7_000;
  * Only `main` runs the app, so it alone is told of anything and asks for anything, wherever the pane stands. Every
  * window of the app can hold the pane, and what this returns puts one window's guests under these rules.
  */
-export function registerBrowser(main: BrowserWindow, origin: string): (window: BrowserWindow) => void {
+export function registerBrowser(main: BrowserWindow, origin: () => string): (window: BrowserWindow) => void {
   const host = main.webContents;
   const guests = new Set<WebContents>();
   const reloads = new WeakMap<WebContents, (fresh: boolean) => void>();
-  const histories = keepHistories<NavigationEntry>(origin);
-  // No page asks for a history that the app's own page left behind when it went.
-  host.on("did-navigate", () => histories.forget());
+  let histories = keepHistories<NavigationEntry>(origin());
+  // No page asks for a history that the app's own page left behind when it went. Core holds one origin, and the new
+  // page can be on another.
+  host.on("did-navigate", () => {
+    histories.forget();
+    histories = keepHistories(origin());
+  });
   const mac = process.platform === "darwin";
   const tell = (channel: string, ...args: unknown[]) => { if (!host.isDestroyed()) host.send(channel, ...args); };
 
@@ -65,7 +70,7 @@ export function registerBrowser(main: BrowserWindow, origin: string): (window: B
       const partition: unknown = params.partition;
       const token = returningToken(src);
       returning = null;
-      if (!isBrowserPartition(partition) || (src !== "" && src !== "about:blank" && token === null && !guestMayOpen(src, origin))) {
+      if (!isBrowserPartition(partition) || (src !== "" && src !== "about:blank" && token === null && !guestMayOpen(src, origin()))) {
         event.preventDefault();
         return;
       }
@@ -158,8 +163,7 @@ export function registerBrowser(main: BrowserWindow, origin: string): (window: B
     });
   };
 
-  const trusted = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
-    event.sender === host && event.senderFrame === host.mainFrame && safeOrigin(event.senderFrame?.url ?? "") === origin;
+  const trusted = askedBy(host, origin);
   const guestOf = (id: unknown) => [...guests].find((guest) => guest.id === id && !guest.isDestroyed()) ?? null;
 
   ipcMain.handle("browser:devtools", (event, id: unknown) => {
@@ -210,19 +214,11 @@ export function registerBrowser(main: BrowserWindow, origin: string): (window: B
     return image.isEmpty() ? null : new Uint8Array(image.toPNG());
   });
   ipcMain.handle("browser:external", (event, url: unknown) => {
-    if (!trusted(event) || typeof url !== "string" || !guestMayOpen(url, origin)) return false;
+    if (!trusted(event) || typeof url !== "string" || !guestMayOpen(url, origin())) return false;
     void shell.openExternal(url);
     return true;
   });
   return hostGuests;
-}
-
-function safeOrigin(url: string): string | null {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
 }
 
 const MAX_ADDRESS = 4096;
@@ -282,7 +278,7 @@ function stopFloods(guest: WebContents, notice: () => void): void {
 }
 
 /** The session a project's pages share. It grants nothing and reaches everything on the web except the app. */
-function hardenSession(guestSession: Session, origin: string, notice: (kind: PageNotice) => void): void {
+function hardenSession(guestSession: Session, origin: () => string, notice: (kind: PageNotice) => void): void {
   // A page under test gets no camera, microphone, location, notifications, clipboard read or anything else. The one
   // thing granted is writing plain text or markup to the clipboard, so a page's own Copy button works.
   const granted = (permission: string) => permission === "clipboard-sanitized-write";
@@ -291,7 +287,7 @@ function hardenSession(guestSession: Session, origin: string, notice: (kind: Pag
   guestSession.setDevicePermissionHandler(() => false);
   // Subresources, fetches, frames and sockets pass here too, so no request from the pane reaches the app's server.
   guestSession.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: guestRequestBlocked(details.url, origin) });
+    callback({ cancel: guestRequestBlocked(details.url, origin()) });
   });
   // The pane shows the web. A local file never loads in it, whoever asks.
   guestSession.protocol.handle("file", () => new Response(null, { status: 403 }));
@@ -303,9 +299,9 @@ function hardenSession(guestSession: Session, origin: string, notice: (kind: Pag
 }
 
 /** One page of the pane: where it may go, and what a new window from it does. */
-function hardenGuest(guest: WebContents, origin: string, notice: (kind: PageNotice) => void, openTab: (url: string, background: boolean) => void): void {
+function hardenGuest(guest: WebContents, origin: () => string, notice: (kind: PageNotice) => void, openTab: (url: string, background: boolean) => void): void {
   const stay = (event: { preventDefault(): void }, url: string) => {
-    if (url === "about:blank" || guestMayOpen(url, origin)) return;
+    if (url === "about:blank" || guestMayOpen(url, origin())) return;
     event.preventDefault();
     notice("blocked");
   };
@@ -315,7 +311,7 @@ function hardenGuest(guest: WebContents, origin: string, notice: (kind: PageNoti
   // starts. Chromium's own error page is what a failed load shows under the pane's message.
   guest.on("did-start-navigation", (event) => {
     if (!event.isMainFrame || event.isSameDocument || event.url === "about:blank" || event.url.startsWith("chrome-error://")) return;
-    if (!guestMayOpen(event.url, origin)) {
+    if (!guestMayOpen(event.url, origin())) {
       // Stopping inside the notification itself brings Electron down, so it waits for the next turn.
       setImmediate(() => { if (!guest.isDestroyed()) guest.stop(); });
       notice("blocked");
@@ -324,7 +320,7 @@ function hardenGuest(guest: WebContents, origin: string, notice: (kind: PageNoti
   guest.on("will-frame-navigate", (event) => {
     // Electron asks here first, and a navigation refused here never reaches will-navigate.
     if (event.isMainFrame) return stay(event, event.url);
-    if (event.url !== "about:blank" && event.url !== "about:srcdoc" && !guestMayLoad(event.url, origin) && !/^(?:data|blob):/.test(event.url)) event.preventDefault();
+    if (event.url !== "about:blank" && event.url !== "about:srcdoc" && !guestMayLoad(event.url, origin()) && !/^(?:data|blob):/.test(event.url)) event.preventDefault();
   });
   // No page opens a window. A web address that asked for one opens as a tab of the pane; any other scheme (mailto,
   // file, a custom protocol) is dropped rather than handed to the system.
@@ -332,7 +328,7 @@ function hardenGuest(guest: WebContents, origin: string, notice: (kind: PageNoti
   let opened = 0;
   guest.setWindowOpenHandler(({ url, disposition }) => {
     const now = Date.now();
-    if (url.length > MAX_ADDRESS || !guestMayOpen(url, origin)) notice("blocked");
+    if (url.length > MAX_ADDRESS || !guestMayOpen(url, origin())) notice("blocked");
     else if (now - opened < POPUP_GAP_MS) notice("windows");
     else {
       opened = now;

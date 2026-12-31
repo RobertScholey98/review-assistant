@@ -1,10 +1,11 @@
-import { useContext, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Copy, MessageSquare, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Hint } from "@/components/ui/tooltip";
 import { Textarea } from "@/components/ui/textarea";
+import { onDesktopClose } from "../closing";
 import type { ChainAnchor, ItemAnchor, ReviewView } from "../../core/types";
 import type { Seen } from "../../core/learning/types";
 import { cn } from "cn";
@@ -148,6 +149,9 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   const remove = !!notes[index] && !value.trim();
   const legacy = !!notes[index] && !note.seen;
   const canSave = reading?.ready && !busy && dirty && (remove || !!value.trim());
+  // Until they are saved these words are nowhere but here, so closing the app asks first. A save under way answers for them.
+  const saving = useRef<Promise<boolean> | null>(null);
+  useEffect(() => onDesktopClose(async () => (await saving.current) ?? !dirty), [dirty]);
   const save = async () => {
     if (!canSave) return;
     if ((reading.notes.get(item) ?? "") !== previous) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
@@ -155,9 +159,13 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
     try {
-      if (await reading.save(mark)) close();
+      saving.current = reading.save(mark);
+      if (await saving.current) close();
       else fail("Couldn’t save. Your edits are still here. Check for changes in another window.");
-    } finally { setBusy(false); }
+    } finally {
+      saving.current = null;
+      setBusy(false);
+    }
   };
   const select = (i: number) => {
     choose(i);

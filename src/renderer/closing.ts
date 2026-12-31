@@ -1,7 +1,7 @@
 import { PREPARE_CLOSE } from "../core/types";
 
-/** The desktop host waits for these local saves before stopping the server. Ordinary
- * browser reloads still use pagehide. No server token or document content crosses here. */
+/** The desktop app waits for these local saves before it quits or loads the page again. The server runs on in its own
+ * process either way. Ordinary browser reloads still use pagehide. No server token or document content crosses here. */
 export function onDesktopClose(save: () => Promise<void | boolean>) {
   const wait = (event: Event) => {
     const writes = (event as CustomEvent<unknown>).detail;
