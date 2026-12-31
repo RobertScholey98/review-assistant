@@ -23,6 +23,7 @@ import { fail, ok, type ChainN, type Result, type ReviewId, type ReviewSummary }
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
 import type { Origin } from "../sync/client";
+import type { ActionKept } from "../sync/operations";
 
 type Host = {
   readonly coverage: Pick<Coverage, "approve">;
@@ -164,7 +165,10 @@ export class ReviewFixes {
     if (!await this.#reads.stillCurrent(review, project, live, true))
       return fail("invalid_action", "The review changed while you were accepting this fix. Check the latest version.");
     const at = this.#ctx.at();
-    const saved = this.#ctx.store.transaction(() => {
+    const answer: FixAccepted = { chain: n, item: row.id, restored: reason === null, ...(reason !== null && { reason }) };
+    // The decisions, the mark on the operation's row and what this answers land together. A host that dies after them
+    // has the answer in the row, and the same request sent again is answered and stores nothing.
+    const saved = this.#ctx.store.effect(origin, () => {
       const itemThreads = this.#ctx.store.threads(id).filter(t => t.item === row.id);
       if (JSON.stringify(itemThreads) !== JSON.stringify(read.data.itemThreads) ||
           reviewRequests(this.#ctx.store, id).version !== read.data.requests.version ||
@@ -180,10 +184,10 @@ export class ReviewFixes {
       this.#ctx.store.decisions.record(id, git, at, { ...evidence.decision, ...(prior?.confirmed && { confirmed: prior.confirmed }) }, { read: shown, origin });
       for (const file of evidence.files) this.#ctx.store.decisions.record(id, git, at, file, { read: { ...shown, hash: file.fingerprint }, origin });
       return true;
-    });
+    }, (): ActionKept => ({ fixAccepted: answer }));
     if (!saved) return fail("invalid_action", "The review changed. Inspect the fix again.");
     this.#ctx.changed(id);
     await this.#ctx.pins.hold(id);
-    return ok({ chain: n, item: row.id, restored: reason === null, ...(reason !== null && { reason }) });
+    return ok(answer);
   }
 }

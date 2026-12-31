@@ -5,7 +5,7 @@ import { converse, type CommentIntent } from "./conversation";
 import type { Api } from "../api";
 import { deliveryFor, type Refusal } from "./commentDelivery";
 import { addedLine, pressWords, startedLine, chainSection, roundBlocked, type ChainLayout, type Press } from "../chainPage";
-import { failedTitle, type Notice } from "../notice";
+import { failedTitle, MADE_TITLE, type Notice } from "../notice";
 import { plainHeading } from "../sections";
 import type { Act } from "../api";
 
@@ -76,7 +76,12 @@ export type ChainHost = {
 export async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Submission): Promise<{ readonly refused: Refusal } | { readonly chain: ChainN }> {
   if (typeof as !== "string") return converse(host, about, text, as);
   const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
-  if (!result.ok) return { refused: { title: failedTitle(pressWords(as).start), why: result.error.message } };
+  if (!result.ok) {
+    if (result.error.code !== "applied") return { refused: { title: failedTitle(pressWords(as).start), why: result.error.message } };
+    // The chain was started, and the answer names no chain to go to. The box says so, and the review is read for it.
+    host.refresh();
+    return { refused: { title: MADE_TITLE, why: result.error.message } };
+  }
   host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? plainHeading(chainSection(about), host.sections, host.story) : null, host.layout()));
   host.refresh();
   return { chain: result.data.chain };

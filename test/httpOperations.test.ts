@@ -44,12 +44,17 @@ async function approval(ctx: Ctx, id: ReviewId, item: ItemId) {
   return { kind: "approve", item, expected: row.decisionToken, ...(row.reviewCheck && { confirmed: row.reviewCheck.token }), advance: true };
 }
 
-/** Sends one write twice under one ID and says what both answered, which must be the same success. */
+/**
+ * Sends one write twice under one ID and says what the first answered. Both must be the same success, but for the quick
+ * undo of an approval, which only the first answer offers.
+ */
 async function twice<T>(ctx: Ctx, method: "POST" | "DELETE", path: string, body: unknown, operation: string): Promise<T> {
   const first = await send<T>(ctx, method, path, body, operation);
   const again = await send<T>(ctx, method, path, body, operation);
   expect(first.status, JSON.stringify(first.result)).toBe(200);
-  expect(again).toEqual(first);
+  const answered = data(first);
+  const replayed = typeof answered === "object" && answered !== null && "justApproved" in answered ? { ...answered, justApproved: undefined } : answered;
+  expect(again).toEqual({ status: 200, result: { ok: true, data: replayed } });
   expect(operations(ctx).find((row) => row.operation === operation)).toMatchObject({ client: "desktop", method, path, state: "done" });
   return data(first);
 }
@@ -74,7 +79,7 @@ describe("the table of writes", () => {
 });
 
 describe("a write sent again with the same ID", () => {
-  it("approves once, and gives the first answer again with what only that answer says", async () => {
+  it("approves once, and answers again with the view and without the quick undo", async () => {
     let ctx = await setup();
     const id = await seeded(ctx);
     const body = await approval(ctx, id, ITEM);
@@ -86,21 +91,24 @@ describe("a write sent again with the same ID", () => {
     // What the first request expected is behind now, so a second run of it would be refused.
     expect(approved.justApproved?.expected).not.toBe(body.expected);
 
-    expect(await send<ReviewView>(ctx, "POST", actions(id), body, ID)).toEqual(first);
+    // Only the first answer offers the quick undo, which the process that made the approval alone can do.
+    const { justApproved: _, ...shown } = approved;
+    const again = { status: 200, result: { ok: true, data: shown } };
+    expect(await send<ReviewView>(ctx, "POST", actions(id), body, ID)).toEqual(again);
     // The same body with its keys in another order is the same request.
-    expect(await send<ReviewView>(ctx, "POST", actions(id), Object.fromEntries(Object.entries(body).reverse()), ID)).toEqual(first);
+    expect(await send<ReviewView>(ctx, "POST", actions(id), Object.fromEntries(Object.entries(body).reverse()), ID)).toEqual(again);
     expect(itemDecisions(ctx)).toEqual([{ subject: ITEM, approved: 1 }]);
 
     // The row says who asked for what and how it ended. It holds no view and nothing of the body but its kind.
     const [row] = operations(ctx);
     expect(row).toMatchObject({ client: "desktop", operation: ID, method: "POST", path: actions(id), kind: "approve", state: "done" });
-    expect(JSON.parse(String(row!.outcome_json))).toEqual({ ok: true, kept: { justApproved: approved.justApproved } });
+    expect(JSON.parse(String(row!.outcome_json))).toEqual({ ok: true });
     expect(operations(ctx)).toHaveLength(1);
 
     // The next host answers the same from the row.
     ctx = await restarted(ctx);
     const later = data(await send<ReviewView>(ctx, "POST", actions(id), body, ID));
-    expect(later.justApproved).toEqual(approved.justApproved);
+    expect(later.justApproved).toBeUndefined();
     expect(later.items.find((row) => row.id === ITEM)?.approval.state).toBe("approved");
     expect(itemDecisions(ctx)).toEqual([{ subject: ITEM, approved: 1 }]);
   });
@@ -214,7 +222,7 @@ describe("the header", () => {
     expect((await send(ctx, "POST", actions(id), { ...split, kind: "part" }, undefined)).status).toBe(400);
 
     // A send. Its receipt comes back with the first answer and with the replay, whose view is the review as it is by
-    // then, with the planning the send started.
+    // then, with the planning the send started. The row keeps none of it: the receipt is read from the review's own.
     const batchToken = (await view(ctx, id)).batchToken;
     const sent = data(await send<ReviewView>(ctx, "POST", actions(id), { kind: "send_round", batchToken }, "send-0001"));
     expect(sent.receipt).toMatchObject({ operation: "send-0001" });
@@ -225,7 +233,7 @@ describe("the header", () => {
     expect(receipts(ctx)).toEqual(["converse-1", "part-0001", "send-0001"]);
     expect(rows(ctx, "SELECT operation FROM accepted_send")).toEqual([{ operation: "send-0001" }]);
     expect(operations(ctx).map((row) => [row.operation, row.kind])).toEqual([["converse-1", null], ["part-0001", "part"], ["send-0001", "send_round"]]);
-    expect(JSON.parse(String(operations(ctx)[2]!.outcome_json))).toEqual({ ok: true, kept: { receipt: sent.receipt } });
+    expect(JSON.parse(String(operations(ctx)[2]!.outcome_json))).toEqual({ ok: true });
     await ctx.server.service.idle();
   });
 });
@@ -382,5 +390,47 @@ describe("a row a dead host left", () => {
     expect(data(await send(ctx, "POST", `${base(id)}/workspace`, mark, "mark-read"))).toEqual({ kind: "read", item: ITEM, value: false });
     expect(itemDecisions(ctx)).toEqual([{ subject: ITEM, approved: 1 }]);
     expect(operations(ctx).map((row) => [row.operation, row.state, row.outcome_json])).toEqual(expect.arrayContaining([[SECOND, "done", '{"ok":true}'], ["mark-read", "done", '{"ok":true}']]));
+  });
+});
+
+describe("the writes this host is running", () => {
+  /** A read by the window's token, and the IDs its answer says are still running. */
+  async function running(ctx: Ctx, path: string): Promise<string | null> {
+    const res = await fetch(`${ctx.url}${path}`, { headers: { authorization: `Bearer ${ctx.server.uiToken}` } });
+    expect(res.status).toBe(200);
+    await res.arrayBuffer();
+    return res.headers.get("x-review-running");
+  }
+
+  it("are named on every answer to the window while they run, and no longer once they have ended", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const id = await seeded(ctx);
+    // Setting the refs asks git about them before it writes, in a reading of its own that no view waits on.
+    const body = { kind: "set_refs", base: "main", tip: "feature" };
+    expect(await running(ctx, base(id))).toBeNull();
+
+    const held = reader.holdNext();
+    const first = send<ReviewView>(ctx, "POST", actions(id), body, ID);
+    await held.asked;
+    expect(await running(ctx, base(id))).toBe(ID);
+    expect(await running(ctx, "/v1/ui/prefs")).toBe(ID);
+    // A write names the ones that were running when it came, which its own is not.
+    const saved = await fetch(`${ctx.url}/v1/ui/prefs`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ctx.server.uiToken}`, "content-type": "application/json", "x-review-operation": SECOND },
+      body: JSON.stringify({ inOrder: false }),
+    });
+    expect([saved.status, saved.headers.get("x-review-running")]).toEqual([200, ID]);
+    // A write with no ID is none a page could be waiting on.
+    const unnamed = send(ctx, "POST", actions(id), { kind: "rename", title: "Another title" });
+
+    held.letGo();
+    expect((await first).status).toBe(200);
+    expect((await unnamed).status).toBe(200);
+    expect(await running(ctx, base(id))).toBeNull();
+    // The agent's token is told nothing of the window's writes.
+    const agent = await fetch(`${ctx.url}/v1/agent/reviews/${id}/context`, { headers: { authorization: `Bearer ${ctx.agentToken}` } });
+    expect(agent.headers.get("x-review-running")).toBeNull();
   });
 });

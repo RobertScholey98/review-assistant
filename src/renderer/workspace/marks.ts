@@ -1,6 +1,6 @@
 import type { ItemId, Result, ReviewId, ReviewView, WorkspaceMark } from "../../core/types";
 import { answered, type Api } from "../api";
-import { confirming, NO_ANSWER, noAnswer } from "../closing";
+import { confirming, made, NO_ANSWER, noAnswer } from "../closing";
 import type { Notice } from "../notice";
 
 type Marks = ReadonlyMap<string, WorkspaceMark>;
@@ -148,11 +148,18 @@ export class ReviewMarks {
       else this.#writing.delete(key);
       const overtaken = left <= 0 && this.#overtaken.delete(key);
       if (left <= 0 && this.#skipped.delete(key)) this.reload();
-      if (r.ok) removals.delete(ask);
+      if (made(r)) removals.delete(ask);
       else if (removes(mark) && noAnswer(r)) removals.add(ask);
       if (!r.ok) {
-        this.#notify({ review: this.#id, title: "Couldn't save your review progress", detail: r.error.message });
-        return false;
+        if (r.error.code !== "applied") {
+          this.#notify({ review: this.#id, title: "Couldn't save your review progress", detail: r.error.message });
+          return false;
+        }
+        // Saved, and the server could not read the mark back to answer with it. What is shown stays as it was until the
+        // saved marks are read, and the review too for a file, which the review speaks for.
+        this.reload();
+        if (overtaken || mark.kind === "file") this.#refreshReview();
+        return true;
       }
       const marks = new Map(this.#state.marks).set(key, r.data);
       if (r.data.kind === "file" && !r.data.value.length) marks.delete(key);

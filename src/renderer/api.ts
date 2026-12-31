@@ -4,7 +4,7 @@ import type { LearnAction, LearnN } from "../core/learning/types";
 import type { VerificationAction } from "../core/verification/types";
 import type { BlobHash, ChainN, ItemId, Result, ReviewId, ThreadN, UserAction } from "../core/types";
 import type { TopicQuery } from "../core/requests/topics";
-import { confirming, NO_ANSWER } from "./closing";
+import { confirming, NO_ANSWER, noAnswer } from "./closing";
 import { eventReader } from "./eventReader";
 
 type Client = ReturnType<typeof createApi>;
@@ -102,8 +102,20 @@ export function writeKey({ method, path, body }: Pick<RequestFor<"ui", unknown>,
 
 /** The header that carries a write's operation ID. The host applies a write with an ID once, however often it arrives. */
 const OPERATION = "x-review-operation";
+/**
+ * The header in which the host names the writes of this client that it was still running when it took a request: their
+ * operation IDs with commas between, or `*` for more than it lists. Without the header it was running none.
+ */
+const RUNNING = "x-review-running";
 /** How many paths keep the ID of their last write at a time. Past that the one written to longest ago loses it. */
 const KEPT = 200;
+
+/**
+ * The last write sent to a path. `exact` is its method, path and whole body, and `out` how many requests carry its ID
+ * and have not ended. `lapsed` is null until the last of them ends unanswered, and then says when, in the order of
+ * `lapses`.
+ */
+type LastWrite = { readonly exact: string; readonly operation: string; out: number; lapsed: number | null };
 
 /**
  * `token` is read for every request, so one that changes under an open page is used from the next request on. Nothing
@@ -113,21 +125,56 @@ export function createApi(token: () => string) {
   const headers = () => ({ authorization: `Bearer ${token()}`, "content-type": "application/json" });
   const blobs = new Map<BlobHash, Promise<string | null>>();
   /**
-   * The last write sent to each path and the ID it went out with, until the host answers it. `exact` is its method, path
-   * and whole body. Nothing else in the renderer can read an ID.
+   * The last write sent to each path and the ID it went out with, until the host answers it or the page has read its
+   * review afresh. Nothing else in the renderer can read an ID.
    */
-  const operations = new Map<string, { readonly exact: string; readonly operation: string }>();
+  const operations = new Map<string, LastWrite>();
+  /** How many times a write has gone unanswered. A read notes it as it begins, to tell which writes went before it. */
+  let lapses = 0;
   const { events, watched } = eventReader(headers);
 
-  async function call<T>({ method, path, body }: RequestFor<"ui", T>, keepalive = false, operation?: string, signal?: AbortSignal): Promise<Result<T>> {
+  /** One request and what the host answered. `running` is what its answer said of the writes it was still running, or null. */
+  async function exchange<T>(
+    { method, path, body }: RequestFor<"ui", T>, keepalive = false, operation?: string, signal?: AbortSignal,
+  ): Promise<{ readonly result: Result<T>; readonly running: string | null }> {
     try {
       const data = body === undefined ? undefined : JSON.stringify(body);
       const sent = operation === undefined ? headers() : { ...headers(), [OPERATION]: operation };
       const res = await fetch(path, { method, headers: sent, body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000, signal });
-      return (await res.json()) as Result<T>;
+      const running = res.headers.get(RUNNING);
+      return { result: (await res.json()) as Result<T>, running };
     } catch {
-      return NO_ANSWER;
+      return { result: NO_ANSWER, running: null };
     }
+  }
+
+  async function call<T>(request: RequestFor<"ui", T>, keepalive = false, operation?: string, signal?: AbortSignal): Promise<Result<T>> {
+    return (await exchange(request, keepalive, operation, signal)).result;
+  }
+
+  /**
+   * A read that answers a whole review: its view, or the look at git, which answers with the view. Once the host has
+   * answered one, the page shows what the host holds of that review. So it ends the wait of every write under the
+   * review that had gone unanswered before the read began: see `once`. A read already under way when a write went
+   * unanswered may have been taken by the host before the write reached it, and ends nothing.
+   *
+   * It leaves a write the host says it is still running, which may be made after this read. It leaves a mark too. A
+   * mark's body says what the user saw, so one decided on what the page shows now is another request already. The same
+   * mark made again is the user's own words, and under a new ID the host would refuse them as a conflict with themselves.
+   */
+  async function whole<T>(id: ReviewId, request: RequestFor<"ui", T>, signal?: AbortSignal): Promise<Result<T>> {
+    const began = lapses;
+    const { result, running } = await exchange(request, false, undefined, signal);
+    // An answer that is no result at all is not the host's.
+    if ((result as Result<T> | null)?.ok !== true || running?.trim() === "*") return result;
+    const named = new Set(running?.split(",").map((one) => one.trim()));
+    const root = ui.view(id).path;
+    const marks = ui.workspace(id).path;
+    for (const [path, held] of operations) {
+      if (held.lapsed === null || held.lapsed > began || named.has(held.operation)) continue;
+      if (path === root || (path.startsWith(root + "/") && path !== marks)) operations.delete(path);
+    }
+    return result;
   }
 
   /**
@@ -143,6 +190,12 @@ export function createApi(token: () => string) {
    * ran nothing. Another write to the same path, answered or not, also ends it: an approval made again after it was
    * undone is a write the user means, and the first one's ID would have the host apply nothing.
    *
+   * An unanswered write under a review keeps its ID only until the page has read that review afresh, which `whole`
+   * says when. Until then the user cannot have seen what became of it, so the same request is a retry. After that the
+   * page shows what the host holds, and the same request is something the user asks for anew on what they see: a Sync
+   * whose round has ended asks for another round, and the old ID would have the host answer the old one and start
+   * nothing. A mark, and a write to a path under no review, keep the ID until an answer or another write.
+   *
    * A body that names its own `operation` is sent as it is. Its ID is kept across attempts whose bodies differ, which
    * the host allows for an ID in the body and refuses for one in the header.
    */
@@ -155,21 +208,30 @@ export function createApi(token: () => string) {
     }
     const exact = `${method} ${path} ${JSON.stringify(body)}`;
     const before = operations.get(path);
-    const operation = before?.exact === exact ? before.operation : crypto.randomUUID();
+    const held: LastWrite = before?.exact === exact ? before : { exact, operation: crypto.randomUUID(), out: 0, lapsed: null };
+    // Under way again, so no read says what became of it until this request ends too.
+    held.out++;
+    held.lapsed = null;
     // Put last again, so that the first in the map is the path written to longest ago.
     operations.delete(path);
-    operations.set(path, { exact, operation });
+    operations.set(path, held);
     for (const oldest of operations.keys()) {
       if (operations.size <= KEPT) break;
       operations.delete(oldest);
     }
-    const answer = call(request, false, operation, signal);
-    // An answer that is no result at all is not the host's. Reading it throws, and the ID stays.
+    const answer = call(request, false, held.operation, signal);
     void answer.then((result) => {
-      if (result === NO_ANSWER || (!result.ok && result.error.code === "unauthorized")) return;
+      held.out--;
+      let answered = false;
+      // An answer that is no result at all is not the host's. Reading it throws, and it counts as none.
+      try {
+        answered = !noAnswer(result);
+      } catch {}
       // The path may hold a later write by now, with an ID of its own.
-      if (operations.get(path)?.operation === operation) operations.delete(path);
-    }).catch(() => {});
+      if (operations.get(path) !== held) return;
+      if (answered) operations.delete(path);
+      else if (held.out === 0) held.lapsed = ++lapses;
+    });
     return answer;
   }
 
@@ -208,9 +270,12 @@ export function createApi(token: () => string) {
    * A request that others wait behind. One that is never answered would hold them up for good, so it fails in the end.
    * The next one to the same route then gets twice as long, or one that is only slow would be given up each time.
    * `mine` says which of them is a write the user made. That one goes out with an operation ID, and one that was given
-   * up keeps its ID, so the host applies it once when it is made again.
+   * up keeps its ID, so the host applies it once when it is made again. `review` is given for a read that answers a
+   * whole review, and names the review.
    */
-  function limited<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>, mine: (...args: NoInfer<Args>) => boolean = () => false) {
+  function limited<Args extends unknown[], T>(
+    build: (...args: Args) => RequestFor<"ui", T>, mine: (...args: NoInfer<Args>) => boolean = () => false, review?: (...args: NoInfer<Args>) => ReviewId,
+  ) {
     let limit = LIMIT_MS;
     return async (...args: Args): Promise<Result<T>> => {
       const ms = limit;
@@ -221,7 +286,8 @@ export function createApi(token: () => string) {
       }, ms);
       try {
         const request = build(...args);
-        return await (mine(...args) ? once(request, end.signal) : call(request, false, undefined, end.signal));
+        if (mine(...args)) return await once(request, end.signal);
+        return await (review ? whole(review(...args), request, end.signal) : call(request, false, undefined, end.signal));
       } finally {
         clearTimeout(timer);
       }
@@ -229,18 +295,22 @@ export function createApi(token: () => string) {
   }
 
   /** A read that an event makes the page do. The stream reader hears when it fails, and has everything read again. */
-  function read<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>) {
-    return watched(limited(build));
+  function read<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>, review?: (...args: NoInfer<Args>) => ReviewId) {
+    return watched(limited(build, undefined, review));
   }
 
   /**
    * A write the user made. A close waits for its answer, and asks when the write failed meanwhile or was never answered.
-   * `mine` leaves out what shares the route and isn't one: a read, or what the app sends by itself.
+   * `mine` leaves out what shares the route and isn't one: a read, or what the app sends by itself. `review` is given
+   * when what is left out answers a whole review, and names the review.
    */
-  function own<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>, mine: (...args: NoInfer<Args>) => boolean = () => true) {
+  function own<Args extends unknown[], T>(
+    build: (...args: Args) => RequestFor<"ui", T>, mine: (...args: NoInfer<Args>) => boolean = () => true, review?: (...args: NoInfer<Args>) => ReviewId,
+  ) {
     return (...args: Args) => {
       const request = build(...args);
-      return mine(...args) ? confirming(writeKey(request), once(request)) : call(request);
+      if (mine(...args)) return confirming(writeKey(request), once(request));
+      return review ? whole(review(...args), request) : call(request);
     };
   }
 
@@ -288,7 +358,7 @@ export function createApi(token: () => string) {
     revert: own(ui.revert),
     reassess: own((id: ReviewId, token: string, reopen: readonly ItemId[]) => ui.reassess(id, { token, reopen })),
     newReview: own(ui.newReview),
-    view: read(ui.view),
+    view: read(ui.view, (id) => id),
     item: read(ui.item),
     workspace: read(ui.workspace),
     coordinate: own(ui.coordinate),
@@ -307,8 +377,8 @@ export function createApi(token: () => string) {
     diff: (id: ReviewId, path: string, thread?: ThreadN, full?: boolean) =>
       call(ui.diff(id, { path, thread, context: full ? "file" : undefined })),
     openEditor: bind(ui.openEditor),
-    // The app looks at git by itself, with the same action as the button that asks it to.
-    act: own(ui.act, (_id, action) => action.kind !== "check"),
+    // The app looks at git by itself, with the same action as the button that asks it to. It answers with the view.
+    act: own(ui.act, (_id, action) => action.kind !== "check", (id, _action) => id),
     startChain: own(ui.startChain),
     startAsk: own(ui.startAsk),
     deleteReview: own(ui.deleteReview),

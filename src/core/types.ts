@@ -149,6 +149,12 @@ export type FailureCode =
   | "git_unavailable"
   /** A decision was refused because what the user read has moved since. Nothing was decided. */
   | "stale"
+  /**
+   * The write was made, and the answer that would show it could not be given: what it changed could not be read
+   * afterwards, or the first answer was not kept. Nothing is wrong with the write. The client reads the current state.
+   * The same request sent again with its operation ID is answered from current state and writes nothing.
+   */
+  | "applied"
   | "unavailable"
   | "internal";
 
@@ -156,8 +162,12 @@ export type FailureCode =
  * What moved under a decision. When more than one did, the refusal names the first of them in this order: the item's
  * words were rewritten, the code changed, the same thing was decided from another window or device, or the item's
  * questions and code have to be checked again first.
+ *
+ * `read_again` is the one reason that says nothing moved. The token is the kind revdoc gave before decision tokens had
+ * parts, and it is that old token for the item exactly as it stands now. It came from a page that was loaded before
+ * revdoc was updated, and the item has to be read again in the updated one.
  */
-export type StaleReason = "item_rewritten" | "code_changed" | "decided_elsewhere" | "check_needed";
+export type StaleReason = "item_rewritten" | "code_changed" | "decided_elsewhere" | "check_needed" | "read_again";
 
 /**
  * A refused decision, with where things stand now, so a client can show what changed and ask again.

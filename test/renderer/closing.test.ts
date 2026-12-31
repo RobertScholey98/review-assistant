@@ -9,6 +9,7 @@ import type { Api } from "../../src/renderer/api";
 const done: Result<null> = { ok: true, data: null };
 const refused: Result<null> = { ok: false, error: { code: "invalid_action", message: "The item changed." } };
 const signedOut: Result<null> = { ok: false, error: { code: "unauthorized", message: "Wrong token." } };
+const applied: Result<null> = { ok: false, error: { code: "applied", message: "The change was made. Read the review again." } };
 
 function deferred<T>() {
   let complete!: (value: T) => void;
@@ -84,6 +85,25 @@ describe("a write the user made", () => {
     await ended(confirming("approve", Promise.resolve(refused)));
     expect(await close()).toBe(false);
     await ended(confirming("approve", Promise.resolve(done)));
+    expect(await close()).toBe(true);
+  });
+
+  it("counts one the server made and could not answer with as done", async () => {
+    const { confirming, close, made } = await page();
+    expect([done, applied, refused, signedOut].map(made)).toEqual([true, true, false, false]);
+    // It ends while the close waits, and there is nothing to ask about.
+    const write = deferred<Result<null>>();
+    void confirming("rename", write.promise);
+    const answer = close();
+    write.complete(applied);
+    expect(await answer).toBe(true);
+  });
+
+  it("takes the same request that the server made as the answer to one it never answered", async () => {
+    const { confirming, close, NO_ANSWER } = await page();
+    await ended(confirming("approve", Promise.resolve<Result<null>>(NO_ANSWER)));
+    expect(await close()).toBe(false);
+    await ended(confirming("approve", Promise.resolve(applied)));
     expect(await close()).toBe(true);
   });
 

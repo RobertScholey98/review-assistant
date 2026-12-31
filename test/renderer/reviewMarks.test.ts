@@ -12,6 +12,7 @@ const park = (value: boolean, item = pencil): WorkspaceMark => ({ kind: "park", 
 const ok = <T>(data: T): Result<T> => ({ ok: true, data });
 const gone: Result<never> = { ok: false, error: { code: "unavailable", message: "No answer." } };
 const refused: Result<never> = { ok: false, error: { code: "invalid_action", message: "The item changed." } };
+const applied: Result<never> = { ok: false, error: { code: "applied", message: "The mark was saved. Read the review again." } };
 const turn = () => new Promise<void>((done) => setTimeout(done, 0));
 
 /**
@@ -364,4 +365,43 @@ it("remembers a reminder's removal that had no answer until a write of that item
   expect(removalUnsettled(review, pencil)).toBe(false);
   expect(await send(removal, NO_ANSWER)).toBe(true);
   expect(await send(park(false))).toBe(false);
+});
+
+it("takes a mark the server saved and could not read back as saved, and reads the saved marks again", async () => {
+  const { marks, workspace, notify, refreshReview, answer, wrote, shown } = await opened([note("Old.")]);
+  const saved = marks.save(note("Mine."));
+  await wrote(applied);
+  expect(await saved).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+  // The answer brought no mark, so the one shown is the old one until the read answers.
+  expect(shown()).toEqual([note("Old.")]);
+  expect(workspace).toHaveBeenCalledTimes(2);
+  await answer([note("Mine.")]);
+  expect(shown()).toEqual([note("Mine.")]);
+  // A note is nothing the review speaks for.
+  expect(refreshReview).not.toHaveBeenCalled();
+  await turn();
+  expect(workspace).toHaveBeenCalledTimes(2);
+});
+
+it("has the review read again too when the mark it could not read back decides a file", async () => {
+  const { marks, workspace, notify, refreshReview, wrote } = await opened();
+  const saved = marks.save({ kind: "file", path: "src/a.ts", fingerprint: "f1", value: "all" });
+  await wrote(applied);
+  expect(await saved).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+  expect(workspace).toHaveBeenCalledTimes(2);
+  expect(refreshReview).toHaveBeenCalledTimes(1);
+});
+
+it("settles a reminder's removal with a mark the server saved and could not read back", async () => {
+  const { marks, wrote } = await opened([park(true)]);
+  const reminder = { reason: "later", text: "Ask first." } as const;
+  const removal: WorkspaceMark = { kind: "park", item: pencil, value: true, previous: reminder };
+  void marks.save(removal);
+  await wrote(NO_ANSWER);
+  expect(removalUnsettled(review, pencil)).toBe(true);
+  void marks.save(removal);
+  await wrote(applied);
+  expect(removalUnsettled(review, pencil)).toBe(false);
 });

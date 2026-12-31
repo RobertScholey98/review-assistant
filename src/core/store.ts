@@ -410,12 +410,15 @@ export class Store {
    * Runs `fn` in one transaction, as the write that a client's operation asked for. When `origin` names an operation and
    * `fn` made the write, the same transaction records that the operation was applied, so a host that dies before it
    * answers never applies it a second time. `fn` says it made no write by answering null, false or a refusal.
+   *
+   * `keep` says what a replay needs of the write's answer and could not read again. It is stored in the operation's row
+   * by the same transaction, so the host that comes after one that died there can still answer it.
    */
-  effect<T>(origin: Origin | undefined, fn: () => T): T {
+  effect<T>(origin: Origin | undefined, fn: () => T, keep?: (out: T) => unknown): T {
     return this.transaction(() => {
       const out = fn();
       const refused = typeof out === "object" && out !== null && "ok" in out && out.ok === false;
-      if (origin && out !== null && out !== false && !refused) this.operations.applied(origin);
+      if (origin && out !== null && out !== false && !refused) this.operations.applied(origin, keep?.(out));
       return out;
     });
   }

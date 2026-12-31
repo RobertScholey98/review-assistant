@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ok, fail, type ItemId, type ReviewId, type ReviewView, type Stale, type UserAction } from "../../src/core/types";
+import { answerNotice } from "../../src/renderer/notice";
 import { outdates, ReviewResponses } from "../../src/renderer/workspace/responses";
 
 const first = "first" as ReviewId;
@@ -94,5 +95,37 @@ describe("workspace response order", () => {
     expect(actions.map((action) => outdates(moved, action))).toEqual([true, true, true, true]);
     expect(actions.map((action) => outdates(refused.error, action))).toEqual([true, true, false, false]);
     expect(actions.map((action) => outdates(fail("git_unavailable", "No git").error, action))).toEqual([false, false, false, false]);
+  });
+
+  it("reads the review again after any change the server made and could not answer with, and says it was made", () => {
+    const applied = fail("applied", "The change was made. Read the review again.");
+    const actions: UserAction[] = [{ kind: "approve", item: "one" as ItemId }, { kind: "send_sync" }, { kind: "rename", title: "Pencils" }];
+    expect(actions.map((action) => outdates(applied.error, action))).toEqual([true, true, true]);
+    for (const action of actions) {
+      expect(answerNotice(action, applied.error, first)).toEqual({
+        review: first, title: "Done, but the review couldn't be read again", detail: "The change was made. Read the review again.", tone: "info",
+      });
+    }
+    // A refusal is headed by the step that failed, in a failure's tone, which is the one without a name.
+    expect(answerNotice({ kind: "send_sync" }, refused.error, first)).toEqual({ review: first, title: "Couldn't send the sync", detail: "Round could not be sent" });
+    expect(answerNotice({ kind: "settle", settled: false }, applied.error)).toEqual({
+      title: "Done, but the review couldn't be read again", detail: "The change was made. Read the review again.", tone: "info",
+    });
+  });
+
+  it("has no view to apply for such a change, and leaves the notice that says so", () => {
+    const applied = fail("applied", "The change was made. Read the review again.");
+    const order = new ReviewResponses(first);
+    const host = handlers();
+    expect(order.complete(order.issue(), applied, host)).toBeNull();
+    expect(host.refuse).toHaveBeenCalledExactlyOnceWith(applied.error);
+    expect(host.apply).not.toHaveBeenCalled();
+    expect(host.clearNotice).not.toHaveBeenCalled();
+    // A write begun before the notice does not take it away when it answers.
+    const earlier = new ReviewResponses(first);
+    const write = earlier.issue();
+    earlier.complete(earlier.issue(), applied, host);
+    earlier.complete(write, ok(view(first)), host);
+    expect(host.clearNotice).not.toHaveBeenCalled();
   });
 });

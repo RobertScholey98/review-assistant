@@ -147,18 +147,30 @@ A client can give a write an operation ID. The host applies a write with an ID o
 
 | The host has | It answers |
 | --- | --- |
-| No row for this client and ID | It runs the write and records the answer. |
-| A row with the same request, answered | The first answer again, a refusal included. Nothing runs. |
+| No row for this client and ID | It runs the write and records what the write did. |
+| A row with the same request, refused | The same refusal again. Nothing runs. |
+| A row with the same request, made | The answer again, built from the current state and from what the row kept. Nothing runs. See [What a replay answers](#what-a-replay-answers). |
 | A row with another request | `invalid_action`, status 409, at once. Nothing runs. |
 | A row with the same request, still running in this process | It waits for the first and gives the same answer. |
 | A row that a host left unfinished when it died | By the kind of write, below. |
 
-One ID gets one answer. A client that wants to try again after a refusal makes a new ID. A handler that throws is recorded as the `internal` failure the listener answers.
+One ID gets one outcome. A client that wants to try again after a refusal makes a new ID. A handler that throws is recorded as the `internal` failure the listener answers.
 
 Two cases leave a row unfinished on purpose.
 
 - **Closing.** A request that the host turns away because it is closing leaves no row, so the same ID can be sent to the next host. A handler that a stop cut off cannot be believed, so an answer that comes once the service is closing is not recorded. Its row stays `running`, and the next host treats it as one a dead host left.
-- **A receipt without an answer.** A write that keeps a receipt can fail after the receipt is committed. Its row stays `running`, so a retry runs the handler and the receipt answers.
+- **A `converse` without an answer.** A `converse` can fail after its receipt is committed. Its row stays `running`, so a retry runs the handler and the receipt answers.
+
+### A write that was made and cannot be answered
+
+A write and its answer are two things. An action on a review (`act`) writes first and then reads the review to answer with it, and the read can fail when the write did not. What the row records is what the write did.
+
+- **The answer.** The failure code `applied`, status 503: the write was made, and what would show it could not be given. Nothing is wrong with the write. The client reads the current state. A request without an ID is answered the same way.
+- **The row.** `ReviewActions.act` marks the row `applied` as soon as the action was made, before the review is read. A read that fails after that is recorded as a success.
+- **The same ID again.** The host builds the answer again and writes nothing. While the review still cannot be read it answers `applied` again.
+- **Other cases of `applied`.** A replay whose answer cannot be read from current state now, and a success whose first answer was too large to keep or was not kept.
+
+Why the read failed goes to `server.log`, not to the client.
 
 ### Kinds of write
 
@@ -166,10 +178,12 @@ Two cases leave a row unfinished on purpose.
 
 | Kind | Which | After a host dies in the middle |
 | --- | --- | --- |
-| `atomic` | `approve`, `unapprove` without quick undo, `mark` | The service marks the row `applied` in the same transaction as the decision (`Store.effect`). A row marked `applied` is answered from the current state and nothing runs. A row still `running` never took effect, so the write runs. Either way it is applied once. |
+| `atomic` | `approve`, `unapprove` without quick undo, `approve_chain` with a `fix`, `reassess`, `mark` | The service marks the row `applied` in the same transaction as the decision (`Store.effect`). A row marked `applied` is answered from the current state and nothing runs. A row still `running` never took effect, so the write runs. Either way it is applied once. |
 | `receipt` | `converse`, and the actions `send_round`, `part` and `treatment` | The service already keeps a receipt in `request_operation`, committed with the write. The host passes the ID on to it and runs the handler again, and the receipt answers when the write had been made. |
-| `plain` | Every other write | The answer is recorded after the handler ends, so nobody can say whether the write was made. The row becomes `interrupted` and answers `invalid_action` for good: revdoc stopped while it was doing this, and the user should look at the review before asking again. The write never runs a second time, so a retry cannot dispatch a writer twice. |
+| `plain` | Every other write | Nothing is recorded until the write has been made, so nobody can say whether a row left `running` was applied. The row becomes `interrupted` and answers `invalid_action` for good: revdoc stopped while it was doing this, and the user should look at the review before asking again. The write never runs a second time, so a retry cannot dispatch a writer twice. |
 | Not an operation | See below | It runs every time and no row is written, with or without an ID. |
+
+Accepting a fix stores its decisions, the mark on the row and what it answers (`fixAccepted`) in one transaction, so the host that comes after a kill still has the answer. `approve_chain` without a `fix` only resolves, and is `plain`. The wait for the commit pins comes after the transaction in an approval, a reopening, a fix and a reassessment, so a kill there finds the row `applied`.
 
 The quick undo of an approval is `plain`, because the next host does not remember what to put back. Its transaction still marks the row `applied`, so one that was made before the host died is answered from the current state.
 
@@ -178,19 +192,36 @@ These are not operations:
 - **Reads and polling.** `inspectPlan`, `fixPreview`, `history`, `imports`, `source`, `startModels`, the action `check`, `verify` with `check`, `coordinate` with `check`, `advisory` with `status` or `preview`, `advice` by key, and `topics` other than a rename.
 - **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`, which go by the file's own ID, the key of the click or the answer they belong to. An attachment is up to 32 MB and is never digested.
 - **`saveNavigation`.** A patch of up to 24 MB that the page stamps with its own time. The store keeps the newer of two values, so a patch sent again changes nothing.
+- **`savePosition`.** Where a client is reading. The host stamps it and keeps the last one sent, so an ID on it is ignored. One that arrives late, after a newer one, moves "Continue from" back to the older place. An ID would stop only the late copy of a request that was already answered once. What a position needs is an order the client gives it, which is for milestone 4.
 - **Nothing in the database.** `openEditor`, `pickFolder` and the three update routes.
 
 ### Passing the ID on to a receipt
 
 `converse`, `send_round`, `part` and `treatment` carried an ID in their body before, as `operation`, and still do. When the header carries an ID and the body has none, the host puts the header's ID into the body before the handler reads it, so the receipt is kept under that ID. When both are present they must be equal, or the request is a `usage` failure. The digest is taken of the body with the ID in it. With no header, the body's ID works as before and no row is written.
 
+The receipt is looked for first. For `send_round`, `part` and `treatment`, `ReviewActions` looks once the review is found, and before anything that can have changed since the write was made: whether the review is settled, whose it is, and where git stands. An exact receipt is answered as made. The same ID with another payload is refused. Only a request with no receipt is held to how the review stands now. This is so for an ID in the header and for one in the body alone. `converse` looks as early.
+
 A receipt remembers only a write that was accepted. A request with an ID in its body and no header can therefore be sent again with a changed body after a refusal, and the desktop does this when a batch changes under a send. A request with the header follows the stricter rule above.
 
-### What is kept of an answer
+### What a replay answers
 
-The host never stores a `ReviewView`. For `act` it keeps `justApproved`, `fixAccepted` and `receipt`, and reads the view again for a replay. A replay gives `justApproved` only while the item still stands as that approval left it, which is the rule of the first answer. A mark is read back from the workspace. `learnAction`, `verify`, `finish`, `suggestDraft`, `setPrefs` and `advisory` are read again from current state too. A small answer is stored whole.
+A refusal is kept and answered as it was. A success is built again, and the host never stores a `ReviewView`.
 
-An outcome over 256 KiB is recorded without what it said, and a replay then answers a refusal that says to read the current state. Every route with an answer that large is rebuilt from current state, so this should not happen.
+- **An action.** The review as it is now, read again by the function that built the first answer (`ReviewActions.shown`). A `send_round` carries its `receipt`, read from the review's own receipts. An accepted fix carries `fixAccepted`, which is the one thing an action's row keeps. Its `restored` is true only while the item still stands approved. Once the approval was taken back or no longer covers the item, it is false with a reason that says so.
+- **No quick undo.** `justApproved` is in the first answer of an approval only. The undo it offers is held in the memory of the process that made the approval, so a replay never offers it.
+- **A mark.** The mark as the workspace holds it now, answered as saved. That can be another client's value. When a note or a reminder was saved, its answer was lost, and another client then replaced it, the retry is answered as a success with the other client's words. Nothing is lost by this. The first save was stored, and the write that replaced it named those words as `previous`, so the other client's user had seen them. Without the lost answer the user would have seen the same two states in the other order. A client shows what the answer holds, not what it sent. A client whose user typed more before the retry sends another body, so it uses another ID, and the host refuses it as a conflict and writes nothing. `test/markReplay.test.ts` holds each of these cases.
+- **Read again from current state.** `learnAction`, `verify`, `finish`, `suggestDraft`, `setPrefs` and `advisory`.
+- **A small answer.** Stored whole and given again as it was.
+
+An outcome over 256 KiB is recorded without what it said. A replay of such a success answers `applied`, and of such a refusal a refusal that says to read the current state. Every route with an answer that large is rebuilt from current state, so this should not happen.
+
+### The writes that are still running
+
+Every answer of the UI listener to a caller with the UI token can carry the response header `x-review-running`. It names the operation IDs of that client's writes which this host process was running when it took the request, with commas between, or `*` when there are more than 64. Without the header none was running.
+
+The list is taken before the request's handler runs. A write that ends while a read is under way is then still named, and a client only keeps its ID a little longer. Taken afterwards, the list could leave out a write whose effect the read did not show.
+
+It lists what this process is running. A row that a host left `running` when it died is not named, because nothing more will come of that write.
 
 ### The table
 
@@ -202,7 +233,7 @@ An outcome over 256 KiB is recorded without what it said, and a replay then answ
 | `digest` | The digest of the method, path and body. |
 | `method`, `path`, `kind` | What was asked. `kind` is what the body named, such as an action's or a mark's kind. The body is never stored. |
 | `state` | `running`, `applied`, `done` or `interrupted`. |
-| `outcome_json` | What is kept of the answer, or the refusal. |
+| `outcome_json` | What is kept of the answer, or the refusal. A row that is `applied` holds what the write's own transaction kept, if it kept anything. |
 | `started_at`, `ended_at` | When the host took the write and when it answered. |
 
 The rows are also the record of who wrote what, which the plan's security section asks for: each write with an ID is recorded with its client, the operation and the outcome. A row that is `running` and old belongs to a write that was cut off and never asked for again.
@@ -211,17 +242,36 @@ A row is kept for 30 days from when it started and is then deleted. Old rows go 
 
 ### The desktop
 
-The page gives each write the user makes an operation ID, in the header (`once` in `src/renderer/api.ts`). A request carries the ID of the one before it only when it is the same request, made again before the host answered it and before any other write to the same path. It is the same request when its method, path and whole body are the same. Every other write gets a new ID, and so does the same request once the host has answered it, with a refusal or a success. A write that got no answer, or that a stale token kept from running, keeps its ID until then. The page keeps one ID for each path, for the 200 paths written to last, in memory only.
+The page gives each write the user makes an operation ID, in the header (`once` in `src/renderer/api.ts`). A request carries the ID of the one before it only when it is the same request, made again before the page knows what became of the first. It is the same request when its method, path and whole body are the same. The page keeps one ID for each path, for the 200 paths written to last, in memory only.
 
-A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself, and the checks before a close are as they were.
+The page knows what became of a write, and gives the same request a new ID from then on, in three cases.
 
-A host that starts again has a new UI token. A request that was under way when the old host died, and that reaches the new one with the old token, is answered `unauthorized` and runs nothing, with or without an ID. The page counts that write as unanswered and keeps its ID. When the user makes the same request again, it carries the new token and the same ID, and the new host answers it by the kind of write: once for a decision, from the receipt for a write that keeps one, and with the refusal for a plain write.
+- **The host answered it**, with a refusal, a success or `applied`. No answer at all and `unauthorized` are not answers: a stale token ran nothing.
+- **Another write went to the same path.** An approval made again after it was undone is a write the user means.
+- **The page has read the review afresh.** This holds for a write to a path under a review. The read must answer the whole review (the view, or the look at git, which answers with the view), must have begun after the write went unanswered, and its answer must not name the write in `x-review-running`.
+
+The third case is the rule for a request whose body does not say what the user was looking at, such as Sync, whose body is always the same. Until the page has read the review, the user cannot have seen what became of the write, so the same request is a retry and must be applied once. After the read the page shows what the host holds, and the same request is something the user asks for on what they see. Without the rule a Sync clicked after the first round had ended carried the old ID, and the host answered the old round and started nothing.
+
+- **A read that began earlier proves nothing.** The host may have taken it before the write arrived.
+- **A write the host is still running is kept.** Its effect may land after the read, and the same click must join it, not run a second time. That is what the header is for.
+- **A mark keeps its ID until it is answered.** A mark's body says what the user saw (`previous`), so a mark decided on what the page shows now is another request already. The same mark made again is the user's own words, and under a new ID the host would refuse them as a conflict with themselves.
+- **A write to a path under no review** keeps its ID until an answer or another write to that path.
+
+A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself.
+
+The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds, whether or not its ID was given up, so a close asks at least as often as before. An `applied` answer counts as the write made.
+
+An `applied` answer is shown as what it is. The notice is headed "Done, but the review couldn't be read again", not with the step as a failure, and the page reads the review and the open item again. A mark answered `applied` counts as saved, and the workspace is read again.
+
+A host that starts again has a new UI token. A request that was under way when the old host died, and that reaches the new one with the old token, is answered `unauthorized` and runs nothing, with or without an ID. The page counts that write as unanswered. Its stream reconnects and the page reads the review again, which gives up the ID, so the same request made after that is a new write. Made before that read, or for a mark, it carries the new token and the same ID, and the new host answers it by the kind of write: once for a decision, from the receipt for a write that keeps one, and with the refusal for a plain write.
 
 These user writes go out with no ID: a chat attachment and its removal, `suggestSetup`, `cancelSetup`, the update routes, `openEditor`, the `pickFolder` route, an advisory preview and a route check.
 
 ### For milestone 4
 
-The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a decision that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision without `previous`.
+The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a write that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision, a note or a reminder without `previous`. The window's listener does not ask a note or a reminder for `previous`, and the window always sends it. A caller that left it out there would write over words its user never saw.
+
+A device follows the desktop's rule for IDs: the same request keeps its ID until the device knows what became of it, from an answer or from a read of the review that began after the write went unanswered and does not name it as running. The header then has to list the device's own writes, which the listener passes as the client. A device shows what a replayed mark holds, and reads the review again on `applied`.
 
 ## The stale refusal
 
@@ -229,19 +279,20 @@ A decision that is refused because what the user read has moved answers the fail
 
 | Field | Holds |
 | --- | --- |
-| `reason` | What moved: `item_rewritten`, `code_changed`, `decided_elsewhere` or `check_needed`. |
+| `reason` | What moved: `item_rewritten`, `code_changed`, `decided_elsewhere` or `check_needed`. Or `read_again`, when nothing moved and the token is from before revdoc was updated. |
 | `revision` | The item's current revision, or null when the decision is not about one item. |
 | `token` | What the caller would have to send now: for an item its decision token, for a file its fingerprint, for `part` and `approve_chain` the comparison. Null when it is not at hand. |
 | `check` | What `confirmed` would have to be now, where the item has something to check. |
 | `message` | One sentence for the user, which ends by saying that nothing was approved or changed. |
 
-When more than one thing moved, the reason is the first in that order.
+When more than one thing moved, the reason is the first in that order. `read_again` stands outside the order, because it says that nothing moved.
 
 ### Where it is answered
 
 | Write | Reason |
 | --- | --- |
-| `approve` and `unapprove` whose `expected` is not the current token | The first part of the token that differs. |
+| `approve` and `unapprove` whose `expected` is the old single hash of the item as it stands | `read_again`. |
+| `approve` and `unapprove` whose `expected` is any other token that is not the current one | The first part of the token that differs. |
 | `approve` whose `confirmed` is not the current check token | `check_needed`. |
 | `approve` when something moved while its evidence was read, and `unapprove` when something moved while the comparison was | The first of `item_rewritten`, `code_changed`, `decided_elsewhere` and `check_needed` that the second look finds. A quick undo is an `unapprove`. |
 | A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is not the one the user saw. |
@@ -254,13 +305,17 @@ When git can't be read at first, `approve_chain` answers `git_unavailable`. A co
 
 An approval's refusal carries `check` whenever the item has something to check now, because an item whose code moved usually gains something. A reopening's carries none.
 
+A `part`, a `treatment` or a `send_round` that was already made is not refused as stale when it is sent again. Its receipt answers it before git is looked at. See [Passing the ID on to a receipt](#passing-the-id-on-to-a-receipt).
+
 These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, an `approve_chain` whose `expected` names no comparison, a fix that changed, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, and a `treatment` whose token differs with nothing else to go on.
 
 ### How the host tells what moved
 
 An item's decision token is 64 hex characters in four parts of 16: the item's words, the three commits, the decisions on the item, and the requests and conversations there are to check on it (`itemToken` in `src/core/sync/stale.ts`). The host compares the token a client sent with the current one, part by part. A client treats the token as one opaque value.
 
-A finished review saves a token that used to hash each item's decision token. It now hashes `decisionDigest` in `src/core/coverage.ts`, which is the one hash the token was before, so a review finished earlier still reads as finished.
+Before the token had parts it was one hash of the same things, also 64 hex characters (`itemDigest` in the same file). A page that was loaded before revdoc was updated still sends it. The host looks for it first: a token that is the old hash of the item exactly as it stands is refused as `read_again`, with the sentence "You read this before revdoc was updated. Read it as it is now, then decide again." and the current token. It is still refused, since the page has to read the item in the updated revdoc. An old token for an item that has changed since cannot be told from any other token that differs. It is one hash, so it differs in the first part and is answered as `item_rewritten`, whatever moved.
+
+A finished review saves a token that used to hash each item's decision token. It now hashes `decisionDigest` in `src/core/coverage.ts`, which answers that old hash, so a review finished earlier still reads as finished.
 
 ### The desktop and the CLI
 

@@ -1,10 +1,11 @@
 import type { Auth, Format, RequestFor } from "../core/http/route";
 import type { ui } from "../core/http/ui";
 import type { LearnN } from "../core/learning/types";
+import type { ActionMade } from "../core/review/actions";
 import type { Reviews } from "../core/reviews";
 import type { ClientId, Origin } from "../core/sync/client";
-import { OPERATION_HEADER, readOperation, type WriteKind } from "../core/sync/operations";
-import { fail, ok, parseReviewId, type Result, type ReviewId, type ReviewView, type WorkspaceMark } from "../core/types";
+import { OPERATION_HEADER, readOperation, unread, type ActionKept, type WriteKind } from "../core/sync/operations";
+import { fail, ok, parseReviewId, type Result, type ReviewId, type WorkspaceMark } from "../core/types";
 
 type Routes = typeof ui;
 
@@ -36,8 +37,11 @@ type Operation<T> = {
   readonly passesId?: true;
   /** What to keep of a success. Undefined keeps nothing. */
   readonly keep: (data: T) => unknown;
-  /** The answer again from what was kept, which is undefined when nothing was. */
-  readonly rebuild: (kept: unknown) => Promise<Result<T>> | Result<T>;
+  /**
+   * The answer again from what was kept, which is undefined when nothing was. `body` is the body the handler was given,
+   * which has the header's ID in it where the ID is passed on.
+   */
+  readonly rebuild: (kept: unknown, body: unknown) => Promise<Result<T>> | Result<T>;
 };
 
 /** Null says the request is no operation: it runs every time, and no row is written even when it carries an ID. */
@@ -69,7 +73,7 @@ const keptWhole = <T>(kind: WriteKind, label: string | null): Operation<T> => ({
   kind,
   label,
   keep: (data) => data,
-  rebuild: (kept) => (kept === undefined ? fail("invalid_action", "This was done before, and its answer was not kept. Read the current state to see where things stand.") : ok(kept as T)),
+  rebuild: (kept) => (kept === undefined ? fail("applied", "This was done before, and its answer was not kept. Read the current state to see where things stand.") : ok(kept as T)),
 });
 
 /** A write with a small answer. `field` is the body's field that names what was asked. */
@@ -88,10 +92,6 @@ const when = <T>(writes: (kind: string | null) => boolean, then: Classify<T>): C
 
 /** The actions whose service method keeps a receipt in `request_operation`, committed with what it wrote. */
 const RECEIPT_ACTIONS = new Set(["send_round", "part", "treatment"]);
-
-/** What an action's answer says beyond the view: what only the caller of this one action is told. */
-const besideView = ({ justApproved, fixAccepted, receipt }: ReviewView) =>
-  justApproved || fixAccepted || receipt ? { justApproved, fixAccepted, receipt } : undefined;
 
 /**
  * The mark as the workspace holds it now, which is what a mark answers. The workspace keeps no mark that is off, empty
@@ -130,21 +130,24 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
     if (kind === "check") return null;
     // The quick undo puts back what one process remembers of the last approval, and the next host remembers none of it.
     const quickUndo = kind === "unapprove" && (body as { restore?: unknown }).restore === true;
-    const how: WriteKind = kind !== null && RECEIPT_ACTIONS.has(kind) ? "receipt" : kind === "approve" || (kind === "unapprove" && !quickUndo) ? "atomic" : "plain";
+    // Accepting a fix stores its decisions, and what it answers, in one transaction with the row. Resolving without a
+    // fix does not.
+    const acceptsFix = kind === "approve_chain" && typeof (body as { fix?: unknown }).fix === "string";
+    const how: WriteKind = kind !== null && RECEIPT_ACTIONS.has(kind) ? "receipt"
+      : kind === "approve" || (kind === "unapprove" && !quickUndo) || acceptsFix ? "atomic" : "plain";
     return {
       kind: how,
       label: kind,
       ...(how === "receipt" && { passesId: true as const }),
-      // The view is large and shows current state, so it is never kept.
-      keep: besideView,
-      rebuild: (kept) => inReview(params, async (id) => {
-        const view = await service.view(id);
-        if (!view.ok || !kept) return view;
-        const { justApproved, ...rest } = kept as NonNullable<ReturnType<typeof besideView>>;
-        // As the service says it the first time: only while the item still stands as that approval left it.
-        const stands = justApproved !== undefined &&
-          view.data.items.some((item) => item.id === justApproved.item && item.decisionToken === justApproved.expected && item.approval.state === "approved");
-        return ok({ ...view.data, ...rest, ...(stands && { justApproved }) });
+      // Nothing of the answer is kept here. The view is large and shows current state, a send's receipt is in the
+      // review's own receipts, and the quick undo is offered by the first answer alone, since only the process that made
+      // the approval can do it. What accepting a fix answered is kept by the transaction that stored its decisions.
+      keep: () => undefined,
+      // Reached only once the action was made, so the body is an action. A review that can't be read now is said as
+      // that, in the same words as the first answer would have said it.
+      rebuild: (kept, made) => inReview(params, async (id) => {
+        const answer = await service.shown(id, made as ActionMade, kept as ActionKept | undefined);
+        return answer.ok ? answer : unread();
       }),
     };
   },
@@ -183,7 +186,8 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
   // A read.
   history: none,
   revert: whole(),
-  reassess: whole(),
+  // The reopenings land with the mark on the row, and the answer says nothing.
+  reassess: () => ({ kind: "atomic", label: null, keep: () => undefined, rebuild: () => ok(null) }),
   // A read.
   imports: none,
   // A read.
@@ -272,7 +276,7 @@ export async function runWrite<I extends WriteInput, A>(request: WriteRequest<I,
     review: plan.kind === "receipt" ? reviewIn(input.params) : null,
     label: plan.label,
     keep: plan.keep,
-    rebuild: plan.rebuild,
+    rebuild: (kept) => plan.rebuild(kept, body),
     run: async () => {
       const answer = await handle({ ...input, body, origin });
       if (!isResult(answer)) throw new Error(`The route ${name} answered something that is no result.`);

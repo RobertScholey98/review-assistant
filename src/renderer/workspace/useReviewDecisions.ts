@@ -3,6 +3,7 @@ import { type ItemId, type ItemView, type ReviewView, type UserAction } from "..
 import { useDecisionCheck } from "../DecisionCheck";
 import { approvalLabel } from "../document/coverage";
 import type { Act } from "../api";
+import type { Submitted } from "./responses";
 import type { useReviewData } from "./useReviewData";
 
 type Display = { item: ItemView | null; view: ReviewView | null; ready: boolean };
@@ -15,6 +16,9 @@ function canDecide(display: Display | null, source: "document" | "annotation", i
     ? display.ready && display.item?.id === id && display.item.decisionToken === expected
     : approvalLabel(display.view, { id, decisionToken: expected }).kind !== "unknown";
 }
+
+/** An action that was never sent. */
+const UNSENT: Submitted = { made: false, view: null };
 
 /** Confirmation belongs to the committed document, even if a new listing arrives while it is open. */
 export function useReviewDecisions(
@@ -32,30 +36,30 @@ export function useReviewDecisions(
   }, [shown, view, decisionReady]);
   const decision = useDecisionCheck(view);
   const { checkItem } = decision;
-  const send = useCallback(
-    async (action: UserAction, source: "document" | "annotation" = "document"): Promise<ReviewView | null> => {
+  const deliver = useCallback(
+    async (action: UserAction, source: "document" | "annotation"): Promise<Submitted> => {
       let request = action;
       // Quick undo is bound to its receipt, even after advancing.
       if (action.kind === "approve" || (action.kind === "unapprove" && !action.restore)) {
-        if (source === "document" && shown !== displayed.current?.item) return null;
+        if (source === "document" && shown !== displayed.current?.item) return UNSENT;
         const expected = action.expected ?? (source === "document" ? shown?.decisionToken : undefined);
         if (!canDecide(displayed.current, source, action.item, expected)) {
           showNotice({ title: "Review the item again", detail: "Couldn’t verify the current scope. No approval changed.", tone: "info" });
           refreshView();
           refreshItem();
-          return null;
+          return UNSENT;
         }
         request = { ...action, expected };
       }
       if (request.kind === "approve") {
         const confirmed = await checkItem(request.item);
-        if (confirmed === null || !responses.active) return null;
+        if (confirmed === null || !responses.active) return UNSENT;
         if (confirmed) {
           // A question may have stayed open through another refresh.
           // Keep the original consent and recheck its scope before writing.
           if (!canDecide(displayed.current, source, request.item, request.expected)) {
             showNotice({ title: "Review the item again", detail: "The item or comparison changed. Nothing was approved.", tone: "info" });
-            return null;
+            return UNSENT;
           }
           request = { ...request, confirmed };
         }
@@ -64,6 +68,12 @@ export function useReviewDecisions(
     },
     [showNotice, shown, responses, submit, refreshView, refreshItem, checkItem],
   );
-  const act: Act = useCallback(async (action) => (await send(action)) !== null, [send]);
+  // The review as the answer shows it. A change the server made and could not read back has none, so what follows from
+  // the answer's view, such as the next item and the offer to undo, is left out.
+  const send = useCallback(
+    async (action: UserAction, source: "document" | "annotation" = "document"): Promise<ReviewView | null> => (await deliver(action, source)).view,
+    [deliver],
+  );
+  const act: Act = useCallback(async (action) => (await deliver(action, "document")).made, [deliver]);
   return { decisionReady, displayed, decision, send, act };
 }

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { type ReviewId, type ReviewView, type UserAction } from "../../core/types";
-import { outdates, ReviewResponses } from "./responses";
+import { outdates, ReviewResponses, type Submitted } from "./responses";
 import type { Api } from "../api";
+import { made } from "../closing";
 import { listen, outOfSight } from "../panes/windows";
-import { failedTitle, type Notice } from "../notice";
+import { answerNotice, failedTitle, type Notice } from "../notice";
 
 /** How often the open review asks git for news, besides on window focus. */
 const CHECK_MS = 15_000;
@@ -53,7 +54,9 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
     };
   }, [api, reviewId, revision, attempt, viewTurn, showNotice, accept, responses]);
 
-  const submit = useCallback(async (request: UserAction): Promise<ReviewView | null> => {
+  // An `applied` answer is a change that was made with no view to show it. The notice says so, and the review and the
+  // item are read again, as after a stale refusal.
+  const submit = useCallback(async (request: UserAction): Promise<Submitted> => {
     const number = responses.issue();
     const result = await api.act(reviewId, request);
     const receipt = responses.complete(number, result, {
@@ -64,11 +67,11 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
           setViewTurn(n => n + 1);
           setItemTurn(n => n + 1);
         }
-        presentNotice({ review: reviewId, title: failedTitle(request), detail: error.message });
+        presentNotice(answerNotice(request, error, reviewId));
       },
     });
     if (responses.active && receipt) setItemTurn(n => n + 1);
-    return receipt;
+    return { made: made(result), view: receipt };
   }, [api, reviewId, presentNotice, clearNotice, apply, responses]);
 
   // Inline replies display their own refusals. Refresh the item in either case.
@@ -77,10 +80,16 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
       const number = responses.issue();
       const result = await api.act(reviewId, action);
       if (result.ok) accept(number, result.data);
+      // The change was made, so the reply has no refusal to display. The notice says the review could not be read, and
+      // it is read again.
+      else if (result.error.code === "applied") {
+        if (responses.active) setViewTurn((n) => n + 1);
+        showNotice(answerNotice(action, result.error, reviewId));
+      }
       if (responses.active) setItemTurn((n) => n + 1);
-      return result.ok ? null : result.error.message;
+      return result.ok || result.error.code === "applied" ? null : result.error.message;
     },
-    [api, reviewId, accept, responses],
+    [api, reviewId, accept, responses, showNotice],
   );
   const refreshItem = useCallback(() => setItemTurn((n) => n + 1), []);
   const refreshView = useCallback(() => setViewTurn((n) => n + 1), []);

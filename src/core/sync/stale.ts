@@ -11,6 +11,9 @@ const PARTS: readonly StaleReason[] = ["item_rewritten", "code_changed", "decide
 
 const part = (values: unknown): string => digest(values).slice(0, PART);
 
+type Row = { readonly id: ItemId; readonly revision: number; readonly hash: string };
+type Commits = Pick<Extract<GitState, { kind: "ok" }>, "baseSha" | "mergeBase" | "tipSha">;
+
 /**
  * The token an item is decided against. A client reads it with the item and sends it back as `expected`, and to the
  * client it is one opaque string. The parts are for the server only: each is the start of a hash of one thing a
@@ -18,12 +21,7 @@ const part = (values: unknown): string => digest(values).slice(0, PART);
  * words, the three commits of the comparison, the item's decisions so far, and the requests and conversations there are
  * to check on it.
  */
-export function itemToken(
-  item: { readonly id: ItemId; readonly revision: number; readonly hash: string },
-  git: Pick<Extract<GitState, { kind: "ok" }>, "baseSha" | "mergeBase" | "tipSha">,
-  sequence: number,
-  feedback: string | undefined,
-): string {
+export function itemToken(item: Row, git: Commits, sequence: number, feedback: string | undefined): string {
   return [
     part([item.id, item.revision, item.hash]),
     part([git.baseSha, git.mergeBase, git.tipSha]),
@@ -33,12 +31,30 @@ export function itemToken(
 }
 
 /**
+ * The token as it was before it had parts: one hash of the same things, also 64 hex characters. A page that was loaded
+ * before revdoc was updated still sends it. A finished review's saved token hashes it for each item (`decisionDigest`
+ * in `src/core/coverage.ts`), so what it answers must never change.
+ */
+export function itemDigest(item: Row, git: Commits, sequence: number, feedback: string | undefined): string {
+  return digest([item.id, item.revision, item.hash, git.baseSha, git.mergeBase, git.tipSha, sequence, feedback]);
+}
+
+/** What the current token of an item was made from. */
+export type TokenSource = { readonly git: GitState; readonly item: Row; readonly sequence: number; readonly feedback: string | undefined };
+
+/**
  * What moved between the token a client sent and the current one: the first part that differs. A token that is not this
  * item's at all differs in the first part, and the user has to read the item again, which is what that part says.
  * Null when nothing can be said: the tokens are the same, or there is no current one to compare with.
+ *
+ * With `source`, one token is told apart first: the old single hash of the item exactly as it stands. Nothing moved
+ * under it, and the answer is `read_again`. An old token for an item that has changed since cannot be told from any
+ * other token that differs. It is one hash, so it differs in the first part, and it is answered as `item_rewritten`
+ * whatever moved.
  */
-export function whatMoved(sent: string, current: string | null | undefined): StaleReason | null {
+export function whatMoved(sent: string, current: string | null | undefined, source?: TokenSource): StaleReason | null {
   if (typeof current !== "string" || sent === current) return null;
+  if (source?.git.kind === "ok" && sent === itemDigest(source.item, source.git, source.sequence, source.feedback)) return "read_again";
   const at = PARTS.findIndex((_, i) => sent.slice(i * PART, (i + 1) * PART) !== current.slice(i * PART, (i + 1) * PART));
   return PARTS[at] ?? "item_rewritten";
 }
@@ -49,6 +65,7 @@ const SAYS: Record<StaleReason, string> = {
   code_changed: "The code changed after you read it. Check the current code, then decide again.",
   decided_elsewhere: "A decision here was made or undone after you read it. Check how it stands now, then decide again.",
   check_needed: "The questions, requests or code to check on this item changed, or were not checked. Check them as they are now, then decide again.",
+  read_again: "You read this before revdoc was updated. Read it as it is now, then decide again.",
 };
 
 /**
@@ -78,7 +95,10 @@ export function stale(
  * An approval and a reopening are decided against `expected`. A file or block approval is decided against `previous`,
  * the selection the user saw, and one without it already decides nothing for any caller, so this only names the mistake
  * before git is read. A round sent again is left out: its `expected` is compared as an empty list when missing, so it
- * is refused whenever the round has anything to compare. A note is left out too: it is not a decision.
+ * is refused whenever the round has anything to compare.
+ *
+ * A note and a reminder are no decisions, but they are words, and they are compared with `previous` only when it is
+ * sent. One sent without it would be written over words its user never saw, so it is asked for too.
  */
 export function missingExpected(action: UserAction | WorkspaceMark): Refusal | null {
   if (action.kind === "approve" && action.expected === undefined)
@@ -87,5 +107,9 @@ export function missingExpected(action: UserAction | WorkspaceMark): Refusal | n
     return fail("usage", "a reopening is sent with `expected`, the decision token read with the item");
   if (action.kind === "file" && action.previous === undefined)
     return fail("usage", "a file decision is sent with `previous`, the changes that were checked when it was made");
+  if (action.kind === "note" && action.previous === undefined)
+    return fail("usage", "a note is sent with `previous`, the note's text as it was read, which is empty when there was none");
+  if (action.kind === "park" && action.previous === undefined)
+    return fail("usage", "a reminder is sent with `previous`, the reminder as it was read: null when the item was parked without one, false when it was not parked");
   return null;
 }

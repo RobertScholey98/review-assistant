@@ -1,6 +1,6 @@
 import { privateLabel } from "./navigation/copy";
 import { UNASKED_CLASS } from "../core/machines";
-import type { ItemId, ReviewId, ReviewView, UnaskedClass, UnaskedThread, UserAction } from "../core/types";
+import type { Failure, ItemId, ReviewId, ReviewView, UnaskedClass, UnaskedThread, UserAction } from "../core/types";
 
 /**
  * A notice in the active window or dialog. A failure says what the user tried, then why it didn't happen, and stays until they
@@ -99,6 +99,20 @@ const STEP: Record<Step, string> = {
   check: "Couldn't check for updates",
   download: "Couldn't download the update",
 };
+
+/** What a notice is headed when the server made the change and could not read the review afterwards to answer with it. */
+export const MADE_TITLE = "Done, but the review couldn't be read again";
+
+/**
+ * The notice for a step the server answered without its result. A refusal is a failure, headed by the step that failed.
+ * An `applied` answer is none: the change was made and only the answer is missing. So it says that, without a failure's
+ * heading or tone, and the page reads the review again where it raises this.
+ */
+export function answerNotice(action: UserAction | Step, error: Failure, review?: ReviewId): Notice {
+  const scope = review === undefined ? {} : { review };
+  if (error.code === "applied") return { ...scope, title: MADE_TITLE, detail: error.message, tone: "info" };
+  return { ...scope, title: failedTitle(action), detail: error.message };
+}
 
 /** The step that failed, named as the user took it, so a notice that came while they looked elsewhere still says what was lost. */
 export function failedTitle(action: UserAction | Step): string {

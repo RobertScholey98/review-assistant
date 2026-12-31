@@ -45,7 +45,7 @@ export class ReviewApprovals {
     const token = decisionToken(live, row, sequence,this.#ctx.store.parts.decisionBasis(id,row.id)) ?? null;
     if (action.expected === undefined || action.expected !== token) {
       this.#ctx.changed(id);
-      const reason = action.expected === undefined ? null : whatMoved(action.expected, token);
+      const reason = action.expected === undefined ? null : whatMoved(action.expected, token, { git: live.git, item: row, sequence, feedback: this.#ctx.store.parts.decisionBasis(id,row.id) });
       if (reason === null) return fail("invalid_action", "The item or its code changed. Review the current version before approving.");
       return stale(reason, { revision: row.revision, token, check: await this.#check(id, project, live, row) });
     }
@@ -116,7 +116,7 @@ export class ReviewApprovals {
     const token = row && decisionToken(live, row, sequence,this.#ctx.store.parts.decisionBasis(id,row.id));
     if (!row || live.git.kind !== "ok" || !action.expected || action.expected !== token) {
       this.#ctx.changed(id);
-      const reason = row && action.expected ? whatMoved(action.expected, token) : null;
+      const reason = row && action.expected ? whatMoved(action.expected, token, { git: live.git, item: row, sequence, feedback: this.#ctx.store.parts.decisionBasis(id,row.id) }) : null;
       if (row && reason && token) return stale(reason, { revision: row.revision, token }, "changed");
       return fail("invalid_action", "This decision or the code has changed. Check the current item before reopening it.");
     }

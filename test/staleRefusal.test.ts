@@ -3,12 +3,12 @@ import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { failureLines } from "../src/cli/lines";
-import { decisionToken } from "../src/core/coverage";
+import { decisionDigest, decisionToken } from "../src/core/coverage";
 import type { Comparison } from "../src/core/decisions/ranges";
 import { QUIET_POLLS } from "../src/core/machines";
 import { ReviewReadings } from "../src/core/review/readings";
 import { itemToken, missingExpected, stale, whatMoved } from "../src/core/sync/stale";
-import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
+import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, GitState, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
 import { dbFile } from "../src/server/appData";
 import { git } from "./helpers";
 import { type Ctx, CONSTANTS, PR, RENAME, TestGit, act, agent, bad, good, itemJson, itemView, manifest, refresh, refused, rows, seeded, setup, ui, view } from "./httpHarness";
@@ -22,6 +22,7 @@ const SAYS: Record<StaleReason, string> = {
   code_changed: "The code changed after you read it. Check the current code, then decide again.",
   decided_elsewhere: "A decision here was made or undone after you read it. Check how it stands now, then decide again.",
   check_needed: "The questions, requests or code to check on this item changed, or were not checked. Check them as they are now, then decide again.",
+  read_again: "You read this before revdoc was updated. Read it as it is now, then decide again.",
 };
 
 /** The answer to a write that has to be refused as stale: 409, and what moved. */
@@ -94,6 +95,35 @@ describe("the decision token", () => {
     expect(whatMoved(token.slice(0, 48), token)).toBe("check_needed");
   });
 
+  it("tells the token from before it had parts, when it is the one for the item as it stands", () => {
+    const git = { kind: "ok", ...commits } as GitState;
+    const source = { git, item, sequence: 3, feedback: "f" };
+    const old = decisionDigest(git, item, 3, "f")!;
+    expect(old).toMatch(/^[a-f0-9]{64}$/);
+    expect(whatMoved(old, token, source)).toBe("read_again");
+    // With nothing to make the old token from, it is any token that differs.
+    expect(whatMoved(old, token)).toBe("item_rewritten");
+    expect(whatMoved(old, token, { ...source, git: { kind: "unavailable", reason: "gone" } })).toBe("item_rewritten");
+    // An old token for the item as it was before something moved cannot say what moved. It differs in the first part.
+    for (const before of [
+      decisionDigest(git, { ...item, revision: 1 }, 3, "f"),
+      decisionDigest({ ...git, tipSha: "x" } as GitState, item, 3, "f"),
+      decisionDigest(git, item, 2, "f"),
+      decisionDigest(git, item, 3, undefined),
+      decisionDigest(git, { ...item, id: "rename-helper" as ItemId }, 3, "f"),
+    ]) expect(whatMoved(before!, token, source)).toBe("item_rewritten");
+    // A token with parts reads as it does without the source.
+    expect(whatMoved(token, token, source)).toBeNull();
+    expect(whatMoved(old, null, source)).toBeNull();
+    expect(whatMoved(old, undefined, source)).toBeNull();
+    expect(whatMoved(itemToken({ ...item, revision: 1 }, commits, 2, "e"), token, source)).toBe("item_rewritten");
+    expect(whatMoved(itemToken(item, { ...commits, tipSha: "x" }, 2, "e"), token, source)).toBe("code_changed");
+    expect(whatMoved(itemToken(item, commits, 2, "e"), token, source)).toBe("decided_elsewhere");
+    expect(whatMoved(itemToken(item, commits, 3, "e"), token, source)).toBe("check_needed");
+    expect(whatMoved("a".repeat(64), token, source)).toBe("item_rewritten");
+    expect(whatMoved("", token, source)).toBe("item_rewritten");
+  });
+
   it("says what happened, what to do, and that nothing was decided", () => {
     for (const reason of Object.keys(SAYS) as StaleReason[]) {
       expect(stale(reason, { revision: 2, token }).error).toEqual({ code: "stale", message: SAYS[reason] + " Nothing was approved.", reason, revision: 2, token });
@@ -101,6 +131,7 @@ describe("the decision token", () => {
         .toEqual({ code: "stale", message: SAYS[reason] + " Nothing was changed.", reason, revision: null, token: null, check: "c" });
     }
     expect(failureLines(stale("code_changed", { revision: 2, token }).error)).toEqual([`error stale: code_changed: ${SAYS.code_changed} Nothing was approved.`]);
+    expect(failureLines(stale("read_again", { revision: 2, token }, "changed").error)).toEqual([`error stale: read_again: ${SAYS.read_again} Nothing was changed.`]);
   });
 
   it("asks a caller that must say what it read for it", () => {
@@ -114,9 +145,15 @@ describe("the decision token", () => {
     expect(usage({ kind: "approve", item: ITEM, expected: token })).toBeNull();
     expect(usage({ kind: "unapprove", item: ITEM, expected: token })).toBeNull();
     expect(usage({ kind: "file", path: PATH, fingerprint: token, value: "all", previous: [] })).toBeNull();
-    // A round sent again compares a missing list as an empty one, and a note is not a decision.
+    // A note and a reminder are words another client may have changed, so they say what was read too.
+    expect(usage({ kind: "note", item: ITEM, value: "mine" })).toEqual(["usage", "a note is sent with `previous`, the note's text as it was read, which is empty when there was none"]);
+    expect(usage({ kind: "park", item: ITEM, value: true, reminder: { reason: "later", text: "Look again" } }))
+      .toEqual(["usage", "a reminder is sent with `previous`, the reminder as it was read: null when the item was parked without one, false when it was not parked"]);
+    expect(usage({ kind: "note", item: ITEM, value: "mine", previous: "" })).toBeNull();
+    expect(usage({ kind: "park", item: ITEM, value: false, previous: null })).toBeNull();
+    // A round sent again compares a missing list as an empty one, and reading an item is nothing to write over.
     expect(usage({ kind: "retry_round", round: 1 as never })).toBeNull();
-    expect(usage({ kind: "note", item: ITEM, value: "mine" })).toBeNull();
+    expect(usage({ kind: "read", item: ITEM, value: true })).toBeNull();
     expect(usage({ kind: "check" })).toBeNull();
   });
 });
@@ -259,6 +296,40 @@ describe("an approval refused because something moved says what moved", () => {
     expect(now.approval).toEqual({ ...approved.approval, state: "stale" });
     expect(decisions(ctx)).toEqual(before);
     expect(listed(await good(post(ctx, id, { kind: "unapprove", item: ITEM, expected: refusal.token }))).approval.state).toBe("none");
+  });
+
+  it("asks for the item to be read again when the token is from before revdoc was updated, and says nothing moved", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    /** The token a page loaded before the update holds for the item as it stands: the one hash the token was then. */
+    const held = (): string => {
+      const [row] = rows(ctx, `SELECT i.revision, r.hash FROM item i JOIN item_revision r ON r.review_id = i.review_id AND r.item_id = i.id AND r.n = i.revision WHERE i.id = '${ITEM}'`);
+      const [decided] = rows(ctx, `SELECT MAX(seq) AS seq FROM review_decision WHERE scope = 'item' AND subject = '${ITEM}'`);
+      const comparison: GitState = { kind: "ok", baseSha: ctx.repo.sha("main"), mergeBase: git(ctx.repo.root, "merge-base", "main", "feature"), tipSha: ctx.repo.sha("feature") };
+      return decisionDigest(comparison, { id: ITEM, revision: Number(row!.revision), hash: String(row!.hash) }, Number(decided?.seq ?? 0))!;
+    };
+    const read = listed(await view(ctx, id));
+    const old = held();
+    expect(old).toMatch(/^[a-f0-9]{64}$/);
+    expect(old).not.toBe(read.decisionToken);
+
+    const refusal = await staleOf(post(ctx, id, { kind: "approve", item: ITEM, expected: old }));
+    expect(refusal).toEqual({ code: "stale", reason: "read_again", revision: 1, token: read.decisionToken, message: SAYS.read_again + " Nothing was approved." });
+    expect(refusal.message).not.toMatch(/rewritten|changed after/);
+    expect(listed(await view(ctx, id))).toMatchObject({ decisionToken: read.decisionToken, approval: { state: "none" } });
+    expect(decisions(ctx)).toEqual([]);
+    const approved = listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: refusal.token })));
+    expect(approved.approval.state).toBe("approved");
+    const before = decisions(ctx);
+
+    // The same page reopens the approved item. Its token is the old one for the item as the approval left it.
+    const reopen = await staleOf(post(ctx, id, { kind: "unapprove", item: ITEM, expected: held() }));
+    expect(reopen).toEqual({ code: "stale", reason: "read_again", revision: 1, token: approved.decisionToken, message: SAYS.read_again + " Nothing was changed." });
+    expect(listed(await view(ctx, id)).approval).toEqual(approved.approval);
+    expect(decisions(ctx)).toEqual(before);
+    // The old token from before the approval is no longer the item as it stands, so nothing says it is an old one.
+    expect(await staleOf(post(ctx, id, { kind: "unapprove", item: ITEM, expected: old }))).toMatchObject({ reason: "item_rewritten", token: approved.decisionToken });
+    expect(decisions(ctx)).toEqual(before);
+    expect(listed(await good(post(ctx, id, { kind: "unapprove", item: ITEM, expected: reopen.token }))).approval.state).toBe("none");
   });
 
   it("still refuses a decision sent with no token, as nothing can be compared", async () => {
