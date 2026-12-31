@@ -9,19 +9,15 @@ import type { Git } from "../core/git";
 import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
-import { buildId, checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, readApi, reviewHome, writeApi } from "./appData";
+import { buildId, checkReviewHome, blobsDir, cliPath, dbFile, logFile, markHomeServed, packageVersion, readApi, reviewHome, writeApi } from "./appData";
 import { openInVsCode, type OpenEditor } from "./editor";
 import { authoring } from "./authoring";
 import { watchIdle } from "./hostIdle";
-import { takeHostLock } from "./hostLock";
+import { refuseRunningServer, takeHostLock } from "./hostLock";
+import { HOST_CLOSE_MS } from "./hostTimes";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
-/**
- * The longest a close may take. The host ends its process when its close takes longer, and `takeHostLock` waits a
- * little longer than this for a closing host to let go.
- */
-export const CLOSE_LIMIT_MS = 14_000;
 
 export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
@@ -81,15 +77,18 @@ function logTo(home: string): (line: string) => void {
   };
 }
 
+/** One stage of a close. `clean` is false when a stage that ran before it failed. */
+type CloseStage = (clean: boolean) => unknown;
+
 /**
  * Runs what was opened, last first. Every stage is tried, so one that fails can't leave the home locked or the port
  * taken, and the first failure is thrown once they have all run.
  */
-async function closeAll(stages: readonly (() => unknown)[]): Promise<void> {
+async function closeAll(stages: readonly CloseStage[]): Promise<void> {
   let failed: { readonly error: unknown } | null = null;
   for (const stage of stages.toReversed()) {
     try {
-      await stage();
+      await stage(failed === null);
     } catch (error) {
       failed ??= { error };
     }
@@ -100,19 +99,29 @@ async function closeAll(stages: readonly (() => unknown)[]): Promise<void> {
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const home = options.home ?? reviewHome();
   reviewRuntime();
-  checkReviewHome(home, true);
+  // Another runtime's home is refused before anything is written to it, the lock's file included. A new home isn't
+  // marked here: the marker is first written with the lock held, so that of two servers starting at once on a new home
+  // the slower can't write its marker over the one of the server that runs.
+  checkReviewHome(home);
+  mkdirSync(home, { recursive: true });
   // Read once, because a rebuild replaces the file under a server that is still running the old code. It is read
   // before the wait for the lock, which a build can finish in, so the ID is the one of the code that is loaded.
   const build = buildId();
   // The lock comes before the database is opened, so two servers never write one home.
   const lock = await takeHostLock(home, undefined, options.host?.signal);
   let server: Server | null = null;
+  /** Frees the home for an app older than the host split. Null until this start has marked the home. */
+  let unmark: (() => Promise<void>) | null = null;
   /**
-   * How to close each thing opened so far, last first. The port comes just before the lock, whenever it was opened: a
-   * window sends what the user wrote to this address, so no other program may get it while this one is still closing.
+   * How to close each thing opened so far, last first. The port comes just before the marker and the lock, whenever it
+   * was opened: a window sends what the user wrote to this address, so no other program may get it while this one is
+   * still closing.
    */
-  const opened: (() => unknown)[] = [
+  const opened: CloseStage[] = [
     () => lock.release(),
+    // After a stage that failed, a runtime process may still be at work in the home. The marker then stays, as it does
+    // after a crash, and keeps an older app out until a server has run here and closed cleanly.
+    (clean) => (clean ? unmark?.() : undefined),
     () => new Promise<void>((done) => {
       if (server === null) return done();
       server.close(() => done());
@@ -120,6 +129,13 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     }),
   ];
   try {
+    // The wait for the lock can be long enough for the home to have changed hands.
+    checkReviewHome(home);
+    unmark = await markHomeServed(home);
+    // The server that `api.json` names was asked before the home was marked. An older app that read the marker before
+    // then may have come up since, so the question is asked once more before anything is opened. One that has read
+    // the marker and not yet written its `api.json` is still missed, and nothing done here can find it.
+    await refuseRunningServer(home, options.host?.signal);
     mkdirSync(blobsDir(home), { recursive: true });
     const cli = cliPath();
     const runtime = options.bridge ? { bridge: options.bridge, close: undefined } : createRuntime({ home });
@@ -144,6 +160,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     const agentToken = token();
     const uiToken = token();
     const version = packageVersion();
+    // Taken once, so that the time `api.json` gives is the one the local routes know this server by.
+    const startedAt = new Date().toISOString();
 
     let port = 0;
     let idle: ReturnType<typeof watchIdle> | null = null;
@@ -152,7 +170,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
     const http = createHttpHandler(
       {
-        service, agentToken, uiToken, version, build, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli,
+        service, agentToken, uiToken, version, startedAt, build, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli,
         onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode,
         updates: options.updates ?? updatesOff("The headless server has no app to update."),
         stop: options.host?.stop ?? null, onUse: () => idle?.touch(),
@@ -187,7 +205,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     port = (listening.address() as AddressInfo).port;
     // A client takes the file as a server to wait for, so a start that was stopped on the way here writes none.
     options.host?.signal.throwIfAborted();
-    writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString(), build, ...(options.host && { host: true }) });
+    writeApi(home, { port, agentToken, pid: process.pid, version, startedAt, build, ...(options.host && { host: true }) });
 
     const trackerMs = options.trackerMs ?? TRACKER_MS;
     // Independent pollers keep a slow Git or session read from blocking other updates.
@@ -211,7 +229,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     // The start's own failure is the one to report, whatever closing after it does. A close that hangs would keep it
     // from whoever waits for the start, so the close gets as long as a host's does and no longer.
     let limit: NodeJS.Timeout | undefined;
-    await Promise.race([closeAll(opened).catch(() => {}), new Promise<void>((done) => (limit = setTimeout(done, CLOSE_LIMIT_MS)))]);
+    await Promise.race([closeAll(opened).catch(() => {}), new Promise<void>((done) => (limit = setTimeout(done, HOST_CLOSE_MS)))]);
     clearTimeout(limit);
     throw error;
   }

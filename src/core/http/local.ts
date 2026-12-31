@@ -11,15 +11,21 @@ export type HostAttach = {
 
 export type HostShutdown = { readonly stopping: true };
 
+/**
+ * The host a caller means: the `pid` and `startedAt` of the `api.json` it read. One host can end and the next take
+ * its port between that read and the call, and the address alone wouldn't tell them apart.
+ */
+export type HostIdentity = { readonly pid: number; readonly startedAt: string };
+
 const { post } = routesFor("local");
 
 /**
  * Routes for programs on this machine that can read the home's `authoring.key`. Each call carries a local signature
- * over its path and body in `x-review-grant`, and no bearer token.
+ * over its path and body in `x-review-grant`, and no bearer token. Each names the host it means, and a host that
+ * isn't that one answers `not_found` and does nothing else.
  */
 export const local = {
-  /** Takes an empty object, so the signature always covers a body. */
-  attach: post<HostAttach, Record<string, never>>()("/attach"),
+  attach: post<HostAttach, HostIdentity>()("/attach"),
   /** Refused while a writer, generation or test run is active, unless `force` is set. */
-  shutdown: post<HostShutdown, { force?: boolean }>()("/shutdown"),
+  shutdown: post<HostShutdown, HostIdentity & { force?: boolean }>()("/shutdown"),
 };

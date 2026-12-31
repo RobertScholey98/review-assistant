@@ -4,8 +4,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { writeApi, type ApiInfo } from "../src/server/appData";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { apiFile, writeApi, type ApiInfo } from "../src/server/appData";
 import { takeHostLock, type HostLock } from "../src/server/hostLock";
 import { disposeTemps, tempDir } from "./helpers";
 
@@ -96,6 +96,34 @@ async function healthServer(pid: number): Promise<number> {
     server.listen(0, "127.0.0.1", () => done());
   });
   return (server.address() as AddressInfo).port;
+}
+
+/**
+ * A server that takes each call and answers what `answer` gives for it, counted from 1. Null is no answer at all, as
+ * from an app that is busy or suspended.
+ */
+async function answering(answer: (call: number) => string | null): Promise<{ readonly port: number; asked(): number }> {
+  let asked = 0;
+  const server = createServer((_req, res) => {
+    asked += 1;
+    const body = answer(asked);
+    if (body !== null) res.end(body);
+  });
+  servers.push(server);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+  return { port: (server.address() as AddressInfo).port, asked: () => asked };
+}
+
+const healthOf = (pid: number): string => JSON.stringify({ ok: true, data: { pid } });
+
+/** Some process that is alive and isn't this one, which is all the lock can learn of a process that doesn't answer. */
+const living = process.ppid;
+
+/** The ID of a process that has ended. */
+async function deadPid(): Promise<number> {
+  const { child } = await other("serve");
+  await end(child);
+  return child.pid!;
 }
 
 /** A port where nothing listens. */
@@ -208,6 +236,108 @@ describe("the lock on a review home", () => {
     await take(home, 0);
   });
 
+  // An app older than the host split takes no lock, so the lock is free while it runs. One that is suspended, or busy
+  // for longer than the question waits, says nothing, and it still has the database open.
+  it("leaves the home to a server that is silent while its process lives, and gives up after the wait it was given", async () => {
+    const home = tempDir("review-home-");
+    const silent = await answering(() => null);
+    writeApi(home, api(silent.port, living));
+    // Longer than one question takes, so the server is asked again before the wait is over.
+    expect(await refused(home, 1600)).toBe(NOT_ANSWERING);
+    expect(silent.asked()).toBe(2);
+
+    // Without the file there is no server to ask. No wait is allowed, so a lock the refused start had kept would fail this.
+    rmSync(apiFile(home));
+    await take(home, 0);
+  });
+
+  it("names a server that was silent when it was first asked and answers when it is asked again", async () => {
+    const home = tempDir("review-home-");
+    const busy = await answering((call) => (call === 1 ? null : healthOf(living)));
+    writeApi(home, api(busy.port, living));
+    expect(await refused(home)).toBe(runningAt(living, busy.port));
+    expect(busy.asked()).toBe(2);
+  });
+
+  it("takes a home whose server is silent once its process is gone", async () => {
+    // The file is left from a server that died, and some other program has its port now. A file can also name no
+    // process at all: 0 is the caller's own group of processes to the system, which is always there.
+    for (const pid of [await deadPid(), 0]) {
+      const home = tempDir("review-home-");
+      const silent = await answering(() => null);
+      writeApi(home, api(silent.port, pid));
+      await take(home, 0);
+      expect(silent.asked()).toBe(1);
+    }
+  });
+
+  // An app older than the host split closes its port before its database, so for a moment it is there and can't be called.
+  it("waits for an older app that is quitting, and takes the home once its process has gone", async () => {
+    const home = tempDir("review-home-");
+    const { child } = await other("serve");
+    writeApi(home, api(await deadPort(), child.pid!));
+    let taken = false;
+    const taking = take(home).then(() => (taken = true));
+    // Long enough for the start to have tried more than once.
+    await new Promise((done) => setTimeout(done, 700));
+    expect(taken).toBe(false);
+    await end(child);
+    await taking;
+  });
+
+  it("takes the home of an older app that is never seen to quit, once its time is up", async () => {
+    const home = tempDir("review-home-");
+    // The file is stale and its process ID was given to another program, which may run for as long as the machine does.
+    writeApi(home, api(await deadPort(), living));
+    // The clock the wait is timed on is moved on, so that the test doesn't take as long as the wait does.
+    const real = performance.now.bind(performance);
+    let ahead = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => real() + ahead);
+    onTestFinished(() => clock.mockRestore());
+    let taken = false;
+    const taking = take(home).then(() => (taken = true));
+    await new Promise((done) => setTimeout(done, 500));
+    ahead = 10_000;
+    await new Promise((done) => setTimeout(done, 500));
+    expect(taken).toBe(false);
+    ahead = 12_000;
+    await taking;
+  });
+
+  it("doesn't take the home of an older app that began to quit just before the wait was over", async () => {
+    const home = tempDir("review-home-");
+    const { child } = await other("serve");
+    writeApi(home, api(await deadPort(), child.pid!));
+    expect(await refused(home, 600)).toBe(NOT_ANSWERING);
+    await end(child);
+    // No wait is allowed here, so a lock the refused start had kept would fail this.
+    await take(home, 0);
+  });
+
+  it("doesn't wait when a host wrote the file, since a host holds the lock until it is done", async () => {
+    const home = tempDir("review-home-");
+    writeApi(home, api(await deadPort(), living, true));
+    const began = performance.now();
+    await take(home);
+    // A start that waited would try again after a fifth of a second at the earliest, and give up waiting after many.
+    expect(performance.now() - began).toBeLessThan(5000);
+  });
+
+  it("takes a home whose server is gone, though a living process has its ID", async () => {
+    const gone: readonly (readonly [string, () => Promise<number>])[] = [
+      ["another process answers there", async () => (await answering(() => healthOf(living + 1))).port],
+      ["a host that is closing answers there", async () => (await answering(() => JSON.stringify({ ok: false, error: { code: "unavailable", message: "revdoc is closing." } }))).port],
+      ["what answers there is no server of this kind", async () => (await answering(() => "<html></html>")).port],
+      ["what answers there says nothing", async () => (await answering(() => "null")).port],
+    ];
+    for (const [what, port] of gone) {
+      const home = tempDir("review-home-");
+      writeApi(home, api(await port(), living));
+      // No wait is allowed, so a start that took any of these for a silent server would be refused.
+      await expect(take(home, 0), what).resolves.toBeDefined();
+    }
+  });
+
   it("stops waiting for a holder when the start is stopped, with the reason it was stopped for", async () => {
     const home = tempDir("review-home-");
     await take(home);
@@ -244,6 +374,8 @@ describe("the lock on a review home", () => {
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
     writeApi(home, api((server.address() as AddressInfo).port, process.pid + 1, true));
     await expect(take(home, undefined, stop.signal)).rejects.toBe(reason);
+    // Without the file there is no server to ask, so only a lock that was kept can stand in the way.
+    rmSync(apiFile(home));
     await take(home, 0);
   });
 

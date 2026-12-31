@@ -46,11 +46,15 @@ The review server runs in its own background process, the host. One host serves 
 
 `startServer` in `src/server/index.ts` is the one place a server is built. The host calls it, and tests call it directly.
 
-In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. Nothing writes its stdout to disk, because the output could carry a token.
+In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. It prints its address only to a terminal, because the address carries the UI token and any other stdout could be a log.
 
 ### Single instance
 
 `src/server/hostLock.ts` holds an exclusive lock on `<home>/host-lock.db` for the life of a server, through an open SQLite transaction. The operating system releases the lock when the process dies. `startServer` takes the lock before it opens `review.db` and releases it in `close()`. A second server on the same home fails with an error that names the running one.
+
+An app from before the host takes no lock. It opens a home only when `<home>/runtime-mode` reads exactly `private`. So a server that holds the lock writes `private-host <pid>` to that file, with its own process ID, before it opens `review.db`. A clean `close()` writes `private` back just before it releases the lock. The older app is therefore refused while a host runs, and stays refused after a host crashed or failed to close. A host that then runs on the home and stops cleanly lets the older app in again. Every build with a host accepts both values.
+
+A start also looks for an older app that is already there. It gives up when that app answers `/health`, or stays silent for the whole wait while its process lives. An older app that is quitting closes its port before its database, so a start waits up to 12 seconds for its process to go.
 
 ### Discovery
 
@@ -82,12 +86,14 @@ The CLI and the desktop reach a host only through `src/server/hostClient.ts`.
 
 ### Local routes
 
-`src/core/http/local.ts` declares two routes under `/v1/local`, in the `local` access group. They are for programs on this machine that can read the home's `authoring.key`. Neither takes a bearer token. Each needs the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body. Attach sends an empty object, because the signature cannot cover a missing body.
+`src/core/http/local.ts` declares two routes under `/v1/local`, in the `local` access group. They are for programs on this machine that can read the home's `authoring.key`. Neither takes a bearer token. Each needs the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body.
 
 | Route | Body | Answers |
 | --- | --- | --- |
-| `POST /v1/local/attach` | `{}` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
-| `POST /v1/local/shutdown` | `{ force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while a writer, generation or test run is active, unless `force` is set. |
+| `POST /v1/local/attach` | `{ pid: number; startedAt: string }` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
+| `POST /v1/local/shutdown` | `{ pid: number; startedAt: string; force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while a writer, generation or test run is active, unless `force` is set. |
+
+Both bodies name the host the caller means, with the `pid` and `startedAt` of the `api.json` it read. One host can end and the next take its port between that read and the call, and the home's key signs a call to either. A host whose own process ID or start time differs answers `not_found` with `That host is no longer running here.` and does nothing else, `force` or not. Both fields are required. A body without them is a usage error, and so is one with any other field.
 
 Every attach answers the same UI token for the life of the host.
 
