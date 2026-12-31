@@ -120,6 +120,9 @@ export class ReviewApprovals {
       if (row && reason && token) return stale(reason, { revision: row.revision, token }, "changed");
       return fail("invalid_action", "This decision or the code has changed. Check the current item before reopening it.");
     }
+    // A commit that lands while the comparison is read is not in it, so both the undo and the reopening look again.
+    const moved = await this.#movedSince(review, project, live, row, sequence, action.expected, "changed");
+    if (moved) return moved;
     if (action.restore) {
       const undo = this.#recentApprovals.get(id);
       if (!undo || undo.item !== action.item || undo.expected !== action.expected || !this.#ctx.store.effect(origin, () => undo.restore(this.#ctx.at(), origin)))
@@ -130,9 +133,11 @@ export class ReviewApprovals {
       return ok(null);
     }
     const read: Read = { comparison: live.git, revision: row.revision, hash: row.hash, token: action.expected };
-    // An approval that came with an imported guide has no decision. Reopening it stores one, bound to what is on screen.
-    const withdrawn = this.#ctx.store.decisions.item(id, action.item) ??
-      (this.#ctx.store.verdicts(id).has(action.item) ? { comparison: live.git, revision: row.revision, bindings: [] } : null);
+    // An approval that came with an imported guide has no decision, and one that an undo put back has only the withdrawal
+    // of a later approval. Reopening either stores a decision bound to what is on screen.
+    const latest = this.#ctx.store.decisions.item(id, action.item);
+    const withdrawn = !latest?.approved && this.#ctx.store.verdicts(id).has(action.item)
+      ? { comparison: live.git, revision: row.revision, bindings: [] } : latest;
     this.#ctx.store.effect(origin, () => {
       this.#ctx.store.clearVerdict(id, action.item);
       if (withdrawn) this.#ctx.store.decisions.record(id, withdrawn.comparison, this.#ctx.at(), {
@@ -156,21 +161,25 @@ export class ReviewApprovals {
   }
 
   /**
-   * The second look at an approval, after its evidence was read. Null when nothing moved meanwhile. Otherwise the
-   * refusal says what moved, with the item's revision and token as they are now, read again.
+   * The second look at a decision on an item, just before it is stored: an approval after its evidence was read, a
+   * reopening or a quick undo after the comparison was. Null when nothing moved meanwhile, and then nothing is awaited
+   * after the look. Otherwise the refusal says what moved, with the item's revision and token as they are now, read
+   * again after the comparison is: that reading can reopen a request on the item, and the token covers it. `nothing` is
+   * what the caller asked for. Only an approval's refusal says what there is to check.
    */
-  async #movedSince(review: ReviewSummary, project: ProjectRow, live: Live, row: ItemRow, sequence: number, expected: string): Promise<{ readonly ok: false; readonly error: Failure } | null> {
+  async #movedSince(review: ReviewSummary, project: ProjectRow, live: Live, row: ItemRow, sequence: number, expected: string, nothing: "approved" | "changed" = "approved"): Promise<{ readonly ok: false; readonly error: Failure } | null> {
     const id = review.id;
     const current = await this.#reads.stillCurrent(review, project, live);
-    const item = this.#ctx.store.item(id, row.id);
-    const decided = this.#ctx.store.decisions.sequence(id, "item", row.id);
-    const basis = this.#ctx.store.parts.decisionBasis(id, row.id);
+    const decided = () => this.#ctx.store.decisions.sequence(id, "item", row.id);
+    const basis = () => this.#ctx.store.parts.decisionBasis(id, row.id);
     // In the order every stale refusal names what moved: the item's words before the code, the code before a decision.
-    const reason: StaleReason | null = item?.revision !== row.revision ? "item_rewritten" : !current ? "code_changed"
-      : decided !== sequence ? "decided_elsewhere" : whatMoved(expected, decisionToken(live, row, sequence, basis));
+    const reason: StaleReason | null = this.#ctx.store.item(id, row.id)?.revision !== row.revision ? "item_rewritten" : !current ? "code_changed"
+      : decided() !== sequence ? "decided_elsewhere" : whatMoved(expected, decisionToken(live, row, sequence, basis()));
     if (reason === null) return null;
-    if (item === null) return stale(reason, { revision: null, token: null });
     const now = current ? live : await this.#reads.liveOf(review, project, true);
-    return stale(reason, { revision: item.revision, token: decisionToken(now, item, decided, basis) ?? null, check: await this.#check(id, project, now, item) });
+    const item = this.#ctx.store.item(id, row.id);
+    if (item === null) return stale(reason, { revision: null, token: null }, nothing);
+    const check = nothing === "approved" ? await this.#check(id, project, now, item) : undefined;
+    return stale(reason, { revision: item.revision, token: decisionToken(now, item, decided(), basis()) ?? null, check }, nothing);
   }
 }

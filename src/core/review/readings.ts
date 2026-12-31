@@ -158,7 +158,7 @@ export class ReviewReadings {
 
   /**
    * What the window and an agent's `context` read of a review. A settled review is frozen, so git is not asked about
-   * it: no thread's phase moves, approvals read as they were given, and freshness is unknown.
+   * it: no thread's phase moves, no approval reads stale because code changed, and freshness is unknown.
    */
   liveUnlessSettled(review: ReviewSummary, project: ProjectRow, fresh = false): Promise<Live> {
     return review.settledAt === null ? this.liveOf(review, project, fresh) : Promise.resolve(NO_GIT(SETTLED));
@@ -289,11 +289,12 @@ export class ReviewReadings {
       let approval = approvalOf(verdict ?? null, tipRev);
       const decision = decisions.get(row.id);
       let description:string|undefined;
-      if (verdict && decision?.approved && live.git.kind === "ok") {
+      if (verdict && decision?.approved) {
         const earlier=!decision.scope && decision.revision!==row.revision ? this.#ctx.store.content(id,row.id,decision.revision):null;
         const scope=decision.scope??(earlier && approvalScope(earlier));
         description=scope ? scopeChange(scope,content):decision.revision!==row.revision?"The previously approved explanation is unavailable.":undefined;
-        const valid = await this.#coverage.stillApproved(repo, live, item, decision, approval.state === "approved").catch(() => false);
+        // The scope needs no git. The code does, so without git it is never called changed.
+        const valid = live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, decision, approval.state === "approved").catch(() => false);
         approval = { state: valid && !description ? "approved" : "stale", at: verdict.at };
       }
       const freshness = await this.#freshness(repo, live, rows, item, tipRev);
@@ -302,7 +303,7 @@ export class ReviewReadings {
       // No extra prompt when a still-approved item has retained all of its verified lines.
       // An edit to the wording invalidates a prior acknowledgement of the writer's questions.
       const checked = approval.state === "approved" && !description && !!decision?.confirmed;
-      const checkWords = !checked && (content.open.length > 0 || (outdated && (approval.state !== "approved" || !decision)));
+      const checkWords = !checked && (content.open.length > 0 || (outdated && (approval.state !== "approved" || !decision?.approved)));
       const reviewCheck = (live.git.kind === "ok") && expected && (approval.state === "stale" || checkWords) ? {
         token: digest([expected, "review", content.open, outdated, approval]),
         tip: live.git.tipSha,

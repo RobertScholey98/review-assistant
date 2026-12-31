@@ -241,16 +241,24 @@ export class ReviewActions {
       // An explicit fix token accepts the shown commits and may restore the item's approval. Without one it only resolves.
       const fix = action.fix;
       if (fix === undefined) {
-        const part=this.#ctx.store.parts.forChain(review.id,action.chain).find(p=>p.state==="open");
-        if(!part) return this.#host.chains.act(review, action);
+        // A conversation is resolved against the comparison it was read on, whether it holds a request or a question:
+        // an answer is about the code, and an item's approval counts a resolved question as settled.
+        const read=action.expected.comparison;
+        if (read === undefined) return fail("invalid_action", "This doesn't say which code the conversation was read on. Read it again before resolving it.");
         const live=await this.#reads.liveOf(review,project,true);
-        if (live.git.kind !== "ok" || action.expected.comparison === undefined) return fail("invalid_action", "The comparison changed. Check the latest code before resolving.");
-        if (action.expected.comparison !== digest(live.git)) return stale("code_changed", { revision: null, token: digest(live.git) }, "changed");
-        if (!await this.#reads.stillCurrent(review, project, live)) return stale("code_changed", { revision: null, token: null }, "changed");
-        return this.#host.chains.act(review,action,()=>{
+        const part=this.#ctx.store.parts.forChain(review.id,action.chain).find(p=>p.state==="open");
+        if (live.git.kind !== "ok") {
+          // With no code to read, a question that was read in the same state can still be closed. A request cannot.
+          if (part || read !== digest(live.git))
+            return fail("git_unavailable", "Couldn't read the current code, so this conversation stays open. Refresh the comparison and try again.");
+        } else {
+          if (read !== digest(live.git)) return stale("code_changed", { revision: null, token: digest(live.git) }, "changed");
+          if (!await this.#reads.stillCurrent(review, project, live)) return stale("code_changed", { revision: null, token: null }, "changed");
+        }
+        return this.#host.chains.act(review,action,part && (()=>{
           const decided=this.#ctx.store.parts.get(review.id,part.key);
           if(decided) this.#reads.reconciliation.resolved(review.id,decided,live);
-        });
+        }));
       }
       if (typeof fix !== "string" || fix === "") return fail("usage", "a fix is accepted with the token its preview gave");
       return this.#host.fixes.acceptFix(review, project, action.chain, fix, origin);

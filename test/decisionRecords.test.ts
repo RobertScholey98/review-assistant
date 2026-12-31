@@ -1,3 +1,4 @@
+import { renameSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { FixPreview } from "../src/core/decisions/fixes";
@@ -111,6 +112,23 @@ function asBeforeUpgrade(ctx: Ctx): void {
   }
 }
 const UNREAD = { token: null, item_revision: null, content_hash: null, base_sha: null, merge_base: null, tip_sha: null };
+
+/** A review from an imported guide that says the item is approved, which leaves a verdict and no decision. */
+const imported = async (ctx: Ctx): Promise<ReviewId> =>
+  (await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
+    path: ctx.repo.root, title: "Feature Review Guide", base: "main", tip: "feature", describedAt: ctx.repo.sha("feature"),
+    files: { "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], [ITEM, "rename-helper"]), [`items/${ITEM}/item.json`]: itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
+    verdicts: [{ item: ITEM, state: "approved", note: "" }],
+  }))).review.id;
+
+/** The approval the `A` key sends, which goes on to the next item and can be undone at once. */
+const approveAndGoOn = async (ctx: Ctx, id: ReviewId, origin?: Origin) => (await press(ctx, id, { kind: "approve", item: ITEM, advance: true }, origin)).shown.justApproved!;
+/** The quick undo of that approval. */
+async function undo(ctx: Ctx, id: ReviewId, approved: NonNullable<ReviewView["justApproved"]>, origin?: Origin): Promise<ReviewView> {
+  const result = await ctx.server.service.act(id, { kind: "unapprove", ...approved, restore: true }, origin);
+  if (!result.ok) throw new Error(result.error.message);
+  return result.data;
+}
 
 describe("what a decision's row says the user had read", () => {
   it("stores the item's revision and hash, the comparison, the token and the sender for an approval", async () => {
@@ -339,13 +357,6 @@ describe("a decision that came over the window's own routes", () => {
 });
 
 describe("reopening an approval that has no decision", () => {
-  const imported = async (ctx: Ctx) =>
-    (await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
-      path: ctx.repo.root, title: "Feature Review Guide", base: "main", tip: "feature", describedAt: ctx.repo.sha("feature"),
-      files: { "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], [ITEM, "rename-helper"]), [`items/${ITEM}/item.json`]: itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
-      verdicts: [{ item: ITEM, state: "approved", note: "" }],
-    }))).review.id;
-
   it("stores one for an approval that came with an imported guide, bound to what is on screen, and the item can be approved again", async () => {
     const ctx = await setup();
     const id = await imported(ctx);
@@ -376,13 +387,6 @@ describe("reopening an approval that has no decision", () => {
 });
 
 describe("the quick undo of an approval", () => {
-  const approveAndGoOn = async (ctx: Ctx, id: ReviewId, origin?: Origin) => (await press(ctx, id, { kind: "approve", item: ITEM, advance: true }, origin)).shown.justApproved!;
-  async function undo(ctx: Ctx, id: ReviewId, approved: NonNullable<ReviewView["justApproved"]>, origin?: Origin): Promise<ReviewView> {
-    const result = await ctx.server.service.act(id, { kind: "unapprove", ...approved, restore: true }, origin);
-    if (!result.ok) throw new Error(result.error.message);
-    return result.data;
-  }
-
   it("stores a withdrawal of what the first approval was made on, with the undo's token and sender", async () => {
     const ctx = await setup();
     const id = await reviewed(ctx);
@@ -470,6 +474,172 @@ describe("the quick undo of an approval", () => {
     expect(file!.record).toMatchObject({ via: "block", value: [1] });
     expect(made(file!)).toEqual({ client: TABLET, operation: "undo-1", token: fingerprint, item_revision: null, content_hash: fingerprint, ...commits(ctx), restores: mark!.seq });
     expect((await view(ctx, id)).files.find((f) => f.path === PATH)?.coverage).toMatchObject({ selection: [1], approved: false });
+  });
+});
+
+describe("an approval and a later revision of its item", () => {
+  /** The item's file as the reviewed branch has it, and with the line the item is about changed. */
+  const FILE = "export const a = 1;\nexport const b = 20;\nexport const c = 3;\nexport const d = 4;\n";
+  const FILE_CHANGED = "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n";
+  /** Words that change what the item claims, and words that change only how it is presented. */
+  const CLAIM = { summary: "These constants turn every check off for a signed-out user." };
+  const TITLE = { title: "A fourth constant" };
+
+  /** The item as it reads after a fresh look at git. */
+  const listed = async (ctx: Ctx, id: ReviewId) => (await refresh(ctx, id)).items.find((i) => i.id === ITEM)!;
+  const standing = async (ctx: Ctx, id: ReviewId) => (await listed(ctx, id)).approval.state;
+  /** Whether each item decision stored so far approves, oldest first. */
+  const approvals = (ctx: Ctx, id: ReviewId) => decisions(ctx, id).filter((d) => d.scope === "item").map((d) => d.record.approved);
+  function commitFile(ctx: Ctx, text: string): void {
+    ctx.repo.write(PATH, text);
+    ctx.repo.commit("The constants change");
+  }
+  /** A new revision of the item with these words, as its agent publishes one. */
+  async function publish(ctx: Ctx, id: ReviewId, words: Record<string, unknown>): Promise<void> {
+    const root = `/v1/agent/reviews/${id}`;
+    const { files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=${ITEM}`));
+    await good(agent<CommitResult>(ctx, "POST", `${root}/commit`, { thread: null, files: { ...files, [`items/${ITEM}/item.json`]: itemJson(words) } }));
+  }
+  /**
+   * An imported approval that the quick undo of a later approval put back. The file changes so that the item can be
+   * approved again, and is as it was by the end, so the item reads approved with a withdrawal as its latest decision.
+   */
+  async function putBackByUndo(ctx: Ctx): Promise<ReviewId> {
+    const id = await imported(ctx);
+    commitFile(ctx, FILE_CHANGED);
+    expect(await standing(ctx, id)).toBe("stale");
+    await undo(ctx, id, await approveAndGoOn(ctx, id));
+    expect(await standing(ctx, id)).toBe("stale");
+    commitFile(ctx, FILE);
+    expect(await standing(ctx, id)).toBe("approved");
+    expect(approvals(ctx, id)).toEqual([true, false]);
+    return id;
+  }
+
+  it.each([
+    ["has no decision", imported],
+    ["was put back by the quick undo of a later approval", putBackByUndo],
+  ])("that came with an imported guide and %s is withdrawn by a revision that changes the claim", async (_, given) => {
+    const ctx = await setup();
+    const id = await given(ctx);
+    expect(await standing(ctx, id)).toBe("approved");
+    await publish(ctx, id, { ...CONSTANTS, ...CLAIM });
+    expect(await standing(ctx, id)).toBe("none");
+  });
+
+  it("that an undo put back stands through a revision that changes only the title, and is withdrawn by the next one that changes the claim", async () => {
+    const ctx = await setup();
+    const id = await putBackByUndo(ctx);
+    await publish(ctx, id, { ...CONSTANTS, ...TITLE });
+    expect([(await listed(ctx, id)).title, await standing(ctx, id)]).toEqual([TITLE.title, "approved"]);
+    await publish(ctx, id, { ...CONSTANTS, ...TITLE, ...CLAIM });
+    expect(await standing(ctx, id)).toBe("none");
+  });
+
+  it("that the user withdrew stays withdrawn when the claim is rewritten and when the old words come back", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await press(ctx, id, { kind: "approve", item: ITEM });
+    await press(ctx, id, { kind: "unapprove", item: ITEM });
+    expect(await standing(ctx, id)).toBe("none");
+    await publish(ctx, id, { ...SHOWN, ...CLAIM });
+    expect(await standing(ctx, id)).toBe("none");
+    await publish(ctx, id, SHOWN);
+    expect(await standing(ctx, id)).toBe("none");
+    expect(approvals(ctx, id)).toEqual([true, false]);
+  });
+
+  it("reads stale while the claim is not the one approved, and approved again once the old words are back", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await press(ctx, id, { kind: "approve", item: ITEM });
+    await publish(ctx, id, { ...SHOWN, ...CLAIM });
+    expect(await listed(ctx, id)).toMatchObject({ approval: { state: "stale" }, reviewCheck: { description: "The explanation or its conditions changed." } });
+    await publish(ctx, id, SHOWN);
+    expect(await standing(ctx, id)).toBe("approved");
+  });
+
+  it("that an undo put back is reopened with a decision bound to what is on screen, not to the approval that was undone", async () => {
+    const ctx = await setup();
+    const id = await putBackByUndo(ctx);
+    const undone = decisions(ctx, id)[0]!;
+    await press(ctx, id, { kind: "unapprove", item: ITEM });
+    expect(await standing(ctx, id)).toBe("none");
+    const reopening = decisions(ctx, id).at(-1)!;
+    expect(said(reopening.record)).toEqual({ kind: "item", item: ITEM, revision: 1, bindings: [], approved: false, comparison: comparison(commits(ctx)) });
+    expect(reopening.tip_sha).toBe(commits(ctx).tip_sha);
+    expect(undone.tip_sha).not.toBe(reopening.tip_sha);
+  });
+
+  it("made after an undone one over an imported approval reads stale once the claim is rewritten", async () => {
+    const ctx = await setup();
+    const id = await putBackByUndo(ctx);
+    await press(ctx, id, { kind: "approve", item: ITEM });
+    expect(await standing(ctx, id)).toBe("approved");
+    await publish(ctx, id, { ...CONSTANTS, ...CLAIM });
+    expect(await standing(ctx, id)).toBe("stale");
+  });
+
+  it("that the undo of an approval of rewritten words put back reads stale, since it was given for the old words", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await press(ctx, id, { kind: "approve", item: ITEM });
+    await publish(ctx, id, { ...SHOWN, ...CLAIM });
+    expect(await standing(ctx, id)).toBe("stale");
+    const again = await approveAndGoOn(ctx, id);
+    expect(await standing(ctx, id)).toBe("approved");
+    await undo(ctx, id, again);
+    expect(await standing(ctx, id)).toBe("stale");
+    expect(approvals(ctx, id)).toEqual([true, true, true]);
+  });
+
+  it.each([
+    ["the review is settled", async (ctx: Ctx, id: ReviewId) => void (await act(ctx, id, { kind: "settle", settled: true }))],
+    ["the repository has moved and git can't be read", async (ctx: Ctx) => {
+      const { root } = ctx.repo;
+      renameSync(root, `${root}-moved`);
+      onTestFinished(() => renameSync(`${root}-moved`, root));
+    }],
+  ])("of a rewritten item still reads stale, and one of an item left as it was still reads approved, when %s", async (_, stopGit) => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    for (const item of [ITEM, "rename-helper" as ItemId]) await press(ctx, id, { kind: "approve", item });
+    await publish(ctx, id, { ...SHOWN, ...CLAIM });
+    const states = (shown: ReviewView) => shown.items.map((i) => [i.id, i.approval.state]);
+    const read = [[ITEM, "stale"], ["rename-helper", "approved"]];
+    expect(states(await refresh(ctx, id))).toEqual(read);
+
+    await stopGit(ctx, id);
+    const without = await refresh(ctx, id);
+    expect(without.git.kind).toBe("unavailable");
+    expect(states(without)).toEqual(read);
+  });
+
+  it("with no decision, on an item whose words are behind the code, asks for the same check before a new approval and after its quick undo", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx);
+    commitFile(ctx, FILE_CHANGED);
+    // As a verdict from before decisions were stored, which names no code and so never reads as changed.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.exec("UPDATE verdict SET rev = NULL");
+    } finally {
+      db.close();
+    }
+    /** What the item reads as and what it asks the user to check. The check's token goes with the decisions and is left out. */
+    const asked = async () => {
+      const { approval, freshness, reviewCheck } = await listed(ctx, id);
+      const { token: _, ...check } = reviewCheck ?? { token: null };
+      return { state: approval.state, freshness, check };
+    };
+    const before = await asked();
+    expect(before).toEqual({ state: "stale", freshness: "behind", check: { tip: ctx.repo.sha("feature"), questions: [], outdated: true, changed: false, files: CONSTANTS.files } });
+
+    const approved = await approveAndGoOn(ctx, id);
+    expect(await asked()).toEqual({ state: "approved", freshness: "behind", check: {} });
+    await undo(ctx, id, approved);
+    expect(approvals(ctx, id)).toEqual([true, false]);
+    expect(await asked()).toEqual(before);
   });
 });
 
