@@ -1,0 +1,459 @@
+# Sync: what a second client needs
+
+A phone will read and decide the same reviews as the desktop. This guide describes what the host gives any client for that: events it can resume, writes it can send twice, a refusal that says what moved, reading positions, pinned commits and a record of what was read. It is milestone 3 of the [mobile plan](mobile-v1-plan.md#milestones).
+
+No device listener or pairing exists yet. Everything here runs on the UI listener, where the only client is the desktop.
+
+| Part | Code |
+| --- | --- |
+| Who is calling | `src/core/sync/client.ts` |
+| The event log and the stream | `src/core/sync/events.ts`, `src/server/eventStream.ts`, `src/renderer/eventReader.ts` |
+| Reading positions | `src/core/sync/positions.ts`, `src/core/sync/place.ts`, `src/renderer/workspace/readingPlace.ts` |
+| Client operations | `src/core/sync/operations.ts`, `src/server/operations.ts`, `once` in `src/renderer/api.ts` |
+| The stale refusal | `src/core/sync/stale.ts` |
+| Commit pins | `src/core/review/pins.ts`, `src/core/storage/pinRows.ts` |
+| What a decision records | `src/core/decisions/history.ts` |
+
+## Clients
+
+A `ClientId` names who is calling. The desktop app and the CLI on this machine are one client, `DESKTOP`. Each paired device will be one more. The host works the client out from how the caller proved itself, never from a field in the request.
+
+An `Origin` is the client and the operation ID it gave a write, if it gave one. The listener builds it for every write and passes it to `act`, `mark` and `reassess`. It ends up in the decision's row and marks the operation applied.
+
+## The database
+
+Three steps bring `review.db` from version 19 to 22. Each lives beside the code that owns it, and `src/core/storage/migrate.ts` runs them in one transaction with the copy it saves first.
+
+| Version | File | Adds |
+| --- | --- | --- |
+| 20 | `src/core/sync/eventSchema.ts` | `host_event`, `reading_position` |
+| 21 | `src/core/sync/operationSchema.ts` | `client_operation` |
+| 22 | `src/core/sync/recordSchema.ts` | The columns of `review_decision` that say what was read, `review_pin`, `review_pin_release` |
+
+A build from before these steps refuses the database once it is at version 22. That includes an app from before the host, which gives up with "was written by a newer revdoc" and writes nothing.
+
+## Events
+
+### The rule
+
+An event says that something changed and never what it changed to. A client reads the changed thing again through the ordinary routes. A client that was away is either sent every event it missed, or told `reset`, which means: read everything again. It is never left to believe that it is up to date when it may not be.
+
+### The event stream
+
+`GET /v1/ui/events` is a server-sent event stream. Each event that is recorded has an ID, `<epoch>.<seq>`.
+
+| Event | Data | ID | What to read again |
+| --- | --- | --- | --- |
+| `review` | `{"review": id}` | Yes | The review, its open items, its marks |
+| `review` | `{"review": id, "only": "marks"}` | Yes | Its read marks and notes. A client that does not know the `only` it gets reads the whole review |
+| `reviews` | `{}` | Yes | The list |
+| `position` | `{"review": id}` | Yes | Its reading positions |
+| `reset` | `{}` | Yes | Everything |
+| `worktree`, `settings`, `update` | As before | No | Nothing. The data is the news |
+
+A client keeps the ID of the last whole frame it has handled, and sends it as `Last-Event-ID` when it connects again.
+
+| The request | The answer |
+| --- | --- |
+| No `Last-Event-ID` | A greeting that carries the current ID and no event, then live events. The client has read nothing yet, so it reads everything |
+| An ID the host can account for | A greeting with no ID, the events after that ID in order, then live events |
+| Any other ID | A greeting with no ID, `reset` with the current ID, then live events |
+
+The greeting carries an ID only when none was offered. If it carried one before a `reset`, a connection that dropped between the two would leave the client with a current ID and old data.
+
+#### Epochs
+
+An epoch is one run of the event log. It is a random string, made when the store opens and never written down. So every restart of the host is a new epoch, and a client that comes back across one gets `reset`. This is what makes the rule hold in the cases where the record cannot be trusted:
+
+- **The host was killed between saving a change and recording its event.** Events are recorded after the change is saved, from more than a hundred places, so nothing can prove that every saved change was announced. The new run does not try.
+- **The database was replaced by an older copy.** A stored epoch would come back with the copy and look right.
+- **Opening the service changed rows.** It repairs interrupted work before anyone listens.
+
+The cost is one full read per client per host restart.
+
+The epoch also changes while the host runs, and every open stream is sent `reset`, when an event could not be recorded (a full or busy disk), or when another connection has written to the database. `PRAGMA data_version` shows the second, which happens when the assessment lab opens a case that a host is serving. It is looked at when an event is recorded and when a client connects. There is no timer for it.
+
+Replace the database file only while the host is stopped. A running host goes on serving the file it opened.
+
+#### The record
+
+`EventLog` in `src/core/sync/events.ts` owns the table `host_event`. `ReviewContext.emit` gathers the events of one microtask, records them in one transaction, and then tells the listeners. The newest 1000 rows are kept, and old ones are deleted once in every 100. A client that is further behind gets `reset`.
+
+A publish of 12 items took a median of 76 ms with recording and 76 ms without it (177 of each, taken in turn on a busy Mac). Recording itself took 0.11 ms at the median and 0.43 ms at the 99th percentile.
+
+#### What no event announces
+
+- **Git.** The host watches git only for reviews that someone is reading. A client reads the list again at each connection, resumed or not, and a phone should also do so when it comes to the foreground.
+- **Layout, drafts and settings of the desktop.** Only the desktop writes them, so it does not read them again after a `reset`.
+
+#### A second listener
+
+`eventStreams` in `src/server/eventStream.ts` holds everything above and no authentication. A listener for paired devices makes its own instance. It authenticates the request, then calls `open(req, res, hears)`, where `hears` says which kinds of event this caller may have. `reset` always goes out. `open` answers with a function that ends that one stream at once, for a device that was revoked. A stream whose reader has stopped reading is cut when more than 1 MB waits for it, and its client resumes. A stream whose filter throws is cut too. It does not go on with a gap, and the other streams hear the event.
+
+A filtered client's ID falls behind while only hidden events pass. It gets `reset` once it is more than about 1000 events behind, which costs a read and hides nothing.
+
+### The desktop as a client
+
+`src/renderer/eventReader.ts` reads the stream. The ID moves on only after the event has been handed to the page.
+
+An ID proves nothing if the read that the event asked for failed. So the reads that events ask for (the list, a review, an item, its marks, its positions and what the page keeps of it) are watched. When one fails with `unavailable` or `internal`, or gets no answer, the page reads everything again after 2 seconds, then 4, and so on up to once a minute while such reads go on failing. A read that has no answer after two minutes counts as failed. The next read of the same route then gets twice as long, up to an hour, so an answer that is only slow comes in the end. If the stream is closed at that moment, the next connection reads everything. Any other client needs the same rule.
+
+`src/renderer/workspace/marks.ts` holds the marks of the open review. One read of them runs at a time and at most one more waits. A mark that is being written keeps its local value, and the marks are read again once that write is over. A write can be long without an answer, so until then the other marks are still read and shown. It counts as unanswered after two minutes. The open item is marked read once for each time it is opened, so an item that another client marks unread stays unread.
+
+A decision about a file comes from two places: the answer to the desktop's own write, and the review as it is read. If the review was read while the write had no answer yet, either can be the newer one, so the review is read once more.
+
+A form that is open while its subject changes elsewhere keeps its words. A save of a note or a reminder names what the user saw (`previous`, and `previousNotes` for a note), and so does a click on Park or Unpark. The host compares that with what is stored, in the same transaction as the write, and refuses the save if they differ. So a change that the page has not read yet is not written over either. A client that leaves `previous` out is not checked.
+
+A save can be stored although its answer is lost. When what is stored is already what the save asks for, the host answers that it is saved, changes nothing and tells nobody. So any of these saves can be sent again. A removal of a reminder that had no answer is offered again until a park or a reminder of that item is saved, also after the user has left the item or the review, since a close asks about it until then.
+
+`src/renderer/navigation/backgroundReads.ts` reads the reviews that are not open, for the notifications. A review that is open is read by its own page, but the user can leave before that read is made or answered. So a change to it is remembered while it is open, and read once it has been left.
+
+## Reading positions
+
+`reading_position` holds one row for each client in each review: `review_id`, `client`, `place_json` and `at`. A client writes only its own row and reads all of them.
+
+- `GET /v1/ui/reviews/:review/positions` answers all positions.
+- `POST` to the same path takes a place, writes it as the caller's own, and answers all positions.
+
+The client is worked out from how the caller authenticated. On this listener it is always `DESKTOP`. A body with a `client` field is refused.
+
+A place (`src/core/sync/place.ts`) is an item, or a file with a line and the item it was opened from. It holds no scroll offset, since screens wrap differently. The line is one of the file at the tip. It can be off if the branch has moved since.
+
+The host stamps `at`. No two positions in a review share a time, and a later write is always the newer one, even after the clock went back. Writing the same place again while it is the newest changes nothing. So `at` says when the place last changed, not when the client was last there: it is no sign that someone is still reading.
+
+A position whose item has gone is answered with `place: null` and keeps its time. If it were left out, an older position would look like the newest.
+
+`clientName` in `src/core/sync/clientName.ts` names a client for a sentence such as "Continue from Mac". Any client other than the desktop is "another device" until pairing gives devices names.
+
+### On the desktop
+
+The desktop writes its place when the user opens an item or a file, or scrolls in a file. What the page does by itself, such as restoring a review or following an item with its tabs, is not a move. A file is the place only once the panel shows it, so one that is slow to load is written when it has loaded, and one that fails is never written. The editor of a file takes the place of its lines, so opening it, typing in it and closing it are no moves, and neither are the lines that come back when it closes. The first move is written at once. Later ones are written a second after the last of them, and every five seconds while they go on. A failed write is dropped. A position is not the user's words, so the app never asks about it before closing.
+
+When the newest position of another client is newer than the desktop's own, a strip at the foot of the review offers "Continue from" that client. Nothing moves until the user takes it, and Back returns to where they were. The Back stop keeps whether they were in a file and where that file stood, so this also holds after the review was closed and opened again. A layout of more than 2,000,000 bytes is not saved at all. So the oldest stops forget where the file stood once these places take more than 200,000 bytes, or the stops with them more than 1,500,000. Back redraws the file, but a decision being written about a gap in it is kept (`src/renderer/inspection/gapDrafts.ts`). The strip is not shown for a place the page already shows (its item, or the line its file stands at; inside a long deletion that is no line), for one whose item has gone, or for one the user has dismissed. It is shown for a file that no longer exists, since only opening it tells. Taking that one shows that the file can't be read. A dismissal is kept with the review. In a settled review a file place is not offered, since a settled review shows no files.
+
+A position is an offer and not a decision. If two clients write within the same second, the later write to arrive counts as the newer one.
+
+## Client operations
+
+A client can give a write an operation ID. The host applies a write with an ID once, and answers every later request with the same ID from its record.
+
+### What a client sends
+
+- **Header.** The ID travels in the request header `x-review-operation`. It is 8 to 128 characters of letters, digits, `.`, `_`, `:` and `-`. A UUID fits. A header of another form is a `usage` failure on any `POST` or `DELETE` of the UI listener, and nothing runs.
+- **Client.** The host works out the client from how the caller proved itself, never from the request. A caller with the UI token is `DESKTOP` (`src/core/sync/client.ts`). On the UI listener the ID is optional. A request without one runs as it did before, and no row is written.
+- **Same request.** Two requests are the same when their method, path and JSON body are the same. The host digests the body with its object keys sorted, so the order of keys does not matter.
+
+### What the host answers
+
+| The host has | It answers |
+| --- | --- |
+| No row for this client and ID | It runs the write and records the answer. |
+| A row with the same request, answered | The first answer again, a refusal included. Nothing runs. |
+| A row with another request | `invalid_action`, status 409, at once. Nothing runs. |
+| A row with the same request, still running in this process | It waits for the first and gives the same answer. |
+| A row that a host left unfinished when it died | By the kind of write, below. |
+
+One ID gets one answer. A client that wants to try again after a refusal makes a new ID. A handler that throws is recorded as the `internal` failure the listener answers.
+
+Two cases leave a row unfinished on purpose.
+
+- **Closing.** A request that the host turns away because it is closing leaves no row, so the same ID can be sent to the next host. A handler that a stop cut off cannot be believed, so an answer that comes once the service is closing is not recorded. Its row stays `running`, and the next host treats it as one a dead host left.
+- **A receipt without an answer.** A write that keeps a receipt can fail after the receipt is committed. Its row stays `running`, so a retry runs the handler and the receipt answers.
+
+### Kinds of write
+
+`src/server/operations.ts` names the kind of every `POST` and `DELETE` route of the UI listener, sometimes by what the body names. A route that is in neither that table nor its list of `GET` routes does not compile, and `test/httpOperations.test.ts` checks that the two lists split the routes by method.
+
+| Kind | Which | After a host dies in the middle |
+| --- | --- | --- |
+| `atomic` | `approve`, `unapprove` without quick undo, `mark` | The service marks the row `applied` in the same transaction as the decision (`Store.effect`). A row marked `applied` is answered from the current state and nothing runs. A row still `running` never took effect, so the write runs. Either way it is applied once. |
+| `receipt` | `converse`, and the actions `send_round`, `part` and `treatment` | The service already keeps a receipt in `request_operation`, committed with the write. The host passes the ID on to it and runs the handler again, and the receipt answers when the write had been made. |
+| `plain` | Every other write | The answer is recorded after the handler ends, so nobody can say whether the write was made. The row becomes `interrupted` and answers `invalid_action` for good: revdoc stopped while it was doing this, and the user should look at the review before asking again. The write never runs a second time, so a retry cannot dispatch a writer twice. |
+| Not an operation | See below | It runs every time and no row is written, with or without an ID. |
+
+The quick undo of an approval is `plain`, because the next host does not remember what to put back. Its transaction still marks the row `applied`, so one that was made before the host died is answered from the current state.
+
+These are not operations:
+
+- **Reads and polling.** `inspectPlan`, `fixPreview`, `history`, `imports`, `source`, `startModels`, the action `check`, `verify` with `check`, `coordinate` with `check`, `advisory` with `status` or `preview`, `advice` by key, and `topics` other than a rename.
+- **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`, which go by the file's own ID, the key of the click or the answer they belong to. An attachment is up to 32 MB and is never digested.
+- **`saveNavigation`.** A patch of up to 24 MB that the page stamps with its own time. The store keeps the newer of two values, so a patch sent again changes nothing.
+- **Nothing in the database.** `openEditor`, `pickFolder` and the three update routes.
+
+### Passing the ID on to a receipt
+
+`converse`, `send_round`, `part` and `treatment` carried an ID in their body before, as `operation`, and still do. When the header carries an ID and the body has none, the host puts the header's ID into the body before the handler reads it, so the receipt is kept under that ID. When both are present they must be equal, or the request is a `usage` failure. The digest is taken of the body with the ID in it. With no header, the body's ID works as before and no row is written.
+
+A receipt remembers only a write that was accepted. A request with an ID in its body and no header can therefore be sent again with a changed body after a refusal, and the desktop does this when a batch changes under a send. A request with the header follows the stricter rule above.
+
+### What is kept of an answer
+
+The host never stores a `ReviewView`. For `act` it keeps `justApproved`, `fixAccepted` and `receipt`, and reads the view again for a replay. A replay gives `justApproved` only while the item still stands as that approval left it, which is the rule of the first answer. A mark is read back from the workspace. `learnAction`, `verify`, `finish`, `suggestDraft`, `setPrefs` and `advisory` are read again from current state too. A small answer is stored whole.
+
+An outcome over 256 KiB is recorded without what it said, and a replay then answers a refusal that says to read the current state. Every route with an answer that large is rebuilt from current state, so this should not happen.
+
+### The table
+
+`client_operation`, made by step 21 in `src/core/sync/operationSchema.ts`, has one row for each client and ID. `src/core/sync/operations.ts` holds its SQL (`OperationBook`, on the store as `store.operations`) and the runner (`Operations`, on the service as `service.operations`).
+
+| Column | Holds |
+| --- | --- |
+| `client`, `operation` | Who sent the write and the ID they gave it. Together they are the key. |
+| `digest` | The digest of the method, path and body. |
+| `method`, `path`, `kind` | What was asked. `kind` is what the body named, such as an action's or a mark's kind. The body is never stored. |
+| `state` | `running`, `applied`, `done` or `interrupted`. |
+| `outcome_json` | What is kept of the answer, or the refusal. |
+| `started_at`, `ended_at` | When the host took the write and when it answered. |
+
+The rows are also the record of who wrote what, which the plan's security section asks for: each write with an ID is recorded with its client, the operation and the outcome. A row that is `running` and old belongs to a write that was cut off and never asked for again.
+
+A row is kept for 30 days from when it started and is then deleted. Old rows go when the service starts, and then at most once a day as a write begins, so a row can last a day longer. A client must not send an ID again after 30 days, because the host would apply it as a new write.
+
+### The desktop
+
+The page gives each write the user makes an operation ID, in the header (`once` in `src/renderer/api.ts`). A request carries the ID of the one before it only when it is the same request, made again before the host answered it and before any other write to the same path. It is the same request when its method, path and whole body are the same. Every other write gets a new ID, and so does the same request once the host has answered it, with a refusal or a success. A write that got no answer, or that a stale token kept from running, keeps its ID until then. The page keeps one ID for each path, for the 200 paths written to last, in memory only.
+
+A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself, and the checks before a close are as they were.
+
+A host that starts again has a new UI token. A request that was under way when the old host died, and that reaches the new one with the old token, is answered `unauthorized` and runs nothing, with or without an ID. The page counts that write as unanswered and keeps its ID. When the user makes the same request again, it carries the new token and the same ID, and the new host answers it by the kind of write: once for a decision, from the receipt for a write that keeps one, and with the refusal for a plain write.
+
+These user writes go out with no ID: a chat attachment and its removal, `suggestSetup`, `cancelSetup`, the update routes, `openEditor`, the `pickFolder` route, an advisory preview and a route check.
+
+### For milestone 4
+
+The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a decision that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision without `previous`.
+
+## The stale refusal
+
+A decision that is refused because what the user read has moved answers the failure code `stale`, status 409. Nothing is decided.
+
+| Field | Holds |
+| --- | --- |
+| `reason` | What moved: `item_rewritten`, `code_changed`, `decided_elsewhere` or `check_needed`. |
+| `revision` | The item's current revision, or null when the decision is not about one item. |
+| `token` | What the caller would have to send now: for an item its decision token, for a file its fingerprint, for `part` and `approve_chain` the comparison. Null when it is not at hand. |
+| `check` | What `confirmed` would have to be now, where the item has something to check. |
+| `message` | One sentence for the user, which ends by saying that nothing was approved or changed. |
+
+When more than one thing moved, the reason is the first in that order.
+
+### Where it is answered
+
+| Write | Reason |
+| --- | --- |
+| `approve` and `unapprove` whose `expected` is not the current token | The first part of the token that differs. |
+| `approve` whose `confirmed` is not the current check token | `check_needed`. |
+| `approve` when something moved while its evidence was read | `item_rewritten`, `code_changed` or `decided_elsewhere`, the first that the second look finds. |
+| A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is not the one the user saw. |
+| The actions `part` and `approve_chain` | `code_changed` when the comparison they name is not the current one. |
+| The action `treatment` | `code_changed` when the comparison moved, `decided_elsewhere` when the decision is already made or already undone. |
+
+An approval's refusal carries `check` whenever the item has something to check now, because an item whose code moved usually gains something. A reopening's carries none.
+
+These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, and a `treatment` whose token differs with nothing else to go on.
+
+### How the host tells what moved
+
+An item's decision token is 64 hex characters in four parts of 16: the item's words, the three commits, the decisions on the item, and the requests and conversations there are to check on it (`itemToken` in `src/core/sync/stale.ts`). The host compares the token a client sent with the current one, part by part. A client treats the token as one opaque value.
+
+A finished review saves a token that used to hash each item's decision token. It now hashes `decisionDigest` in `src/core/coverage.ts`, which is the one hash the token was before, so a review finished earlier still reads as finished.
+
+### The desktop and the CLI
+
+The window reads the review and the item again on any `stale` refusal, and shows its sentence as it shows any refusal. The CLI prints `error stale: <reason>: <message>` and exits as for any refusal.
+
+## Commit pins
+
+A review compares a base and a tip. Rebasing the branch leaves the old tip on no branch, and a later garbage collection deletes it. revdoc keeps such a commit with a ref of its own, called a pin.
+
+### What is pinned, and when
+
+A pin is the ref `refs/revdoc/<review>/<commit>`, where `<commit>` is the full commit ID and also what the ref points to. Naming the ref after the commit means that pinning a commit twice changes nothing, and that a commit which is the base of one comparison and the tip of another needs one ref.
+
+Three commits are pinned for a comparison: the base, the merge base and the tip.
+
+| When | What is pinned |
+| --- | --- |
+| An agent commits to the review (`review commit`) | The review's comparison at that moment. `review validate` pins nothing. |
+| A guide is imported | The review's comparison, when both refs resolve and share history, and the commit the guide was written against |
+| A decision is stored: approving or reopening an item, marking or reopening a file, undoing an approval, accepting a fix that restores an approval, or reopening items after a dependency changed | The comparison on screen, and the one the decision is bound to when that is another. For an undo, those of the decision it puts back. |
+
+The transaction that stores a decision also stores which commits it needs, in `review_pin`. The refs are written straight after it, before the request is answered. If the app stops in between, the next start writes them.
+
+These are not pinned:
+
+- A comparison that was only read. A review pack for the phone must list its commits with `PinRows.want` and call `ReviewPins.hold`.
+- The commit of a writer's own branch, until it reaches the review's tip.
+- The tip that **Finish** records, and the commits behind a resolved request, unless a decision or a publication was made on them.
+- The objects of a submodule. They are in the submodule's own repository.
+
+### When a pin can't be written
+
+The decision and the publication stand. Refusing them would stop a review in a read-only repository, which works today, and would protect nothing, because the user has already read the code. `review_pin` says what happened to each commit.
+
+| State | Meaning | Tried again |
+| --- | --- | --- |
+| `wanted` | Not tried yet, or the app stopped first | At the next decision, publication or start |
+| `held` | The ref is there and points to the commit | The same, if the ref has gone since |
+| `failed` | Git couldn't write the ref: the repository is gone, read-only or locked, git took longer than 10 seconds for the review's pins, the repository gets no pins, or the commit is damaged or can't be read | The same |
+| `gone` | The repository no longer has the commit, or another tool has pointed the ref at something else | Only when a decision or publication is made on the commit again |
+
+A problem is written to `server.log` when a commit's state changes to `failed` or `gone`, and not again at each start. The app shows nothing.
+
+**Damaged commits.** Git accepts a ref to a commit whose tree, parent or file it has already deleted. The user's own `git gc` and `git fetch` then fail on it. So before it writes a ref, revdoc has Git walk everything the commit needs that no ref already keeps. A commit that fails the walk gets no ref. The walk finds objects that are missing, not files whose stored contents are damaged. Like the check that `git fetch` makes, it takes a commit that a branch already reaches to be whole. It fetches nothing in a partial clone.
+
+A branch or another ref that points to a missing commit makes every walk in the repository fail, so nothing is pinned there until it is repaired. `git gc` and `git prune` refuse to run in such a repository too, so they delete nothing meanwhile.
+
+**Repositories that get no pins.** revdoc writes none where a pin would leave the machine or could do harm:
+
+- One with a mirror remote (`remote.<name>.mirror`, which `git clone --mirror` sets) or a push setting that takes in the pins, such as `refs/*:refs/*`. A plain `git push` would publish the pinned commits. The settings of each linked worktree count, and one is enough.
+- One that borrows objects from another repository (`git clone --shared` or `--reference`). The other repository can delete a borrowed object, and `git gc` then fails here on the pin.
+
+### When pins are removed
+
+- **Deleted review.** All its pins are removed. The delete moves their names to `review_pin_release`, and the rows go once Git has removed the refs. A repository that is gone or read-only at that moment is tried again at each start, with a line in the log each time. A locked ref holds back only its own review's pins.
+- **Settled review.** Its pins stay. The user can bring a settled review back, and its approvals must still show what was approved.
+- **Changed base or tip.** The older pins stay, because decisions refer to them.
+
+revdoc removes only refs it has stored the names of, wherever they point by then. It never touches another ref under `refs/revdoc/`, because another home may own it.
+
+### Reviews from before this change
+
+The upgrade lists the commits of every stored decision as `wanted`, for open and settled reviews. The first start pins those that are still whole and marks the missing ones `gone`. A review with no decision, and an approval that was imported or made before decisions were stored, names no commit. The next publication or decision pins the comparison it is made on.
+
+### What the user's repository sees
+
+Pins change no file, index, `HEAD`, branch, tag or setting. The refs are written to the repository's common folder, so a review in a linked worktree pins in the same place, and removing the worktree keeps the pins. The user's hooks don't run for them, neither those in a hooks folder nor those set in Git's configuration. They get no reflog.
+
+Checked with Git 2.54:
+
+| Command | Effect |
+| --- | --- |
+| `git status`, `git branch -a`, `git tag`, `git log`, `git describe` | Nothing |
+| `git push`, `git push --all`, `git push --tags` | Not pushed |
+| `git fetch`, `git fetch --prune`, `git pull`, `git clone` | Not fetched, pruned or copied |
+| `git rebase --update-refs` | Not moved |
+| `git gc`, `git prune` | Kept, with everything the commit needs. `gc` packs the refs into one file. |
+| `git log --all`, `git for-each-ref`, `git show-ref`, `git describe --all`, `git bundle create --all` | Included, because these ask for every ref. After a rebase, `git log --all` still lists the old commits. |
+| `git name-rev` | Can name a commit by its pin when no branch or tag reaches it |
+| `git fetch --prune` in a clone whose fetch setting takes in every ref (`git clone --mirror`, `git remote add --mirror=fetch`) | **Deleted**. The next start or decision writes them again, if the commits are still there and the clone may get pins. |
+| `git push --mirror` | **Pushed**, and so are the commits. `git clone --mirror` of the repository copies them too. |
+| `git ls-remote` and `git fetch` from another clone of this repository | Listed, and fetched when asked for by name |
+
+Git before 2.38 also prints the ref's name beside a pinned commit in `git log`.
+
+A mirror remote that is added after a review was pinned does push the pins that are there. So does a push setting that applies only while some branch is checked out. revdoc doesn't change the user's Git settings to prevent it.
+
+### How many there are
+
+A comparison adds at most three refs, and one that shares its base with the last adds one. Writing them takes about 50 milliseconds of an approval, and finding them there about 10. In a test repository with 12,000 commits, 10,000 pins from 2,000 reviews changed the time of `git status`, `git log` and `git commit` by nothing measurable. Until `git gc` packed the refs, `git fetch` took 0.65 seconds instead of 0.04, and the refs took 39 MB. Packed, they took 1 MB and `git fetch` was as fast as before.
+
+To remove every pin by hand, with the host stopped:
+
+```sh
+git for-each-ref --format='delete %(refname)' refs/revdoc/ | git update-ref --no-deref --stdin
+```
+
+The next start writes the pins of existing reviews again, unless the repository gets no pins by then. To keep a commit from being pinned again, delete the review.
+
+### Limits
+
+- A copy of `review.db` in another home has the same review IDs. Deleting a review in the copy removes the pins that the original uses. The original writes them again at its next start or decision.
+- A repository that moved keeps its pins. revdoc knows the review by the old path and can no longer remove them.
+- `git filter-repo` and `git filter-branch -- --all` rewrite pins as they rewrite every ref. revdoc leaves a rewritten pin as it is until the review is deleted, so it doesn't bring back history that was removed on purpose.
+
+## What a decision records
+
+Each row of `review_decision` says what the user had on screen, in columns of its own.
+
+| Column | Item decision | File decision |
+| --- | --- | --- |
+| `item_revision` | The item's revision | The item's revision when approving an item marked the file. Empty when the user marked the file itself, because a file has no revisions. |
+| `content_hash` | The hash of that revision | The file's fingerprint, which covers both versions, the names and the mode |
+| `base_sha`, `merge_base`, `tip_sha` | The comparison on screen | The comparison the mark was checked against |
+| `token` | What the client sent to show which version it had: the decision token, the fix token or the dependency's token | The file's fingerprint, or the token that approved the item or accepted the fix |
+| `client`, `operation` | The `Origin` of the write | The same |
+| `restores` | For an undo, the `seq` of the decision it puts back | The same |
+
+`comparison` in the row's JSON is the comparison a decision is bound to. For an approval and a file decision it is the same as the columns. For the reopening of an item, the JSON keeps the comparison, the revision and the files of the approval that was withdrawn, and the columns say what the user saw when they reopened it.
+
+**Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen. It does so too when it brings back an approval that came with an imported guide, because that approval has no row. The newest row then says withdrawn while the item shows as approved.
+
+**Marks on files.** A mark names the file's version by its fingerprint and says nothing of the comparison. When another file changed between reading and marking, the columns hold the newer comparison, in which this file is the same.
+
+**Selections.** A file decision holds the file's whole selection after it, blocks from earlier decisions included.
+
+**Imported approvals.** An approval that came with an imported guide has no decision row. Reopening it now stores one, with the comparison on screen in both places.
+
+Rows from before this change have these columns empty, and so has an undo that puts such a row back, apart from `restores` and its origin. `client` and `operation` are also empty when the caller sent no origin.
+
+`DecisionHistory.provenance` in `src/core/decisions/history.ts` reads them back.
+
+## Fingerprints on reads
+
+| Response | Says which content | Says which commits |
+| --- | --- | --- |
+| `diff` of a changed file | `fingerprint`, the one a file decision is made with | `comparison` |
+| `diff` of an unchanged file, with `context=file` | `plain.fingerprint` | `comparison` |
+| `diff` of a writer's branch | Nothing. No decision is made on it. | `comparison`, from the review's tip to the branch |
+| `source` | `fingerprint` | `comparison` |
+
+`comparison` has the shape of `git` in the review's view: `baseSha`, `mergeBase` and `tipSha`.
+
+A fingerprint names the file's two versions, the one at the merge base and the one at the tip. When only the base moves on, `baseSha` changes and the fingerprint doesn't. `plain.fingerprint` covers the file's path and content but not its mode, and no decision is made with it.
+
+In a repository that uses `git replace`, the text shown is the replacement's and the fingerprint names the original, so the two can disagree.
+
+A fingerprint doesn't cover how Git draws the patch, which follows the `context` asked for and the user's Git settings, or the annotations, which follow the review.
+
+`diff` can answer from a reading up to 1.5 seconds old. Its fingerprint and commits are then those of that reading, and a decision made with them is refused if the file has changed since.
+
+## Checks
+
+| Run | Covers |
+| --- | --- |
+| `npx vitest run test/eventLog.test.ts test/eventStream.test.ts test/eventReaderWire.test.ts test/markEvents.test.ts test/readingPositions.test.ts test/hostEvents.test.ts` | The event log, the stream with two clients, the page's reader, the events of marks, and positions. The last file kills and restarts real hosts. |
+| `npm run build && npm run verify:sync` | The built page against a second client in a headless browser, which cuts its stream and lets it come back. Marks and places are two parts that run at the same time. `SYNC_PART=marks` or `SYNC_PART=places` runs one. |
+| `npx vitest run test/operations.test.ts test/operationSchema.test.ts test/httpOperations.test.ts` | The runner and its states, a fresh database and an upgrade from before step 21, and replays over HTTP: the same ID twice, another body, two at once, the header, and the kinds of write that an in-process server can make succeed. |
+| `npx vitest run test/hostOperations.test.ts` | Real host processes killed with a write in flight, and the same ID sent to the next host: an approval before its effect and between its effect and its answer, a file mark, a plain write before and after it wrote, and a part and a comment before and after their receipt. Skipped on Windows. |
+| `npx vitest run test/operationWriters.test.ts` | A retried `converse`, `part` and `send_round` dispatch once: sent twice, sent while the first is held, sent across a restart, and refused with another body. |
+| `npx vitest run test/staleRefusal.test.ts test/finishedToken.test.ts` | Each reason over HTTP, with nothing decided and the current revision and token in the answer, and the digest a finished review rests on. |
+| `npx vitest run test/renderer/operationIds.test.ts test/renderer/reviewMarks.test.ts test/renderer/readingPlace.test.ts` | The page's operation IDs, its reload of marks, and the place it writes and offers. |
+| `npx vitest run test/pins.test.ts test/pinFailures.test.ts` | Pins in real temporary repositories: publish and decide, then rebase, expire the reflog and run `git gc --prune=now`. The same in a linked worktree. Each failure, and each removal. |
+| `npx vitest run test/decisionRecords.test.ts test/readFingerprints.test.ts` | What each kind of decision's row says was read, the client and operation of a decision that came over HTTP, and the fingerprints and commits of `diff` and `source`. |
+| `npx vitest run test/migration.test.ts test/storage.test.ts test/hostOlderApp.test.ts` | The upgrade to version 22 with its saved copy, and the refusal an app from before the host gives the upgraded database. |
+| `npm run verify:overlap`, `npm run verify:migration` | From the page: an approval that is out of date is refused as stale with its reason. A repository's own refs are as they were after reviews ran in it, with the pins left out of the comparison. |
+
+The crash test for an approval between its effect and its answer depends on how long the host keeps a reading of git (`LIVE_TTL_MS`, 1.5 seconds). It holds git for 1.8 seconds first, and fails with "git to be asked after the effect" if that time grows past it.
+
+## Not done
+
+**Not tried**
+
+- **Windows.** Nothing here was run on it. `test/hostOperations.test.ts` skips itself there.
+- **The desktop app.** `npm run verify:host` and the window checks pass with this code, and none of them sends a write twice, cuts the event stream or takes "Continue from". Those were seen in a headless browser and in tests.
+- **Most kinds of write were classified by reading the code.** Only marks, approvals, reopenings, a rename, a settle, a delete, comments, parts, a batch and preferences were sent twice over HTTP. The table in `src/server/operations.ts` is untested for the others.
+- **Some kills were not made on a real host.** Nothing is awaited between a mark's effect and its answer, so no kill lands there, and that state is set by hand in `test/httpOperations.test.ts`. A reopening and a `treatment` were not killed. A comment that is sent at once, a question to the reviewing agent and a batch start sessions, so they were sent again across a clean restart in process, not across a kill.
+- **A git process that hangs.** A script stands in for it in the pin tests.
+- **Other kinds of repository.** The pin code was run once on SHA-256, reftable, bare with a worktree, shallow, blobless, submodule and 20,000-commit repositories, and all were pinned. No test keeps that true.
+- **`strict` has no caller.** `parseAction` and `parseMark` refuse a decision that does not say what was read only when a listener asks, and no listener asks yet.
+
+**Known faults and limits**
+
+- **A plain write that the user makes again after the host was killed under it shows a refusal.** It is answered with the sentence that revdoc stopped while it was doing this, whether or not the first was made.
+- **A question whose session never started.** `converse` answers from its receipt before the session of a question starts. After a kill between the two, a retry answers success, and the question is left to the delivery that runs at the next start. This was read in `src/core/review/feedback.ts` and not tried.
+- **An ID can still answer for a later write in two cases.** A write that got no answer keeps its ID until another write goes to the same path. If the host had applied it and it was then undone through another path, by another window, by the CLI or by an agent, the same request made again carries the first one's ID and the host applies nothing. The same request made twice before the first is answered also carries one ID and is applied once.
+- **A retry after another write to the same path is a new write.** It gets a new ID, so the host can apply it a second time when the first had been applied. The tokens `expected` and `previous` refuse most such repeats.
+- **`code_changed` is also answered when git cannot be read on the second look.** `stillCurrent` is false then, and the refusal says the code changed, which is not known to be true.
+- **A malformed file selection reads as `decided_elsewhere`.** `decide` in `src/core/coverage.ts` answers the same for a block out of range as for a real conflict.
+- **A position's time is no sign that someone is reading.** `at` says when the place last changed. The plan skips a push when a client "reported a position within the last minute", which would miss a person who reads without moving. That rule needs a signal of its own.
+- **The app shows nothing when a pin fails.** The failure is in `server.log` and in `review_pin`.
+- **A pin can be seen and can leave the machine.** `git log --all` and anything else that asks for every ref lists the pins, and after a rebase it still lists the old commits. `git push --mirror` pushes them. [What the user's repository sees](#what-the-users-repository-sees) has the whole list.
+- **A database from an unfinished build.** A build between the commit that reserved steps 20 to 22 and the one that filled them stamped a database 22 without the tables, and the host then fails on it. Only temporary test homes were opened by such a build.
+
+**Older faults found on the way, and left**
+
+- **A quick undo over an imported approval.** After it, later changed claims keep that approval. The guard near `publication.ts:513` tests for any decision where it should test for a current approval.
+- **A reopening makes no last check that the comparison is still current.** An approval does.
+- **`Viewer` caches a thread's diff by how many commits it is ahead**, not by its head commit.
+- **`progress/Revisit.tsx` finds the selected note by object identity.**

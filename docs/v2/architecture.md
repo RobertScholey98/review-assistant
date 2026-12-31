@@ -205,6 +205,19 @@ The helper also preloads `scripts/lib/unattendedApp.cjs` into each app that a sc
 - **An idle host stays while a session is out of reach.** A session whose run has not been read to its end counts as work that a stop might cut off, and one that the runtime cannot be asked about is such a session. The idle exit waits for it. This was read in `src/core/bridge/registry.ts` and not seen in a run.
 - **Three faults on Windows are known from reading the code.** Tests that the host started can outlive a host that is killed, because their process tree is ended by the host (`src/core/verification/group.ts`), and the next host marks the run interrupted without finding them. A close ends the private runtime with a signal that Windows turns into a kill, so the runtime's own cleanup does not run (`src/core/bridge/private.ts`). The handoff check (`runtime/scripts/smoke.mjs`) builds a Unix environment and a home that Windows does not resolve the same way.
 
+## Sync
+
+A second client reads and decides the same reviews as the desktop. [sync.md](sync.md) describes what the host gives any client for that:
+
+- **Events.** The stream carries IDs, a client that was away is sent what it missed or told to read everything again, and every saved mark is announced.
+- **Reading positions.** Each client writes where it is reading and sees where the others are.
+- **Client operations.** A write that carries an operation ID is applied once, however often it arrives.
+- **The stale refusal.** A decision refused because something moved says what moved.
+- **Commit pins.** The commits a review was read at are kept in the repository under `refs/revdoc/`.
+- **What a decision records.** The version the user had on screen, and which client sent the decision.
+
+The only client today is the desktop. The listener for paired devices is not built.
+
 ## Agent runtime
 
 The review service uses the required `AgentRuntime` interface in `src/core/agentRuntime.ts`. The CLI adapter in `src/core/bridge/private.ts` owns provider configuration, catalog reads and transport. A passive catalog read never starts a provider. The app can request discovery explicitly.
@@ -231,7 +244,7 @@ Run `npm run verify:workspace` and `npm run verify:restore` for reading and draf
 
 ## Review storage
 
-`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4 and any missing verification tables or index are brought up to date in one transaction. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
+`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4, any missing verification tables or index, and the later steps up to version 22 are brought up to date in one transaction. Steps 20 to 22 belong to [sync](sync.md#the-database) and live beside that code. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
 
 Keep the historical sequences fixed. For the next schema change, define the SQL or migration function with its feature and append it to `updates` in the runner. All features share SQLite’s `user_version` from 18 onwards. Test upgrades and rollback in `test/storage.test.ts` and `test/migration.test.ts`.
 

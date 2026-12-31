@@ -39,4 +39,5 @@ A ready review of my work offers an editable, copyable PR title and description 
 - [Visual system](visual.md)
 - [Review writing and evidence](generation.md)
 - [Runtime, coordination and integrity](architecture.md)
+- [Sync: what a second client needs](sync.md)
 - [Delivery and verification](delivery.md)

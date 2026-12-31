@@ -52,7 +52,7 @@ export type Read = {
   readonly token: string;
 };
 
-/** Which version a decision was made on, and where it came from. See docs/v2/sync-records.md. */
+/** Which version a decision was made on, and where it came from. See docs/v2/sync.md. */
 export type Provenance = {
   /** Null in a decision from before this was stored, and in an undo that puts such a decision back. */
   readonly read: Read | null;

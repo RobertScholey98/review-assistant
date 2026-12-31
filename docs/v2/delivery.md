@@ -39,6 +39,9 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 - [x] Local services and verification links, revision-specific tests, completion and copyable PR content. Submission and voting stay outside the app.
 - [x] Review server in a background host process that outlives the window. The desktop attaches, one host serves a home, a newer build replaces an older host, and an idle host exits. Check with `npm run verify:host`.
 - [ ] Verify the host process on Windows.
+- [x] Sync contract for a second client: resumable events, reading positions, writes applied once, the stale refusal, commit pins and decision records. Check with `npm run verify:sync` and the tests listed in [sync.md](sync.md#checks).
+- [ ] Verify the sync contract on Windows.
+- [ ] Measure the mobile spike on the phone, following `mobile/SPIKE.md`.
 - [ ] Isolated migration rehearsal, installer and update testing on Windows and macOS, source notices, recovery instructions and release readiness.
 
 ## Release checks

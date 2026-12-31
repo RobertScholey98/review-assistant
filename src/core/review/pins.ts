@@ -278,7 +278,7 @@ async function pin(at: Attempt, id: ReviewId, shas: readonly string[]): Promise<
 
 const commits = (n: number): string => `${n} commit${n === 1 ? "" : "s"}`;
 
-/** Keeps the commits a review was read at, with refs under `refs/revdoc/<review>/`. See docs/v2/sync-records.md. */
+/** Keeps the commits a review was read at, with refs under `refs/revdoc/<review>/`. See docs/v2/sync.md. */
 export class ReviewPins {
   readonly #ctx: Pick<ReviewContext, "store" | "closed" | "log" | "inTurn" | "found">;
   /** The last `release`, which the next waits for, so that two never delete the same refs at once. */

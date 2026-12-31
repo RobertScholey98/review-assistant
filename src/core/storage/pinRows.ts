@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { GitState, ReviewId } from "../types";
 
-/** What became of a commit a review needs kept. docs/v2/sync-records.md says when each is tried again. */
+/** What became of a commit a review needs kept. docs/v2/sync.md says when each is tried again. */
 export type PinState = "wanted" | "held" | "failed" | "gone";
 
 /** The pins of a deleted review that are still in its repository. */

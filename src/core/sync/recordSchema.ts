@@ -40,7 +40,7 @@ const PINS = `
 `;
 
 /**
- * Version 22: what the user had read when they decided, and the commits pinned for a review. See docs/v2/sync-records.md.
+ * Version 22: what the user had read when they decided, and the commits pinned for a review. See docs/v2/sync.md.
  * Every decision stored before this step gets its commits listed, and the next start pins those that are still there.
  * Running it again changes nothing.
  */

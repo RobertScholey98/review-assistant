@@ -29,7 +29,7 @@ Left out of the first version:
 
 The host is a background process on the same Mac or PC as the checkout and the agents. Nothing in the first version runs on another server. The host cannot move to a remote server, because it reads the local git checkout and runs the agent sessions on that machine.
 
-Milestone 2 is merged. The unit suite passes. `npm run verify:host` passes its 14 steps on macOS, with the real host, CLI and desktop app, and so do the checks of the workspace, restore, panes, Browser pane, ports, project setup and handoff on the same build. The integrator also ran the built CLI against a real host: `review host status`, `review host start`, a second `review host start`, `review list` and `review host stop`. Nothing has been checked on Windows. In the merged code the review server no longer runs inside the desktop app or stops when the last window closes. It moved into its own process first, before any phone work, so everything after is built on the final shape. The [architecture guide](architecture.md#host) describes the host as the code has it. The code covers the process, the single instance, attaching, the private runtime and the part of upgrades that replaces a host from another build. Start at login, sleep and an installer that stops the host are still to do.
+Milestone 2 is built, on its own branch, and is not on `master` yet. The unit suite passes. `npm run verify:host` passes its 14 steps on macOS, with the real host, CLI and desktop app, and so do the checks of the workspace, restore, panes, Browser pane, ports, project setup and handoff on the same build. The integrator also ran the built CLI against a real host: `review host status`, `review host start`, a second `review host start`, `review list` and `review host stop`. Nothing has been checked on Windows. In that code the review server no longer runs inside the desktop app or stops when the last window closes. It moved into its own process first, before any phone work, so everything after is built on the final shape. The [architecture guide](architecture.md#host) describes the host as the code has it. The code covers the process, the single instance, attaching, the private runtime and the part of upgrades that replaces a host from another build. Start at login, sleep and an installer that stops the host are still to do.
 
 - **Process.** `src/server/host.ts` replaces `headless.ts`. Packaged builds run it with revdoc's own executable and `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships.
 - **Single instance.** Before the split nothing stopped two servers opening one `review.db`, because `start.lock` only guards launches. `src/server/hostLock.ts` holds an exclusive SQLite transaction on `<home>/host-lock.db`, which the operating system releases after a crash.
@@ -87,6 +87,12 @@ Excluded: every agent route and every other UI route. That includes `saveSource`
 **Revocation.** From desktop Settings or `review device revoke`. It drops tokens, closes open event streams and clears the push token at once.
 
 ## Sync and events
+
+Milestone 3 built this section. [sync.md](sync.md) describes it as the code has it, and the list below is the plan it was built from. The build differs from the plan in three places:
+
+- The table of operations is `client_operation`, keyed by client, so the desktop uses it as well as a device.
+- An epoch is one run of the host and is never stored. Every restart of the host makes each client read everything once.
+- A reading position's time says when the place last changed, not that someone is still there. The rule in [Notifications](#notifications) that skips a push for a recent position needs a signal of its own.
 
 - **Missing events.** Read marks and notes are saved without an event (`src/core/review/workspace.ts`); only parking and file decisions tell other clients. The desktop also loads marks once per open review (`src/renderer/readingState.tsx`). Emit on every mark and reload marks on each review event.
 - **Cursors.** A `host_event(seq, kind, review_id, at)` table written when an event is emitted. The stream sends `id: <epoch>.<seq>` and honours `Last-Event-ID`. An expired cursor or a new epoch sends `reset`. Events stay "review X changed"; clients refetch. The phone also revalidates when it returns to the foreground.
@@ -167,9 +173,9 @@ S is about one pull request, M is two to four, L is five or more.
 
 | # | Delivers | Verified by | Size |
 | --- | --- | --- | --- |
-| 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request | Measured on the phone | S |
+| 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request. Built, and run in the iOS Simulator. Not yet measured on the phone: [the runbook](../../mobile/SPIKE.md) says how. | Measured on the phone | S |
 | 2 | Host as its own process; the desktop app attaches. Built. The unit suite passes, `npm run verify:host` passes with the real app, host and CLI on macOS, and the unpacked app passes `npm run verify:package:mac`. Nothing has been checked on Windows. The architecture guide lists what is [not done](architecture.md#not-done). | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
-| 3 | Sync contract and commit pins | Two-client tests, replay and crash tests, migration tests | M |
+| 3 | Sync contract and commit pins. Built. The unit suite and the app, browser and window checks pass on macOS. Nothing has been checked on Windows. [sync.md](sync.md) describes it and lists what is [not done](sync.md#not-done). | Two-client tests, replay and crash tests, migration tests | M |
 | 4 | Device listener and pairing | Route fixture; forged Host, Origin and replay tests; revocation closes a live stream | M |
 | 5 | Phone reads reviews | A real review matches the desktop | L |
 | **6** | **Approve and comment: the first real change reviewed on the phone** | Approve on each device and watch the other; commit mid-read and get a stale refusal | M |
@@ -178,7 +184,7 @@ S is about one pull request, M is two to four, L is five or more.
 | 9 | Push and idempotent handoff | A handoff with the phone locked gives exactly one push, showing the title | M |
 | 10 | Hardening | A 300-file review on cellular, VoiceOver, large text, a Windows host pass | M |
 
-Milestones 1 and 2 do not depend on each other. The spike needs the phone in hand. The host split was built on its own branch in a separate worktree.
+Milestones 1 and 2 do not depend on each other. The spike needs the phone in hand. The host split was built on its own branch in a separate worktree, and milestone 3 and the spike on a branch on top of it.
 
 Development happens on this Mac, which iOS builds need. The Windows PC is on the tailnet and linked to T3, so the Windows checks in milestones 2, 7 and 10 can be run there.
 
