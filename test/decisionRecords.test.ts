@@ -701,6 +701,9 @@ describe("an approval and a later revision of its item", () => {
     await undo(ctx, id, await approveAndGoOn(ctx, id));
     expect(approvals(ctx, id)).toEqual([true, false, true, false]);
     await reads(ctx, id, { "given after the rewrite, by its time": { revisions: [0, 1], approval: 2, decisions: [0.1, 0.2, 3, 4], as: "stale" } });
+    // The first words come back, dated before the rewrite. The times say nothing, and only the first revision is left.
+    await publishAndKeep(ctx, id, { ...CONSTANTS, ...TITLE });
+    await reads(ctx, id, { "with the later times out of order": { revisions: [0, 8, 6], approval: 5, decisions: [6, 7, 12, 13], as: "approved" } });
   });
 
   it("that an undo put back on rewritten words holds for them only if every time is in the order the rows were written", async () => {
@@ -712,6 +715,7 @@ describe("an approval and a later revision of its item", () => {
       "in order": { revisions: [0, 2], approval: 5, decisions: [6, 7], as: "approved" },
       "dated later than the approval made over it": { revisions: [0, 2], approval: 5, decisions: [3, 6], as: "stale" },
       "dated later than both that approval and its undo": { revisions: [0, 2], approval: 5, decisions: [3, 4], as: "stale" },
+      "with an undo dated before the approval it took back": { revisions: [0, 2], approval: 5, decisions: [6, 4], as: "stale" },
     });
     // The words change once more, and the rewritten ones come back.
     await publishAndKeep(ctx, id, { ...CONSTANTS, ...EVIDENCE });
@@ -727,6 +731,26 @@ describe("an approval and a later revision of its item", () => {
       "in order": { revisions: [0, 2, 8, 9], approval: 5, decisions: [6, 7, 10, 11], as: "approved" },
       "dated later than the first approval made over it": { revisions: [0, 2, 4, 8], approval: 5, decisions: [3, 3.1, 9, 10], as: "stale" },
       "with an approval dated before the words it was made on": { revisions: [0, 2, 8, 10], approval: 5, decisions: [6, 7, 9, 11], as: "stale" },
+    });
+  });
+
+  it("that undos put back a hundred times over is still held to the first of them", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx);
+    await publishAndKeep(ctx, id, { ...CONSTANTS, ...CLAIM });
+    await undo(ctx, id, await approveAndGoOn(ctx, id));
+    const again = 100;
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      const copy = db.prepare("INSERT INTO review_decision(review_id, scope, subject, record_json) SELECT review_id, scope, subject, record_json FROM review_decision WHERE scope = 'item' AND subject = ? ORDER BY seq LIMIT 2");
+      for (let i = 0; i < again; i++) copy.run(ITEM);
+    } finally {
+      db.close();
+    }
+    const later = Array.from({ length: again * 2 }, (_, i) => 10 + i);
+    await reads(ctx, id, {
+      "in order": { revisions: [0, 2], approval: 5, decisions: [6, 7, ...later], as: "approved" },
+      "dated later than the first approval made over it": { revisions: [0, 2], approval: 5, decisions: [3, 4, ...later], as: "stale" },
     });
   });
 
