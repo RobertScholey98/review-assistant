@@ -98,6 +98,11 @@ class Page extends EventEmitter {
     this.emit("did-fail-load", {}, code, name, url, true);
     fail(new Error(`${name} (${code}) loading '${url}'`));
   }
+  /** The server answers the load under way with no page. Electron rejects the load and tells of no failure. */
+  empty(): void {
+    const { url, fail } = this.#end();
+    fail(new Error(`ERR_FAILED (-2) loading '${url}'`));
+  }
   abort(): void {
     if (this.#pending !== null) this.fail(-3, "ERR_ABORTED");
   }
@@ -375,13 +380,43 @@ describe("typing between the page's last answer and its load", () => {
     expect([during, atLoad]).toEqual([false, true]);
   });
 
-  it("is stopped as well once the user gives the page up, so a quit has no new words to ask about", async () => {
+  it("is stopped as well once the user gives the page up, before its load begins", async () => {
     for (const next of [B, host(4100, "second", "b2")]) {
-      const { page, main } = await shown();
+      const { page, main, lose } = await shown();
       page.writes = [async () => false];
-      await main.show(next, there);
-      expect([page.stopped, page.isLoadingMainFrame()]).toEqual([true, true]);
+      // A script reaches the page after the keys that were pressed when it was sent.
+      const run = page.executeJavaScript;
+      page.executeJavaScript = async script => { await new Promise(done => setTimeout(done, 50)); return run(script); };
+      const move = page.loadURL;
+      const atLoad: boolean[] = [];
+      page.loadURL = url => { if (!url.includes("#")) atLoad.push(page.stopped); return move(url); };
+      const showing = main.show(next, there);
+      await passes(1000);
+      await showing;
+      expect(lose).toHaveBeenCalledTimes(1);
+      expect([atLoad, page.isLoadingMainFrame()]).toEqual([[true], true]);
     }
+  });
+
+  it("does not hold up the load of a page that has hung and was given up", async () => {
+    const { page, main } = await shown();
+    page.executeJavaScript = () => new Promise(() => {});
+    void main.show(B, there);
+    await passes(7000);
+    expect(page.loads.at(-1)).toBe("load http://127.0.0.1:4200/");
+  });
+
+  it("goes on when a quit begins as the page is given up", async () => {
+    const { page, main, state } = await shown();
+    page.writes = [async () => false];
+    const run = page.executeJavaScript;
+    page.executeJavaScript = async script => { await new Promise(done => setTimeout(done, 50)); return run(script); };
+    void main.show(B, there);
+    await passes(75);
+    state.closing = true;
+    void main.save();
+    await passes(5000);
+    expect([page.stopped, page.loads.length, main.origin()]).toEqual([false, 1, "http://127.0.0.1:4100"]);
   });
 
   it("goes on in a page that keeps its words, and after an answer that came too late to be used", async () => {
@@ -653,11 +688,11 @@ describe("a page that is lost", () => {
     expect(page.loads).toHaveLength(2);
   });
 
-  it("is tried again after a load that was aborted with no other to follow, since the page on screen has been given up", async () => {
-    for (const next of [B, host(4100, "second", "b2")]) {
+  it("is tried again after a load that ended with no page and no other to follow, since the one on screen has been given up", async () => {
+    for (const [next, end] of [[B, "abort"], [B, "empty"], [host(4100, "second", "b2"), "empty"]] as const) {
       const { page, main } = await shown();
       await main.show(next, there);
-      page.abort();
+      page[end]();
       expect(page.stopped).toBe(true);
       await passes(1000);
       expect([page.loads.length, page.isLoadingMainFrame()]).toEqual([3, true]);

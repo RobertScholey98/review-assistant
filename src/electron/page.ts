@@ -94,7 +94,12 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     clearTimeout(timer);
     if (held || address === null || contents.isDestroyed()) return;
     if (o.closing()) return void (timer = setTimeout(load, RETRY_MS));
-    void contents.loadURL(home).catch(() => {});
+    void contents.loadURL(home).catch(() => {
+      // A newer load goes on in place of one it aborted. With none, as when the answer held no page, the page that was
+      // given up is still on screen and takes no input, so its replacement is asked for again. Only this tells of it.
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (down && !contents.isDestroyed() && !contents.isLoadingMainFrame()) load(); }, RETRY_MS);
+    });
   };
   /**
    * Looks whether the page took its token, which it wipes from its address as it does. One that has never done so and
@@ -131,19 +136,16 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     load();
   });
   contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
-    if (!isMainFrame) return;
-    if (code !== ABORTED) down = true;
-    if (!down) return;
+    if (!isMainFrame || code === ABORTED) return;
+    down = true;
     clearTimeout(timer);
-    // A newer load goes on in place of the one it aborted. With none, the page that was given up is still on screen and
-    // takes no input, so its replacement is asked for again.
-    timer = setTimeout(() => { if (code !== ABORTED || (down && !contents.isDestroyed() && !contents.isLoadingMainFrame())) load(); }, RETRY_MS);
+    timer = setTimeout(load, RETRY_MS);
   });
 
   /** Lets the page take input again because it stays, or stops it. An answer the page still owes can't change that. */
-  const input = (takes: boolean): void => {
+  const input = async (takes: boolean): Promise<void> => {
     if (down || contents.isDestroyed()) return;
-    void contents.executeJavaScript(`(() => { window.reviewAsked = null; ${stopInput(!takes)} })()`).catch(() => {});
+    await contents.executeJavaScript(`(() => { window.reviewAsked = null; ${stopInput(!takes)} })()`).catch(() => {});
   };
   /**
    * pagehide alone can be too late when the app quits or the page is replaced, so the page is asked and waited for. The
@@ -188,17 +190,19 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
       const saved = await save(true);
       if (quit()) continue;
       if (!saved) {
-        input(true);
+        void input(true);
         if (!await o.lose()) {
           await wait(KEEP_MS);
           continue;
         }
-        if (quit() || !running()) continue;
-        input(false);
+        if (quit()) continue;
+        // Waited for, because keys that are on their way reach the page before a script does. A page that hangs isn't.
+        await Promise.race([input(false), wait(SAVE_MS)]);
+        if (quit()) continue;
       }
       if (running()) return go();
     }
-    input(true);
+    void input(true);
   };
 
   return {
@@ -221,7 +225,7 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
         await Promise.race([given, wait(SAVE_MS)]);
         return replace(running, () => {
           // A page that crashed meanwhile has loaded again by itself, from this build.
-          if (built === next.build) return input(true);
+          if (built === next.build) return void input(true);
           down = true;
           load();
         });
