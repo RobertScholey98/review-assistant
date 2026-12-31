@@ -107,6 +107,9 @@ async function mismatchedHome(): Promise<{ readonly home: string; readonly other
   return { home: other.home, other };
 }
 
+/** Every request the fake received, as "METHOD path", in order. */
+const asked = (host: FakeHost): string[] => host.requests.map((r) => `${r.method} ${r.path}`);
+
 const last = (host: FakeHost): FakeRequest => {
   const request = host.requests.at(-1);
   if (request === undefined) throw new Error("the fake host received no request");
@@ -162,6 +165,32 @@ describe("finding the home's host", () => {
     expect(calls).toEqual([]);
     // It was asked, and its answer was not taken for the home's server.
     expect(other.requests.map((r) => r.path)).toContain("/health");
+  });
+
+  it("looks afresh on every call, so a host that was lost and then replaced is never answered from memory", async () => {
+    const first = await startFakeHost();
+    const home = first.home;
+    const { start, calls } = starter();
+    expect(await connect(home, start)).toEqual(first.api);
+
+    await first.close();
+    expect(await connect(home, start, { start: false })).toEqual(NOT_RUNNING);
+
+    const second = await startFakeHost({ home });
+    expect(second.api).not.toEqual(first.api);
+    expect(await connect(home, start)).toEqual(second.api);
+    expect(calls).toEqual([]);
+  });
+
+  it("uses an older app's healthy server as it is, and starts no host beside it", async () => {
+    const host = await startFakeHost({ older: true });
+    const { start, calls } = starter();
+
+    const api = await connect(host.home, start);
+    expect(api).toEqual(host.api);
+    expect(api).not.toHaveProperty("host");
+    expect(calls).toEqual([]);
+    expect(existsSync(lockOf(host.home))).toBe(false);
   });
 
   it("refuses a home that belongs to another runtime before it asks the server there anything", async () => {
@@ -506,6 +535,59 @@ describe("stopping a host", () => {
 
     const result = await stopHost(host.home, host.api, { timeoutMs: 300 });
     expect(result).toEqual({ ok: false, error: { code: "unavailable", message: expect.stringMatching(/^couldn't reach revdoc: /) } });
+    expect(alive(host.pid)).toBe(true);
+  });
+
+  it("sends nothing, and leaves the running host alone, when api.json names a host started since", async () => {
+    const host = await startFakeHost();
+    // The pid and the port of the host that runs now, as a host that died earlier would have had them if the system
+    // gave its pid out again. Only the time it started tells the two apart.
+    const earlier: ApiInfo = { ...host.api, startedAt: new Date(Date.parse(host.api.startedAt) - 60_000).toISOString() };
+
+    expect(await stopHost(host.home, earlier, { force: true })).toEqual({ ok: true, data: null });
+    // Not even /health was asked, so no shutdown was.
+    expect(asked(host)).toEqual([]);
+    expect(host.stopped).toBe(false);
+    expect(alive(host.pid)).toBe(true);
+  });
+
+  it("sends nothing, and leaves the running host alone, when api.json names a host with another pid", async () => {
+    const host = await startFakeHost();
+    // A pid that is alive, so the answer cannot come from the given process having gone.
+    const earlier: ApiInfo = { ...host.api, pid: process.pid };
+
+    expect(await stopHost(host.home, earlier, { force: true, timeoutMs: 300 })).toEqual({ ok: true, data: null });
+    expect(asked(host)).toEqual([]);
+    expect(host.stopped).toBe(false);
+    expect(alive(host.pid)).toBe(true);
+  });
+
+  it("sends no shutdown to a port that answers as another process", async () => {
+    // api.json and the caller agree on a host, and what answers on its port says it is another process.
+    const { home, other } = await mismatchedHome();
+    const given: ApiInfo = { ...other.api, pid: process.pid };
+
+    expect(await stopHost(home, given, { force: true, timeoutMs: 300 })).toEqual({
+      ok: false,
+      error: { code: "unavailable", message: `revdoc's host (pid ${process.pid}) isn't answering.` },
+    });
+    expect(asked(other)).not.toContain("POST /v1/local/shutdown");
+    expect(other.stopped).toBe(false);
+    expect(alive(other.pid)).toBe(true);
+    expect(await hostHealth(other.api)).not.toBeNull();
+  });
+
+  it("stops waiting once another host takes the home", async () => {
+    // The process stays, as it would if the system had given the old host's pid to something else.
+    const host = await startFakeHost({ lingers: true });
+    later(150, () => writeApi(host.home, { ...host.api, pid: process.pid, startedAt: new Date(Date.parse(host.api.startedAt) + 60_000).toISOString() }));
+
+    const began = Date.now();
+    const result = await stopHost(host.home, host.api, { timeoutMs: 20_000 });
+    const took = Date.now() - began;
+    expect(result).toEqual({ ok: true, data: null });
+    expect(took).toBeLessThan(5000);
+    // It was the other host in api.json that ended the wait, not the process going.
     expect(alive(host.pid)).toBe(true);
   });
 });

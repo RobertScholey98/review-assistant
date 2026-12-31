@@ -295,17 +295,42 @@ export async function attachHost(home: string, api: ApiInfo): Promise<Result<Hos
   return (await post(home, api, local.attach({}))).result;
 }
 
-/** Asks the host to stop and waits until its process has gone. A refusal while work is active comes back as `invalid_action`. */
+/**
+ * Whether the home's api.json names another host than `given`. A pid alone can pass to a host started later, so the
+ * time the host started is compared with it. A missing or unreadable file names no host, so it is no replacement.
+ */
+function replaced(home: string, given: ApiInfo): boolean {
+  const now = readApi(home);
+  return now !== null && (now.pid !== given.pid || now.startedAt !== given.startedAt);
+}
+
+/**
+ * Asks the host it was given to stop and waits until its process has gone. A refusal while work is active comes back
+ * as `invalid_action`. A host that has taken the home since `api` was read is never asked and never waited for.
+ */
 export async function stopHost(home: string, api: ApiInfo, options: { readonly force?: boolean; readonly timeoutMs?: number } = {}): Promise<Result<null>> {
   const timeoutMs = options.timeoutMs ?? STOP_TIMEOUT_MS;
-  const { result, reached } = await post(home, api, local.shutdown(options.force === true ? { force: true } : {}));
-  if (!result.ok && reached) return result;
+  // Only one host can serve a home, so once another has taken it the one given has gone. A host tries the port it last
+  // used, so the newer one usually listens where the given one did, and a shutdown sent there would stop the wrong host.
+  if (replaced(home, api)) return ok(null);
+  let unheard: { readonly ok: false; readonly error: Failure } | null = null;
+  if ((await hostHealth(api)) === null) {
+    // Nothing at the port answers as this pid, so the port may be another program's or another host's, and no shutdown
+    // goes there. A host that has already gone ends the wait below at once, and one on its way out ends it shortly.
+    unheard = fail("unavailable", `revdoc's host (pid ${api.pid}) isn't answering.`);
+  } else {
+    const { result, reached } = await post(home, api, local.shutdown(options.force === true ? { force: true } : {}));
+    if (!result.ok && reached) return result;
+    if (!result.ok) unheard = result;
+  }
   // The process is waited for, not only the port. The caller may start a new host next, and the old one holds the
   // home's lock until it exits. No reply at all leaves it unknown whether the host heard: one that did can drop the
   // connection as it closes, and one that has already gone has stopped, which is what was asked. So that wait is the same.
   const deadline = Date.now() + timeoutMs;
   while (alive(api.pid)) {
-    if (Date.now() >= deadline) return result.ok ? fail("unavailable", `revdoc's host (pid ${api.pid}) didn't stop within ${timeoutMs / 1000} s.`) : result;
+    // The given pid may by now belong to the host that replaced it, which would never go.
+    if (replaced(home, api)) return ok(null);
+    if (Date.now() >= deadline) return unheard ?? fail("unavailable", `revdoc's host (pid ${api.pid}) didn't stop within ${timeoutMs / 1000} s.`);
     await sleep(STOP_POLL_MS);
   }
   return ok(null);
