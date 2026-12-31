@@ -1,20 +1,16 @@
 import { localSignature } from "../server/authoring";
-import { agent, health } from "../core/http/agent";
+import { agent } from "../core/http/agent";
 import type { RequestFor } from "../core/http/route";
-import { reviewRuntime } from "../server/launchRuntime";
-import { spawn } from "node:child_process";
+import { connectHost, hostHealth, openDesktop, stopHost } from "../server/hostClient";
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { REPLY_OUTCOMES } from "../core/coordination/types";
 import { HANDOFF_CONTEXT_MAX_BYTES } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
-import { installedExecutable } from "../core/installedApp";
-import { checkReviewHome, logFile, reviewHome, readApi, configureLaunch, type ApiInfo } from "../server/appData";
+import { reviewHome, configureLaunch, type ApiInfo } from "../server/appData";
 import { asksForJson, parseCommandArgs, type ArgsSpec, type Flags, type Parsed } from "./args";
-import { commitLines, contextLines, failureLines, issueLine, plural, replyLines } from "./lines";
+import { commitLines, contextLines, failureLines, hostStartLines, hostStatusLines, hostStopLines, issueLine, plural, replyLines, type HostStatus, type HostStop } from "./lines";
 import {
   imageType,
   parseChainN,
@@ -37,8 +33,6 @@ import { BASIS_FILE, isImagePath, manifestReview, MANIFEST_FILE, ownedByPull } f
 const MAX_FILES = 5000;
 const MAX_TEXT_BYTES = 32 * 1024 * 1024;
 const SKIPPED_DIRS = new Set(["node_modules", ".git"]);
-const START_TIMEOUT_MS = 20_000;
-const HEALTH_TIMEOUT_MS = 1500;
 const UPLOADS_AT_ONCE = 4;
 
 const EXIT = { ok: 0, rejected: 1, usage: 2, unavailable: 3 } as const;
@@ -54,106 +48,66 @@ const USAGE = `usage:
   review remove   <review> <item>... [--from <dir>] [--thread <id>]
   review reply    <review> <chain> [--thread <id>] [--assignment <number>] [--outcome changed|unchanged|question] -- <text>
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
+  review host     <status|start|stop> [--force]
 Use review handoff to start an independent writer. --context-file - reads stdin.
 review new creates an empty review outside an agent session. It cannot attach an external author.
 Every command takes --json. --project defaults to this folder. --out and --from default to .review/<review>.
-Writer commands use the session ID supplied by revdoc in $T3CODE_THREAD_ID.`;
+Writer commands use the session ID supplied by revdoc in $T3CODE_THREAD_ID.
+The host is revdoc running in the background with no window. Any command starts it.
+review host stop refuses while a writer, generation or test run is active, unless --force is given.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
 const usage = (message: string): Failure => ({ code: "usage", message });
 const failed = (error: Failure): Output => ({ result: { ok: false, error }, lines: [] });
 
-const repoRoot = (): string => resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-
-// ---- reaching the app ----
-
-async function healthy(api: ApiInfo): Promise<boolean> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${api.port}${health.template}`, { method: health.method, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
-    const body = (await res.json()) as { ok?: boolean; data?: { pid?: number } };
-    return body.ok === true && body.data?.pid === api.pid;
-  } catch {
-    return false;
-  }
-}
-
-/** The window's executable and arguments. Only this loads the electron package, whose first load can download its binary. */
-function app(root: string): [string, string[]] {
-  // An installed app ships no electron package, so the CLI starts the installer's executable, which needs no folder.
-  const found = installedExecutable(root);
-  if (found !== null && existsSync(found)) return [found, []];
-  const electron = process.versions.electron !== undefined ? process.execPath : (createRequire(join(root, "package.json"))("electron") as string);
-  return [electron, [root]];
-}
-
-function launch(home: string): void {
-  const root = repoRoot();
-  const log = openSync(logFile(home), "a");
-  const headless = process.env.REVIEW_APP === "headless";
-  const [command, args] = headless ? [process.execPath, ["--disable-warning=ExperimentalWarning", fileURLToPath(new URL("../server/headless.js", import.meta.url))]] : app(root);
-  // An agent running inside an Electron host such as T3 can inherit this, which would make electron run as plain node.
-  // The app outlives the thread that launched it and starts threads of its own, so it must not pass for that thread.
-  const { ELECTRON_RUN_AS_NODE: _, T3CODE_THREAD_ID: __, ...env } = process.env;
-  // stdout carries the UI URL with its token, which must never reach disk; only stderr is logged.
-  spawn(command, args, { detached: true, stdio: ["ignore", "ignore", log], windowsHide: headless, env }).unref();
-  closeSync(log);
-}
-
-function rmQuietly(path: string): void {
-  try {
-    unlinkSync(path);
-  } catch {}
-}
+// ---- reaching the host ----
 
 let connected: ApiInfo | null = null;
 
-async function connect(): Promise<ApiInfo | Failure> {
+/** The server that serves the home. `start` false only looks for one, and answers `not_found` when none is running. */
+async function connect(start = true): Promise<ApiInfo | Failure> {
   if (connected !== null) return connected;
   // A CLI can also be a stand-alone bundle. Its packaged location is dist/cli/main.js.
-  let home: string;
   try {
     configureLaunch(process.env, new URL("../../runtime/preview", import.meta.url));
-    home = reviewHome();
-    reviewRuntime();
-    checkReviewHome(home);
   } catch (e) {
     return { code: "unavailable", message: (e as Error).message };
   }
-  const current = readApi(home);
-  if (current !== null && (await healthy(current))) return (connected = current);
+  const api = await connectHost({ start });
+  return "code" in api ? api : (connected = api);
+}
 
+/**
+ * Opens the desktop window after a command that made a review, when no window is open to show it. The host runs with
+ * no window, so a review made from a terminal would otherwise have nobody looking at it. An older app reports no count
+ * of windows because it has its own, and REVIEW_APP=headless asks for no window at all. The review already exists by
+ * now, so a window that fails to open changes nothing the command says.
+ */
+async function openWindowIfNoneOpen(): Promise<void> {
+  if (process.env.REVIEW_APP === "headless") return;
   try {
-    mkdirSync(home, { recursive: true });
-  } catch (e) {
-    return { code: "unavailable", message: `couldn't create ${home}: ${(e as Error).message}` };
-  }
-  const lock = join(home, "start.lock");
-  let owner = false;
-  try {
-    writeFileSync(lock, String(process.pid), { flag: "wx" });
-    owner = true;
-  } catch {
-    // Another CLI is starting the app. A lock older than the start timeout is left over from a crash.
-    // A lock that vanished meanwhile means its owner finished starting, so waiting below finds the app.
-    const held = statSync(lock, { throwIfNoEntry: false });
-    if (held !== undefined && Date.now() - held.mtimeMs > START_TIMEOUT_MS) {
-      writeFileSync(lock, String(process.pid));
-      owner = true;
-    }
-  }
-  try {
-    if (owner) launch(home);
-    const deadline = Date.now() + START_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      const api = readApi(home);
-      if (api !== null && api.pid !== current?.pid && (await healthy(api))) return (connected = api);
-      await new Promise((r) => setTimeout(r, 150));
-    }
-  } finally {
-    if (owner) rmQuietly(lock);
-  }
-  return { code: "unavailable", message: `revdoc didn't start within ${START_TIMEOUT_MS / 1000} s; see ${logFile(home)}` };
+    const api = await connect();
+    if ("code" in api) return;
+    const answer = await hostHealth(api);
+    if (answer?.clients === 0) openDesktop(reviewHome(), process.env);
+  } catch {}
+}
+
+/** What serves the home, as `review host` reports it. It names each field, so the agent token that `api` carries never reaches the output. */
+async function hostStatus(home: string, api: ApiInfo): Promise<Extract<HostStatus, { running: true }>> {
+  const answer = await hostHealth(api);
+  return {
+    running: true,
+    home,
+    host: api.host === true,
+    pid: api.pid,
+    port: api.port,
+    version: api.version,
+    build: answer?.build ?? api.build ?? null,
+    clients: answer?.clients ?? null,
+    startedAt: api.startedAt,
+  };
 }
 
 function writeHeaders(path: string, body: unknown): Result<Record<string, string>> {
@@ -456,6 +410,7 @@ const COMMANDS: Record<string, Command> = {
       if (isFailure(thread)) return failed(thread);
       const result = await call(agent.newReview({ title, base, tip, thread, path: projectDir(flags) }));
       if (!result.ok) return { result, lines: [] };
+      await openWindowIfNoneOpen();
       const { review } = result.data;
       return {
         result,
@@ -474,6 +429,7 @@ const COMMANDS: Record<string, Command> = {
       const context = file === undefined ? "" : await readContext(file);
       if (isFailure(context)) return failed(context);
       const result = await call(agent.handoff({ title, base, tip, path: projectDir(flags), context }));
+      if (result.ok) await openWindowIfNoneOpen();
       return {
         result,
         lines: result.ok
@@ -685,6 +641,39 @@ const COMMANDS: Record<string, Command> = {
           `imported "${r.review.title}": ${plural(r.items, "item")}, ${plural(images.size, "image")}, ${r.approved} approved, ${plural(r.requests, "request")} in the open round, ${plural(r.comments, "comment")} kept`,
         ],
       };
+    },
+  },
+  host: {
+    options: { force: { type: "boolean" } },
+    positionals: { names: "<status|start|stop>", min: 1, max: 1 },
+    async run({ flags, positionals }) {
+      const action = positionals[0];
+      if (action !== "status" && action !== "start" && action !== "stop") return failed(usage(`review host takes status, start or stop, not "${action}"`));
+      const force = flags.force === true;
+      if (force && action !== "stop") return failed(usage("--force only applies to review host stop"));
+      // Every action looks before it starts anything, so status and stop never start a host only to report or stop it.
+      const found = await connect(false);
+      if ("code" in found && found.code !== "not_found") return failed(found);
+      const api = "code" in found ? null : found;
+      const home = reviewHome();
+      if (action === "stop") {
+        // Nothing to stop is a success, so stopping twice is harmless.
+        const stopped = api === null ? null : await stopHost(home, api, { force });
+        if (stopped !== null && !stopped.ok) {
+          const { error } = stopped;
+          return failed(error.code === "invalid_action" && !force ? { ...error, message: `${error.message} Run review host stop --force to stop it anyway.` } : error);
+        }
+        const data: HostStop = api === null ? { stopped: false, pid: null } : { stopped: true, pid: api.pid };
+        return { result: { ok: true, data }, lines: hostStopLines(data) };
+      }
+      if (action === "start") {
+        const now = api ?? (await connect());
+        if ("code" in now) return failed(now);
+        const status = { ...(await hostStatus(home, now)), started: api === null };
+        return { result: { ok: true, data: status }, lines: hostStartLines(status) };
+      }
+      const status: HostStatus = api === null ? { running: false, home } : await hostStatus(home, api);
+      return { result: { ok: true, data: status }, lines: hostStatusLines(status) };
     },
   },
 };
