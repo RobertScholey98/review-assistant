@@ -167,8 +167,9 @@ export class DecisionHistory {
     return records.map((row) => JSON.parse(String(row.record_json)));
   }
 
+  /** Every decision on a subject, newest first. The oldest says what an approval from before decisions can have been given for, so none is left out. */
   history(id: ReviewId, scope: "file" | "item", subject: string): Recorded<FileDecision | ItemDecision>[] {
-    return this.#db.prepare("SELECT record_json FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC LIMIT 200")
+    return this.#db.prepare("SELECT record_json FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC")
       .all(id, scope, subject).map((row) => JSON.parse(String(row.record_json)));
   }
 }

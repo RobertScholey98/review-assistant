@@ -5,10 +5,11 @@ import { type Coverage, decisionToken } from "../coverage";
 import { importIndex } from "../history/definitions";
 import type { ImportIndex } from "../history/types";
 import { digest, identityAt, metadataFor } from "../decisions/ranges";
+import type { ItemDecision, Recorded } from "../decisions/history";
 import { fingerprint } from "../git";
 import { scopeOf as approvalScope,scopeChange } from "../decisions/scope";
 import { approvalOf, freshnessOf, touchedItems, isOpen, itemStatus, readingPath, syncWork, threadPhase } from "../machines";
-import type { ChainRow, ItemRow, ProjectRow, ThreadRow } from "../store";
+import type { ChainRow, ItemRow, ProjectRow, RevisionMeta, ThreadRow } from "../store";
 import {
   fail,
   reason,
@@ -87,6 +88,30 @@ const samePath = (a: string, b: string): boolean => {
 };
 /** Whether a thread is starting or started: open, and not a start that failed. */
 export const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "starting" || thread.phase.kind === "started";
+/**
+ * The revisions of an item that an approval with no decision may have been given for. `revisions` and `decisions` are all
+ * the item has, newest first.
+ *
+ * Every approval has stored a decision since decisions exist. So this one is older than the item's first decision, and was
+ * given for the revision named there or an earlier one. Of those it was given for the one that was current at its time.
+ * An import gives its approval and the first revision one time. Where two fit, both may be the one.
+ *
+ * The times are those of the hosts that wrote the rows, and a clock can have gone back. The order the rows were written in
+ * is known without them: revisions are numbered, decisions have their sequence, and an approval names the revision it was
+ * made on. An undo comes right after the approval it takes back, though it can name an earlier revision. Where the times
+ * don't rise in that order, they don't say which revision was current, and any may be the one.
+ */
+function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decisions: readonly { readonly revision: number; readonly at: string }[]): readonly number[] {
+  let n = 0;
+  const decided = decisions.toReversed().map((d) => ({ n: (n = Math.max(n, d.revision)), at: d.at }));
+  const [first] = decided;
+  const written = [...revisions.toReversed(), ...decided].sort((a, b) => a.n - b.n);
+  const inOrder = written.every((row, i) => i === 0 || written[i - 1]!.at <= row.at) && (!first || at <= first.at);
+  const possible = revisions.filter((r) => !first || r.n <= first.n);
+  const current = inOrder ? possible.filter((r, i) => r.at <= at && (i === 0 || at <= possible[i - 1]!.at)) : [];
+  return (current.length > 0 ? current : possible).map((r) => r.n);
+}
+
 export const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
 
 /** Owns live comparisons, revision caches and the Git watcher shared by review reads and writes. */
@@ -292,12 +317,15 @@ export class ReviewReadings {
       if (verdict) {
         // An approval holds for the words it was given for. A decision names them. One that came with an import, or
         // from before decisions were stored, has none, also after an undo put it back. It was given for the words the
-        // item had at that time.
+        // item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
         const given=decision?.approved ? decision : undefined;
-        const revision=given ? given.revision : this.#ctx.store.revisions(id,row.id).find(r=>r.at<=verdict.at)?.n ?? row.revision;
-        const earlier=!given?.scope && revision!==row.revision ? this.#ctx.store.content(id,row.id,revision):null;
-        const scope=given?.scope??(earlier && approvalScope(earlier));
-        description=scope ? scopeChange(scope,content):revision!==row.revision?"The previously approved explanation is unavailable.":undefined;
+        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,this.#ctx.store.revisions(id,row.id),
+          decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : []);
+        const changed=(revision:number)=>{
+          const earlier=this.#ctx.store.content(id,row.id,revision);
+          return earlier ? scopeChange(approvalScope(earlier),content):"The previously approved explanation is unavailable.";
+        };
+        description=given?.scope ? scopeChange(given.scope,content) : revisions.filter(n=>n!==row.revision).map(changed).find(Boolean);
         // The scope needs no git. The code does, so without git it is never called changed.
         const valid = !given ? approval.state === "approved"
           : live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, given, approval.state === "approved").catch(() => false);
@@ -505,11 +533,14 @@ export class ReviewReadings {
   }
 
   async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
-    const [now, same] = await Promise.all([
-      this.#ctx.git.state(project.repoPath, review.base, review.tip),
-      checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true,
-    ]);
-    if (same && live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase) return true;
+    const sameRefs = async () => {
+      const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip);
+      return live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase;
+    };
+    const same = await Promise.all([sameRefs(), checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true]);
+    // Either ref can move while the checkout is still being looked up. What the caller stores next is bound to both, so
+    // they are the last thing read.
+    if (same.every(Boolean) && (!checkCheckout || await sameRefs())) return true;
     this.#live.delete(review.id);
     this.#ctx.changed(review.id);
     return false;
