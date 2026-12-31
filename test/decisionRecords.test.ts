@@ -259,8 +259,8 @@ describe("what a decision's row says the user had read", () => {
     const id = await reviewed(ctx);
     const { chain, preview } = await fixed(ctx, id);
     const before = decisions(ctx, id);
-    // The commit lands during the last lookup of the checkout, and after the last look at the branch if that was made first.
-    const [state, checkoutOf] = [reader.state.bind(reader), reader.checkoutOf.bind(reader)];
+    // The branch is resolved and the checkout looked up at the same time. The commit lands between the two answers.
+    const [state, worktrees] = [reader.state.bind(reader), reader.worktrees.bind(reader)];
     let looked = () => {};
     const branchRead = new Promise<void>((resolve) => { looked = resolve; });
     let states = 0;
@@ -270,16 +270,16 @@ describe("what a decision's row says the user had read", () => {
       if (++states === 2) looked();
       return read;
     };
-    reader.checkoutOf = async (...args) => {
+    reader.worktrees = async (...args) => {
       if (++lookups === 2) {
-        await Promise.race([branchRead, new Promise((resolve) => setTimeout(resolve, 300))]);
+        await branchRead;
         ctx.repo.write(PATH, "export const b = 21;\n");
         ctx.repo.commit("The constants change");
       }
-      return checkoutOf(...args);
+      return worktrees(...args);
     };
     const accepted = await ctx.server.service.act(id, { kind: "approve_chain", chain, fix: preview.token });
-    expect(lookups).toBeGreaterThanOrEqual(2);
+    expect([states, lookups]).toEqual([2, 2]);
     expect(accepted).toMatchObject({ ok: false, error: { message: "The review changed while you were accepting this fix. Check the latest version." } });
     expect(decisions(ctx, id)).toEqual(before);
     expect((await refresh(ctx, id)).itemChains.find((c) => c.n === chain)?.state).not.toBe("approved");
@@ -567,25 +567,49 @@ describe("an approval and a later revision of its item", () => {
     expect(await standing(ctx, id)).toBe("none");
   });
 
-  it.each([
-    ["claim", CLAIM, "The explanation or its conditions changed."],
-    ["evidence", EVIDENCE, "The files, excerpts or supporting evidence changed."],
-  ])("that an undo put back, and that an earlier version then left standing after the %s changed, reads stale and says why", async (_, words, description) => {
-    const ctx = await setup();
-    const id = await putBackByUndo(ctx);
+  /**
+   * What an earlier version did when these words were published: it kept an approval that has no decision, which this
+   * version clears, and the approval goes on as it was given.
+   */
+  async function publishAndKeep(ctx: Ctx, id: ReviewId, words: Record<string, unknown>): Promise<void> {
     const [verdict] = rows(ctx, "SELECT * FROM verdict");
-    await publish(ctx, id, { ...CONSTANTS, ...words });
+    await publish(ctx, id, words);
     const db = new DatabaseSync(dbFile(ctx.home));
     try {
-      db.prepare("INSERT INTO verdict(review_id, item_id, rev, at) VALUES (?, ?, ?, ?)").run(id, ITEM, verdict!.rev as string, verdict!.at as string);
+      db.prepare("INSERT OR REPLACE INTO verdict(review_id, item_id, rev, at) VALUES (?, ?, ?, ?)").run(id, ITEM, verdict!.rev as string, verdict!.at as string);
     } finally {
       db.close();
     }
-    const left = { approval: { state: "stale", at: verdict!.at }, reviewCheck: { description } };
-    expect(await listed(ctx, id)).toMatchObject(left);
+  }
+
+  it.each([
+    ["with no decision", "claim", imported, CLAIM, "The explanation or its conditions changed."],
+    ["with no decision", "evidence", imported, EVIDENCE, "The files, excerpts or supporting evidence changed."],
+    ["that an undo put back", "claim", putBackByUndo, CLAIM, "The explanation or its conditions changed."],
+    ["that an undo put back", "evidence", putBackByUndo, EVIDENCE, "The files, excerpts or supporting evidence changed."],
+  ] as const)("%s, which an earlier version left standing when the %s changed, reads stale with and without git, and says why", async (_, _what, given, words, description) => {
+    const ctx = await setup();
+    const id = await given(ctx);
+    await publishAndKeep(ctx, id, { ...CONSTANTS, ...words });
+    expect(await listed(ctx, id)).toMatchObject({ approval: { state: "stale" }, reviewCheck: { description } });
     await publish(ctx, id, { ...CONSTANTS, ...words, ...TITLE });
-    expect(await listed(ctx, id)).toMatchObject(left);
+    expect(await listed(ctx, id)).toMatchObject({ approval: { state: "stale" }, reviewCheck: { description } });
+    await act(ctx, id, { kind: "settle", settled: true });
+    expect(await standing(ctx, id)).toBe("stale");
+    await act(ctx, id, { kind: "settle", settled: false });
     await press(ctx, id, { kind: "approve", item: ITEM });
+    expect(await standing(ctx, id)).toBe("approved");
+  });
+
+  it("that an undo put back on words it was not given for reads stale on them, and approved once its own words are back", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx);
+    await publishAndKeep(ctx, id, { ...CONSTANTS, ...CLAIM });
+    // The withdrawal the undo stores names the rewritten words. The approval it puts back was given for the first ones.
+    await undo(ctx, id, await approveAndGoOn(ctx, id));
+    expect(approvals(ctx, id)).toEqual([true, false]);
+    expect(await standing(ctx, id)).toBe("stale");
+    await publishAndKeep(ctx, id, CONSTANTS);
     expect(await standing(ctx, id)).toBe("approved");
   });
 

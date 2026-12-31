@@ -11,9 +11,10 @@ import type {
   ReviewListing,
   WireFile,
 } from "../src/core/types";
-import { png, sha256, tempDir } from "./helpers";
+import { git, png, sha256, tempDir } from "./helpers";
 import {
   type Ctx,
+  TestGit,
   setup,
   agent,
   ui,
@@ -208,6 +209,25 @@ describe("an agent writes a review and the window reads it", () => {
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, base: "--all" }))).toMatchObject({ status: 400, code: "usage" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, path: tempDir("review-plain-") }))).toMatchObject({ status: 404, code: "not_found" });
     expect(await bad(agent(ctx, "POST", "/v1/agent/reviews", { ...body, title: "  " }))).toMatchObject({ status: 400 });
+  });
+});
+
+describe("the last look before an agent's write", () => {
+  it("sees the reviewed branch leave its checkout as that look begins, and removes nothing", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const id = await seeded(ctx);
+    const root = `/v1/agent/reviews/${id}`;
+    const { basis } = await good(agent<PullResult>(ctx, "GET", `${root}/pull`));
+    const state = reader.state.bind(reader);
+    let looks = 0;
+    reader.state = (...args) => {
+      if (++looks === 2) git(ctx.repo.root, "switch", "--detach", "feature");
+      return state(...args);
+    };
+    expect(await bad(agent(ctx, "POST", `${root}/remove`, { thread: null, basis, items: ["rename-helper"] }))).toMatchObject({ status: 409, code: "invalid_action" });
+    expect(looks).toBe(2);
+    expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants", "rename-helper"]);
   });
 });
 

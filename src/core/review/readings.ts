@@ -289,15 +289,18 @@ export class ReviewReadings {
       let approval = approvalOf(verdict ?? null, tipRev);
       const decision = decisions.get(row.id);
       let description:string|undefined;
-      // A withdrawal beside a verdict is what an undo leaves when it puts an approval without a decision back. It holds
-      // the scope the approval was put back on, so new words need a new approval there as well.
-      if (verdict && decision) {
-        const earlier=!decision.scope && decision.revision!==row.revision ? this.#ctx.store.content(id,row.id,decision.revision):null;
-        const scope=decision.scope??(earlier && approvalScope(earlier));
-        description=scope ? scopeChange(scope,content):decision.revision!==row.revision?"The previously approved explanation is unavailable.":undefined;
+      if (verdict) {
+        // An approval holds for the words it was given for. A decision names them. One that came with an import, or
+        // from before decisions were stored, has none, also after an undo put it back. It was given for the words the
+        // item had at that time.
+        const given=decision?.approved ? decision : undefined;
+        const revision=given ? given.revision : this.#ctx.store.revisions(id,row.id).find(r=>r.at<=verdict.at)?.n ?? row.revision;
+        const earlier=!given?.scope && revision!==row.revision ? this.#ctx.store.content(id,row.id,revision):null;
+        const scope=given?.scope??(earlier && approvalScope(earlier));
+        description=scope ? scopeChange(scope,content):revision!==row.revision?"The previously approved explanation is unavailable.":undefined;
         // The scope needs no git. The code does, so without git it is never called changed.
-        const valid = !decision.approved ? approval.state === "approved"
-          : live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, decision, approval.state === "approved").catch(() => false);
+        const valid = !given ? approval.state === "approved"
+          : live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, given, approval.state === "approved").catch(() => false);
         approval = { state: valid && !description ? "approved" : "stale", at: verdict.at };
       }
       const freshness = await this.#freshness(repo, live, rows, item, tipRev);
@@ -488,18 +491,24 @@ export class ReviewReadings {
     const pinned = review.tip === live.git.tipSha;
     const branches = this.#ctx.store.threads(review.id).flatMap(t =>
       t.mode === "worktree" && t.branch && t.state !== "closed" ? [t.branch] : []);
-    const [checkout, heads] = await Promise.all([
-      pinned ? this.pinnedCheckout(review, project) : this.#ctx.git.checkoutOf(project.repoPath, review.tip),
-      branches.length ? this.#ctx.git.heads(project.repoPath) : live.heads,
-    ]);
-    return JSON.stringify(checkout) === JSON.stringify(pinned ? live.pinnedCheckout : live.tipCheckout) &&
-      branches.every(branch => heads.get(branch) === live.heads.get(branch));
+    // A checkout names its commit too, so one that lands on the tip after `stillCurrent` resolved it is seen here. A
+    // branch that shares its name with a tag has no entry in `heads` under that name.
+    const head = live.heads.get(review.tip);
+    const checkout = pinned
+      ? this.pinnedCheckout(review, project).then(now => JSON.stringify(now) === JSON.stringify(live.pinnedCheckout))
+      : this.#ctx.git.worktrees(project.repoPath).then(trees => {
+        const tree = trees.find(t => t.branch === review.tip);
+        return (tree?.path ?? null) === live.tipCheckout && (!tree || head === undefined || tree.head === head);
+      });
+    const [same, heads] = await Promise.all([checkout, branches.length ? this.#ctx.git.heads(project.repoPath) : live.heads]);
+    return same && branches.every(branch => heads.get(branch) === live.heads.get(branch));
   }
 
   async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
-    const same = !checkCheckout || await this.#sameCheckout(review, project, live).catch(() => false);
-    // The refs are resolved last, so a commit made while the checkout was looked up is seen.
-    const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip);
+    const [now, same] = await Promise.all([
+      this.#ctx.git.state(project.repoPath, review.base, review.tip),
+      checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true,
+    ]);
     if (same && live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase) return true;
     this.#live.delete(review.id);
     this.#ctx.changed(review.id);
