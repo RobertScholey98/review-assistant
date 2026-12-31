@@ -1,6 +1,6 @@
 import { samePlace, type ReadingPlace, type ReadingPosition } from "../../core/sync/place";
 import type { ItemId, Result, ReviewView } from "../../core/types";
-import { visit, type Route } from "../navigation/state";
+import { visit, type Left, type Route } from "../navigation/state";
 import { sourceLink } from "../sourceLink";
 import type { ViewerState } from "../Viewer";
 import { openTab, tabKey } from "../viewerTabs";
@@ -36,9 +36,22 @@ export function arrival(awaited: Awaited, viewer: ViewerState | null, ready: boo
   return ready ? "shown" : "loading";
 }
 
-/** The tab of the file to wait for after Back: the one it shows, when the user's last move was in a file. */
-export const backTo = (move: Move | null, viewer: ViewerState | null): string | null =>
-  move?.kind === "file" && viewer?.kind === "diff" ? tabKey(viewer) : null;
+/**
+ * The tab of the file the user is in, for a Back stop: the one they opened, shown or not, or the one of their last move.
+ * Until they move in a review that was opened again, they are where the desktop's own position says they were left.
+ */
+export function inTab(awaited: Awaited | null, move: Move | null, viewer: ViewerState | null, mine: ReadingPlace | null): string | null {
+  if (awaited !== null) return awaited.tab;
+  if (move !== null) return move.kind === "file" ? move.tab : null;
+  return mine?.kind === "file" && viewer?.kind === "diff" && viewer.thread === null && viewer.path === mine.path ? tabKey(viewer) : null;
+}
+
+/**
+ * The tab of the file to wait for after Back: the one the user was in when they left the stop, if it says so.
+ * Otherwise the one Back shows, when their last move was in a file.
+ */
+export const backTo = (left: Left | undefined, move: Move | null, viewer: ViewerState | null): string | null =>
+  left ? left.tab : move?.kind === "file" && viewer?.kind === "diff" ? tabKey(viewer) : null;
 
 /** How long after the last move the place is written, and so how often at most. */
 export const PAUSE_MS = 1000;
@@ -209,12 +222,13 @@ export const offerKey = (position: ReadingPosition): string => position.client +
 
 /**
  * The position to offer to continue from: the newest that isn't the desktop's own, when its place can be opened, it is
- * newer than the desktop's own, the user isn't there already, and it isn't the one they dismissed. An older one never
- * stands in for a newest that isn't offered, since it is no longer where that reading stopped. So only one offer can
- * ever be dismissed at a time, and `dismissed` is its key.
+ * newer than the desktop's own, the user isn't there already, and it isn't the one they dismissed. `here` is what the
+ * page shows: its item, and the file in the panel. An older position never stands in for a newest that isn't offered,
+ * since it is no longer where that reading stopped. So only one offer can ever be dismissed at a time, and `dismissed`
+ * is its key.
  */
 export function offered(
-  positions: readonly ReadingPosition[], here: ReadingPlace | null, opens: (place: ReadingPlace) => boolean, dismissed: string | null,
+  positions: readonly ReadingPosition[], here: readonly ReadingPlace[], opens: (place: ReadingPlace) => boolean, dismissed: string | null,
 ): Offer | null {
   let mine: ReadingPosition | null = null;
   let newest: ReadingPosition | null = null;
@@ -223,8 +237,9 @@ export function offered(
     else if (newest === null || position.at > newest.at) newest = position;
   }
   if (newest === null || newest.place === null || (mine !== null && newest.at <= mine.at)) return null;
-  if (samePlace(newest.place, here) || dismissed === offerKey(newest) || !opens(newest.place)) return null;
-  return { ...newest, place: newest.place };
+  const { place } = newest;
+  if (here.some((at) => samePlace(place, at)) || dismissed === offerKey(newest) || !opens(place)) return null;
+  return { ...newest, place };
 }
 
 /** Whether a review can open a place: its item is in the review, and a settled review shows no files. */
@@ -235,10 +250,11 @@ export function opensIn(review: ReviewView | null): (place: ReadingPlace) => boo
 
 /**
  * The route after continuing from a place: its item's page, with its file open at its line. The page left is a Back
- * stop even when only the file or the line changes. A file with no line opens at its start.
+ * stop even when only the file or the line changes, and `left` goes with it. A file with no line opens at its start.
  */
-export function continued(at: Route, place: ReadingPlace, review: ReviewView, top?: number): Route {
-  const next = visit(at, place.item === null ? at.page : { kind: "item", item: place.item }, false, top, true);
+export function continued(at: Route, place: ReadingPlace, review: ReviewView, left: Left, top?: number): Route {
+  const visited = visit(at, place.item === null ? at.page : { kind: "item", item: place.item }, false, top, true);
+  const next = { ...visited, back: visited.back.map((stop, i, back) => (i === back.length - 1 ? { ...stop, left } : stop)) };
   if (place.kind === "item") return next;
   // Only a file of the comparison belongs to an item, whose other files its tab steps through.
   const item = review.files.some((file) => file.path === place.path) ? place.item : null;

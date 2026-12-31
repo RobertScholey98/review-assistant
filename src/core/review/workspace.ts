@@ -66,6 +66,8 @@ export class WorkspaceMarks {
           return this.#ctx.store.transaction(() => {
             const current = this.#ctx.store.workspace(id).find(m => m.kind === "note" && m.item === mark.item);
             const notes = (current?.kind === "note" && current.notes) || [];
+            // Saved again after an answer that never came. What the user saw before the first save is no longer stored.
+            if ((current?.value ?? "") === saved.value && isDeepStrictEqual(notes, saved.notes ?? [])) return ok(saved);
             if ((previous !== undefined && (current?.value ?? "") !== previous) || (previousNotes !== undefined && !isDeepStrictEqual(notes, previousNotes)))
               return fail("invalid_action", "Your notes changed in another window. Keep your draft and reopen the review before saving.");
             // An emit is heard in a later microtask, which is after the commit.
@@ -102,20 +104,23 @@ export class WorkspaceMarks {
     });
   }
 
-  /** Parks an item or takes it back. A reminder that changed since the user saw it is not written over. */
+  /**
+   * Parks an item or takes it back. A reminder that changed since the user saw it is not written over. A mark that is
+   * stored already is answered as saved whatever the user saw, since it can be one sent again after no answer came.
+   */
   #park(id: ReviewId, { previous, ...mark }: Extract<WorkspaceMark, { kind: "park" }>): Result<WorkspaceMark> {
     const { store } = this.#ctx;
-    const written = store.transaction(() => {
-      if (previous !== undefined) {
-        const current = store.workspace(id).find((m) => m.kind === "park" && m.item === mark.item);
-        if (!isDeepStrictEqual(current?.kind === "park" ? current.reminder ?? null : false, previous)) return false;
-      }
+    return store.transaction((): Result<WorkspaceMark> => {
+      const current = store.workspace(id).find((m) => m.kind === "park" && m.item === mark.item);
+      const held = current?.kind === "park" ? current.reminder ?? null : false;
+      if (isDeepStrictEqual(held, mark.value ? mark.reminder ?? null : false)) return ok(mark);
+      if (previous !== undefined && !isDeepStrictEqual(held, previous))
+        return fail("invalid_action", "This reminder changed in another window. Check it before you try again.");
       store.mark(id, mark);
       store.advanceDecision(id);
-      return true;
+      // An emit is heard in a later microtask, which is after the commit.
+      this.#ctx.emit({ kind: "review", review: id });
+      return ok(mark);
     });
-    if (!written) return fail("invalid_action", "This reminder changed in another window. Keep your words and check it before saving.");
-    this.#ctx.emit({ kind: "review", review: id });
-    return ok(mark);
   }
 }

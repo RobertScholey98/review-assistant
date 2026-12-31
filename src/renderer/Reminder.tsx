@@ -47,7 +47,9 @@ export function ReminderBar({ review, item, onConversation }: {
   const key = selected ? selected.chain.n + "/" + selected.question.seq : draft?.chain ? "missing" : "none";
   const update = async (reminder?: Reminder) => {
     setFailed(false);
-    if (seen.held !== held || !same(seen.reminder, current)) {
+    // A save whose answer never came can have been stored all the same. It is sent again, so that it has an answer.
+    const stored = held && same(reminder, current);
+    if (!stored && (seen.held !== held || !same(seen.reminder, current))) {
       setSeen({ held, reminder: current });
       return setElsewhere(!held ? "This item was unparked elsewhere. Save again to park it with this reminder."
         : "This reminder changed elsewhere. Press again to " + (reminder ? "replace it." : "remove it."));

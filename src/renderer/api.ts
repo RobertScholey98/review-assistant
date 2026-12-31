@@ -12,8 +12,10 @@ type Optional = "positions" | "savePosition" | "models" | "adaptWriting" | "dism
 export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
-/** How long a read may take. Git can be slow in a large repository, and this is well past that. */
-const READ_MS = 120_000;
+/** How long a request may take before it counts as never answered. Git can be slow in a large repository, and this is well past that. */
+const LIMIT_MS = 120_000;
+/** The most that grows to while requests go on taking longer. */
+const LIMIT_MAX_MS = 3_600_000;
 
 /**
  * What a read answers, asked again every second until it does. The page stays open over a server that stops and starts
@@ -149,19 +151,29 @@ export function createApi(token: () => string) {
   }
 
   /**
-   * A read that an event makes the page do. The stream reader hears when it fails, and has everything read again. One
-   * that is never answered would hold up every read behind it, so it fails too in the end.
+   * A request that others wait behind. One that is never answered would hold them up for good, so it fails in the end.
+   * The next one to the same route then gets twice as long, or one that is only slow would be given up each time.
    */
-  function read<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>) {
-    return watched(async (...args: Args) => {
-      const limit = new AbortController();
-      const timer = setTimeout(() => limit.abort(), READ_MS);
+  function limited<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>) {
+    let limit = LIMIT_MS;
+    return async (...args: Args): Promise<Result<T>> => {
+      const ms = limit;
+      const end = new AbortController();
+      const timer = setTimeout(() => {
+        limit = Math.min(Math.max(limit, ms * 2), LIMIT_MAX_MS);
+        end.abort();
+      }, ms);
       try {
-        return await call(build(...args), false, limit.signal);
+        return await call(build(...args), false, end.signal);
       } finally {
         clearTimeout(timer);
       }
-    });
+    };
+  }
+
+  /** A read that an event makes the page do. The stream reader hears when it fails, and has everything read again. */
+  function read<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>) {
+    return watched(limited(build));
   }
 
   /**
@@ -219,7 +231,7 @@ export function createApi(token: () => string) {
     navigation: read(ui.navigation),
     saveNavigation: bind(ui.saveNavigation, true),
     // A mark is counted where it is queued, in workspace/marks, which is before its turn to be sent.
-    mark: bind(ui.mark),
+    mark: limited(ui.mark),
     positions: read(ui.positions),
     // Where the user is reading is kept for their other devices. It is nothing they wrote, so a close never waits for it.
     savePosition: bind(ui.savePosition, true),

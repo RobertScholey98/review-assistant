@@ -322,6 +322,43 @@ describe("event streams", () => {
     expect(said).toHaveBeenCalledTimes(3);
   });
 
+  it("cut a stream whose filter throws a value with no words, and tell the others all the same", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    closers.push(() => said.mockRestore());
+    let failing = false;
+    const { ctx, streams, listen } = await streamsOver(() => {
+      if (!failing) return true;
+      failing = false;
+      throw Object.create(null);
+    });
+    const [first, second] = [await listen(), await listen()];
+    failing = true;
+    ctx.emit({ kind: "position", review: review(1) });
+    await until(() => first.ended() && streams.size === 1, "the failing stream to be cut");
+    ctx.emit({ kind: "reviews" });
+    expect((await second.next(2)).map((heard) => heard.event)).toEqual(["position", "reviews"]);
+    expect(said.mock.calls).toEqual([["Cut an event stream that couldn't be written: unknown error"]]);
+  });
+
+  it("write nothing to a stream that its own filter ended, whatever the filter then answers", async () => {
+    let end = (): void => {};
+    const { ctx, streams, ends, listen } = await streamsOver(() => {
+      end();
+      return true;
+    });
+    const [first, second] = [await listen(), await listen()];
+    end = ends[0]!;
+    // Node says that something was written after the end in an error event, which nobody hears and which ends the process.
+    const uncaught = vi.fn();
+    process.on("uncaughtException", uncaught);
+    closers.push(() => process.off("uncaughtException", uncaught));
+    ctx.emit({ kind: "position", review: review(1) });
+    await until(() => first.ended() && streams.size === 1, "the stream to end");
+    streams.send("update", { kind: "idle" });
+    expect((await second.next(2)).map((heard) => heard.event)).toEqual(["position", "update"]);
+    expect([first.events(), uncaught.mock.calls]).toEqual([[], []]);
+  });
+
   it("end one stream at once when asked, and leave the others open", async () => {
     const server = await streamsOver();
     const [doomed, kept] = [await server.listen(), await server.listen()];

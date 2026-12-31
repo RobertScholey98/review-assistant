@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import type { ReviewId } from "../types";
+import { reason, type ReviewId } from "../types";
 
 /** A change that is written down when it is announced, so a client that was away can be told of it later. */
 export type RecordedEvent =
@@ -112,7 +112,7 @@ export class EventLog {
         // The database is closed, or the rollback failed as the write did. Either way no row of these is kept.
       }
       this.#epoch = newEpoch();
-      this.#log(`Couldn't record ${events.length === 1 ? "an event" : `${events.length} events`} for clients to resume from, so each client reads everything again: ${e instanceof Error ? e.message : String(e)}`);
+      this.#log(`Couldn't record ${events.length === 1 ? "an event" : `${events.length} events`} for clients to resume from, so each client reads everything again: ${reason(e)}`);
       return null;
     }
   }

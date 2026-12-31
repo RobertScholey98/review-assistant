@@ -53,12 +53,12 @@ describe("what a mark tells the other clients", () => {
     expect(await after()).toEqual([]);
   });
 
-  it("tells of a parked item and of a file decision as a change to the review, as before", async () => {
+  it("tells of a parked item and of a file decision as a change to the review", async () => {
     const { ctx, id, save, after } = await listening();
     await good(save({ kind: "park", item: ITEM, value: true }));
     expect(await after()).toEqual(["review"]);
     await good(save({ kind: "park", item: ITEM, value: true }));
-    expect(await after()).toEqual(["review"]);
+    expect(await after()).toEqual([]);
 
     const file = (await view(ctx, id)).files.find((f) => f.path === "src/app.ts")!;
     await after();
@@ -89,8 +89,36 @@ describe("a mark that changed since the user saw it", () => {
     expect(await good(park(ask, { text: wait.text, reason: wait.reason }))).toEqual({ kind: "park", item: ITEM, value: true, reminder: ask });
     expect(await saved(ctx, id)).toEqual([{ kind: "park", item: ITEM, value: true, reminder: ask }]);
     expect(await after()).toEqual(["review"]);
-    // Parking and unparking with a click names nothing that was seen.
-    await good(save({ kind: "park", item: ITEM, value: false }));
+    // A click on Unpark says which reminder it saw go.
+    const unpark = (previous?: unknown) => save({ kind: "park", item: ITEM, value: false, ...(previous !== undefined && { previous }) });
+    for (const previous of [null, wait]) expect(await bad(unpark(previous))).toMatchObject(changed);
+    expect(await saved(ctx, id)).toHaveLength(1);
+    await good(unpark(ask));
+    expect(await saved(ctx, id)).toEqual([]);
+    // A client that says nothing of what it saw isn't asked.
+    await good(park(wait));
+    await good(unpark());
+    expect(await saved(ctx, id)).toEqual([]);
+  });
+
+  it("is no change when it is what the user is saving, as when the first answer was lost, and tells nobody", async () => {
+    const { ctx, id, save, after } = await listening();
+    const twice = async (mark: object, again = mark) => {
+      const first = await good(save(mark));
+      expect((await after()).length).toBe(1);
+      expect(await good(save(again))).toEqual(first);
+      expect(await after()).toEqual([]);
+    };
+    const reminder = { reason: "ask", text: "Is the lock held?" };
+    await twice({ kind: "park", item: ITEM, value: true, previous: false });
+    await twice({ kind: "park", item: ITEM, value: true, reminder, previous: null }, { kind: "park", item: ITEM, value: true, reminder: { text: reminder.text, reason: reminder.reason }, previous: null });
+    await twice({ kind: "park", item: ITEM, value: true, previous: reminder });
+    await twice({ kind: "park", item: ITEM, value: false, previous: null });
+
+    const text = "Check the lock.";
+    const notes = [{ about: { kind: "section", item: ITEM, section: "summary", quote: "one" }, text }];
+    await twice({ kind: "note", item: ITEM, value: text, notes, previous: "", previousNotes: [] });
+    await twice({ kind: "note", item: ITEM, value: "", notes: [], previous: text, previousNotes: notes });
     expect(await saved(ctx, id)).toEqual([]);
   });
 

@@ -300,6 +300,27 @@ it("gives up on a read that is never answered, and has everything read again", a
   await stop();
 });
 
+it("gives a route that was given up on twice as long the next time, so a slow answer comes in the end", async () => {
+  let now = 0;
+  const { api, stop } = streaming((path) => (path.endsWith("/workspace") || path.endsWith("/home") ? NEVER : { ok: true, data: null }));
+  const took = async (request: Promise<unknown>) => {
+    now = Date.now();
+    let over = 0;
+    void request.then(() => (over = Date.now() - now));
+    while (over === 0) await vi.advanceTimersByTimeAsync(60_000);
+    return over / 60_000;
+  };
+  const waits: number[] = [];
+  for (let n = 0; n < 7; n++) waits.push(await took(api.home()));
+  expect(waits).toEqual([2, 4, 8, 16, 32, 60, 60]);
+  // Two at once count as one, and one route says nothing of another. A mark is given up on too, since others wait behind it.
+  void api.workspace(id);
+  expect(await took(api.workspace(id))).toBe(2);
+  expect(await took(api.workspace(id))).toBe(4);
+  expect(await took(api.mark(id, { kind: "read", item: "alpha" as ItemId, value: true }))).toBe(2);
+  await stop();
+});
+
 it("has everything read again when what the page keeps of a review couldn't be read", async () => {
   const { api, heard, streams, stop } = streaming(() => failure("unavailable"));
   await vi.advanceTimersByTimeAsync(0);

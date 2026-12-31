@@ -139,6 +139,26 @@ it("keeps what is being written over what a read says of it, and reads again onc
   expect(workspace).toHaveBeenCalledTimes(3);
 });
 
+it("goes on reading what changes elsewhere while a write has no answer, and reads once more when it has one", async () => {
+  const { marks, workspace, answer, wrote, shown } = await opened([note("Old.")]);
+  const saved = marks.save(note("Mine."));
+  for (const theirs of [park(true), park(false, pen), park(true, pen)]) {
+    marks.reload();
+    await answer([note("Theirs."), theirs]);
+    expect(shown()).toEqual([note("Old."), theirs]);
+  }
+  // Nothing is read over and over meanwhile.
+  await turn();
+  expect(workspace).toHaveBeenCalledTimes(4);
+  await wrote(gone);
+  expect(await saved).toBe(false);
+  expect(workspace).toHaveBeenCalledTimes(5);
+  await answer([note("Mine."), park(true, pen)]);
+  expect(shown()).toEqual([note("Mine."), park(true, pen)]);
+  await turn();
+  expect(workspace).toHaveBeenCalledTimes(5);
+});
+
 it("keeps a mark made before the saved marks were read", async () => {
   const { marks, answer, wrote, shown } = page();
   marks.open();

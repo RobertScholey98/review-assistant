@@ -2,14 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { samePlace, type ReadingPlace, type ReadingPosition } from "../../core/sync/place";
 import type { ItemId, ReviewId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
-import { fileMemory, restoreFile, visibleLine, type FilePlaces, type Positions } from "../inspection/position";
+import { fileMemory, restoreFile, visibleLine, type Positions } from "../inspection/position";
 import type { Target } from "../navigation/notifications";
-import type { Route } from "../navigation/state";
+import type { Left, Route } from "../navigation/state";
 import type { ReviewMemory } from "../navigation/storage";
 import { isElement, listen } from "../panes/windows";
 import type { ViewerState } from "../Viewer";
-import { tabKey, type ViewerTabs } from "../viewerTabs";
-import { arrival, backTo, FileScrolls, offered, offerKey, opensIn, PAGE, placeAt, PlaceWriter, PositionList, type Awaited, type Move, type Offer } from "./readingPlace";
+import { tabKey } from "../viewerTabs";
+import { arrival, backTo, FileScrolls, inTab, offered, offerKey, opensIn, PAGE, placeAt, PlaceWriter, PositionList, type Awaited, type Move, type Offer } from "./readingPlace";
 
 /** The file's lines in the panel, once it shows them: not while its diff is loading, and not when that failed. */
 function shownFile(pane: HTMLElement): HTMLElement | null {
@@ -50,11 +50,12 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
   const writer = useRef<PlaceWriter | null>(null);
   const list = useRef<PositionList | null>(null);
 
-  const here = useCallback(() => {
+  const after = useCallback((move: Move | null) => {
     const body = shownFile(pane);
     // A file that hasn't scrolled is at its start.
-    return placeAt(move.current, shown.current.itemId, body ? shown.current.viewer : null, () => (body && body.scrollTop > 0 ? visibleLine(body) ?? null : null));
+    return placeAt(move, shown.current.itemId, body ? shown.current.viewer : null, () => (body && body.scrollTop > 0 ? visibleLine(body) ?? null : null));
   }, [pane]);
+  const here = useCallback(() => after(move.current), [after]);
 
   useLayoutEffect(() => {
     const { positions: read, savePosition: save } = api;
@@ -128,13 +129,10 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
     followed.current = jump;
     moved(PAGE);
   }, [jump, moved]);
-  // Continuing in a file the panel has open moves it there, and Back has to put it where it was. Each Back stop made
-  // that way keeps what the panel remembered of the file, by the tabs it will restore. The panel reads a file's saved
-  // places as it draws, so they go back before it does.
-  const [detours] = useState(() => new WeakMap<ViewerTabs, FilePlaces>());
+  // Continuing in a file the panel has open moves it there, and Back has to put it where it was. The panel reads a
+  // file's saved places as it draws, so they go back before it does.
   const last = useRef({ itemId, restored });
-  const left = restored !== undefined && restored !== last.current.restored ? detours.get(restored.tabs) : undefined;
-  if (left !== undefined) restoreFile(files, left);
+  if (restored?.left && restored !== last.current.restored) restoreFile(files, restored.left.files);
   // The item the review opens at is where the route was left, so only a change from it is a move. Back is one even to
   // the same item: it puts back the file and the line the user left.
   useLayoutEffect(() => {
@@ -142,8 +140,7 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
     const before = last.current;
     last.current = { itemId, restored };
     if (restored !== undefined && restored !== before.restored) {
-      detours.delete(restored.tabs);
-      const tab = backTo(move.current, viewer);
+      const tab = backTo(restored.left, move.current, viewer);
       forget();
       if (tab !== null) awaited.current = { tab };
       moved(PAGE);
@@ -153,7 +150,7 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
       moved(PAGE);
     }
     arrive();
-  }, [itemId, viewer, restored, moved, forget, arrive, detours]);
+  }, [itemId, viewer, restored, moved, forget, arrive]);
 
   useEffect(() => {
     const tab = () => {
@@ -195,14 +192,27 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
     };
   }, [pane, scrolls, moved]);
 
-  // Where the user is, read once the page shows it, and only while there is something to compare it with.
+  // What the page shows, whether the user moved there or it was restored: the open item, and the file in the panel. It
+  // is read once the page has drawn it, and only while there is something to compare it with.
   const others = positions.some((position) => !position.mine);
-  const [at, setAt] = useState<ReadingPlace | null>(null);
+  const [at, setAt] = useState<readonly ReadingPlace[]>([]);
   useLayoutEffect(() => {
     if (!others) return;
-    const next = here();
-    setAt((old) => (samePlace(old, next) ? old : next));
-  }, [others, positions, itemId, viewer, here]);
+    const look = () => {
+      const places = [after(PAGE), viewer && after({ kind: "file", tab: tabKey(viewer) })].filter((place) => place !== null);
+      setAt((old) => (old.length === places.length && old.every((place, n) => samePlace(place, places[n]!)) ? old : places));
+    };
+    look();
+    if (viewer?.kind !== "diff" || shownFile(pane) !== null) return;
+    // Its lines are still to come.
+    const watch = new MutationObserver(() => {
+      if (shownFile(pane) === null) return;
+      watch.disconnect();
+      look();
+    });
+    watch.observe(pane, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, [others, positions, itemId, viewer, after, pane]);
   // The review's memory keeps the dismissal, so the same offer isn't made again when the review is next opened.
   const [dismissed, setDismissed] = useState(() => (typeof memory.fields.offerDismissed === "string" ? memory.fields.offerDismissed : null));
   const opens = useMemo(() => opensIn(review), [review]);
@@ -212,17 +222,25 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
     memory.patch({ offerDismissed: offerKey(position) });
   }, [memory]);
 
-  /** The user continued from an offer, with these tabs open. It is a move like any other, and the offer has done its work. */
-  const taken = useCallback((offer: Offer, tabs: ViewerTabs) => {
-    dismiss(offer);
+  /**
+   * The user continued from an offer. It is a move like any other, and the offer has done its work. Answers where they
+   * were, for the Back stop.
+   */
+  const taken = useCallback((offer: Offer): Left => {
     const { place } = offer;
-    if (place.kind === "item") {
+    const { viewer } = shown.current;
+    const tab = inTab(awaited.current, move.current, viewer, positions.find((position) => position.mine)?.place ?? null);
+    // The scroll of the file that is shown is kept, and that of the one they go to. Both can be moved before they come back.
+    const paths = new Set([...(viewer?.kind === "diff" ? [viewer.path] : []), ...(place.kind === "file" ? [place.path] : [])]);
+    const left: Left = { tab, files: [...paths].flatMap((path) => fileMemory(files, path)) };
+    dismiss(offer);
+    if (place.kind === "file") opened({ kind: "diff", path: place.path, thread: null, item: null });
+    else {
       forget();
-      return moved(PAGE);
+      moved(PAGE);
     }
-    detours.set(tabs, fileMemory(files, place.path));
-    opened({ kind: "diff", path: place.path, thread: null, item: null });
-  }, [dismiss, opened, moved, forget, files, detours]);
+    return left;
+  }, [dismiss, opened, moved, forget, files, positions]);
 
   return { offer, opened, dismiss, taken };
 }

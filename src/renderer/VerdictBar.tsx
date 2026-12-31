@@ -60,7 +60,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
   const settled = review.review.settledAt !== null;
   const blocked = settled || unavailable;
   const ApprovalHint = blocked ? BlockedHint : Hint;
-  const { notes, parked, ready, save } = useReading();
+  const { notes, parked, reminders, ready, save } = useReading();
   const [deciding, decide] = useBusy();
   const [draft, setDraft] = useState<string | null>(null);
   const held = parked.has(item.id);
@@ -86,7 +86,8 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
                   <ArrowLeft aria-hidden />
                 </Button>
               </Hint>
-              <Action text={held ? "Unpark" : "Park"} label={held ? "Unpark" : "Park for later"} onClick={() => void save({ kind: "park", item: item.id, value: !held })} pressed={held}>
+              <Action text={held ? "Unpark" : "Park"} label={held ? "Unpark" : "Park for later"} disabled={!ready} pressed={held}
+                onClick={() => void save({ kind: "park", item: item.id, value: !held, previous: held && (reminders.get(item.id) ?? null) })}>
                 {held ? <BookmarkCheck className="text-warning" /> : <Bookmark />}
               </Action>
               <Action text="Note" label="Private note" disabled={!ready} data-item-note onClick={() => setDraft(note ?? "")} pressed={!!note}><StickyNote /></Action>

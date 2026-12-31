@@ -3,7 +3,7 @@ import { Git } from "../git";
 import { unaskedWorktree, UNASKED_CLASS } from "../machines";
 import { Store, type ProjectRow } from "../store";
 import type { MissedEvent, RecordedEvent } from "../sync/events";
-import { fail, type Result, type ReviewId, type ReviewSummary, type Shown, type ShownThread, type UnaskedClass, type UnaskedThread } from "../types";
+import { fail, reason, type Result, type ReviewId, type ReviewSummary, type Shown, type ShownThread, type UnaskedClass, type UnaskedThread } from "../types";
 
 /** Which events of one microtask stand for each other: the last of a key is the one heard. */
 function eventKey(event: EmittedEvent): string {
@@ -142,7 +142,7 @@ export class ReviewContext {
       try {
         listener(event, id);
       } catch (e) {
-        this.log(`Couldn't tell a listener of an event: ${e instanceof Error ? e.message : String(e)}`);
+        this.log(`Couldn't tell a listener of an event: ${reason(e)}`);
       }
     }
   }

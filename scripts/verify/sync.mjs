@@ -25,10 +25,15 @@ let forged = null;
 /** What becomes of a read of a file's diff: how long it is held, and whether it fails. */
 let diffHeld = 0;
 let diffFails = false;
+/** What a read of the marks waits for, what the answer to a mark waits for, and whether that answer is lost. */
+let marksGate = null;
+let answerGate = null;
+let answersLost = false;
 const streams = new Set();
 const proxy = createServer((req, res) => {
   const stream = req.url === EVENTS;
   const diff = req.url.includes("/diff?");
+  const marks = req.url.endsWith("/workspace");
   if ((stream && !reachable) || (diff && diffFails)) return void res.destroy();
   asked.push({ method: req.method, path: req.url, from: req.headers["last-event-id"] ?? null });
   const headers = { ...req.headers, host: new URL(app.origin).host };
@@ -37,8 +42,13 @@ const proxy = createServer((req, res) => {
   const forward = () => {
     if (res.destroyed) return;
     const onward = request(app.origin + req.url, { method: req.method, headers }, (answer) => {
-      res.writeHead(answer.statusCode, answer.headers);
-      answer.pipe(res);
+      if (marks && req.method === "POST" && answersLost) return void answer.resume().on("end", () => res.destroy());
+      const give = () => {
+        res.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(res);
+      };
+      if (marks && req.method === "POST" && answerGate) void answerGate.promise.then(give);
+      else give();
     });
     onward.on("error", () => res.destroy());
     res.on("close", () => onward.destroy());
@@ -47,6 +57,7 @@ const proxy = createServer((req, res) => {
   res.on("close", () => streams.delete(res));
   if (stream) streams.add(res);
   if (diff && diffHeld) setTimeout(forward, diffHeld);
+  else if (marks && req.method === "GET" && marksGate) void marksGate.promise.then(forward);
   else forward();
 });
 await new Promise((done) => proxy.listen(0, "127.0.0.1", done));
@@ -150,6 +161,56 @@ try {
   await gone("[data-reminder-form]");
   await wait("[data-parked-reminder]");
   same("The second press parks it again", await find("[data-parked-reminder]").innerText().then((text) => text.includes("Ask about the timeout.")), true);
+
+  // A click on Unpark takes back the reminder that the user saw, and not one they haven't.
+  const parked = async () => done(await service.workspace(id)).find((m) => m.kind === "park" && m.item === "beta")?.reminder?.text ?? null;
+  marksGate = Promise.withResolvers();
+  await mark({ kind: "park", item: "beta", value: true, reminder: { reason: "later", text: "Written on the phone." } });
+  await until("the marks to be asked for", () => asked.at(-1).path.endsWith("/workspace"));
+  asked = [];
+  await click('[aria-label="Unpark"]');
+  await until("the refusal", () => asked.some((r) => r.method === "POST" && r.path.endsWith("/workspace")));
+  await pause(300);
+  same("Unpark leaves a reminder that the page hasn't read", await parked(), "Written on the phone.");
+  marksGate.resolve();
+  marksGate = null;
+  await comes("The page then shows it", () => find("[data-parked-reminder]").innerText().then((text) => text.includes("Written on the phone.")), true);
+  await click('[aria-label="Unpark"]');
+  await gone("[data-parked-reminder]");
+  same("Unpark takes it back once it has been seen", await parked(), null);
+
+  // A mark whose answer is long in coming holds up nothing else.
+  await click('[data-item-row="alpha"]');
+  await wait('[data-item-page="alpha"] h1');
+  await pause(300);
+  answerGate = Promise.withResolvers();
+  asked = [];
+  await click('[data-item-row="beta"]');
+  await wait('[data-item-page="beta"] h1');
+  await until("the read mark to be sent", () => asked.some((r) => r.method === "POST" && r.path.endsWith("/workspace")));
+  await mark({ kind: "note", item: "beta", value: "From the phone." });
+  await comes("A note made elsewhere shows while the page's own mark has no answer", () => noted("true"), true);
+  await pause(300);
+  asked = [];
+  answerGate.resolve();
+  answerGate = null;
+  await pause(500);
+  same("The marks are read once more when it has one", reads("/workspace"), 1);
+
+  // A note that was stored although its answer was lost can be saved again.
+  await click("[data-item-note]");
+  await find("[data-private-note] textarea").fill("From the desktop.");
+  answersLost = true;
+  await click("[data-save-note]");
+  await wait('[data-private-note] [role="alert"]');
+  await pause(500);
+  answersLost = false;
+  await click("[data-save-note]");
+  await gone("[data-private-note]");
+  same("Saving a note again after its answer was lost succeeds, and a close asks nothing",
+    [done(await service.workspace(id)).find((m) => m.kind === "note" && m.item === "beta")?.value,
+      await page.evaluate(() => { const answers = []; window.dispatchEvent(new CustomEvent("review:prepare-close", { detail: answers })); return Promise.all(answers).then((all) => all.every(Boolean)); })],
+    ["From the desktop.", true]);
 
   // A stream that was cut and comes back.
   await click('[data-item-row="alpha"]');
@@ -290,10 +351,67 @@ try {
   await wait('[data-item-page="alpha"] h1');
   await comes("An offer across items opens its file at its line", async () => [(await body()).line, await place()], [271, inLong(271)]);
 
+  // An offer that opens no file, and Back to the file the user was in.
+  await take({ kind: "item", item: "beta" });
+  await wait('[data-item-page="beta"] h1');
+  await comes("An offer of an item opens it", place, { kind: "item", item: "beta" });
+  await back();
+  await comes("Back from there returns to the file and its line", async () => [(await body().catch(() => null))?.line, await place()], [271, inLong(271)]);
+
+  // The same after the review was closed and the page loaded again.
+  const reopen = async (item) => {
+    await click("[data-title-home]");
+    await wait('[data-review-card="' + id + '"]');
+    await page.goto("about:blank");
+    asked = [];
+    await page.goto(app.server.url.replace(app.origin, "http://127.0.0.1:" + proxy.address().port));
+    await click('[data-review-card="' + id + '"] [data-card-open]');
+    await wait('[data-item-page="' + item + '"] h1');
+    await wait("[data-viewer-body] [data-new]");
+    await until("the positions to be read", () => reads("/positions") > 0);
+    await pause(400);
+  };
+  await take(inLong(80));
+  await comes("A file offer moves the same file", async () => [(await body()).line, await place()], [80, inLong(80)]);
+  await reopen("alpha");
+  same("The review opens again at the line", (await body()).line, 80);
+  await back();
+  await comes("Back still returns to the line before the offer", async () => [(await body()).line, await place()], [271, inLong(271)]);
+  phone(inLong(271));
+  await reopen("alpha");
+  same("No offer is made for the line that the review opens at", [(await positions())[0].mine, (await body()).line, await offers()], [false, 271, 0]);
+  await take(inLong(150));
+  await comes("An offer taken before any move", async () => [(await body()).line, await place()], [150, inLong(150)]);
+  await back();
+  await comes("Back returns to the file that the review was left in", async () => [(await body()).line, await place()], [271, inLong(271)]);
+
+  // The panel's own button.
+  await click("[data-pane-toggle=diff]");
+  await comes("Closing the file panel at the foot goes back to the item", place, { kind: "item", item: "alpha" });
+  await click("[data-pane-toggle=diff]");
+  await comes("Opening it there is a move into its file", async () => [(await body().catch(() => null))?.line, await place()], [271, inLong(271)]);
+
   await click('[data-item-row="beta"]');
   await click("[data-title-home]");
   await until("the position left behind", async () => (await mine()).place?.item === "beta");
   same("Leaving a review writes where it was left", (await mine()).place, { kind: "item", item: "beta" });
+
+  // Events were missed while no review was open, and the review is opened and left before its turn to be read came.
+  await wait('[data-review-card="' + id + '"]');
+  await pause(1500);
+  cut();
+  forged = "another-run.8";
+  asked = [];
+  reachable = true;
+  await until("the stream", () => asked.some((r) => r.path === EVENTS));
+  await click('[data-review-card="' + id + '"] [data-card-open]');
+  await wait("[data-title-home]");
+  await pause(700);
+  await click("[data-title-home]");
+  await wait('[data-review-card="' + id + '"]');
+  asked = [];
+  await pause(1000);
+  same("A review that was open when its turn came is read once it has been left", reads(""), 1);
   same("Renderer exceptions", errors, []);
 } catch (error) {
   await shot("error", "Sync failure").catch(() => {});

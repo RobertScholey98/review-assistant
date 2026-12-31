@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Reviews, ReviewsEvent } from "../core/reviews";
+import { reason } from "../core/types";
 import { whenGone } from "./whenGone";
 
 /** The events as they are named on the wire. A change to a review's marks alone goes out as a `review` event. */
@@ -57,6 +58,8 @@ export function eventStreams(service: Pick<Reviews, "subscribe" | "resume">, onG
       const offered = req.headers["last-event-id"];
       const lastId = offered === undefined ? null : String(offered);
       const write = (text: string): void => {
+        // The caller can end the stream from inside its own filter, and what the filter then lets through has nowhere to go.
+        if (res.destroyed || res.writableEnded) return;
         res.write(text);
         // Its client resumes from the last whole frame it read.
         if (res.writableLength > MAX_WAITING_BYTES) res.destroy();
@@ -68,8 +71,8 @@ export function eventStreams(service: Pick<Reviews, "subscribe" | "resume">, onG
         try {
           say();
         } catch (e) {
-          console.error(`Cut an event stream that couldn't be written: ${e instanceof Error ? e.message : String(e)}`);
           res.destroy();
+          console.error(`Cut an event stream that couldn't be written: ${reason(e)}`);
         }
       };
       const hear = (kind: StreamKind, data: unknown): void => orCut(() => {

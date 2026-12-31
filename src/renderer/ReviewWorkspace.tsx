@@ -684,7 +684,9 @@ export function ReviewWorkspace({
         // Escape closes what is in front of the reviewer, not a file in another window.
         if (key === "escape" && at === windowOfNode(slots.diff)) {
           e.preventDefault();
-          return maximised ? maximise(false) : setTabs(NO_TABS);
+          if (maximised) return maximise(false);
+          opened(null);
+          return setTabs(NO_TABS);
         }
         if (key === "[" || key === "]") {
           const next = stepViewer(viewer, key === "[" ? -1 : 1, view, shown);
@@ -1051,8 +1053,8 @@ export function ReviewWorkspace({
     rememberPassage();
     const top = heldTop ?? scroller.current?.scrollTop;
     focusPane(offer.place.kind === "file" ? "diff" : "review");
-    taken(offer, route.tabs);
-    onRoute((at) => continued(at, offer.place, view, top), true);
+    const left = taken(offer);
+    onRoute((at) => continued(at, offer.place, view, left, top), true);
   }
   const parked = workspace && view && !viewer ? availableTabs(followItem(readTabs(memory.fields.parkedViewer), shown, !itemId), view, shown) : NO_TABS;
   const files: ViewerState[] = shown ? itemDiffs(shown) : !itemId && view?.files[0]
@@ -1071,10 +1073,13 @@ export function ReviewWorkspace({
       if (!open.review) focusPane("review");
     } else if (viewer) {
       memory.patch({ parkedViewer: tabs });
+      opened(null);
       setTabs(NO_TABS);
     } else {
       rememberOpening();
-      setTabs(parked.open.length ? parked : { open: files, active: 0 });
+      const next = parked.open.length ? parked : { open: files, active: 0 };
+      opened(shownTab(next));
+      setTabs(next);
       focusPane("diff");
     }
   }

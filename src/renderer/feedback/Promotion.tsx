@@ -178,9 +178,11 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   useUnsaved(dirty || unsent(preview));
   const save = async () => {
     if (!canSave) return;
-    // The same words can come to be split between other notes, or to be about another place.
-    if ((reading.notes.get(item) ?? "") !== previous || !sameNotes(reading.noteSources?.get(item) ?? [], stored)) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
     const mark = { ...noteMark(item, previous, notes, index, { ...note, text: value }), previousNotes: stored };
+    // The same words can come to be split between other notes, or to be about another place.
+    const holds = (words: string, sources: readonly Note[]) => (reading.notes.get(item) ?? "") === words && sameNotes(reading.noteSources?.get(item) ?? [], sources);
+    // A save whose answer never came can have been stored all the same. It is sent again, so that it has an answer.
+    if (!holds(previous, stored) && !holds(mark.value, mark.notes ?? [])) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
     try {

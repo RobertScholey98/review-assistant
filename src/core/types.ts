@@ -161,8 +161,14 @@ export const fail = (code: Exclude<FailureCode, "validation_failed">, message: s
   ok: false,
   error: { code, message },
 });
-/** What went wrong, in the words a thrown value carries. */
-export const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** What went wrong, in the words a thrown value carries. One can carry none, and telling of it must not throw in turn. */
+export const reason = (e: unknown): string => {
+  try {
+    return String(e instanceof Error ? e.message : e);
+  } catch {
+    return "unknown error";
+  }
+};
 
 // ---- what an agent writes: a review's chapters and items ----
 

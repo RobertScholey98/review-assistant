@@ -57,14 +57,14 @@ export class ReviewMarks {
   #reading = false;
   #again = false;
   #writes: Promise<void> = Promise.resolve();
-  /** Ends when the last write so far has been taken in. */
-  #written: Promise<unknown> = Promise.resolve();
   /** How many writes of each key wait or are under way. */
   readonly #writing = new Map<string, number>();
   /** The files whose write was under way when the review last said what is decided in them. */
   readonly #overtaken = new Set<string>();
   /** The keys written while a read is under way. Null between reads. */
   #crossed: Set<string> | null = null;
+  /** A read left out what was being written, so there is one more to make when the writes are over. */
+  #owed = false;
   #visiting: ItemId | undefined;
   /** This visit to the open item has still to mark it read. */
   #arriving = false;
@@ -88,6 +88,7 @@ export class ReviewMarks {
   open(): () => void {
     const reader = (this.#reader = {});
     this.#reading = false;
+    this.#owed = false;
     void this.#read(reader);
     return () => { if (this.#reader === reader) this.#reader = null; };
   }
@@ -127,11 +128,15 @@ export class ReviewMarks {
     this.#writes = request.then(() => {});
     this.#writing.set(key, (this.#writing.get(key) ?? 0) + 1);
     this.#crossed?.add(key);
-    const saved = request.then((r) => {
+    return request.then((r) => {
       const left = this.#writing.get(key)! - 1;
       if (left > 0) this.#writing.set(key, left);
       else this.#writing.delete(key);
       const overtaken = left <= 0 && this.#overtaken.delete(key);
+      if (this.#owed && this.#writing.size === 0) {
+        this.#owed = false;
+        this.reload();
+      }
       if (!r.ok) {
         this.#notify({ review: this.#id, title: "Couldn't save your review progress", detail: r.error.message });
         return false;
@@ -143,8 +148,6 @@ export class ReviewMarks {
       if (overtaken) this.#refreshReview();
       return true;
     });
-    this.#written = saved.catch(() => {});
-    return saved;
   };
 
   async #read(reader: object): Promise<void> {
@@ -165,12 +168,11 @@ export class ReviewMarks {
         this.#take(saved, crossed);
         if (first) this.#arrive();
       }
-      if (crossed.size > 0) {
-        // What was written meanwhile was kept as it is here. The server may hold something else if a write failed.
-        while (this.#writing.size > 0) await this.#written;
-        if (!live()) return;
-        this.#again = true;
-      }
+      if (crossed.size === 0) continue;
+      // What was written meanwhile was kept as it is here. The server may hold something else if a write failed. A write
+      // can be long without an answer, and what changes elsewhere is still read and shown until it has one.
+      if (this.#writing.size === 0) this.#again = true;
+      else this.#owed = true;
     } while (this.#again);
     this.#reading = false;
   }

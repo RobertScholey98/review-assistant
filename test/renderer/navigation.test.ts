@@ -27,6 +27,19 @@ describe("review resumption", () => {
     expect(previous(back)).toMatchObject({ ...start, restored: { top: 190 } });
   });
 
+  it("keeps where the user was at a stop they left for another device's place, and drops what isn't that", () => {
+    const left = { tab: "diff::a.ts", files: [["focus:diff::a.ts", [7, 20]]] };
+    const saved = { page, tabs: { active: 0, open: [diff] }, back: [{ page, left }, { page, left: { tab: null, files: [] } }] };
+    const at = readRoute(JSON.parse(JSON.stringify(saved)));
+    expect(at.back.map((stop) => stop.left)).toEqual([left, { tab: null, files: [] }]);
+    expect(readRoute(JSON.parse(JSON.stringify(at)))).toEqual(at);
+
+    const bad = [undefined, null, "a.ts", {}, { tab: 3, files: [] }, { tab: null }, { tab: null, files: "a.ts" }];
+    for (const wrong of bad) expect(readRoute({ page, back: [{ page, left: wrong }] }).back[0]).not.toHaveProperty("left");
+    const rows = [null, "a.ts", ["a.ts"], ["a.ts", [1]], ["a.ts", [-1, 0]], [3, [1, 1]], ["a.ts", [1, "2"]], ["b.ts", [1, 2, 3]]];
+    expect(readRoute({ page, back: [{ page, left: { tab: null, files: rows } }] }).back[0]!.left).toEqual({ tab: null, files: [["b.ts", [1, 2]]] });
+  });
+
   it("handles a jump on the same page and caps page history", () => {
     const start = readRoute({ page });
     expect(visit(start, page)).toBe(start);

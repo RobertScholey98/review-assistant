@@ -5,12 +5,12 @@ import type { ClientId } from "../../src/core/sync/client";
 import type { ReadingPlace, ReadingPosition } from "../../src/core/sync/place";
 import type { ItemId, ItemListing, Result, ReviewView } from "../../src/core/types";
 import { fileMemory, restoreFile, reveal, visibleLine } from "../../src/renderer/inspection/position";
-import { previous, type Route } from "../../src/renderer/navigation/state";
+import { previous, type Left, type Route } from "../../src/renderer/navigation/state";
 import type { ViewerState } from "../../src/renderer/Viewer";
 import { NO_TABS, openTab, shownTab, tabKey } from "../../src/renderer/viewerTabs";
 import { ContinueFrom } from "../../src/renderer/workspace/ContinueFrom";
 import {
-  arrival, backTo, continued, FileScrolls, LONGEST_MS, MOMENT_MS, offered, offerKey, opensIn, PAGE, PAUSE_MS, placeAt, PlaceWriter, PositionList, SETTLE_MS,
+  arrival, backTo, continued, FileScrolls, inTab, LONGEST_MS, MOMENT_MS, offered, offerKey, opensIn, PAGE, PAUSE_MS, placeAt, PlaceWriter, PositionList, SETTLE_MS,
   type Move, type Offer,
 } from "../../src/renderer/workspace/readingPlace";
 
@@ -275,14 +275,41 @@ describe("a file the user opened", () => {
 
 describe("going Back", () => {
   it("waits for the file it shows when the user's last move was in a file", () => {
-    expect(backTo(inFile(diff("src/b.ts")), diff("src/a.ts", first))).toBe(tabKey(diff("src/a.ts")));
+    expect(backTo(undefined, inFile(diff("src/b.ts")), diff("src/a.ts", first))).toBe(tabKey(diff("src/a.ts")));
   });
 
   it("is to the item when the last move was to a page, or no file is shown", () => {
-    expect(backTo(PAGE, diff("src/a.ts", first))).toBeNull();
-    expect(backTo(null, diff("src/a.ts", first))).toBeNull();
-    expect(backTo(inFile(diff("src/a.ts")), null)).toBeNull();
-    expect(backTo(inFile(diff("src/a.ts")), { kind: "shot", item: first, index: 0, side: "both" })).toBeNull();
+    expect(backTo(undefined, PAGE, diff("src/a.ts", first))).toBeNull();
+    expect(backTo(undefined, null, diff("src/a.ts", first))).toBeNull();
+    expect(backTo(undefined, inFile(diff("src/a.ts")), null)).toBeNull();
+    expect(backTo(undefined, inFile(diff("src/a.ts")), { kind: "shot", item: first, index: 0, side: "both" })).toBeNull();
+  });
+
+  it("is to where the user was when they left the stop, if it says so, whatever they did since", () => {
+    const a = tabKey(diff("src/a.ts"));
+    expect(backTo({ tab: a, files: [] }, PAGE, diff("src/a.ts", first))).toBe(a);
+    expect(backTo({ tab: a, files: [] }, null, null)).toBe(a);
+    expect(backTo({ tab: null, files: [] }, inFile(diff("src/b.ts")), diff("src/a.ts", first))).toBeNull();
+  });
+});
+
+describe("the file a Back stop is in", () => {
+  const [a, b] = [diff("src/a.ts", first), diff("src/b.ts", first)];
+  const mine = file("src/a.ts", 7, first);
+
+  it("is the one the user opened, or the one of their last move", () => {
+    expect(inTab({ tab: tabKey(b), from: a }, inFile(a), a, mine)).toBe(tabKey(b));
+    expect(inTab(null, inFile(b), b, mine)).toBe(tabKey(b));
+    expect(inTab(null, PAGE, a, mine)).toBeNull();
+  });
+
+  it("is the one the desktop was left in, when the review was opened again and the user hasn't moved", () => {
+    expect(inTab(null, null, a, mine)).toBe(tabKey(a));
+    expect(inTab(null, null, b, mine)).toBeNull();
+    expect(inTab(null, null, diff("src/a.ts", first, 3), mine)).toBeNull();
+    expect(inTab(null, null, a, item(first))).toBeNull();
+    expect(inTab(null, null, null, mine)).toBeNull();
+    expect(inTab(null, null, a, null)).toBeNull();
   });
 });
 
@@ -294,47 +321,50 @@ describe("the offer to continue", () => {
 
   it("is the newest position that isn't the desktop's own", () => {
     const tablet = position(TABLET, file("src/a.ts", 7), "2026-06-01T08:10:00.000Z");
-    expect(offered([tablet, mine, phone], item(first), opens, none)).toEqual(phone);
-    expect(offered([phone], null, opens, none)).toEqual(phone);
+    expect(offered([tablet, mine, phone], [item(first)], opens, none)).toEqual(phone);
+    expect(offered([phone], [], opens, none)).toEqual(phone);
   });
 
   it("is none when the desktop read later", () => {
-    expect(offered([{ ...mine, at: "2026-06-01T08:30:00.001Z" }, phone], item(first), opens, none)).toBeNull();
+    expect(offered([{ ...mine, at: "2026-06-01T08:30:00.001Z" }, phone], [item(first)], opens, none)).toBeNull();
   });
 
   it("is none when the user is there already", () => {
-    expect(offered([mine, phone], item(second), opens, none)).toBeNull();
+    expect(offered([mine, phone], [item(second)], opens, none)).toBeNull();
     const there = position(PHONE, file("src/a.ts", 7, first), phone.at);
-    expect(offered([mine, there], file("src/a.ts", 7, first), opens, none)).toBeNull();
-    expect(offered([mine, there], file("src/a.ts", 90, first), opens, none)).toEqual(there);
+    expect(offered([mine, there], [file("src/a.ts", 7, first)], opens, none)).toBeNull();
+    expect(offered([mine, there], [file("src/a.ts", 90, first)], opens, none)).toEqual(there);
+    // The page shows an item and a file beside it, and either can be the place.
+    expect(offered([mine, there], [item(first), file("src/a.ts", 7, first)], opens, none)).toBeNull();
+    expect(offered([mine, phone], [item(second), file("src/a.ts", 7, second)], opens, none)).toBeNull();
   });
 
   it("is none when the place can no longer be opened", () => {
-    expect(offered([mine, { ...phone, place: null }], item(first), opens, none)).toBeNull();
-    expect(offered([mine, position(PHONE, item("i_gone" as ItemId), phone.at)], item(first), opens, none)).toBeNull();
-    expect(offered([mine, position(PHONE, file("src/a.ts", 7, "i_gone" as ItemId), phone.at)], item(first), opens, none)).toBeNull();
+    expect(offered([mine, { ...phone, place: null }], [item(first)], opens, none)).toBeNull();
+    expect(offered([mine, position(PHONE, item("i_gone" as ItemId), phone.at)], [item(first)], opens, none)).toBeNull();
+    expect(offered([mine, position(PHONE, file("src/a.ts", 7, "i_gone" as ItemId), phone.at)], [item(first)], opens, none)).toBeNull();
     // A settled review shows no files.
-    expect(offered([mine, position(PHONE, file("src/a.ts", 7), phone.at)], item(first), opensIn(review([first], [], "2026-05-01T00:00:00.000Z")), none)).toBeNull();
-    expect(offered([mine, phone], item(first), opensIn(null), none)).toBeNull();
+    expect(offered([mine, position(PHONE, file("src/a.ts", 7), phone.at)], [item(first)], opensIn(review([first], [], "2026-05-01T00:00:00.000Z")), none)).toBeNull();
+    expect(offered([mine, phone], [item(first)], opensIn(null), none)).toBeNull();
   });
 
   it("allows a file outside the comparison", () => {
     const shared = position(PHONE, file("docs/guide.md", 12), phone.at);
-    expect(offered([mine, shared], item(first), opens, none)).toEqual(shared);
+    expect(offered([mine, shared], [item(first)], opens, none)).toEqual(shared);
   });
 
   it("is none once dismissed, until the same device reads somewhere later", () => {
     const dismissed = offerKey(phone);
-    expect(offered([mine, phone], item(first), opens, dismissed)).toBeNull();
+    expect(offered([mine, phone], [item(first)], opens, dismissed)).toBeNull();
     const later = position(PHONE, item(second), "2026-06-01T08:45:00.000Z");
-    expect(offered([mine, later], item(first), opens, dismissed)).toEqual(later);
+    expect(offered([mine, later], [item(first)], opens, dismissed)).toEqual(later);
   });
 
   it("never falls back to an older position when the newest isn't offered", () => {
     const tablet = position(TABLET, file("src/a.ts", 7), "2026-06-01T08:10:00.000Z");
-    expect(offered([mine, tablet, phone], item(first), opens, offerKey(phone))).toBeNull();
-    expect(offered([mine, tablet, { ...phone, place: null }], item(first), opens, none)).toBeNull();
-    expect(offered([mine, tablet, phone], item(second), opens, none)).toBeNull();
+    expect(offered([mine, tablet, phone], [item(first)], opens, offerKey(phone))).toBeNull();
+    expect(offered([mine, tablet, { ...phone, place: null }], [item(first)], opens, none)).toBeNull();
+    expect(offered([mine, tablet, phone], [item(second)], opens, none)).toBeNull();
   });
 });
 
@@ -402,17 +432,18 @@ describe("the positions as last heard", () => {
 describe("continuing from a place", () => {
   const shown = diff("src/a.ts", first);
   const at: Route = { page: { kind: "item", item: first }, tabs: openTab(NO_TABS, shown), back: [] };
+  const left: Left = { tab: tabKey(shown), files: [["focus:" + tabKey(shown), [7, 20]]] };
   const open = review([first, second], ["src/a.ts", "src/b.ts"]);
 
   it("opens the item and leaves a Back stop at the page, tabs and scroll the user was at", () => {
-    const next = continued(at, item(second), open, 340);
+    const next = continued(at, item(second), open, left, 340);
     expect(next.page).toEqual({ kind: "item", item: second });
-    expect(next.back).toEqual([{ page: at.page, tabs: at.tabs, top: 340 }]);
-    expect(previous(next)).toMatchObject({ page: at.page, tabs: at.tabs, restored: { top: 340 }, back: [] });
+    expect(next.back).toEqual([{ page: at.page, tabs: at.tabs, top: 340, left }]);
+    expect(previous(next)).toMatchObject({ page: at.page, tabs: at.tabs, restored: { top: 340, left }, back: [] });
   });
 
   it("opens the file at its line through a citation, with its item behind it", () => {
-    const next = continued(at, file("src/b.ts", 120, second), open, 0);
+    const next = continued(at, file("src/b.ts", 120, second), open, left, 0);
     expect(next.page).toEqual({ kind: "item", item: second });
     expect(shownTab(next.tabs)).toMatchObject({ kind: "diff", path: "src/b.ts", thread: null, item: second, focusLine: 120, focusRequest: Date.now() });
     expect(next.tabs.open).toHaveLength(2);
@@ -420,21 +451,21 @@ describe("continuing from a place", () => {
   });
 
   it("leaves a Back stop when only the line changes", () => {
-    const next = continued(at, file("src/a.ts", 300, first), open, 12);
+    const next = continued(at, file("src/a.ts", 300, first), open, left, 12);
     expect(next.page).toEqual(at.page);
     expect(next.tabs.open).toHaveLength(1);
     expect(shownTab(next.tabs)).toMatchObject({ path: "src/a.ts", focusLine: 300 });
-    expect(next.back).toEqual([{ page: at.page, tabs: at.tabs, top: 12 }]);
+    expect(next.back).toEqual([{ page: at.page, tabs: at.tabs, top: 12, left }]);
   });
 
   it("stays on the page for a file with no item, and opens a file with no line at its start", () => {
-    const next = continued(at, file("src/b.ts"), open);
+    const next = continued(at, file("src/b.ts"), open, left);
     expect(next.page).toEqual(at.page);
     expect(shownTab(next.tabs)).toMatchObject({ path: "src/b.ts", item: null, focusLine: 1 });
   });
 
   it("opens a file outside the comparison as shared source, which follows no item", () => {
-    const next = continued(at, file("docs/guide.md", 12, second), open);
+    const next = continued(at, file("docs/guide.md", 12, second), open, left);
     expect(next.page).toEqual({ kind: "item", item: second });
     expect(shownTab(next.tabs)).toMatchObject({ path: "docs/guide.md", item: null, focusLine: 12 });
   });

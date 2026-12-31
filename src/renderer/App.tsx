@@ -378,7 +378,6 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
           outcomes.forget(row.id);
-          openEvents.forget(row.id);
           store.forget(row.id);
           if (row.id === current.current) home();
         }
@@ -396,17 +395,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   const { changed } = news;
   const [update, setUpdate] = useState<AppUpdateState | null>(null);
-  // A change heard while its review was open may never have been read there, since leaving cuts off both the wait and
-  // the read. The notifications read the review then.
-  useEffect(() => {
-    for (const id of openEvents.left(reviewId)) changed(id);
-  }, [reviewId, changed, openEvents]);
   // After events were missed: the list, the open review with its marks, where it is being read, and what the other
   // live reviews have to notify of.
   const readAll = useCallback(() => {
     void refreshList();
-    // As if it had changed, so that the notifications read it once it is left, should that be before it is read here.
-    if (current.current !== null) openEvents.heard(current.current, null);
+    if (current.current !== null) openEvents.heard(null);
     setPositionsTurn((t) => t + 1);
     for (const row of lastList.current ?? []) if (row.settledAt === null) changed(row.id);
   }, [refreshList, changed, openEvents]);
@@ -418,13 +411,13 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         onReview: (id, only) => {
           if (only === "marks") {
             // The list shows nothing of the marks, and neither do the notifications.
-            if (id === current.current) openEvents.heard(id, only);
+            if (id === current.current) openEvents.heard(only);
             return;
           }
           // A review that changed may have changed its row in the list too: its tally, or how many threads it has open.
           void refreshList();
-          if (id !== current.current) changed(id);
-          else openEvents.heard(id, only);
+          changed(id);
+          if (id === current.current) openEvents.heard(only);
         },
         onPosition: (id) => {
           if (id === current.current) setPositionsTurn((t) => t + 1);
@@ -518,7 +511,6 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const deleted = useCallback(
     (id: ReviewId) => {
       outcomes.forget(id);
-      openEvents.forget(id);
       store.forget(id);
       setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
       void refreshList();
