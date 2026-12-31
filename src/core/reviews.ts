@@ -661,8 +661,8 @@ export class Reviews {
     return this.#history.revert(id, input);
   }
 
-  reassess(id: ReviewId, token: string, reopen: readonly ItemId[]): Promise<Result<null>> {
-    return this.#history.reassess(id, token, reopen);
+  reassess(id: ReviewId, token: string, reopen: readonly ItemId[], origin?: Origin): Promise<Result<null>> {
+    return this.#history.reassess(id, token, reopen, origin);
   }
 
   source(id: ReviewId, path: string, expected: string): Promise<Result<Source>> {

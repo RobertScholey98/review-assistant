@@ -5,6 +5,7 @@ import { SETTLED_REFUSAL } from "../conversation";
 import { fail, reason, ok, type ItemId, type Result, type ReviewId, type ReviewView } from "../types";
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
+import type { Origin } from "../sync/client";
 
 /** Reads review history and applies source edits and reverts under the review queue. */
 export class ReviewHistory {
@@ -53,7 +54,7 @@ export class ReviewHistory {
     });
   }
 
-  async reassess(id: ReviewId, token: string, reopen: readonly ItemId[]): Promise<Result<null>> {
+  async reassess(id: ReviewId, token: string, reopen: readonly ItemId[], _origin?: Origin): Promise<Result<null>> {
     return this.#ctx.inTurn(id, async (): Promise<Result<null>> => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);

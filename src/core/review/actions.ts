@@ -224,7 +224,7 @@ export class ReviewActions {
       return result;
     },
 
-    approve_chain: async (review, project, action) => {
+    approve_chain: async (review, project, action, origin) => {
       // An explicit fix token accepts the shown commits and may restore the item's approval. Without one it only resolves.
       const fix = action.fix;
       if (fix === undefined) {
@@ -240,7 +240,7 @@ export class ReviewActions {
         });
       }
       if (typeof fix !== "string" || fix === "") return fail("usage", "a fix is accepted with the token its preview gave");
-      return this.#host.fixes.acceptFix(review, project, action.chain, fix);
+      return this.#host.fixes.acceptFix(review, project, action.chain, fix, origin);
     },
 
     withdraw_chain: (review, _, action) => this.#host.chains.act(review, action),

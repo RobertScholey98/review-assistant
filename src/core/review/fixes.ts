@@ -22,6 +22,7 @@ import type { ChainRow, ProjectRow } from "../store";
 import { fail, ok, type ChainN, type Result, type ReviewId, type ReviewSummary } from "../types";
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
+import type { Origin } from "../sync/client";
 
 type Host = {
   readonly coverage: Pick<Coverage, "approve">;
@@ -144,7 +145,7 @@ export class ReviewFixes {
   }
 
   /** Accept exactly the commits the preview showed. Restore the approval only when the preview proves it, or leave the item stale. */
-  async acceptFix(review: ReviewSummary, project: ProjectRow, n: ChainN, token: string): Promise<Result<FixAccepted>> {
+  async acceptFix(review: ReviewSummary, project: ProjectRow, n: ChainN, token: string, _origin?: Origin): Promise<Result<FixAccepted>> {
     const id = review.id;
     const read = await this.#fixRead(review, project, n);
     if (!read.ok) return read;
