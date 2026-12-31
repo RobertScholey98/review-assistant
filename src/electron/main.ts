@@ -280,7 +280,7 @@ async function run(): Promise<void> {
       ask: async (signal) => {
         const restart = await ask({
           type: "question", message: "revdoc was updated, but the earlier version is still working.",
-          detail: "It has a writer, a review or tests under way. revdoc opens by itself when that work ends. Restarting now stops it.",
+          detail: "It has a writer, a review or tests under way. revdoc opens by itself when that work ends. Restarting now interrupts it. A writer that is cut off carries on when revdoc is back.",
           buttons: ["Restart now", "Quit"], defaultId: 1, cancelId: 1, signal,
         }) === 0;
         // Stopping the one and starting the other can take most of a minute, in a window that may hold no page yet.

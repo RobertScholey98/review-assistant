@@ -13,7 +13,7 @@ import { strict as assert } from "node:assert";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { sleep } from "../lib/harness.mjs";
+import { handshake, sleep } from "../lib/harness.mjs";
 import {
   app, child, drawn, explain, finish, focusGuest, front, frameName, grip, guestKey, guestUrl, guests, homeOf, inGuest, issues, main, menuOf, names, native, openFour, order, others, page, press, quit, saved, say,
   seedReview, send, shot, spreads, start, temp, until, USUAL, visible,
@@ -399,24 +399,15 @@ try {
   assert.deepEqual(await inGuest("[typeof require, typeof process, typeof window.reviewBrowser, typeof window.reviewVoice, typeof window.electron, typeof window.opener?.document, document.referrer]"),
     ["undefined", "undefined", "undefined", "undefined", "undefined", "undefined", ""]);
   const appPort = new URL(appOrigin).port;
-  await main(({ webContents }, [id, port]) => {
+  await main(({ webContents }, id) => {
     const guest = webContents.fromId(id);
-    const seen = globalThis.seen = { errors: {}, frames: [], sent: [], served: false, requests: [], answered: 0 };
+    const seen = globalThis.seen = { errors: {}, frames: [], sent: [] };
     guest.session.webRequest.onErrorOccurred(({ url, error }) => { seen.errors[url] = error; });
-    // A server in the app's host is in a process nothing here can listen in, so what the pane's session sends is seen as it leaves.
+    // The server is in the app's host, a process nothing here can listen in, so what the pane's session sends is seen as it leaves.
     guest.session.webRequest.onSendHeaders(({ url }) => { seen.sent.push(url); });
     guest.on("will-frame-navigate", (event) => { if (!event.isMainFrame) seen.frames.push([event.url, event.defaultPrevented]); });
-    const server = process._getActiveHandles().find((handle) => { try { return String(handle.address?.()?.port) === port && handle.listenerCount("request") > 0; } catch { return false; } });
-    // A server in this process is asked what arrived as well.
-    if (!server) return;
-    seen.served = true;
-    server.prependListener("request", (req) => seen.requests.push(req.url));
-    server.prependListener("upgrade", (_req, socket) => { socket.on("close", () => { seen.answered += socket.bytesWritten; }); });
-  }, [await front(), appPort]);
+  }, await front());
   const sees = () => main(() => globalThis.seen);
-  const { served } = await sees();
-  await web.evaluate(() => fetch("/pane?from=window"));
-  if (served) assert.deepEqual((await sees()).requests.filter((url) => /from=/.test(url)), ["/pane?from=window"], "a request that arrives is seen to");
   await inGuest('fetch("/settings?from=pane").then(() => 1)');
   assert.ok((await sees()).sent.includes(origin + "/settings?from=pane"), "a request the pane sends is seen to");
   const fetched = [`http://127.0.0.1:${appPort}/pane?from=page`, `http://localhost:${appPort}/v1/ui/reviews?from=page`, `http://[::1]:${appPort}/?from=page`];
@@ -429,7 +420,9 @@ try {
   await inGuest("document.querySelector('#stray').remove()");
   const urls = [`ws://127.0.0.1:${appPort}/?from=shared`];
   assert.deepEqual(await inGuest(`new Promise((done) => { const { port } = new SharedWorker("/worker.js"); port.onmessage = ({ data }) => done(data); port.postMessage(${JSON.stringify(urls)}); })`), ["closed"], "no socket from a worker opens");
-  if (served) assert.equal((await sees()).answered, 0, "a worker's handshake gets no byte from the app");
+  // A worker's socket passes no rule of the session, so the server itself hangs up on the handshake. The same handshake
+  // from here has an answer that can be read.
+  assert.equal(await handshake(appPort), 0, "a handshake gets no byte from the app");
   const noticed = async (what) => {
     await until(async () => /doesn't load/.test(await web.locator("[data-browser-notice]").innerText().catch(() => "")), what);
     await web.locator("[data-browser-notice] button").first().click();
@@ -442,8 +435,7 @@ try {
   await inGuest(`void window.open("http://127.0.0.1:${appPort}/pane", "review-pane-${uuid}", "${place}")`);
   await noticed("a pane window asked for by a page to be refused");
   assert.deepEqual([await windows(), await guestUrl()], [count, origin + "/settings/alerts"], "no page opens a window");
-  if (served) assert.deepEqual((await sees()).requests.filter((url) => /from=/.test(url)), ["/pane?from=window"], "nothing the page did reached the app");
-  assert.deepEqual((await sees()).sent.filter((url) => new URL(url).port === appPort), [], "and the pane sent nothing to the app's port");
+  assert.deepEqual((await sees()).sent.filter((url) => new URL(url).port === appPort), [], "the pane sent nothing to the app's port");
   assert.deepEqual(await inGuest(`Promise.all([navigator.permissions.query({ name: "geolocation" }).then(s => s.state), Notification.requestPermission(),
     navigator.mediaDevices.getUserMedia({ audio: true }).then(() => "granted", () => "denied"), navigator.clipboard.readText().then(() => "read", (e) => e.name)])`), ["denied", "denied", "denied", "NotAllowedError"]);
   assert.deepEqual(await inGuest("[isSecureContext, typeof showOpenFilePicker, typeof showSaveFilePicker, typeof showDirectoryPicker]"), [true, "undefined", "undefined", "undefined"]);
@@ -629,7 +621,7 @@ try {
   const ended = new Promise((done) => child.once("exit", (code, signal) => done([code, signal])));
   await quit();
   assert.deepEqual(await ended, [0, null], "the app ends cleanly");
-  // A server in the app's host outlives this quit, with the application it ran, and the app that starts here attaches to it.
+  // The app's host outlives this quit, with the application it ran, and the app that starts here attaches to it.
   await start();
   await reopen();
   await spreads([["diff"], ["chat", "browser", "review"]], "starting the app again");

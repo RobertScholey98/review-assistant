@@ -9,7 +9,7 @@ import { disposeTemps, tempDir } from "./helpers";
 import { BUSY_MESSAGE, closeFakes, FAKE_BUILD, fakeHome, startFakeHost, type FakeHost, type FakeHostOptions } from "./hostClientFake";
 
 /**
- * The `review` command against a fake host, run in this process. docs/v2/host-split.md holds the contract, and its
+ * The `review` command against a fake host, run in this process. docs/v2/architecture.md holds the contract, and its
  * "CLI" section is what is tested here. No test may start a real host or open the real desktop app, so the host client
  * is mocked in two places: the step that spawns a host is one the test controls, and `openDesktop` only records. A
  * third mock only shortens a wait, for the one test of a host that never goes.

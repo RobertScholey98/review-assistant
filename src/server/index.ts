@@ -31,7 +31,7 @@ export type ServerOptions = {
   readonly trackerMs?: number;
   /** The app's native folder dialog, resolving to the chosen folder or null when cancelled; the headless server has none. */
   readonly pickFolder?: () => Promise<string | null>;
-  /** Called with the stored settings once the database opens, before the server listens, and again on each change. */
+  /** Called with the stored settings once the database opens, before the server listens. */
   readonly onSettings?: (settings: AppSettings) => void;
   /** The installed app's updater; the headless server has none. */
   readonly updates?: AppUpdates;
@@ -171,7 +171,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     const http = createHttpHandler(
       {
         service, agentToken, uiToken, version, startedAt, build, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli,
-        onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode,
+        openEditor: options.openEditor ?? openInVsCode,
         updates: options.updates ?? updatesOff("The headless server has no app to update."),
         stop: options.host?.stop ?? null, onUse: () => idle?.touch(),
       },

@@ -21,11 +21,11 @@ import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createSecureServer } from "node:https";
-import { connect, createServer } from "node:net";
+import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { removeQuietly, root } from "../lib/harness.mjs";
+import { handshake, removeQuietly, root } from "../lib/harness.mjs";
 import { launchRun } from "../lib/launch.mjs";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 import { reviewFiles } from "../reading-fixture/review.mjs";
@@ -75,23 +75,6 @@ async function serveSelfSigned() {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return server;
 }
-
-/**
- * Asks the server on `port` for a WebSocket, as a page's worker does, and answers how many bytes came back before the
- * server hung up.
- */
-const handshake = (port) => new Promise((done, failed) => {
-  let bytes = 0, asked = false;
-  const socket = connect(port, "127.0.0.1", () => {
-    asked = true;
-    socket.write(`GET /?from=script HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
-  });
-  socket.on("data", (chunk) => { bytes += chunk.length; });
-  // A server may hang up with a reset, which is no byte either. A server that can't be reached has not hung up.
-  socket.on("error", (error) => { if (!asked) failed(error); });
-  socket.on("close", () => done(bytes));
-  socket.setTimeout(5000, () => { failed(new Error("the server kept the handshake open")); socket.destroy(); });
-});
 
 let step = "starting";
 const say = (name) => { step = name; console.log("· " + name); };
@@ -278,25 +261,18 @@ try {
     ["undefined", "undefined", "undefined", "undefined", "undefined"]);
   assert.equal(await inGuest("document.referrer"), "", "the page learns nothing of where it was opened from");
   // The app's own server, by fetch, by socket, by frame, by worker, by navigation and by a new window. A request that
-  // fails proves nothing by itself, so what the pane did with each is watched without a hand in it, and so is the server.
-  await main(({ webContents }, [id, port]) => {
+  // fails proves nothing by itself, so what the pane did with each is watched without a hand in it. The server is in the
+  // app's host, a process nothing here can listen in, so what the pane's session sends is seen as it leaves.
+  await main(({ webContents }, id) => {
     const guest = webContents.fromId(id);
-    const seen = globalThis.seen = { errors: {}, frames: [], requests: [], sockets: [], answered: 0, server: false };
+    const seen = globalThis.seen = { errors: {}, frames: [], sent: [] };
     guest.session.webRequest.onErrorOccurred(({ url, error }) => { seen.errors[url] = error; });
+    guest.session.webRequest.onSendHeaders(({ url }) => { seen.sent.push(url); });
     guest.on("will-frame-navigate", (event) => { if (!event.isMainFrame) seen.frames.push([event.url, event.defaultPrevented]); });
-    // A host's server is in another process, where nothing here can listen. Only an app that serves from its own
-    // process has one to watch.
-    const server = process._getActiveHandles().find((handle) => { try { return String(handle.address?.()?.port) === port && handle.listenerCount("request") > 0; } catch { return false; } });
-    if (!server) return;
-    seen.server = true;
-    server.prependListener("request", (req) => seen.requests.push(req.url));
-    server.prependListener("upgrade", (req, socket) => { seen.sockets.push(req.url); socket.on("close", () => { seen.answered += socket.bytesWritten; }); });
-  }, [await front(), appPort]);
+  }, await front());
   const seen = () => main(() => globalThis.seen);
-  const watched = (await seen()).server;
-  if (!watched) console.log("  the server runs in a host, so the requests that reach it are not watched");
-  await page.evaluate(() => fetch("/?from=window"));
-  if (watched) assert.deepEqual((await seen()).requests.filter((url) => /from=/.test(url)), ["/?from=window"], "a request that arrives is seen to");
+  await inGuest('fetch("/settings?from=pane").then(() => 1)');
+  assert.ok((await seen()).sent.includes(origin + "/settings?from=pane"), "a request the pane sends is seen to");
   const fetched = [`http://127.0.0.1:${appPort}/?from=page`, `http://localhost:${appPort}/v1/ui/reviews?from=page`, `http://[::1]:${appPort}/?from=page`, `https://127.0.0.1:${appPort}/?from=page`];
   const sockets = [`ws://127.0.0.1:${appPort}/?from=page`, `ws://localhost:${appPort}/?from=page`, `wss://127.0.0.1:${appPort}/?from=page`];
   await inGuest(`Promise.all(${JSON.stringify(fetched)}.map((url) => fetch(url, { mode: "no-cors" }).catch(() => 0)).concat(${JSON.stringify(sockets)}.map((url) => new Promise((done) => { new WebSocket(url).onclose = done; })))).then(() => 1)`);
@@ -313,9 +289,8 @@ try {
     assert.deepEqual(await inGuest(`(() => { const urls = ${JSON.stringify(urls)}; return ${ask}; })()`), ["closed", "closed"], "no socket from a " + kind + " worker opens");
   }
   await inGuest("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((one) => one.unregister()))).then(() => 1)");
-  // The same handshake from here, whose answer can be read. It is all there is to go by when the server is a host's.
+  // The same handshake from here, whose answer can be read.
   assert.equal(await handshake(appPort), 0, "a handshake gets no byte from the server");
-  if (watched) assert.equal((await seen()).answered, 0, "a worker's handshake gets no byte from the app");
   await inGuest(`void (location.href = "http://127.0.0.1:${appPort}/?from=page")`);
   await noticed(/doesn't load/, "the app by navigation to be refused");
   await inGuest(`void window.open("http://localhost:${appPort}/?from=window-open")`);
@@ -327,7 +302,7 @@ try {
   assert.equal(await guestUrl(), first);
   assert.deepEqual([await guests(), await tabs()], [1, 0], "no refused window opens a tab");
   assert.equal(await main(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1, "no page opens a window");
-  if (watched) assert.deepEqual((await seen()).requests.filter((url) => /from=/.test(url)), ["/?from=window"], "nothing the page did reached the app");
+  assert.deepEqual((await seen()).sent.filter((url) => new URL(url).port === appPort), [], "the pane sent nothing to the app's port");
   assert.deepEqual(await inGuest(`Promise.all([navigator.permissions.query({ name: "geolocation" }).then(s => s.state), Notification.requestPermission(),
     navigator.mediaDevices.getUserMedia({ audio: true }).then(() => "granted", () => "denied"), navigator.clipboard.readText().then(() => "read", (e) => e.name)])`), ["denied", "denied", "denied", "NotAllowedError"]);
   // Writing is the one thing granted, for a page's Copy button. It is asked about, not done: the clipboard is the user's.
@@ -1061,7 +1036,15 @@ try {
   await at(local("/settings?moved"));
   const strip = async () => ({ tabs: await tabs(), front: await chosen(), url: await guestUrl() });
   const asLeft = await strip();
-  const away = async () => { await page.getByRole("button", { name: /Messages/ }).first().click(); await until(async () => (await f("[data-browser-pane]").count()) === 0, "the pane to go"); };
+  // The comments page has no panes, and is reached from the writer details. Their dialog holds Back while it is in
+  // the page.
+  const away = async () => {
+    await click("[data-activity-open]");
+    await click("[data-all-comments]");
+    await f("[data-review-page=comments]").waitFor();
+    await until(async () => (await f("[data-browser-pane]").count()) === 0, "the pane to go");
+    await until(async () => (await f("[data-slot=dialog-content]").count()) === 0, "the writer details to close");
+  };
   await away();
   await key("Alt+ArrowLeft");
   await pane.waitFor();

@@ -24,7 +24,7 @@ import type { OpenEditor } from "./editor";
 import { zBranded } from "../core/parse";
 import { saveProject } from "../core/verification/projects";
 import { suggestSetup } from "../core/verification/suggest";
-import { uiPrefsPatch, type AppSettings } from "../core/prefs";
+import { uiPrefsPatch } from "../core/prefs";
 import type { Reviews, ReviewsEvent } from "../core/reviews";
 import {
   parseBlobHash,
@@ -355,8 +355,6 @@ export type HttpOptions = {
   readonly home: string;
   /** The `review` command's launcher in this install. */
   readonly cli: string;
-  /** Told the settings each time a save changes any, so the main process can act on its own. */
-  readonly onSettings?: (settings: AppSettings) => void;
   /** The build that is running, which a desktop compares with its own. */
   readonly build: string;
   /** Stops the process this server runs in, or null where the server isn't the one that decides that. */
@@ -725,7 +723,6 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         if (!patch.ok) return patch;
         const saved = service.setPrefs(patch.data);
         if (saved.ok && patch.data.settings !== undefined) {
-          options.onSettings?.(saved.data.settings);
           // The desktop's main process follows the stream too, and takes the theme from here.
           for (const stream of streams) stream.write(`event: settings\ndata: ${JSON.stringify(saved.data.settings)}\n\n`);
         }

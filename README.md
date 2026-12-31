@@ -99,13 +99,13 @@ In the Actions tab, open **Release**, choose **Run workflow** on `master`, and p
 
 The workflow tests on Windows, then builds a Windows installer and a macOS disk image and zip. Each runner packages the private runtime for its own CPU. The workflow publishes the installers and update feeds under the selected version tag. It leaves the checkout version unchanged in Git.
 
-Automatic updates are off in v2. Install a new build manually to update. When you open the new build, it stops the [host](#the-review-command) that the old build left running and starts its own. If a writer, generation or test run is still active, it asks whether to wait or restart now.
+Automatic updates are off in v2. Install a new build manually to update. When you open the new build, it stops the [host](#the-review-command) that the old build left running and starts its own. If a writer, generation or test run is still active, it asks whether to restart now or quit, and it opens by itself when that work ends.
 
 ## The `review` command
 
 `npm link` puts `review` on PATH. Use `review --help` to list commands. The writer uses the bundled CLI to read context, pull a working copy, commit items and reply to comments.
 
-The review server runs in a background process, the host. Every command starts the host when none is running, and opens no window. `review handoff` and `review new` also open the app when no window is open. Closing or quitting the app leaves reviews, writers and tests running in the host. `review host status` shows the host, and `review host stop` stops it. The host refuses to stop while a writer, generation or test run is active, unless you add `--force`. It exits by itself after ten minutes with nothing to do. The [architecture guide](docs/v2/architecture.md#host) has the details.
+The review server runs in a background process, the host. A command starts the host when none is running, and opens no window. `review handoff` and `review new` also open the app when no window is open. Closing or quitting the app leaves reviews, writers and tests running in the host. `review host status` shows the host and `review host stop` stops it, and neither starts one. The host refuses to stop while a writer, generation or test run is active, unless you add `--force`. It exits by itself after ten minutes with nothing to do. The [architecture guide](docs/v2/architecture.md#host) has the details.
 
 A thread the app starts also carries the command's own path in its first message, so an agent without `review` on PATH can still run it.
 

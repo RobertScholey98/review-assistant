@@ -10,7 +10,7 @@ import { packageVersion, writeApi, type ApiInfo } from "../src/server/appData";
 import { authoring } from "../src/server/authoring";
 
 /**
- * A stand-in for the host that docs/v2/host-split.md describes, for tests of the host client and of the `review`
+ * A stand-in for the host that docs/v2/architecture.md describes, for tests of the host client and of the `review`
  * command. The real host is another team's and may not be in the checkout, so this answers `/health` and the two
  * `/v1/local` routes the way the contract says a host does, and the way today's server does for an older app. Both
  * local routes take the pid and start time of the host the caller means, and a fake that is another host refuses.

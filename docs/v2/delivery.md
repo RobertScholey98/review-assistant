@@ -37,7 +37,7 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 - [x] Unified comment conversations and evolving Learn documents. The writer sees the linked conversation for a change request. Private notes and Learn text stay separate.
 - [x] Messages, expanded Status and Activity, global notifications and absence catch-up. Restore across two reviews, including drafts.
 - [x] Local services and verification links, revision-specific tests, completion and copyable PR content. Submission and voting stay outside the app.
-- [ ] Review server in a background host process that outlives the window. The desktop attaches, one host serves a home, a newer build replaces an older host, and an idle host exits. Check with `npm run verify:host`.
+- [x] Review server in a background host process that outlives the window. The desktop attaches, one host serves a home, a newer build replaces an older host, and an idle host exits. Check with `npm run verify:host`.
 - [ ] Verify the host process on Windows.
 - [ ] Isolated migration rehearsal, installer and update testing on Windows and macOS, source notices, recovery instructions and release readiness.
 

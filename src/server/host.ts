@@ -7,7 +7,7 @@ import { startServer, type RunningServer } from "./index";
 
 /**
  * The host: the review server as its own background process, which outlives the window and the command that started
- * it. docs/v2/host-split.md says how the desktop and the CLI find it, and when it stops.
+ * it. docs/v2/architecture.md says how the desktop and the CLI find it, and when it stops.
  */
 
 // The desktop and an installed CLI start the host with the app's own executable run as Node. An Electron app the host

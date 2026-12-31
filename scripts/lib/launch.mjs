@@ -1,5 +1,5 @@
 // How a verification script starts revdoc and stops what it started. The review server is a host process that outlives
-// the desktop app's window (docs/v2/host-split.md), so closing the app is not enough: a host left behind keeps its
+// the desktop app's window (docs/v2/architecture.md), so closing the app is not enough: a host left behind keeps its
 // temporary home locked and runs until its idle exit. Every script that starts the app or the host goes through here.
 //
 //   const run = launchRun("verify-panes-");
@@ -18,6 +18,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // Node strips the types, so the signature is made by the code that checks it.
 import { localSignature as sign } from "../../src/server/authoring.ts";
+import { HOST_CLOSE_MS } from "../../src/server/hostTimes.ts";
 import { removeQuietly, root, sleep, tempDir } from "./harness.mjs";
 
 /**
@@ -34,9 +35,21 @@ const SESSION = /^(T3CODE_|REVIEW_|GIT_|ELECTRON_|CLAUDE|CODEX_|OPENAI_|ANTHROPI
 const HEALTH_MS = 1500;
 /** How long a process gets to go after each signal. */
 const KILL_WAIT_MS = 2000;
+/**
+ * How long a host that was asked to stop gets to go before it is killed. A close may take `HOST_CLOSE_MS`, and the
+ * stop's own answer up to a second before it begins. The host's own client waits two seconds longer than a close. A
+ * script waits ten, because the machine may be busy with other runs and what a script does next is kill. Every wait
+ * for a host to go is this one.
+ */
+export const HOST_STOP_MS = HOST_CLOSE_MS + 10_000;
 /** More than the longest `stopHost` takes: one look, the wait for the process, then both signals. */
-const EXIT_STOP_MS = 20_000;
+const EXIT_STOP_MS = HEALTH_MS + HOST_STOP_MS + 2 * KILL_WAIT_MS + 2000;
 const STDERR_TAIL = 4000;
+/**
+ * Preloaded into every app a script starts from a checkout. It keeps the app's questions off the screen, where nobody
+ * is there to answer them and Playwright can neither see nor click them, and notes each one in the run's folder.
+ */
+const UNATTENDED = join(root, "scripts", "lib", "unattendedApp.cjs");
 
 /** The promise's value, or undefined once `ms` have passed. It leaves no timer behind to keep the script alive. */
 function within(promise, ms) {
@@ -63,8 +76,8 @@ export function localSignature(home, path, body) {
   return sign(home, path, body);
 }
 
-/** One look at the home: its `api.json` and what the server it names answers, or null. */
-async function look(home) {
+/** The home's `api.json`, or null. */
+function named(home) {
   let api;
   try {
     api = JSON.parse(readFileSync(join(home, "api.json"), "utf8"));
@@ -72,7 +85,13 @@ async function look(home) {
     // The file is missing, or a writer without the rename was halfway through it.
     return null;
   }
-  if (!Number.isInteger(api?.port) || !Number.isInteger(api?.pid)) return null;
+  return Number.isInteger(api?.port) && Number.isInteger(api?.pid) ? api : null;
+}
+
+/** One look at the home: its `api.json` and what the server it names answers, or null. */
+async function look(home) {
+  const api = named(home);
+  if (api === null) return null;
   try {
     const res = await fetch(`http://127.0.0.1:${api.port}/health`, { signal: AbortSignal.timeout(HEALTH_MS) });
     const result = await res.json();
@@ -81,6 +100,20 @@ async function look(home) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The body of a local route, for the host whose `api.json` was read. Every call to `/attach` and `/shutdown` in this
+ * file gets its body here. Each names the host it is meant for, with the `pid` and `startedAt` of that file, and a
+ * host that has taken the home since the file was read answers `not_found` and does nothing. The server refuses a
+ * body without the two fields, and one with a field it does not know.
+ */
+function localBody(path, api, { force } = {}) {
+  const route = path.replace(/^\//, "");
+  const meant = { pid: api.pid, startedAt: api.startedAt };
+  if (route === "attach") return meant;
+  if (route === "shutdown") return force === undefined ? meant : { ...meant, force };
+  throw new Error(`no local route /v1/local/${route}`);
 }
 
 /** One signed `POST /v1/local/<path>`, parsed. The signature covers the path and the body, and no bearer token goes with it. */
@@ -118,6 +151,27 @@ function gone(pid) {
   return state.status === 0 && state.stdout.trim().startsWith("Z");
 }
 
+/**
+ * The pid `api.json` names, when its server refuses `/health` as a closing host does, with 503 and `unavailable`, and
+ * the process is still there. Otherwise null. The refusal names no pid, so the process is what ties it to this home.
+ */
+async function closingPid(home) {
+  const api = named(home);
+  if (api === null) return null;
+  // A host drops every connection it has as its close begins, and a request sent on a kept one in that moment is
+  // reset before it is answered. The second try opens a new one.
+  for (const _try of [1, 2]) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${api.port}/health`, { signal: AbortSignal.timeout(HEALTH_MS) });
+      const result = await res.json();
+      return res.status === 503 && result?.ok === false && result.error?.code === "unavailable" && !gone(api.pid) ? api.pid : null;
+    } catch {
+      // Nothing listens, or the connection was reset.
+    }
+  }
+  return null;
+}
+
 async function goes(pid, deadline) {
   for (;;) {
     if (gone(pid)) return true;
@@ -143,8 +197,9 @@ async function kill(pid) {
 
 /**
  * The home's running server: `{ api, health }`, with `api` as `api.json` holds it and `health` as `/health` answers it,
- * or null. A file whose server does not answer `/health` with the same pid counts as no server. `timeoutMs` waits that
- * long for one to appear. `not` is a pid to look past, for a host that is being replaced.
+ * or null. A file whose server does not answer `/health` with the same pid counts as no server, and so does a host that
+ * is closing, though its process holds the home until it goes. `timeoutMs` waits that long for one to appear. `not` is
+ * a pid to look past, for a host that is being replaced.
  */
 export async function findHost(home, { timeoutMs = 0, not } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -163,7 +218,7 @@ export async function findHost(home, { timeoutMs = 0, not } = {}) {
 export async function attachHost(home) {
   const found = await findHost(home);
   if (found === null) throw new Error(`no host is running on ${home}`);
-  const result = await post(home, found.api.port, "/attach", {});
+  const result = await post(home, found.api.port, "/attach", localBody("/attach", found.api));
   if (result?.ok !== true) {
     const code = result?.error?.code ?? "internal";
     throw Object.assign(new Error(`POST /v1/local/attach: ${code}: ${result?.error?.message ?? "the answer had no error"}`), { code });
@@ -173,12 +228,14 @@ export async function attachHost(home) {
 
 /**
  * Sends one signed `POST /v1/local/<path>` to the home's host and answers the route's result as sent,
- * `{ ok: true, data }` or `{ ok: false, error }`. For a script that checks a refusal itself.
+ * `{ ok: true, data }` or `{ ok: false, error }`. For a script that checks a refusal itself. `path` is `/attach` or
+ * `/shutdown`, and `options` is what the caller chooses, `{ force }` for a shutdown. It is not the body: `localBody`
+ * makes that, so no script builds one by hand.
  */
-export async function localPost(home, path, body = {}) {
+export async function localPost(home, path, options = {}) {
   const found = await findHost(home);
   if (found === null) throw new Error(`no host is running on ${home}`);
-  return post(home, found.api.port, path, body);
+  return post(home, found.api.port, path, localBody(path, found.api, options));
 }
 
 /**
@@ -257,22 +314,39 @@ export async function startHost(env, { app = root, exec, home, timeoutMs = 20_00
 /**
  * Stops the home's server, whoever started it, and answers `"none"`, `"stopped"` or `"killed"`. It asks through
  * `POST /v1/local/shutdown`, with `force` unless told otherwise, waits for the process to go, and kills it when the
- * route is missing or refuses, or the process is still there after `timeoutMs`. A script that checks a refusal uses
- * `localPost`. Close the desktop app first: an app that loses its host starts another.
+ * route is missing or refuses, or the process is still there after `timeoutMs`. A host that is already closing is
+ * waited for the same way, so when this answers, the host's process has gone and the home is free. A script that
+ * checks a refusal uses `localPost`. Close the desktop app first: an app that loses its host starts another.
  */
-export async function stopHost(home, { force = true, timeoutMs = 10_000 } = {}) {
+export async function stopHost(home, { force = true, timeoutMs = HOST_STOP_MS } = {}) {
   const found = await findHost(home);
-  if (found === null) return "none";
+  if (found === null) {
+    // A closing host is not found, but its process holds the home until it goes. A script that removed the folder
+    // or started a host on "none" would do so under that process.
+    const closing = await closingPid(home);
+    if (closing !== null) {
+      if (await goes(closing, Date.now() + timeoutMs)) return "stopped";
+      await kill(closing);
+      return "killed";
+    }
+    // A host lets go of its port a moment before its process ends, and in that moment nothing answers there. The
+    // process `api.json` names is given a short time to go. It is never killed: a process that says nothing may be
+    // another program with the pid of a host that died long ago.
+    const last = named(home);
+    return last !== null && !gone(last.pid) && (await goes(last.pid, Date.now() + KILL_WAIT_MS)) ? "stopped" : "none";
+  }
   const { pid, port } = found.api;
   const deadline = Date.now() + timeoutMs;
   let refused = false;
   try {
-    refused = (await post(home, port, "/shutdown", { force }, timeoutMs))?.ok !== true;
+    refused = (await post(home, port, "/shutdown", localBody("/shutdown", found.api, { force }), timeoutMs))?.ok !== true;
   } catch (error) {
     // A host that exits while it answers drops the connection, which is a stop. Anything else is no shutdown route:
     // an older app answers without JSON, and a home with no key cannot sign.
     refused = error.name !== "TypeError";
   }
+  // A host that began to close between the look and the request refuses it as it refuses everything, which is a stop.
+  if (refused && (await closingPid(home)) === pid) refused = false;
   if (!refused && (await goes(pid, deadline))) return "stopped";
   // The home is a temporary one the script owns, so whatever still serves it is the script's to end.
   await kill(pid);
@@ -345,7 +419,9 @@ export function stopAtExit(home) {
 export async function launchApp(env, { packaged = process.env.REVIEW_PACKAGED, app = root, ...options } = {}) {
   // Loaded here, so a script that never opens a window never loads Playwright.
   const { _electron } = await import("playwright");
-  return _electron.launch({ ...(packaged ? { executablePath: packaged } : { args: [app] }), env, colorScheme: null, timeout: 30000, ...options });
+  // Electron's own command line preloads a module given with -r, before the app's main script. A packaged app takes no
+  // such argument, so its questions still reach the screen. A script that gives `args` replaces these.
+  return _electron.launch({ ...(packaged ? { executablePath: packaged } : { args: ["-r", UNATTENDED, app] }), env, colorScheme: null, timeout: 30000, ...options });
 }
 
 /** Closes the desktop app as a user's quit does, and kills it when it has not gone within `timeoutMs`. The host stays. */
@@ -366,6 +442,18 @@ export async function closeApp(app, { timeoutMs = 8000 } = {}) {
   await within(exit, KILL_WAIT_MS);
 }
 
+/** What the apps that noted in `file` asked or reported: `asked "<message>"` and `showed the error "<text>"`. */
+function asked(file) {
+  let lines;
+  try {
+    lines = readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    // No app of the run noted anything.
+    return [];
+  }
+  return lines.flatMap((line) => (typeof line.asked === "string" ? [`asked "${line.asked}"`] : typeof line.error === "string" ? [`showed the error "${line.error}"`] : []));
+}
+
 /**
  * One script's run: a temporary folder `dir`, the review `home` inside it and the `env` its processes share.
  *
@@ -373,6 +461,8 @@ export async function closeApp(app, { timeoutMs = 8000 } = {}) {
  * - `host(options)` starts the host alone (`startHost`). A script can start it again after stopping or killing it.
  * - `closeApp()` closes every app the run started that is still open and leaves the host, as a user's quit does.
  * - `finish()` closes the apps, stops the host and removes `dir`. Call it in a `finally`. A second call does nothing.
+ *   It fails the script, through its exit code, when an app of the run asked a question or showed an error box.
+ * - `asked()` lists those, for a script that wants to look sooner.
  *
  * A run that ends without `finish()`, through an uncaught error, `process.exit` or a signal, still kills its apps and
  * stops its host on the way out (`stopAtExit`). `KEEP=1` keeps `dir` and prints where it is.
@@ -385,7 +475,10 @@ export function launchRun(prefix, options = {}) {
   const home = typeof options.home === "function" ? options.home(dir) : (options.home ?? join(dir, "home"));
   mkdirSync(home, { recursive: true });
   const extra = typeof options.env === "function" ? options.env({ dir, home }) : options.env;
-  const env = launchEnv(home, { ...(options.idleMs === undefined ? {} : { REVIEW_HOST_IDLE_MS: String(options.idleMs) }), ...extra });
+  // Where scripts/lib/unattendedApp.cjs notes what the run's apps asked. A script that deals with questions itself
+  // names a file of its own for the apps it starts, as scripts/verify/host.mjs does.
+  const notes = join(dir, "app-notes");
+  const env = launchEnv(home, { REVIEW_VERIFY_STARTS: notes, ...(options.idleMs === undefined ? {} : { REVIEW_HOST_IDLE_MS: String(options.idleMs) }), ...extra });
   const apps = [];
   const hosts = [];
   const drop = atExit(() => {
@@ -424,9 +517,19 @@ export function launchRun(prefix, options = {}) {
         }),
       );
     },
+    /** What the run's apps put to a user who was not there, as phrases: each question and each error box. */
+    asked() {
+      return asked(notes);
+    },
     finish() {
       finished ??= (async () => {
         await run.closeApp();
+        // An app that asks as it is quit waits for an answer until it is killed, and a user would have been stopped
+        // there. So the run fails, whatever else it showed.
+        for (const what of run.asked()) {
+          console.error(`${prefix}: the app ${what}, with nobody there to answer`);
+          process.exitCode = 1;
+        }
         // Each host the run started first, which also ends one that stopped answering. Then whatever else serves the
         // home, which is a host the app or a `review` command started.
         for (const host of hosts.splice(0)) await host.stop();

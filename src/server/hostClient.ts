@@ -15,7 +15,7 @@ import { HOST_CLOSE_MS } from "./hostTimes";
 import { reviewRuntime } from "./launchRuntime";
 
 /**
- * How the CLI and the desktop reach the home's host. docs/v2/host-split.md holds the contract. The desktop codes
+ * How the CLI and the desktop reach the home's host. docs/v2/architecture.md holds the contract. The desktop codes
  * against `connectHost`, `attachHost`, `stopHost` and `openDesktop`, so those four signatures are agreed and fixed.
  */
 

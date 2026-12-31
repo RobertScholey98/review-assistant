@@ -86,7 +86,7 @@ The user sent this thread, the review's author, work on the review itself. A rou
 
 ## Boundaries
 
-- Reach revdoc only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant-v2` on Windows, `~/Library/Application Support/review-assistant-v2` on macOS or `~/.config/review-assistant-v2` on Linux) belongs to the app, so leave it unread and unwritten.
+- Reach revdoc only through the `review` CLI. Its data folder (`REVIEW_HOME` if set, else `%APPDATA%\review-assistant-v2` on Windows, `~/Library/Application Support/review-assistant-v2` on macOS or `~/.config/review-assistant-v2` on Linux) belongs to the host, the background process that does revdoc's work, so leave it unread and unwritten.
 - In `review.json`, edit only `chapters`, `items`, `path`, `pr` and `guide`. The other fields belong to the app.
 - Merge, rebase or push a thread's branch only when the user asks.
 - Only a document writer may remove items. Pull the item first, run `review remove <id> <item>` only when asked or on an item you just wrote, then pull again.

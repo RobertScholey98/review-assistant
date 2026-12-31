@@ -2,7 +2,7 @@ import type { HostAttach } from "../core/http/local";
 import { reason, type Failure } from "../core/types";
 import type { ApiInfo } from "../server/appData";
 
-/** The desktop's side of docs/v2/host-split.md: finding the home's host, replacing one of another build, and staying on one. */
+/** The desktop's side of docs/v2/architecture.md: finding the home's host, replacing one of another build, and staying on one. */
 
 export type HostClient = Pick<typeof import("../server/hostClient"), "connectHost" | "attachHost" | "stopHost">;
 export type Attached = { readonly api: ApiInfo; readonly address: HostAttach };
