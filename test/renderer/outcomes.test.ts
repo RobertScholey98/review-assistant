@@ -51,8 +51,17 @@ describe("what came of a step in a review the user has left", () => {
     outcomes.keep(left, refusal);
     outcomes.forget(left);
     expect(outcomes.seen()).toBe(true);
-    outcomes.keep(left, { ...refusal, action: { label: "Try again", run: () => {} } });
-    expect(outcomes.take(left)).toBeUndefined();
+    outcomes.keep(other, { ...refusal, action: { label: "Try again", run: () => {} } });
+    expect(outcomes.take(other)).toBeUndefined();
+  });
+
+  it("holds nothing for a review that was deleted before its step was refused, which nobody could open to see", () => {
+    const outcomes = reviewOutcomes();
+    outcomes.forget(left);
+    outcomes.keep(left, refusal);
+    expect(outcomes.seen()).toBe(true);
+    outcomes.keep(other, { ...refusal, review: other });
+    expect(outcomes.seen()).toBe(false);
   });
 });
 

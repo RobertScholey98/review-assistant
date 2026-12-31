@@ -10,10 +10,12 @@ const failed = (notice: Notice) => notice.tone !== "success" && notice.tone !== 
  */
 export function reviewOutcomes() {
   const waiting = new Map<ReviewId, Notice>();
+  /** The reviews that were deleted. A step can still be refused after that, and nobody could open the review to see it. */
+  const deleted = new Set<ReviewId>();
   return {
     /** A failure nobody has seen is what the user has to act on, so nothing that comes after it takes its place. */
     keep(review: ReviewId, notice: Notice): void {
-      if (notice.action) return;
+      if (notice.action || deleted.has(review)) return;
       const before = waiting.get(review);
       if (before === undefined || !failed(before)) waiting.set(review, notice);
       else if (failed(notice)) waiting.set(review, { ...before, detail: `${before.detail}\n${notice.title}. ${notice.detail}` });
@@ -26,6 +28,7 @@ export function reviewOutcomes() {
     },
     forget(review: ReviewId): void {
       waiting.delete(review);
+      deleted.add(review);
     },
     /** Whether no failure waits that the user hasn't seen. */
     seen: (): boolean => ![...waiting.values()].some(failed),
