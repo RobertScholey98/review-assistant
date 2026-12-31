@@ -1,0 +1,103 @@
+import { fetch } from "expo/fetch";
+import { Link } from "expo-router";
+import { useState } from "react";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { report } from "../../spike/report";
+import { authHeaders, setSettings, useSettings } from "../../spike/settings";
+import { Button, ms, Note, Section, Stat, useTheme } from "../../spike/ui";
+
+type Check =
+  | { readonly state: "idle" | "checking" }
+  | { readonly state: "ok"; readonly roundTrip: number; readonly clock: number; readonly authorised: boolean }
+  | { readonly state: "failed"; readonly why: string };
+
+const screens = [
+  { href: "/diff", title: "1. Large diff", about: "10,000 lines in FlashList, wrapped and coloured" },
+  { href: "/events", title: "2. Event stream", about: "Server-sent events, and reconnecting after the background" },
+  { href: "/key", title: "3. Signing key", about: "A key behind Face ID signs a request" },
+] as const;
+
+/** Where the test server is, a check that it answers, and the three screens. */
+export default function SpikeHome() {
+  const theme = useTheme();
+  const settings = useSettings();
+  const [check, setCheck] = useState<Check>({ state: "idle" });
+
+  async function checkServer() {
+    setCheck({ state: "checking" });
+    try {
+      const sent = Date.now();
+      const health = await fetch(`${settings.baseUrl}/health`);
+      const body = (await health.json()) as { time?: number };
+      const received = Date.now();
+      if (!health.ok || typeof body.time !== "number") throw new Error(`The server answered ${health.status}.`);
+      // The token is checked on a route that needs it. /health answers anyone.
+      const probe = await fetch(`${settings.baseUrl}/whoami`, { headers: authHeaders(settings) });
+      const result = { roundTrip: received - sent, clock: Math.round(body.time - (sent + received) / 2), authorised: probe.ok };
+      setCheck({ state: "ok", ...result });
+      report("app", "server-check", result);
+    } catch (error) {
+      setCheck({ state: "failed", why: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const input = [styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background }];
+  return (
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+      <Section title="Test server">
+        <Text style={[styles.label, { color: theme.muted }]}>Address</Text>
+        <TextInput
+          accessibilityLabel="Test server address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          defaultValue={settings.baseUrl}
+          key={`url:${settings.baseUrl}`}
+          onEndEditing={(event) => setSettings({ baseUrl: event.nativeEvent.text })}
+          placeholder="https://machine.tailnet.ts.net:7443"
+          placeholderTextColor={theme.muted}
+          style={input}
+        />
+        <Text style={[styles.label, { color: theme.muted }]}>Token</Text>
+        <TextInput
+          accessibilityLabel="Test server token"
+          autoCapitalize="none"
+          autoCorrect={false}
+          defaultValue={settings.token}
+          key={`token:${settings.token}`}
+          onEndEditing={(event) => setSettings({ token: event.nativeEvent.text })}
+          placeholder="Printed by spike-server.mjs when it starts"
+          placeholderTextColor={theme.muted}
+          style={input}
+        />
+        <Button label={check.state === "checking" ? "Checking" : "Check the server"} disabled={check.state === "checking"} onPress={checkServer} />
+        {check.state === "ok" ? (
+          <>
+            <Stat label="Answered in" value={ms(check.roundTrip)} tone="good" />
+            <Stat label="Token" value={check.authorised ? "accepted" : "refused"} tone={check.authorised ? "good" : "bad"} />
+            <Stat label="Server clock ahead of this device by" value={ms(check.clock)} />
+          </>
+        ) : null}
+        {check.state === "failed" ? <Note tone="bad">{check.why}</Note> : null}
+      </Section>
+
+      {screens.map((screen) => (
+        <Link key={screen.href} href={screen.href} style={[styles.link, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <View>
+            <Text style={[styles.linkTitle, { color: theme.text }]}>{screen.title}</Text>
+            <Text style={[styles.linkAbout, { color: theme.muted }]}>{screen.about}</Text>
+          </View>
+        </Link>
+      ))}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: { padding: 16, gap: 12 },
+  label: { fontSize: 13 },
+  input: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 10, fontSize: 15 },
+  link: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 14 },
+  linkTitle: { fontSize: 17, fontWeight: "600" },
+  linkAbout: { fontSize: 14, marginTop: 2 },
+});
