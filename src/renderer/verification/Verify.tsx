@@ -143,8 +143,10 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
       }
       if (unread) {
         // Done all the same, with no state to show for it. The checks are read again once this request has ended, and
-        // the review with them. What the dialog shows stays meanwhile, since nothing failed.
+        // the review with them. Until then nobody knows how they stand, so the earlier results go: a run that has just
+        // failed must not show its last pass, with Finish beside it.
         setError({ message: madeLine(unread), action: true, made: true });
+        invalidate();
         updated.current = true;
         onRefresh();
         return;

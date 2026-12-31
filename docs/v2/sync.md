@@ -166,7 +166,7 @@ Two cases leave a row unfinished on purpose.
 A write and its answer are two things. An action on a review (`act`) and a verification action (`verify`, such as running the tests) write first and then read the review to answer with it, and the read can fail when the write did not. What the row records is what the write did.
 
 - **The answer.** The failure code `applied`, status 503: the write was made, and what would show it could not be given. Nothing is wrong with the write. The client reads the current state. A request without an ID is answered the same way.
-- **The row.** `ReviewActions.act` marks the row `applied` as soon as the action was made, and `ReviewCompletion.verify` as soon as the command was accepted, before anything is read. A read that fails after that is recorded as a success. A command that could not start is a refusal, recorded as one.
+- **The row.** `ReviewActions.act` marks the row `applied` as soon as the action was made, and `ReviewCompletion.verify` as soon as the command was accepted, before anything is read. A read that fails after that is recorded as a success. A command that is refused before it is accepted is a refusal, recorded as one. Accepted is not the same as started: the worker's process is launched after the command is accepted, so a launch that fails is still recorded as a success and answered `applied`. The run itself is stored as failed, with no exit code, and that is what the next read shows.
 - **The same ID again.** The host builds the answer again and writes nothing. While the review still cannot be read it answers `applied` again.
 - **Other cases of `applied`.** A replay whose answer cannot be read from current state now, and a success whose first answer was too large to keep or was not kept.
 
@@ -244,14 +244,14 @@ What the ID still does on the desktop:
 - **It makes one request apply once.** A request under way when the host dies is believed to be sent again by Chromium, with the same headers.
 - **It lets `applied` stand for one request.**
 
-What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID for each click and with no ID at all. The two end the same.
+What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID in the header for each click and with no header at all. The two end the same. Both run on today's host, so the test does not show what the desktop did before there were IDs. It has no case for a reminder, a park or a part. An independent comparison with the build before this work found the same outcomes in every row but one: a note saved again was refused then and is answered as saved now. One note is stored either way.
 
 | The click made again | What the host does |
 | --- | --- |
 | An approval | Refuses it as `stale`, `decided_elsewhere`: its `expected` is from before the first click's approval. One approval is stored. |
 | A file mark | Refuses it as `stale`, `decided_elsewhere`, by its `previous`. The one decision stands. |
 | A note, a reminder, a park | Answers it as saved, since it already stands as asked. |
-| A comment, a part | Answers from the receipt, by the `operation` in the body, which the page keeps with the draft. |
+| A comment, a part | Answers from the receipt, by the `operation` in the body, where the page keeps one with the draft. The standard comment box does. The preview of a comment (`feedback/Promotion.tsx`) and `document/Story.tsx` do not, so a comment sent again from there is a second comment. |
 | A batch | Refuses it: its requests are no longer pending. The Pending panel makes the body's `operation` anew for each click, as the direct-review box does for a `treatment`. |
 | Sync, Tighten | Refuses it while the round the first click sent is at work. Starts another round once that one is over. |
 | Rerun tests | Refuses it while the first run is going. Runs the command again once it has ended. |
@@ -501,12 +501,13 @@ The crash test for an approval between its effect and its answer depends on how 
 - **Other kinds of repository.** The pin code was run once on SHA-256, reftable, bare with a worktree, shallow, blobless, submodule and 20,000-commit repositories, and all were pinned. No test keeps that true.
 - **`strict` has no caller.** `parseAction` and `parseMark` refuse a decision, a note or a reminder that does not say what was read only when a listener asks, and no listener asks yet. The window's own listener does not ask, so a note or a reminder sent to it without `previous` is compared with nothing and can write over words its sender never saw. The window always sends it.
 - **The answer `applied` in the app.** The notice "Done, but the review couldn't be read again" was seen in renderer tests, not in a browser or the app. The workspace, a mark, a batch, a settle, a delete, a part, a topic, a comment, the checks and a finish have tests. The other callers were changed by reading them.
-- **A retry with the same ID has no caller.** The desktop never sends an ID twice. The host's answers to a repeated ID are held by its own tests, for the phone app.
+- **A retry with the same ID has no caller.** The desktop never sends an ID twice in the header. An `operation` in a body is kept with its draft and is sent again on purpose. The host's answers to a repeated ID are held by its own tests, for the phone app.
 
 **Known faults and limits**
 
 - **A plain write clicked again runs again.** Sync, Tighten, Rerun tests and a rename say nothing of what the user read, and each click has a new ID. The host refuses a second round or run while the first is at work. Once the first is over it starts another, whether or not the page had shown that the first ended. This is what the desktop did before there were IDs. The sentence that revdoc stopped while it was doing this is now answered only to a client that sends the same ID again.
 - **A repeated approval or file mark is refused, though the first was made.** The refusal says a decision was made after the item was read, which was the user's own first click. The page reads the item again and shows it decided.
+- **A replayed fix can credit a later approval to itself.** The answer to an accepted fix sent again says `restored` while the item stands approved. If the item was reopened, rewritten and approved by hand since, that approval is not the fix's, and the answer still says `restored`. Nothing is decided by a replay, and nothing in the desktop reads the field.
 - **Four writes record a failure that came after the write.** When the read after one of these throws, the operation's row keeps that failure although the write was made: a Learn action, stopping an advisory, starting a conversation (`startChain`, and the action `request_chain`), and a follow-up on a part. For a comment and a follow-up the receipt still answers the same ID. A new click on the others can write a second time. `act` and `verify` answer `applied` in this case, and these do not yet.
 - **`restart_service` stops the running application before it checks the new command a second time,** so a refusal there leaves the old one stopped.
 - **A question whose session never started.** `converse` answers from its receipt before the session of a question starts. After a kill between the two, a retry answers success, and the question is left to the delivery that runs at the next start. This was read in `src/core/review/feedback.ts` and not tried.
@@ -524,6 +525,8 @@ The crash test for an approval between its effect and its answer depends on how 
 
 The review of the approval fixes reproduced these. All but the last were there before this work, and none is fixed.
 
+- **A comment sent from its preview has no operation ID of its own.** After a lost answer, the same words sent again add a second request, or start a second question and a second session. It was so before this work.
+- **An Undo can be offered that can't be done.** A file mark made between an approval and its answer changes what the undo would put back, and the answer still offers Undo. The host then refuses it, and the approval has to be reopened by hand. It was so before this work.
 - **An imported approval outlasts some changes to its code.** It stays approved when only the base side of the code it quotes changes, and when a file it lists under its old name changes after a rename.
 - **An old verdict with no fingerprint of its code.** When only a new title is published for its item, changed code reads as approved. This was shown on a row made by hand, not on a real old database.
 - **A writer's publication can miss a commit** that lands during its last check of the session.

@@ -248,7 +248,7 @@ describe("Run and verify", () => {
   const run: VerificationAction = { kind: "run_tests", plan: "test", token: "t" };
   const made = (tree: ReactNode) => propsOf(tree, (props) => "data-verify-made" in props)?.["children"];
   /** The dialog on one of its tabs, once it has read the checks and offers what the tab does. */
-  const checks = async (api: Partial<Api>, initial: "application" | "finish") => {
+  const checks = async (api: Partial<Api>, initial: "application" | "tests" | "finish") => {
     const onRefresh = vi.fn();
     const onFinished = vi.fn();
     const nothing = vi.fn();
@@ -277,6 +277,32 @@ describe("Run and verify", () => {
     expect(again()!.execute).toBeDefined();
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(showNotice).not.toHaveBeenCalled();
+  });
+
+  it("shows none of the earlier results while the checks are read again after such a command", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    const verify = vi.fn<Api["verify"]>(async (_id, action) => {
+      if (action) return applied;
+      reads += 1;
+      // The read that follows the command is the one that knows how the checks stand now.
+      if (reads === 2) await held;
+      return ok(checked);
+    });
+    const { again, tree } = await checks({ verify }, "tests");
+    const unknown = () => propsOf(tree(), (props) => props["data-test-state"] === "Unknown");
+    expect(unknown()).toBeUndefined();
+    again()!.execute!(run);
+    await vi.waitFor(() => expect(reads).toBe(2));
+    await turn();
+    expect(made(tree())).toBe(LINE);
+    // Until that read is answered the tests read as unknown, and no command or result of the earlier reading is drawn.
+    expect(unknown()).toBeDefined();
+    expect(again()!.execute).toBeUndefined();
+    release();
+    await vi.waitFor(() => expect(again()!.execute).toBeDefined());
+    expect(unknown()).toBeUndefined();
   });
 
   it("says so as news for the review once the dialog has gone, and has the review read again", async () => {
