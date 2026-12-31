@@ -13,7 +13,7 @@ import { registerDictation } from "./dictation";
 import { refuseStrayGuests, registerBrowser } from "./browser";
 import { registerPaneWindows, type PaneWindows } from "./paneWindows";
 import { registerPaneLabel } from "./paneLabel";
-import { attachDesktop, keepHost, olderApp } from "./hostLink";
+import { attachDesktop, keepHost, olderApp, stillThere, type HostClient } from "./hostLink";
 import { followSettings, readSettings } from "./hostSettings";
 import { askedBy, mainPage, type MainPage } from "./page";
 
@@ -265,11 +265,11 @@ async function run(): Promise<void> {
     return shown;
   };
 
+  // Closing the app never stops a host, not even one that was about to be replaced.
+  const client: HostClient = { connectHost, attachHost, stopHost: async (...asked) => { await staying(); return stopHost(...asked); } };
   await keepHost({
     attach: () => attachDesktop({
-      home, build: buildId,
-      // Closing the app never stops a host, not even one that was about to be replaced.
-      client: { connectHost, attachHost, stopHost: async (...asked) => { await staying(); return stopHost(...asked); } },
+      home, build: buildId, client,
       // A question the signal closes answers like Quit, and so does one that never opened because the work had ended.
       ask: async signal => await ask({
         type: "question", message: "revdoc was updated, but the earlier version is still working.",
@@ -289,6 +289,7 @@ async function run(): Promise<void> {
     },
     read: address => followSettings(address, apply),
     lost: () => page?.hold(),
+    there: host => stillThere(home, host.api, client),
     retry: async (message) => {
       await staying();
       if (window === null) {

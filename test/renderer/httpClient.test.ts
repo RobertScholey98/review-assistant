@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ui } from "../../src/core/http/ui";
 import type { LearnN } from "../../src/core/learning/types";
 import type { BlobHash, ReviewId } from "../../src/core/types";
-import { createApi, followAddress, type Asked } from "../../src/renderer/api";
+import { answered, createApi, followAddress, type Asked } from "../../src/renderer/api";
 
 const id = "r_example1" as ReviewId;
 const base = "/v1/ui/reviews/" + id;
@@ -168,4 +168,30 @@ it("leaves a page that asked for the fixture on it, whatever the hash becomes", 
   expect(window.location.hash).toBe("#fixture=reading");
   window.go("#ui=token");
   expect(started).toEqual([{ kind: "fixture", variant: "reading" }]);
+});
+
+it("asks a first read again until a server that went away answers, and says once that it failed", async () => {
+  vi.useFakeTimers();
+  try {
+    const gone = { ok: false, error: { code: "unavailable", message: "No answer." } } as const;
+    const read = vi.fn<() => Promise<{ ok: true; data: string } | typeof gone>>().mockResolvedValue({ ok: true, data: "saved" }).mockResolvedValueOnce(gone).mockResolvedValueOnce(gone);
+    const failed = vi.fn();
+    let live = true;
+    const first = answered(read, () => live, failed);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(read).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await first).toBe("saved");
+    expect(failed.mock.calls).toEqual([["No answer."]]);
+
+    read.mockReset().mockResolvedValue(gone);
+    const left = answered(read, () => live, failed);
+    await vi.advanceTimersByTimeAsync(0);
+    live = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await left).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

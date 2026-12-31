@@ -41,7 +41,7 @@ export type MainPage = {
   origin(): string;
   /** Puts the page on a host. `running` says whether that host's process is still there. */
   show(address: HostAttach, running: () => boolean): Promise<void>;
-  /** The host has gone: load nothing from its address, and let nothing be sent there, until `show`. */
+  /** The host has gone, or may have: load nothing from its address, and let nothing be sent there, until `show`. */
   hold(): void;
   /**
    * Whether a request is for a host that has gone. Another program can take the port, and would be sent the page's
@@ -72,6 +72,8 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
   /** The address the page on screen was last given, and the build that served it. */
   let fed = "";
   let built = "";
+  /** This document has taken a token once. It has a script, then, and can hold words the user has typed. */
+  let taken = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const take = (next: HostAttach, at: URL, running: () => boolean): void => {
@@ -88,12 +90,12 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     void contents.loadURL(home).catch(() => {});
   };
   /**
-   * Looks whether the page took its token, which it wipes from its address as it does. One that still shows it after it
-   * has loaded has no script to take it with: its host went between the page and its script, and nothing on it would
-   * ever answer.
+   * Looks whether the page took its token, which it wipes from its address as it does. One that has never done so and
+   * still shows it after it has loaded has no script to take it with: its host went between the page and its script, and
+   * nothing on it would ever answer. A page that took one before is only busy, and is never loaded again from here.
    */
   const check = (): void => void setTimeout(() => {
-    if (down || contents.isDestroyed() || contents.isLoadingMainFrame() || !read(contents.getURL())?.hash.startsWith("#ui=")) return;
+    if (taken || down || contents.isDestroyed() || contents.isLoadingMainFrame() || !read(contents.getURL())?.hash.startsWith("#ui=")) return;
     down = true;
     load();
   }, RETRY_MS);
@@ -108,8 +110,11 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
   // A page that loads again (a reload, or a renderer brought back after a crash) comes up without the token.
   contents.on("did-navigate", (_event, at) => {
     if (address === null || bare(at) !== home) return;
-    [down, built, fed] = [false, address.build, at];
+    [down, taken, built, fed] = [false, false, address.build, at];
     void feed();
+  });
+  contents.on("did-navigate-in-page", (_event, at, isMainFrame) => {
+    if (isMainFrame && !read(at)?.hash.startsWith("#ui=")) taken = true;
   });
   contents.on("did-finish-load", check);
   contents.on("render-process-gone", (_event, details) => {

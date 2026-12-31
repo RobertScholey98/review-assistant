@@ -1,7 +1,7 @@
 import { onDesktopClose } from "./closing";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ItemId, PrivateNote, Reminder, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
-import type { Api } from "./api";
+import { answered, type Api } from "./api";
 import type { Notice } from "./notice";
 
 type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
@@ -33,10 +33,8 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
   useEffect(() => onDesktopClose(() => writes.current), []);
   useEffect(() => {
     let current = true;
-    void api.workspace(id).then((r) => {
-      if (!current) return;
-      if (!r.ok) notify({ title: "Couldn't read your review progress", detail: r.error.message });
-      else setMarks((current) => new Map([...r.data.map((m) => [markKey(m), m] as const), ...(current ?? [])]));
+    void answered(() => api.workspace(id), () => current, (detail) => notify({ title: "Couldn't read your review progress", detail })).then((saved) => {
+      if (saved !== null) setMarks((current) => new Map([...saved.map((m) => [markKey(m), m] as const), ...(current ?? [])]));
     });
     return () => { current = false; };
   }, [api, id, notify]);

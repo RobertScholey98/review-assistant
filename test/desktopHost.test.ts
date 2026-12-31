@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { HostAttach } from "../src/core/http/local";
 import { fail, ok } from "../src/core/types";
-import { attachDesktop, keepHost, olderApp, type AskRestart, type HostClient, type Outcome } from "../src/electron/hostLink";
+import { attachDesktop, keepHost, olderApp, stillThere, type AskRestart, type HostClient, type Outcome } from "../src/electron/hostLink";
 import type { ApiInfo } from "../src/server/appData";
 
 const home = "/nowhere/revdoc-home";
 const OLDER = "An older version of revdoc is running, and its server closes with its window, so this version can't use it. Quit the older one, then open revdoc again.";
 const KEEPS_STARTING = "Another copy of revdoc keeps starting its own server. Quit it, then try again.";
 
-type Running = { pid: number; port: number; build?: string; host?: boolean; busy: boolean };
+type Running = { pid: number; port: number; build?: string; host?: boolean; busy: boolean; startedAt?: string };
 
 const addressOf = (h: Running): HostAttach => ({ url: `http://127.0.0.1:${h.port}/#ui=token-${h.pid}`, uiToken: `token-${h.pid}`, port: h.port, build: h.build ?? "" });
+
+const infoOf = ({ pid, port, build, host = true, startedAt = "2026-12-31T09:00:00.000Z" }: Running): ApiInfo =>
+  ({ port, agentToken: "agent", pid, version: "2.1.0", startedAt, host, ...(build === undefined ? {} : { build }) });
 
 /** One home as a host client sees it: at most one server, which refuses to stop while it is busy unless forced. */
 function world(first: Partial<Running> | null) {
@@ -22,8 +25,8 @@ function world(first: Partial<Running> | null) {
     return (state.running = { pid: pids, port: 4000 + pids, build: state.starts, host: true, busy: false, ...over });
   };
   if (first !== null) start(first);
-  const info = ({ pid, port, build, host }: Running): ApiInfo =>
-    ({ port, agentToken: "agent", pid, version: "2.1.0", startedAt: "2026-12-31T09:00:00.000Z", ...(host === undefined ? {} : { host }), ...(build === undefined ? {} : { build }) });
+  /** Only a host says that it is one. */
+  const info = (h: Running): ApiInfo => ({ ...infoOf(h), host: h.host });
   const client: { [K in keyof HostClient]: Mock<HostClient[K]> } = {
     connectHost: vi.fn(async (options = {}) => {
       sent.push(options.start === false ? "look" : "connect");
@@ -57,7 +60,7 @@ function question() {
   return { ask, answer: (said: "restart" | "quit") => resolve(said), closed: () => signal?.aborted === true };
 }
 
-const attached = (h: Running): Outcome => ({ kind: "attached", host: { pid: h.pid, address: addressOf(h) } });
+const attached = (h: Running): Outcome => ({ kind: "attached", host: { api: infoOf(h), address: addressOf(h) } });
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 /** Long enough for every pause between rounds, and too short for a standing question to look again. */
 const rounds = async <T>(result: Promise<T>): Promise<T> => {
@@ -80,7 +83,7 @@ describe("attaching the desktop to the home's host", () => {
     const q = question();
     expect(await run(w, q)).toEqual({
       kind: "attached",
-      host: { pid: 101, address: { url: "http://127.0.0.1:4101/#ui=token-101", uiToken: "token-101", port: 4101, build: "new" } },
+      host: { api: infoOf(w.state.running!), address: { url: "http://127.0.0.1:4101/#ui=token-101", uiToken: "token-101", port: 4101, build: "new" } },
     });
     expect(w.sent).toEqual(["connect", "attach:101"]);
     expect(w.client.connectHost).toHaveBeenCalledWith({ home });
@@ -186,6 +189,17 @@ describe("attaching the desktop to the home's host", () => {
     q.answer("restart");
     expect(await rounds(result)).toEqual(attached(next));
     expect(w.sent).toEqual(["connect", "stop:101", "look", "connect", "attach:102"]);
+  });
+
+  it("does not force a new host that was given the other's process id and port", async () => {
+    const w = world({ build: "old", busy: true });
+    const q = question();
+    const result = run(w, q);
+    await pass(0);
+    const next = w.start({ pid: 101, port: w.state.running!.port, build: "new", busy: true, startedAt: "2026-12-31T10:00:00.000Z" });
+    q.answer("restart");
+    expect(await rounds(result)).toEqual(attached(next));
+    expect(w.sent).toEqual(["connect", "stop:101", "look", "connect", "attach:101"]);
   });
 
   it("does not force a host that has gone by the time the user says restart", async () => {
@@ -300,6 +314,17 @@ describe("attaching the desktop to the home's host", () => {
     expect(w.client.stopHost).not.toHaveBeenCalled();
   });
 
+  it("takes no address on another origin than the port it checked", async () => {
+    const w = world({});
+    const real = addressOf(w.state.running!);
+    for (const url of ["http://127.0.0.1:9999/#ui=t", "http://localhost:" + real.port + "/#ui=t", "https://127.0.0.1:" + real.port + "/#ui=t"]) w.client.attachHost.mockResolvedValueOnce(ok({ ...real, url }));
+    expect(await rounds(run(w))).toEqual(attached(w.state.running!));
+    expect(w.client.attachHost).toHaveBeenCalledTimes(4);
+
+    w.client.attachHost.mockResolvedValueOnce(ok({ ...real, url: "no address" }));
+    expect(await run(w)).toEqual({ kind: "failed", message: "Invalid URL" });
+  });
+
   it("tries again a quarter of a second after attach fails", async () => {
     const w = world({});
     w.client.attachHost.mockResolvedValueOnce(fail("unavailable", "The server didn't answer."));
@@ -344,6 +369,23 @@ describe("attaching the desktop to the home's host", () => {
   });
 });
 
+describe("whether the same host is there", () => {
+  it("is told by its process and its start, and by nothing that throws or starts one", async () => {
+    const w = world({});
+    const api = infoOf(w.state.running!);
+    expect(await stillThere(home, api, w.client)).toBe(true);
+    expect(w.client.connectHost.mock.calls).toEqual([[{ home, start: false }]]);
+    w.start({ pid: api.pid, port: api.port, startedAt: "2026-12-31T10:00:00.000Z" });
+    expect(await stillThere(home, api, w.client)).toBe(false);
+    w.start();
+    expect(await stillThere(home, api, w.client)).toBe(false);
+    w.state.running = null;
+    expect(await stillThere(home, api, w.client)).toBe(false);
+    w.client.connectHost.mockRejectedValue(new Error("api.json can't be read"));
+    expect(await stillThere(home, api, w.client)).toBe(false);
+  });
+});
+
 describe("a launch that finds the app already running", () => {
   it("names an older app whose server holds the home", async () => {
     const w = world({ host: undefined, build: undefined });
@@ -378,6 +420,7 @@ describe("keeping the windows on a host", () => {
       show: vi.fn(async (address: HostAttach) => void log.push(`show:${address.port}`)),
       read: vi.fn(async (_address: HostAttach): Promise<boolean> => forever),
       lost: vi.fn(() => void log.push("lost")),
+      there: vi.fn(async (): Promise<boolean> => true),
       retry: vi.fn(async (message: string) => {
         log.push(`retry:${message}`);
         return true;
@@ -385,7 +428,9 @@ describe("keeping the windows on a host", () => {
       quit: vi.fn<() => Promise<void>>(async () => void log.push("quit")),
       running: vi.fn((_pid: number) => true),
     };
-    return { o, log };
+    /** What it did, without the pauses. */
+    const steps = () => log.filter(line => line !== "lost");
+    return { o, log, steps };
   }
 
   it("reads again after a second when the stream drops, on the same host", async () => {
@@ -398,18 +443,38 @@ describe("keeping the windows on a host", () => {
     const address = addressOf({ pid: 1, port: 4001, build: "new", busy: false });
     expect(o.read.mock.calls).toEqual([[address], [address]]);
     await pass(60_000);
-    expect(log).toEqual(["attach", "show:4001"]);
+    expect(log).toEqual(["attach", "show:4001", "lost", "show:4001"]);
     expect(o.running).toHaveBeenCalledWith(1);
   });
 
   it("attaches again when the host's process has died, and shows the new address", async () => {
     const { o, log } = desk([on(1), on(2)]);
     o.read.mockResolvedValueOnce(true);
-    o.running.mockReturnValueOnce(false);
+    o.running.mockReturnValueOnce(true).mockImplementation(pid => pid !== 1);
     void keepHost(o);
     await pass(0);
     expect(log).toEqual(["attach", "show:4001", "lost", "attach", "show:4002"]);
-    expect(o.read).toHaveBeenLastCalledWith(expect.objectContaining({ port: 4002, uiToken: "token-2" }));
+    expect(o.read.mock.calls.map(([address]) => [address.port, address.uiToken])).toEqual([[4001, "token-1"], [4002, "token-2"]]);
+    expect(o.there).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing from the moment the events end until the same host answers, its token least of all", async () => {
+    const { o, log } = desk([on(1), on(2)]);
+    // As a host that is closing: its port is free, and its process still there.
+    o.read.mockResolvedValueOnce(true);
+    o.there.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    void keepHost(o);
+    await pass(0);
+    expect(log).toEqual(["attach", "show:4001", "lost"]);
+    await pass(1999);
+    expect(o.read).toHaveBeenCalledTimes(1);
+    expect(log.slice(2).every(line => line === "lost")).toBe(true);
+    await pass(1);
+    expect(log.at(-1)).toBe("show:4001");
+    expect(o.there).toHaveBeenLastCalledWith((on(1) as { host: unknown }).host);
+    await pass(1000);
+    expect(o.read).toHaveBeenCalledTimes(2);
+    expect(o.attach).toHaveBeenCalledTimes(1);
   });
 
   it("offers nothing to the address of a host that died while its window was being shown", async () => {
@@ -424,21 +489,24 @@ describe("keeping the windows on a host", () => {
   it("is lost at once when the stream never opened and the process has died", async () => {
     const { o, log } = desk([on(1), on(2)]);
     o.read.mockResolvedValueOnce(false);
-    o.running.mockReturnValueOnce(false);
+    o.running.mockReturnValueOnce(true).mockImplementation(pid => pid !== 1);
     void keepHost(o);
     await pass(0);
     expect(log).toEqual(["attach", "show:4001", "lost", "attach", "show:4002"]);
+    expect(o.read.mock.calls.map(([address]) => address.port)).toEqual([4001, 4002]);
   });
 
-  it("waits for a live host that does not answer, and gives it up after 30 seconds", async () => {
-    const { o, log } = desk([on(1), on(2)]);
+  it.each([["does not answer", false], ["answers but gives no events", true]])("waits for a live host that %s, and gives it up after 30 seconds", async (_what, there) => {
+    const { o, steps } = desk([on(1), on(2)]);
     o.read.mockImplementation(async address => (address.port === 4001 ? false : forever));
+    o.there.mockResolvedValue(there);
     void keepHost(o);
     await pass(29_999);
-    expect(log).toEqual(["attach", "show:4001"]);
-    expect(o.read).toHaveBeenCalledTimes(30);
+    expect(o.attach).toHaveBeenCalledTimes(1);
+    expect(o.read).toHaveBeenCalledTimes(there ? 30 : 1);
     await pass(1);
-    expect(log).toEqual(["attach", "show:4001", "lost", "attach", "show:4002"]);
+    expect(o.attach).toHaveBeenCalledTimes(2);
+    expect(steps().at(-1)).toBe("show:4002");
   });
 
   it("starts the 30 seconds again once the stream has opened", async () => {
@@ -447,9 +515,10 @@ describe("keeping the windows on a host", () => {
     o.read.mockImplementation(async address => (address.port === 4001 ? Date.now() - began === 20_000 : forever));
     void keepHost(o);
     await pass(50_999);
-    expect(log).toEqual(["attach", "show:4001"]);
+    expect(o.attach).toHaveBeenCalledTimes(1);
     await pass(1);
-    expect(log).toEqual(["attach", "show:4001", "lost", "attach", "show:4002"]);
+    expect(o.attach).toHaveBeenCalledTimes(2);
+    expect(log.at(-1)).toBe("show:4002");
   });
 
   it("asks before starting a host that keeps stopping, and counts again after one that lasted", async () => {
@@ -507,14 +576,14 @@ describe("keeping the windows on a host", () => {
     const errno = (code: string) => Object.assign(new Error(code), { code });
     const kill = vi.spyOn(process, "kill");
     const answers: [() => true, boolean][] = [[() => true, false], [() => { throw errno("EPERM"); }, false], [() => { throw errno("ESRCH"); }, true]];
-    for (const [answer, lost] of answers) {
+    for (const [answer, gone] of answers) {
       kill.mockReset().mockImplementation(answer);
-      const { o, log } = desk([on(4242)]);
+      const { o } = desk([on(4242)]);
       o.read.mockResolvedValueOnce(true);
       void keepHost({ ...o, running: undefined });
       await pass(0);
       expect(new Set(kill.mock.calls.map(call => call.join()))).toEqual(new Set(["4242,0"]));
-      expect(log.includes("lost")).toBe(lost);
+      expect(o.attach).toHaveBeenCalledTimes(gone ? 2 : 1);
     }
   });
 });

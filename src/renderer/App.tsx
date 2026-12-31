@@ -8,7 +8,7 @@ import type { HomeReviews, V1Review } from "../core/home";
 import type { AppUpdateState } from "../core/appUpdate";
 import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
-import type { Api } from "./api";
+import { answered, type Api } from "./api";
 import { paintAppearance } from "./appearance/applyReviewTheme";
 import { chosenTheme, nativeThemeSource, selectedPair } from "../core/appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
@@ -76,7 +76,11 @@ function resume(memory: ReviewMemory): Open {
 export function App({ api }: { api: Api }) {
   useWindowShortcuts();
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
-  useEffect(() => void api.prefs().then((r) => setPrefs(r.ok ? r.data : NO_PREFS)), [api]);
+  useEffect(() => {
+    let live = true;
+    void answered(() => api.prefs(), () => live, () => setPrefs(NO_PREFS)).then((saved) => { if (saved !== null) setPrefs(saved); });
+    return () => { live = false; };
+  }, [api]);
   // One save goes at a time, in the order the user made them. Two that crossed on the way could leave the older list of folds stored.
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savePrefs = useCallback(

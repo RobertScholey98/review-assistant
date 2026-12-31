@@ -19,6 +19,22 @@ export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
 
+/**
+ * What a read answers, asked again every second until it does. The page stays open over a server that stops and starts
+ * again, so a first read that fell in between would otherwise never be made. `failed` hears of the first failure only.
+ * Null once `live` says that nobody wants it.
+ */
+export async function answered<T>(read: () => Promise<Result<T>>, live: () => boolean, failed: (message: string) => void): Promise<T | null> {
+  for (let first = true; live(); first = false) {
+    const result = await read();
+    if (!live()) break;
+    if (result.ok) return result.data;
+    if (first) failed(result.error.message);
+    await new Promise((r) => setTimeout(r, RECONNECT_MS));
+  }
+  return null;
+}
+
 /** What the Electron preload gives the page. Absent in a plain browser. */
 type Desktop = { pickFolder(): Promise<string | null> };
 

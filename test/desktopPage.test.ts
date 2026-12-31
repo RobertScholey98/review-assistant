@@ -53,6 +53,7 @@ class Page extends EventEmitter {
       if (token && this.script) {
         this.log.push("give " + token);
         [this.token, this.url] = [token, bare(url)];
+        this.emit("did-navigate-in-page", {}, this.url, true);
       }
       return Promise.resolve();
     }
@@ -323,6 +324,36 @@ describe("a page that is lost", () => {
     await main.show(host(4100, "second"), there);
     await passes(1000);
     expect(page.loads).toHaveLength(2);
+  });
+
+  it("is left alone when it is only slow to take a new token, since it can hold unsaved words", async () => {
+    const { page, main } = await shown();
+    page.script = false;
+    main.hold();
+    await main.show(host(4100, "second"), there);
+    expect(page.url).toBe("http://127.0.0.1:4100/#ui=second");
+    await passes(5000);
+    expect(page.loads).toHaveLength(1);
+    // The next document is judged by itself.
+    page.reload();
+    page.arrive();
+    await passes(1000);
+    expect(page.loads).toHaveLength(3);
+  });
+
+  it("carries on when the same host is shown again after a pause, and is given what it missed", async () => {
+    const { page, main } = await shown();
+    main.hold();
+    await main.show(A, there);
+    expect(page.log).toEqual(["load " + HOME, "give first"]);
+    expect(main.astray(HOME)).toBe(false);
+    main.hold();
+    page.crash();
+    page.reload();
+    page.arrive();
+    expect(page.token).toBe("");
+    await main.show(A, there);
+    expect(page.token).toBe("first");
   });
 
   it("sends nothing to the address of a host that has gone, whoever answers there now", async () => {

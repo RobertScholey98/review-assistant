@@ -5,7 +5,7 @@ import type { ApiInfo } from "../server/appData";
 /** The desktop's side of docs/v2/host-split.md: finding the home's host, replacing one of another build, and staying on one. */
 
 export type HostClient = Pick<typeof import("../server/hostClient"), "connectHost" | "attachHost" | "stopHost">;
-export type Attached = { readonly pid: number; readonly address: HostAttach };
+export type Attached = { readonly api: ApiInfo; readonly address: HostAttach };
 export type Outcome =
   | { readonly kind: "attached"; readonly host: Attached }
   | { readonly kind: "failed"; readonly message: string }
@@ -39,6 +39,16 @@ async function within(ms: number, first: Promise<unknown>): Promise<void> {
   }
 }
 
+/** Whether the home's server is still the one that was found. A process id can be used again, so its start is compared too. */
+export async function stillThere(home: string, api: ApiInfo, client: HostClient): Promise<boolean> {
+  try {
+    const now = await client.connectHost({ home, start: false });
+    return !isFailure(now) && now.pid === api.pid && now.startedAt === api.startedAt;
+  } catch {
+    return false;
+  }
+}
+
 /** Finds the home's host, or starts one, and asks it for the window's address. A host of another build is replaced first. */
 export async function attachDesktop({ home, build, client, ask }: { home: string; build: () => string; client: HostClient; ask: AskRestart }): Promise<Outcome> {
   let message: string | null = null;
@@ -59,8 +69,10 @@ export async function attachDesktop({ home, build, client, ask }: { home: string
       }
       const attached = await client.attachHost(home, api);
       if (!attached.ok) message = attached.error.message;
-      // Another port or build is another host, which took the home between the two requests.
-      else if (attached.data.port === api.port && attached.data.build === api.build) return { kind: "attached", host: { pid: api.pid, address: attached.data } };
+      // Another port or build is another host, which took the home between the two requests. The address is checked as
+      // well as the port, because its origin is the one whose pages the desktop then trusts.
+      else if (attached.data.port === api.port && attached.data.build === api.build
+        && new URL(attached.data.url).origin === `http://127.0.0.1:${api.port}`) return { kind: "attached", host: { api, address: attached.data } };
     }
   } catch (error) {
     return failed(reason(error));
@@ -75,10 +87,7 @@ async function replace(home: string, api: ApiInfo, client: HostClient, ask: AskR
   if (first.error.code !== "invalid_action") return first.error;
 
   // It refused because work is active. The question stands while the work does, and closes by itself when the host can stop.
-  const same = async () => {
-    const now = await client.connectHost({ home, start: false });
-    return !isFailure(now) && now.pid === api.pid;
-  };
+  const same = () => stillThere(home, api, client);
   const question = new AbortController();
   const said: { answer?: "restart" | "quit" } = {};
   // Electron reports a question closed by its signal as its cancel answer, which nobody gave.
@@ -129,8 +138,10 @@ export async function keepHost(o: {
   show: (address: HostAttach, running: () => boolean) => Promise<void>;
   /** Follows the host's events until they end. False when the stream never opened. */
   read: (address: HostAttach) => Promise<boolean>;
-  /** The host has gone. Nothing may be loaded from its address until `show`. */
+  /** The host has gone, or may have. Nothing may be sent to its address until `show`, which can be for the same host. */
   lost: () => void;
+  /** Whether this host, and not another, answers at its address. */
+  there: (host: Attached) => Promise<boolean>;
   /** Attaching failed. True tries again. */
   retry: (message: string) => Promise<boolean>;
   /** Closes the app. Resolves only when the user decides to stay. */
@@ -145,20 +156,24 @@ export async function keepHost(o: {
       if (outcome.kind === "quit" || !(await o.retry(outcome.message))) await o.quit();
       continue;
     }
-    const { pid, address } = outcome.host;
+    const { api: { pid }, address } = outcome.host;
     const began = Date.now();
     await o.show(address, () => running(pid));
     let closedSince: number | null = null;
+    let there = true;
     // A dead process is lost at once, and is looked for before each read, so its old token is not offered to whatever
     // takes the port. A live one that does not answer is busy, or still closing and holding host-lock.db, where starting
-    // another would fail.
-    while (running(pid)) {
-      if (await o.read(address)) closedSince = null;
+    // another would fail. A closing one has let go of its port first, so from the moment the events end nothing is sent
+    // until the same host answers.
+    for (;;) {
+      if (there && running(pid) && await o.read(address)) closedSince = null;
       else closedSince ??= Date.now();
+      o.lost();
       if (!running(pid) || (closedSince !== null && Date.now() - closedSince >= GIVE_UP_MS)) break;
+      there = await o.there(outcome.host);
+      if (there) await o.show(address, () => running(pid));
       await wait(REOPEN_MS);
     }
-    o.lost();
     brief = Date.now() - began < BRIEF_MS ? brief + 1 : 0;
     if (brief < BRIEF_LIVES) continue;
     brief = 0;
