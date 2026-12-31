@@ -42,7 +42,7 @@ What the Simulator cannot show:
 - **The Keychain's Face ID prompt.** The Simulator's Keychain hands over a protected value without asking. The read took 14 ms and showed nothing. The lock was exercised through a stand-in that asks with `expo-local-authentication` first. On the phone the stand-in stays off, and the prompt on opening the app is the thing to see.
 - **Scrolling and memory.** The frame counts, blank space, time to first row and memory came from this Mac's processor at 60 frames a second. A phone with a 120 Hz screen has half the time for each frame. These numbers say the code works. They say nothing about how the phone will feel.
 - **Signing speed.** 5 ms a signature is this Mac's speed. Expect the phone to be slower.
-- **Tailscale.** Every request went straight to `127.0.0.1`. Whether Tailscale Serve keeps the `Host` header, passes the stream without holding it back, and accepts port 7443 is for the phone to show.
+- **Tailscale from the phone.** The app's requests went straight to `127.0.0.1`. Tailscale Serve was tried separately, from this Mac to its own tailnet name with a throwaway server: it accepts port 7443, keeps the `Host` header (with `:7443` on it) and passes events on as they are sent. The [plan](../docs/v2/mobile-v1-plan.md#device-access) has the details. The same from the phone, on Wi-Fi and on the mobile network, is still to see.
 - **What iOS does to a stream in the background.** In the Simulator the stream stayed open while the app was suspended and delivered what had queued on return. A phone on a tailnet may drop it. Both paths are handled, and only the first was seen.
 - **Installing on a phone.** See the note under step 7.
 
@@ -130,7 +130,7 @@ The server listens on `127.0.0.1` and nowhere else. The phone reaches it through
 
    To avoid typing, restart the server with the address and it prints a link that sets both: `SPIKE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net:7443 node spike-server.mjs`. Copy the `revdoc:///?server=...` link, paste it into Safari's address bar on the phone (the Mac's clipboard reaches the phone when both use the same Apple Account), and choose **Open**.
 
-5. Read the result on the phone and the `[req]` lines in the server's terminal, and fill in this table. The plan assumes Tailscale Serve keeps the `Host` header, and the device listener will refuse any request that carries an `Origin`.
+5. Read the result on the phone and the `[req]` lines in the server's terminal, and fill in this table. From this Mac, Tailscale Serve kept the `Host` header, with `:7443` on it, and added `Tailscale-User-Login`, `Tailscale-User-Name` and `X-Forwarded-For`. The table is for what the phone shows. The device listener will refuse any request that carries an `Origin`.
 
    | Question | Where to look | Result |
    | --- | --- | --- |

@@ -80,6 +80,8 @@ export function makeRepo(): TestRepo {
   git(root, "config", "user.email", "test@example.invalid");
   git(root, "config", "commit.gpgsign", "false");
   git(root, "config", "core.autocrlf", "false");
+  // Git packs a repository in the background after some commands. That moves a fixture's objects while a test reads them.
+  git(root, "config", "maintenance.auto", "false");
   const repo: TestRepo = {
     root,
     write(path, text, cwd = root) {
