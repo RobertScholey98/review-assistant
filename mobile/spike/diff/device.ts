@@ -35,11 +35,26 @@ export type HeapInfo = {
   readonly usedBytes: number | null;
   readonly totalBytes: number | null;
   readonly collections: number | null;
+  /** Whether garbage was collected just before the reading. */
+  readonly collected: boolean;
 };
 
 const finite = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
 
-export function heapInfo(): HeapInfo {
+/**
+ * With `collectFirst`, Hermes is asked to collect garbage before the heap is read, when it offers that. Without it the
+ * figure includes whatever the old generation has not got round to freeing, which after a few loads of the diff is
+ * most of it.
+ */
+export function heapInfo(collectFirst: boolean = false): HeapInfo {
+  if (collectFirst) {
+    try {
+      (globalThis as { gc?: () => void }).gc?.();
+    } catch {
+      // The reading is still worth having.
+    }
+  }
+  const collected = collectFirst && typeof (globalThis as { gc?: unknown }).gc === "function";
   let collections: number | null = null;
   let stats: Record<string, unknown> = {};
   try {
@@ -51,13 +66,13 @@ export function heapInfo(): HeapInfo {
   try {
     const memory = (globalThis.performance as { memory?: Memory } | undefined)?.memory;
     const used = finite(memory?.usedJSHeapSize);
-    if (used !== null) return { source: "performance.memory", usedBytes: used, totalBytes: finite(memory?.totalJSHeapSize), collections };
+    if (used !== null) return { source: "performance.memory", usedBytes: used, totalBytes: finite(memory?.totalJSHeapSize), collections, collected };
   } catch {
     // Fall through to what Hermes reports itself.
   }
   const allocated = finite(stats.js_allocatedBytes);
-  if (allocated !== null) return { source: "HermesInternal", usedBytes: allocated, totalBytes: finite(stats.js_heapSize), collections };
-  return { source: "none", usedBytes: null, totalBytes: null, collections };
+  if (allocated !== null) return { source: "HermesInternal", usedBytes: allocated, totalBytes: finite(stats.js_heapSize), collections, collected };
+  return { source: "none", usedBytes: null, totalBytes: null, collections, collected };
 }
 
 /** Bytes as megabytes with one decimal. */

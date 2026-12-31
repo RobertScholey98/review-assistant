@@ -1,5 +1,5 @@
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from "@shopify/flash-list";
-import { memo, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent, type TextStyle, type ViewStyle } from "react-native";
 import { MONO, type Theme } from "../ui";
 import type { Highlighter } from "./highlighter.ts";
@@ -112,7 +112,7 @@ function useMounted(index: number): void {
  * The unbroken run of mounted rows around what JavaScript believes is in view. FlashList gives the visible indices and
  * each row's layout; which rows are mounted is known from the rows themselves.
  */
-function drawnAround(flash: FlashListRef<Item>, count: number): Drawn | null {
+function drawnAround(flash: FlashListRef<Item>, count: number, footer: number): Drawn | null {
   let visible: { startIndex: number; endIndex: number };
   let viewport: number;
   let content: number;
@@ -125,7 +125,7 @@ function drawnAround(flash: FlashListRef<Item>, count: number): Drawn | null {
     return null;
   }
   const first = flash.getFirstItemOffset();
-  const max = Math.max(0, content + first - viewport);
+  const max = Math.max(0, content + first + footer - viewport);
   let low = -1;
   for (let i = Math.max(0, visible.startIndex); i <= visible.endIndex; i++) {
     if (mounted.has(i)) {
@@ -221,39 +221,125 @@ const typeOf = (item: Item): string => item.kind;
 const sleep = (time: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, time));
 const round = (value: number): number => Math.round(value * 10) / 10;
 
+/**
+ * How far past a header's top a jump lands, in points.
+ *
+ * A jump to the top itself shows the wrong header in FlashList 2.3.3, for two reasons that meet.
+ * 1. The header's offset is a sum of measured heights and need not fall on a device pixel, and iOS rounds a scroll
+ *    offset to one. In the Simulator the list stopped 0.067 points short. FlashList compares the two exactly
+ *    (StickyHeaders.tsx, `currentY <= adjustedValue`), so it still takes the header of the change before as the one
+ *    that is stuck, in the last points of being pushed out by the next.
+ * 2. That push is a transform the native driver computes from scroll events (StickyHeaders.tsx, `translateY:
+ *    scrollY.interpolate`). When the stuck header or its push range changes, the transform is made again and starts
+ *    from JavaScript's copy of the scroll offset, which the native driver never updates and so is 0. Until the next
+ *    scroll event the stuck header is drawn unpushed, over the header that belongs there. A finger's scroll always
+ *    has a next event. A jump does not.
+ * So any scroll made by code that stops within a header's height above the next header shows it, not only an exact
+ * one. One point past the top is outside that range, and the right header is the stuck one.
+ */
+const JUMP_PAST = 1;
+
 export type Jump = {
   readonly change: number;
   /** Time until the list had scrolled there and every row in view was committed. Null when that was not seen within three seconds. */
   readonly drawnMs: number | null;
   /** Time until FlashList's own promise for the jump settled. It waits 200 ms after its last scroll before it does. */
   readonly settledMs: number;
+  /** Where the list stopped, less the top of the header it was sent to, in points. */
+  readonly landed: number;
+  /** The change whose header was stuck to the top once the jump had settled. It must be `change`. */
+  readonly stuck: number | null;
+};
+
+/** A scroll as the screen is told of it: what the meters counted, and how long the rows in view then waited for their colours. */
+export type ListScroll = ScrollRecord & {
+  /**
+   * Time from the last scroll event JavaScript received until every line in view had its colours. Zero when they
+   * already had them. Null with colour off, or when it took more than three seconds.
+   */
+  readonly colouredMs: number | null;
+};
+
+/** One steady scroll of the test. */
+export type Segment = {
+  /** The change scrolled through, or null for the whole diff from the top. */
+  readonly change: number | null;
+  readonly path: string;
+  /** The jump to the change's start. Null for the whole diff. */
+  readonly jump: Jump | null;
+  readonly ms: number;
+  readonly scroll: ListScroll;
+  /** Chunks tokenised during the scroll, and the time that took. */
+  readonly highlight: { readonly chunks: number; readonly ms: number; readonly skipped: number };
+};
+
+export type Totals = {
+  readonly ms: number;
+  readonly distance: number;
+  readonly uiFrames: number;
+  readonly uiDropped: number;
+  readonly uiLongestMs: number;
+  readonly jsFrames: number;
+  readonly jsDropped: number;
+  readonly jsLongestMs: number;
+  readonly blankKnown: boolean;
+  readonly blankMs: number;
+  readonly blankMaxPoints: number;
 };
 
 export type ScrollTestOptions = {
   /** Points a second. */
   readonly speed: number;
-  /** Jump to each change before the long scroll as well, while most rows have never been measured. */
-  readonly cold: boolean;
+  /** How long to scroll through each change. */
+  readonly seconds: number;
+  /** One pass over the whole diff from the top, however long it takes, in place of a part of each change. */
+  readonly full: boolean;
   /** Scroll from JavaScript even when the UI thread could. */
   readonly forceJs: boolean;
 };
 
 export type ScrollTest = {
+  readonly mode: "changes" | "full";
   readonly speed: number;
+  readonly seconds: number;
   readonly colour: boolean;
-  /** Which thread moved the list during the long scroll. */
+  /** Which thread moved the list during the steady scrolls. */
   readonly driver: "ui-thread" | "javascript";
   readonly driverNote: string | null;
-  readonly steadyMs: number;
-  readonly reachedEnd: boolean;
-  readonly scroll: ScrollRecord;
-  readonly coldJumps: Jump[];
+  /** Whether the whole-diff pass ended at the end of the content. Null for the pass by changes. */
+  readonly reachedEnd: boolean | null;
+  readonly segments: Segment[];
+  readonly totals: Totals;
+  /** Jumps between far-apart changes, after the steady scrolls, when every row on the way has been measured. */
   readonly jumps: Jump[];
-  /** Chunks tokenised during the long scroll, and the time that took. */
-  readonly highlight: { readonly chunks: number; readonly ms: number; readonly skipped: number };
+  /** The result in one line. */
+  readonly summary: string;
 };
 
-export type DiffListHandle = { runScrollTest(options: ScrollTestOptions): Promise<ScrollTest> };
+/** Thrown out of a test whose list was unmounted under it, as happens when a link loads the diff again. */
+export class ListGone extends Error {
+  constructor() {
+    super("The list was replaced before the test finished.");
+  }
+}
+
+export type GoToOptions = {
+  /** Which change, counted from 1. */
+  readonly change: number;
+  /** Points past the top of its header. Negative stops short of it. */
+  readonly by: number;
+  /** Points to scroll down after arriving, at `speed`. Zero stays put. */
+  readonly then: number;
+  readonly speed: number;
+};
+
+export type GoTo = { readonly jump: Jump; readonly scroll: ListScroll | null; readonly offset: number; readonly stuck: number | null };
+
+export type DiffListHandle = {
+  runScrollTest(options: ScrollTestOptions): Promise<ScrollTest>;
+  /** Put the list at a known place, for a screenshot. Nothing can touch the Simulator's screen. */
+  goTo(options: GoToOptions): Promise<GoTo>;
+};
 
 type Props = {
   readonly list: DiffList;
@@ -261,33 +347,87 @@ type Props = {
   readonly look: Look;
   /** FlashList's `drawDistance`: how far outside the viewport rows are drawn ahead. Undefined keeps its default of 250 points. */
   readonly drawDistance: number | undefined;
+  /** Move the stuck header from JavaScript and not with the native driver. Only for comparing the two. */
+  readonly stickyOnJs: boolean;
+  /** Space left under the last row, so it can be scrolled clear of the home indicator. */
+  readonly bottomInset: number;
   /** The first rows are on the screen. `flashListMs` is FlashList's own count from when it was mounted. */
   readonly onFirstDraw: (flashListMs: number) => void;
-  readonly onScrollRecord: (record: ScrollRecord) => void;
+  readonly onScroll: (scroll: ListScroll) => void;
   /** Something the list could not do. The screen shows it and reports it. */
   readonly onProblem: (where: string, cause: unknown) => void;
   readonly handle: Ref<DiffListHandle>;
 };
 
-// From the end of the diff, where the long scroll stops: the first change, then back and forth, so each jump is far.
+// After the steady scrolls: back and forth, so each jump is far.
 const JUMP_ORDER = [0, 3, 1, 4, 2];
-const COLD_JUMP_ORDER = [2, 4, 1, 3, 0];
 /** Enough for 10,000 wrapped rows at the slowest speed anyone would ask for. */
-const STEADY_LIMIT_MS = 5 * 60 * 1000;
+const FULL_LIMIT_MS = 5 * 60 * 1000;
+const COLOUR_LIMIT_MS = 3000;
 
-export const DiffListView = memo(function DiffListView({ list, highlighter, look, drawDistance, onFirstDraw, onScrollRecord, onProblem, handle }: Props) {
-  const meters = useScrollMeters(onScrollRecord);
+function totalsOf(segments: readonly Segment[]): Totals {
+  const sum = (pick: (segment: Segment) => number): number => segments.reduce((total, segment) => total + pick(segment), 0);
+  const most = (pick: (segment: Segment) => number): number => segments.reduce((top, segment) => Math.max(top, pick(segment)), 0);
+  return {
+    ms: round(sum((segment) => segment.ms)),
+    distance: sum((segment) => segment.scroll.ui.distance),
+    uiFrames: sum((segment) => segment.scroll.ui.frames.frames),
+    uiDropped: sum((segment) => segment.scroll.ui.frames.dropped),
+    uiLongestMs: most((segment) => segment.scroll.ui.frames.longestMs),
+    jsFrames: sum((segment) => segment.scroll.js?.frames ?? 0),
+    jsDropped: sum((segment) => segment.scroll.js?.dropped ?? 0),
+    jsLongestMs: most((segment) => segment.scroll.js?.longestMs ?? 0),
+    blankKnown: segments.every((segment) => segment.scroll.ui.blankKnown),
+    blankMs: round(sum((segment) => segment.scroll.ui.blankMs)),
+    blankMaxPoints: most((segment) => segment.scroll.ui.blankMaxPoints),
+  };
+}
+
+export const DiffListView = memo(function DiffListView({ list, highlighter, look, drawDistance, stickyOnJs, bottomInset, onFirstDraw, onScroll: tellScroll, onProblem, handle }: Props) {
   const flashRef = useRef<FlashListRef<Item> | null>(null);
   const state = useRef({
     drawn: null as Drawn | null,
-    /** The offset in the last scroll event JavaScript received. */
+    /** The offset in the last scroll event JavaScript received, and when it came. */
     offset: 0,
+    scrollAt: 0,
     scrollEvents: 0,
-    jump: null as { index: number; done: () => void } | null,
+    /** The item whose header FlashList has stuck to the top, or -1. */
+    stuckIndex: -1,
+    jump: null as { index: number; by: number; done: () => void } | null,
     /** Reanimated has hold of the scroll view, so the UI thread can read its offset and scroll it. */
     uiReady: false,
+    gone: false,
   }).current;
   const count = list.items.length;
+  useEffect(() => () => {
+    state.gone = true;
+  }, [state]);
+
+  /** How long the lines now in view waited for their colours after the scroll stopped. */
+  const colouredAfterStop = useCallback(async (): Promise<number | null> => {
+    const flash = flashRef.current;
+    if (!flash || !highlighter.isEnabled()) return null;
+    // Scroll events that were already on their way are let in first, so "in view" is where the list came to rest.
+    await sleep(100);
+    const stoppedAt = state.scrollAt;
+    const chunks = new Set<number>();
+    try {
+      const visible = flash.computeVisibleIndices();
+      for (let i = Math.max(0, visible.startIndex); i <= visible.endIndex; i++) {
+        const item = list.items[i];
+        if (item?.kind === "line") chunks.add(item.chunk);
+      }
+    } catch {
+      return null;
+    }
+    const readyAt = await Promise.race([highlighter.whenReady(chunks), sleep(COLOUR_LIMIT_MS).then(() => null)]);
+    return readyAt === null ? null : Math.max(0, round(readyAt - stoppedAt));
+  }, [highlighter, list, state]);
+
+  const onRecord = useCallback((record: ScrollRecord) => {
+    void colouredAfterStop().then((colouredMs) => tellScroll({ ...record, colouredMs }));
+  }, [colouredAfterStop, tellScroll]);
+  const meters = useScrollMeters(onRecord);
 
   const setFlash = useCallback((flash: FlashListRef<Item> | null) => {
     flashRef.current = flash;
@@ -312,7 +452,7 @@ export const DiffListView = memo(function DiffListView({ list, highlighter, look
     if (!jump || !flash || !drawn) return;
     const layout = flash.getLayout(jump.index);
     if (!layout) return;
-    const target = Math.min(layout.y + flash.getFirstItemOffset(), drawn.max);
+    const target = Math.max(0, Math.min(layout.y + flash.getFirstItemOffset() + jump.by, drawn.max));
     if (Math.abs(state.offset - target) > 2) return;
     if (drawn.top > state.offset + 1 || drawn.bottom < Math.min(state.offset, drawn.max) + drawn.viewport - 1) return;
     state.jump = null;
@@ -322,29 +462,42 @@ export const DiffListView = memo(function DiffListView({ list, highlighter, look
   const publishDrawn = useCallback(() => {
     const flash = flashRef.current;
     if (!flash) return;
-    const next = drawnAround(flash, count);
+    const next = drawnAround(flash, count, bottomInset);
     if (!next) return;
     const last = state.drawn;
     state.drawn = next;
     // Each write crosses to the UI thread, so nothing is sent when nothing changed.
     if (!last || last.top !== next.top || last.bottom !== next.bottom || last.max !== next.max || last.viewport !== next.viewport) meters.setDrawn(next);
     checkJump();
-  }, [checkJump, count, meters, state]);
+  }, [bottomInset, checkJump, count, meters, state]);
 
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     state.offset = event.nativeEvent.contentOffset.y;
+    state.scrollAt = performance.now();
     state.scrollEvents += 1;
-    meters.noteScroll();
     if (state.jump !== null) checkJump();
-  }, [checkJump, meters, state]);
+  }, [checkJump, state]);
 
   const onLoad = useCallback((info: { elapsedTimeInMs: number }) => {
     publishDrawn();
     onFirstDraw(info.elapsedTimeInMs);
   }, [onFirstDraw, publishDrawn]);
 
+  const onSticky = useCallback((current: number) => {
+    state.stuckIndex = current;
+  }, [state]);
+
   useImperativeHandle(handle, () => {
-    const jumpTo = async (flash: FlashListRef<Item>, change: number): Promise<Jump> => {
+    const stuckChange = (): number | null => {
+      const item = list.items[state.stuckIndex];
+      return item?.kind === "header" ? item.change : null;
+    };
+    const headerTop = (flash: FlashListRef<Item>, change: number): number =>
+      (flash.getLayout(list.headerIndices[change] ?? -1)?.y ?? 0) + flash.getFirstItemOffset();
+
+    /** Jump to a change's header, `by` points past its top. See JUMP_PAST for why the default is not zero. */
+    const jumpTo = async (flash: FlashListRef<Item>, change: number, by: number = JUMP_PAST): Promise<Jump> => {
+      if (state.gone) throw new ListGone();
       const index = list.headerIndices[change]!;
       const started = performance.now();
       let drawnMs: number | null = null;
@@ -355,6 +508,7 @@ export const DiffListView = memo(function DiffListView({ list, highlighter, look
         }, 3000);
         state.jump = {
           index,
+          by,
           done: () => {
             clearTimeout(timer);
             drawnMs = round(performance.now() - started);
@@ -362,12 +516,15 @@ export const DiffListView = memo(function DiffListView({ list, highlighter, look
           },
         };
       });
-      const settled = flash.scrollToIndex({ index, animated: false });
+      const settled = flash.scrollToIndex({ index, animated: false, viewOffset: by });
       // When the list is already there, no scroll event or commit will come to say so.
       checkJump();
       await drawn;
       await Promise.race([settled, sleep(5000)]);
-      return { change: change + 1, drawnMs, settledMs: round(performance.now() - started) };
+      const settledMs = round(performance.now() - started);
+      // FlashList works out which header is stuck from scroll events, and React commits it a moment later.
+      await sleep(100);
+      return { change: change + 1, drawnMs, settledMs, landed: Math.round((state.offset - headerTop(flash, change)) * 1000) / 1000, stuck: stuckChange() };
     };
 
     const jumpThrough = async (flash: FlashListRef<Item>, order: readonly number[]): Promise<Jump[]> => {
@@ -379,110 +536,176 @@ export const DiffListView = memo(function DiffListView({ list, highlighter, look
     };
 
     /** Scroll down from JavaScript, one `scrollToOffset` a frame. A busy JavaScript thread slows this scroll itself. */
-    const scrollFromJs = (flash: FlashListRef<Item>, speed: number): Promise<void> => new Promise((resolve) => {
+    const scrollFromJs = (flash: FlashListRef<Item>, speed: number, until: number, limitMs: number): Promise<void> => new Promise((resolve) => {
       let y = state.offset;
       let last = performance.now();
       let atEnd = 0;
       const started = last;
       const step = () => {
         const at = performance.now();
-        const max = state.drawn?.max ?? 0;
-        const next = Math.min(y + (speed * (at - last)) / 1000, max);
+        const next = Math.min(y + (speed * (at - last)) / 1000, state.drawn?.max ?? 0, until);
         atEnd = next > y ? 0 : atEnd + (at - last);
         last = at;
         if (next > y) {
           y = next;
           flash.scrollToOffset({ offset: y, animated: false });
         }
-        if (atEnd >= 600 || at - started > STEADY_LIMIT_MS) resolve();
-        else requestAnimationFrame(step);
+        if (atEnd >= 600 || y >= until || at - started > limitMs) resolve();
+        else setTimeout(step, 8);
       };
-      requestAnimationFrame(step);
+      setTimeout(step, 8);
     });
 
-    const limited = (done: Promise<ScrollRecord>, stop: () => void): Promise<ScrollRecord> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          stop();
-          reject(new Error("The scripted scroll did not finish in five minutes."));
-        }, STEADY_LIMIT_MS + 5000);
-      });
-      return Promise.race([done, late]).finally(() => clearTimeout(timer));
+    // Which thread moves the list is settled by the first steady scroll and kept for the rest of a test.
+    const driver = { byJs: false, proven: false, note: null as string | null };
+
+    /** Scroll down at a steady speed until `until`, the end of the content or `limitMs`, counting frames on both threads. */
+    const steady = async (flash: FlashListRef<Item>, speed: number, until: number, limitMs: number): Promise<ListScroll> => {
+      let scroll: ScrollRecord | null = null;
+      if (state.gone) throw new ListGone();
+      if (!driver.byJs) {
+        const eventsBefore = state.scrollEvents;
+        const script = meters.script(speed, until);
+        let moving = driver.proven;
+        // The UI thread should be scrolling now. If no scroll event reaches JavaScript in two seconds, the command
+        // is not reaching the scroll view, and the test falls back to scrolling from JavaScript.
+        for (let i = 0; i < 20 && !moving; i++) {
+          await sleep(100);
+          moving = state.scrollEvents !== eventsBefore;
+        }
+        if (moving) {
+          driver.proven = true;
+          const limit = setTimeout(script.stop, limitMs);
+          scroll = await Promise.race([script.done, sleep(limitMs + 5000).then(() => null)]);
+          clearTimeout(limit);
+          if (state.gone) throw new ListGone();
+          if (scroll === null) throw new Error("The UI thread did not report the end of a scripted scroll.");
+        } else {
+          script.stop();
+          await Promise.race([script.done, sleep(1000)]);
+          driver.byJs = true;
+          driver.note = "The UI thread's scroll command did not move the list, so JavaScript scrolled it.";
+        }
+      }
+      if (scroll === null) {
+        const script = meters.script(null);
+        await scrollFromJs(flash, speed, until, limitMs);
+        script.stop();
+        scroll = await Promise.race([script.done, sleep(2000).then(() => null)]);
+        if (state.gone) throw new ListGone();
+        if (scroll === null) throw new Error("The UI thread did not report the end of a scripted scroll.");
+      }
+      return { ...scroll, colouredMs: await colouredAfterStop() };
+    };
+
+    /**
+     * One steady scroll: through the whole diff when `change` is null, or from a change's start for `seconds`.
+     * The stretch is set as a distance, not a time, so the UI thread ends it by itself and every run crosses the same
+     * rows. JavaScript's timers cannot be trusted to end it: see the note at the top of meters.ts.
+     */
+    const segment = async (flash: FlashListRef<Item>, change: number | null, speed: number, seconds: number): Promise<Segment> => {
+      const jump = change === null ? null : await jumpTo(flash, change);
+      publishDrawn();
+      let until = Number.MAX_SAFE_INTEGER;
+      if (change !== null) {
+        // A change is scrolled until its last row is at the bottom of the screen. The last change ends with the content.
+        const end = change + 1 < list.headerIndices.length ? headerTop(flash, change + 1) - (state.drawn?.viewport ?? 0) : until;
+        until = Math.max(state.offset, Math.min(end, state.offset + speed * seconds));
+      }
+      const before = highlighter.stats();
+      const started = performance.now();
+      const scroll = await steady(flash, speed, until, change === null ? FULL_LIMIT_MS : seconds * 3000 + 5000);
+      const ms = round(performance.now() - started);
+      const after = highlighter.stats();
+      return {
+        change: change === null ? null : change + 1,
+        path: change === null ? "the whole diff" : fixturePath(list, change),
+        jump,
+        ms,
+        scroll,
+        highlight: { chunks: after.tokenised - before.tokenised, ms: round(after.totalMs - before.totalMs), skipped: after.skipped - before.skipped },
+      };
+    };
+
+    /** Run `work` with user-scroll reports off, and leave them off until the last scripted scroll event has passed. */
+    const scripted = async <T,>(work: (flash: FlashListRef<Item>) => Promise<T>): Promise<T> => {
+      const flash = flashRef.current;
+      if (!flash) throw new Error("The list is not mounted.");
+      meters.setQuiet(true);
+      try {
+        return await work(flash);
+      } finally {
+        setTimeout(() => meters.setQuiet(false), 500);
+      }
     };
 
     return {
-      async runScrollTest({ speed, cold, forceJs }) {
-        const flash = flashRef.current;
-        if (!flash) throw new Error("The list is not mounted.");
-        meters.setQuiet(true);
-        try {
-          flash.scrollToOffset({ offset: 0, animated: false });
-          await sleep(400);
-          const coldJumps = cold ? await jumpThrough(flash, COLD_JUMP_ORDER) : [];
-          if (cold) await sleep(300);
-          publishDrawn();
-          if (!state.drawn || state.drawn.max <= 0) throw new Error("The list has nothing to scroll.");
+      runScrollTest: ({ speed, seconds, full, forceJs }) => scripted(async (flash) => {
+        driver.proven = false;
+        driver.byJs = forceJs || !state.uiReady;
+        driver.note = forceJs ? "The link asked for JavaScript to scroll the list."
+          : state.uiReady ? null
+          : "Reanimated could not take hold of the list's scroll view, so JavaScript scrolled it.";
+        flash.scrollToOffset({ offset: 0, animated: false });
+        await sleep(400);
+        publishDrawn();
+        if (!state.drawn || state.drawn.max <= 0) throw new Error("The list has nothing to scroll.");
 
-          const before = highlighter.stats();
-          const started = performance.now();
-          let driver: ScrollTest["driver"] = "ui-thread";
-          let driverNote: string | null = null;
-          let scroll: ScrollRecord | null = null;
-
-          if (!state.uiReady) {
-            driverNote = "Reanimated could not take hold of the list's scroll view, so JavaScript scrolled it.";
-          } else if (!forceJs) {
-            const eventsBefore = state.scrollEvents;
-            const script = meters.script(speed);
-            // The UI thread should be scrolling now. If no scroll event reaches JavaScript in two seconds, the
-            // command is not reaching the scroll view, and the test falls back to scrolling from JavaScript.
-            for (let i = 0; i < 20 && state.scrollEvents === eventsBefore; i++) await sleep(100);
-            if (state.scrollEvents === eventsBefore) {
-              script.stop();
-              await Promise.race([script.done, sleep(1000)]);
-              driverNote = "The UI thread's scroll command did not move the list, so JavaScript scrolled it.";
-            } else {
-              scroll = await limited(script.done, script.stop);
-            }
-          } else {
-            driverNote = "The link asked for JavaScript to scroll the list.";
-          }
-          if (scroll === null) {
-            driver = "javascript";
-            const script = meters.script(null);
-            await scrollFromJs(flash, speed);
-            script.stop();
-            scroll = await Promise.race([script.done, sleep(2000).then((): ScrollRecord => ({ scripted: true, ui: null, js: null }))]);
-          }
-
-          const steadyMs = round(performance.now() - started);
-          const after = highlighter.stats();
-          const end = state.drawn?.max ?? 0;
-          const reachedEnd = Math.abs(state.offset - end) <= 2;
-          await sleep(300);
-          const jumps = await jumpThrough(flash, JUMP_ORDER);
-          return {
-            speed,
-            colour: highlighter.isEnabled(),
-            driver,
-            driverNote,
-            steadyMs,
-            reachedEnd,
-            scroll,
-            coldJumps,
-            jumps,
-            highlight: { chunks: after.tokenised - before.tokenised, ms: round(after.totalMs - before.totalMs), skipped: after.skipped - before.skipped },
-          };
-        } finally {
-          // The last jump's scroll events are still arriving. They are not a scroll the user made.
-          setTimeout(() => meters.setQuiet(false), 500);
+        const segments: Segment[] = [];
+        let reachedEnd: boolean | null = null;
+        if (full) {
+          segments.push(await segment(flash, null, speed, 0));
+          reachedEnd = Math.abs(state.offset - (state.drawn?.max ?? 0)) <= 2;
+        } else {
+          for (let change = 0; change < list.headerIndices.length; change++) segments.push(await segment(flash, change, speed, seconds));
         }
-      },
+        await sleep(300);
+        const jumps = await jumpThrough(flash, JUMP_ORDER);
+
+        const totals = totalsOf(segments);
+        const drawnTimes = [...segments.map((part) => part.jump?.drawnMs), ...jumps.map((jump) => jump.drawnMs)].filter((time) => time != null);
+        const wrongHeader = [...segments.map((part) => part.jump), ...jumps].filter((jump) => jump !== null && jump.stuck !== jump.change).length;
+        const summary = [
+          full ? `whole diff at ${speed} points a second in ${Math.round(totals.ms / 1000)} s` : `${segments.length} changes at ${speed} points a second for ${seconds} s each`,
+          `${totals.distance} points`,
+          `UI ${totals.uiFrames} frames, ${totals.uiDropped} dropped, longest ${totals.uiLongestMs} ms`,
+          `JavaScript ${totals.jsFrames} frames, ${totals.jsDropped} dropped, longest ${totals.jsLongestMs} ms`,
+          totals.blankKnown ? `blank ${totals.blankMs} ms, largest gap ${totals.blankMaxPoints} points` : "blank space not measured",
+          drawnTimes.length > 0 ? `jumps drawn in ${Math.min(...drawnTimes)} to ${Math.max(...drawnTimes)} ms` : "no jump was seen to finish",
+          wrongHeader === 0 ? "right header after every jump" : `wrong header after ${wrongHeader} jumps`,
+          driver.byJs ? "scrolled by JavaScript" : "scrolled by the UI thread",
+        ].join("; ");
+        return {
+          mode: full ? "full" : "changes",
+          speed,
+          seconds,
+          colour: highlighter.isEnabled(),
+          driver: driver.byJs ? "javascript" : "ui-thread",
+          driverNote: driver.note,
+          reachedEnd,
+          segments,
+          totals,
+          jumps,
+          summary,
+        };
+      }),
+
+      goTo: ({ change, by, then, speed }) => scripted(async (flash) => {
+        driver.proven = false;
+        driver.byJs = !state.uiReady;
+        const at = Math.min(Math.max(change, 1), list.headerIndices.length) - 1;
+        const jump = await jumpTo(flash, at, by);
+        publishDrawn();
+        const scroll = then > 0 ? await steady(flash, speed, state.offset + then, 60000) : null;
+        await sleep(150);
+        return { jump, scroll, offset: Math.round(state.offset * 1000) / 1000, stuck: stuckChange() };
+      }),
     };
-  }, [checkJump, highlighter, list, meters, publishDrawn, state]);
+  }, [checkJump, colouredAfterStop, highlighter, list, meters, publishDrawn, state]);
 
   const extra = useMemo<Extra>(() => ({ look, highlighter }), [look, highlighter]);
+  const footer = useMemo(() => <View style={{ height: bottomInset }} />, [bottomInset]);
+  const sticky = useMemo(() => ({ useNativeDriver: !stickyOnJs }), [stickyOnJs]);
 
   return (
     <FlashList
@@ -493,10 +716,18 @@ export const DiffListView = memo(function DiffListView({ list, highlighter, look
       getItemType={typeOf}
       extraData={extra}
       stickyHeaderIndices={list.headerIndices}
+      stickyHeaderConfig={sticky}
+      onChangeStickyIndex={onSticky}
       drawDistance={drawDistance}
+      ListFooterComponent={footer}
       onLoad={onLoad}
       onScroll={onScroll}
       onCommitLayoutEffect={publishDrawn}
     />
   );
 });
+
+const fixturePath = (list: DiffList, change: number): string => {
+  const header = list.items[list.headerIndices[change] ?? -1];
+  return header?.kind === "header" ? header.path : "";
+};

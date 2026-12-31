@@ -42,7 +42,7 @@ export type Summary = {
   readonly live: number;
   readonly replayed: number;
   readonly inBackground: number;
-  /** Lag figures cover live events only, and are null until a `hello` event has given the clock offset. */
+  /** Lag figures cover live events only, and are null until an event has given the clock offset. */
   readonly lagMedian: number | null;
   readonly lagP95: number | null;
   readonly lagWorst: number | null;
@@ -61,7 +61,10 @@ export type View = {
   readonly headersMs: number | null;
   readonly firstByteMs: number | null;
   readonly lastEventId: string;
-  /** The server's clock minus this device's, taking the fastest `hello` event's delay as zero. */
+  /**
+   * The server's stamp minus the arrival time of the fastest event so far, over `hello` events and live events.
+   * Adding it to an arrival time gives the server's clock, if that event took no time to arrive.
+   */
   readonly clockOffset: number | null;
   readonly summary: Summary;
   readonly rows: readonly EventRow[];
@@ -89,6 +92,8 @@ type Connection = {
   /** The `Last-Event-ID` this request carried, or "" for none. */
   readonly sentId: string;
   firstByteAt: number | null;
+  /** True once the connection's `hello` has arrived. */
+  greeted: boolean;
   /** The last live event of this connection, which the next one is compared with to find bursts. */
   previous: { readonly arrivedAt: number; readonly sentAt: number; readonly burst: boolean } | null;
   ended: { readonly at: number; readonly error: string | null } | null;
@@ -103,6 +108,8 @@ type OldStream = {
   readonly error: string | null;
   readonly events: number;
   readonly longestSilenceMs: number;
+  /** The same, as a sentence for the log. */
+  readonly story: string;
 };
 
 /** A reconnect that sent a cursor and has not yet been judged. */
@@ -193,6 +200,8 @@ export function createEventClient(options: {
   /** Set when the app comes back, and used by the first connection that gets a `hello`, which may not be the first tried. */
   let old: OldStream | null = null;
   let resume: Resume | null = null;
+  /** Why the next resume happens: Connect was pressed, the app came back, or a stream that had been working stopped. */
+  let cause: "connect" | "background" | "failure" = "connect";
 
   let rows: EventRow[] = [];
   let log: LogEntry[] = [];
@@ -206,6 +215,16 @@ export function createEventClient(options: {
     serial += 1;
     log.unshift({ key: `log${serial}`, at: Date.now(), text, ...(tone ? { tone } : {}) });
     if (log.length > KEEP_LOG) log.length = KEEP_LOG;
+  }
+
+  /**
+   * The two clocks differ by an amount nothing here can measure, so the event that took the least time to arrive is
+   * taken to have taken none. One `hello` alone is not enough: the first one of a run reached the screen 108 ms late
+   * because the JavaScript thread was busy, and every lag then read as minus 108 ms. Lags are stored without the
+   * offset, so the ones already taken improve when a faster event arrives.
+   */
+  function fastest(stamp: number, arrivedAt: number): void {
+    clockOffset = clockOffset === null ? stamp - arrivedAt : Math.max(clockOffset, stamp - arrivedAt);
   }
 
   function summary(): Summary {
@@ -248,6 +267,7 @@ export function createEventClient(options: {
       requestAt: Date.now(),
       sentId: lastEventId,
       firstByteAt: null,
+      greeted: false,
       previous: null,
       ended: null,
       abandoned: false,
@@ -306,6 +326,9 @@ export function createEventClient(options: {
     const at = Date.now();
     connection.ended = { at, error };
     abandon(connection);
+    // A stream that stops before its hello, or before it has replayed what the app missed in the background, leaves
+    // the cause of the attempt as it was.
+    if (connection.greeted && !resume?.old) cause = "failure";
     const after = seconds(at - connection.requestAt);
     const where = mark ? " The app was in the background." : "";
     note(error === null ? `The server ended the stream after ${after}.${where}` : `The stream failed after ${after}: ${error}${where}`, "bad");
@@ -346,13 +369,12 @@ export function createEventClient(options: {
     const hello = parseHello(event.data);
     if (!hello) return note(`The hello event could not be read: ${event.data}`, "bad");
     attempt = 0;
-    // The hello that took the least time to arrive gives the best estimate, so the largest difference is kept.
-    const measured = hello.time - arrivedAt;
-    clockOffset = clockOffset === null ? measured : Math.max(clockOffset, measured);
+    connection.greeted = true;
+    fastest(hello.time, arrivedAt);
     if (connection.sentId === "") {
       epoch = hello.epoch;
       lastSeq = hello.latest;
-      note(`Connected with no last event ID. The server is at event ${hello.latest}.`, "good");
+      note(`Connected with no Last-Event-ID. The server is at event ${hello.latest}.`, "good");
       return;
     }
     resume = {
@@ -369,7 +391,6 @@ export function createEventClient(options: {
       lastReplayAt: arrivedAt,
     };
     old = null;
-    note(`Reconnected with last event ID ${connection.sentId}. The server is at event ${hello.latest} and replays ${events(hello.replay)}.`);
     // With nothing to replay and the cursor at the server's latest event, the server sends no reset either.
     if (hello.replay === 0 && hello.epoch === epoch && hello.latest === lastSeq) judge(null);
   }
@@ -386,12 +407,14 @@ export function createEventClient(options: {
   function judge(reset: { readonly reason: string; readonly latest: number | null; readonly epoch: string | null } | null): void {
     const pending = resume;
     resume = null;
+    const id = pending?.connection.sentId ?? "";
     const lead = pending?.old
-      ? `Back after ${seconds(pending.old.backgroundSeconds * 1000)}.`
+      ? `Back after ${seconds(pending.old.backgroundSeconds * 1000)}. ${pending.old.story} Reconnected with Last-Event-ID ${id}.`
       : pending?.awayMs != null
-        ? `Reconnected ${seconds(pending.awayMs)} after the last event.`
+        ? `Reconnected ${seconds(pending.awayMs)} after the last event, with Last-Event-ID ${id}.`
         : "Reconnected.";
     const base = {
+      cause,
       backgroundSeconds: pending?.old?.backgroundSeconds ?? null,
       awayMs: pending?.awayMs ?? null,
       lastEventId: pending?.connection.sentId ?? null,
@@ -440,7 +463,8 @@ export function createEventClient(options: {
     counts.missed += missed ?? 0;
     const replayMs = pending.lastReplayAt - pending.helloAt;
     const verdict = missed === null ? "What was missed cannot be known." : missed === 0 ? "Nothing missed." : `${events(missed)} missed.`;
-    note(`${lead} ${events(pending.replayed)} replayed in ${replayMs} ms. ${verdict}${oddity}`, missed === 0 ? "good" : "bad");
+    const took = pending.replayed > 0 ? ` in ${replayMs} ms` : "";
+    note(`${lead} ${events(pending.replayed)} replayed${took}. ${verdict}${oddity}`, missed === 0 ? "good" : "bad");
     report("resumed", {
       ...base,
       replayed: pending.replayed,
@@ -473,6 +497,7 @@ export function createEventClient(options: {
     const kind = replayed ? "replayed" : mark ? "background" : "live";
     let burst = false;
     if (kind === "live") {
+      fastest(sentAt, arrivedAt);
       lags.push(arrivedAt - sentAt);
       const previous = connection.previous;
       if (previous) {
@@ -528,24 +553,19 @@ export function createEventClient(options: {
       longestSilenceMs = Math.max(longestSilenceMs, (times[index] ?? 0) - (times[index - 1] ?? 0));
     }
     const outcome = !before ? "not connected" : !before.ended ? "open" : before.ended.error === null ? "ended" : "failed";
-    old = {
-      backgroundSeconds: (now - mark.at) / 1000,
-      outcome,
-      error: before?.ended?.error ?? null,
-      events: mark.arrivals.length,
-      longestSilenceMs,
-    };
-    const end = before?.ended;
-    const fate =
-      outcome === "open"
-        ? "The old stream had not failed."
-        : outcome === "not connected"
-          ? "There was no stream when the app left."
-          : `The old stream ${outcome} ${seconds((end?.at ?? now) - mark.at)} after leaving${end?.error ? `: ${end.error}` : "."}`;
-    note(
-      `Came back after ${seconds(now - mark.at)}. In the background the old stream delivered ${events(mark.arrivals.length)}, ` +
-        `and its longest silence was ${seconds(longestSilenceMs)}. ${fate}`,
-    );
+    const count = mark.arrivals.length;
+    const story =
+      outcome === "not connected"
+        ? "There was no stream when the app left."
+        : outcome === "failed"
+          ? `The old stream had failed${count > 0 ? ` after delivering ${events(count)}` : ""}.`
+          : outcome === "ended"
+            ? `The server had ended the old stream${count > 0 ? ` after it delivered ${events(count)}` : ""}.`
+            : count === 0
+              ? "The old stream was still open and delivered nothing."
+              : `The old stream was still open and delivered ${events(count)}, with a longest silence of ${seconds(longestSilenceMs)}.`;
+    old = { backgroundSeconds: (now - mark.at) / 1000, outcome, error: before?.ended?.error ?? null, events: count, longestSilenceMs, story };
+    cause = "background";
     mark = null;
     abandon(current);
     attempt = 0;
@@ -572,7 +592,8 @@ export function createEventClient(options: {
       mark = null;
       old = null;
       resume = null;
-      note(lastEventId ? `Connecting to ${url} with last event ID ${lastEventId}.` : `Connecting to ${url}.`);
+      cause = "connect";
+      note(lastEventId ? `Connecting to ${url} with Last-Event-ID ${lastEventId}.` : `Connecting to ${url}.`);
       open();
     },
 
@@ -614,7 +635,7 @@ export function createEventClient(options: {
         detail = "The app reconnects when it is in front again.";
       }
       mark = { at: Date.now(), arrivals: [] };
-      note(`Went to the background. ${lastSeq === null ? "No event had arrived." : `The last event was ${lastSeq}.`} The stream is left as it is.`);
+      note(`Went to the background. ${lastSeq === null ? "No event had arrived." : `The last event was ${lastSeq}.`}`);
       changed();
     },
 

@@ -24,7 +24,7 @@ const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
 const { buildList, diffRows, CHUNK_ROWS } = await import("../spike/diff/rows.ts");
 const { diffTokens, MAX_LINES } = await import("../spike/diff/syntax.ts");
 const { createHighlighter } = await import("../spike/diff/highlighter.ts");
-const { summariseGaps } = await import("../spike/diff/frames.ts");
+const { summariseAnswers, summariseGaps } = await import("../spike/diff/frames.ts");
 const desktop = await import("../../src/core/changes.ts");
 
 let failed = 0;
@@ -145,7 +145,12 @@ await check("frames are counted against the display's interval", () => {
   const busy = summariseGaps([33.3, 33.4, 33.3, 33.3], 16.67);
   assert.deepEqual([busy.lateGaps, busy.dropped, busy.medianMs], [4, 4, 33.3]);
   assert.equal(summariseGaps([]).frames, 0);
-  return "60 Hz, 120 Hz, and a thread slower than the display";
+  // A thread that was busy for 150 ms answers the nine messages that queued up all at once. They are one frame, and
+  // the 150 ms is one gap, not nine short ones.
+  const answers = summariseAnswers([0, 16.7, 33.4, 183.4, 183.5, 183.6, 183.7, 183.8, 183.9, 184, 184.1, 184.2, 200.1], 16.67);
+  assert.deepEqual([answers.frames, answers.longestMs, answers.lateGaps, answers.dropped], [4, 150, 1, 8]);
+  assert.equal(summariseAnswers([5], 16.67).frames, 0);
+  return "60 Hz, 120 Hz, a thread slower than the display, and answers that arrive in a burst";
 });
 
 process.exit(failed > 0 ? 1 : 0);

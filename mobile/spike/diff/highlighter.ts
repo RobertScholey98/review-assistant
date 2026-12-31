@@ -49,6 +49,9 @@ export function createHighlighter(chunks: readonly Chunk[], startEnabled: boolea
   const queue: number[] = [];
   /** How long each chunk took, in the order they were tokenised. */
   const times: ChunkTime[] = [];
+  /** When each chunk became ready, on the `performance.now()` clock. Zero until then. */
+  const readyAt = new Float64Array(chunks.length);
+  let waiting: { left: Set<number>; done: () => void }[] = [];
   let enabled = startEnabled;
   let scheduled = false;
   let settled: (() => void) | null = null;
@@ -108,6 +111,7 @@ export function createHighlighter(chunks: readonly Chunk[], startEnabled: boolea
     tokens[chunk] = source.rows.map((row) => found.get(row));
     const ms = now() - started;
     state[chunk] = READY;
+    readyAt[chunk] = now();
     times.push({ chunk, rows: source.rows.length, ms: Math.round(ms * 100) / 100 });
     totalMs += ms;
     if (ms > worstMs) {
@@ -116,6 +120,12 @@ export function createHighlighter(chunks: readonly Chunk[], startEnabled: boolea
     }
     const set = listeners.get(chunk);
     if (set) for (const listener of set) listener();
+    waiting = waiting.filter((waiter) => {
+      waiter.left.delete(chunk);
+      if (waiter.left.size > 0) return true;
+      waiter.done();
+      return false;
+    });
   }
 
   function settleSoon(): void {
@@ -157,6 +167,18 @@ export function createHighlighter(chunks: readonly Chunk[], startEnabled: boolea
 
     isEnabled: (): boolean => enabled,
 
+    /**
+     * Resolves with the time the last of these chunks became ready, once they all are. A chunk nobody is subscribed
+     * to is never tokenised, so the caller passes only chunks that have rows on screen and races this with a limit.
+     */
+    whenReady(wanted: Iterable<number>): Promise<number> {
+      const all = [...wanted];
+      const latest = (): number => all.reduce((latest, chunk) => Math.max(latest, readyAt[chunk] ?? 0), 0);
+      const left = new Set(all.filter((chunk) => state[chunk] !== READY));
+      if (left.size === 0) return Promise.resolve(latest());
+      return new Promise((resolve) => waiting.push({ left, done: () => resolve(latest()) }));
+    },
+
     setEnabled(next: boolean): void {
       if (next === enabled) return;
       enabled = next;
@@ -186,6 +208,7 @@ export function createHighlighter(chunks: readonly Chunk[], startEnabled: boolea
     dispose(): void {
       settled = null;
       listeners.clear();
+      waiting = [];
       queue.length = 0;
       if (settleTimer !== null) clearTimeout(settleTimer);
     },

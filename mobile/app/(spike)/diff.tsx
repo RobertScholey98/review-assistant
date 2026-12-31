@@ -1,4 +1,4 @@
-import { useLocalSearchParams } from "expo-router";
+import { useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, useColorScheme, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -6,12 +6,11 @@ import { engineInfo, heapInfo, megabytes } from "../../spike/diff/device";
 import { asEncoding, ENCODINGS, fetchDiff, type Encoding, type FetchTiming } from "../../spike/diff/fetch";
 import type { FrameSummary } from "../../spike/diff/frames.ts";
 import { createHighlighter, type Highlighter } from "../../spike/diff/highlighter.ts";
-import { DiffListView, GUTTER_CHARACTER, GUTTER_PROBE, makeLook, type DiffListHandle, type Jump, type ScrollTest } from "../../spike/diff/list";
-import type { ScrollRecord } from "../../spike/diff/meters.ts";
+import { DiffListView, GUTTER_CHARACTER, GUTTER_PROBE, ListGone, makeLook, type DiffListHandle, type Jump, type ListScroll, type ScrollTest } from "../../spike/diff/list";
 import { buildList, CHUNK_ROWS, type DiffFixture, type DiffList } from "../../spike/diff/rows.ts";
 import { combinedDigest, runSelfTest, type ChangeResult, type Failure, type LanguageResult } from "../../spike/diff/selftest.ts";
 import { report } from "../../spike/report";
-import { Button, ms, Note, Section, Stat, useTheme, type Theme } from "../../spike/ui";
+import { Button, MONO, ms, Note, Section, Stat, useTheme, type Theme } from "../../spike/ui";
 
 /**
  * Screen 1 of the spike: a unified diff of 10,000 lines in one FlashList, coloured by the desktop's highlighter.
@@ -22,12 +21,21 @@ import { Button, ms, Note, Section, Stat, useTheme, type Theme } from "../../spi
  *   colour=0|1                syntax colour off or on (on by default)
  *   encoding=identity|gzip|br ask the server for that encoding (by default the server chooses)
  *   speed=<points a second>   the scroll test's speed (4000 by default)
- *   cold=1                    the scroll test also jumps to each change before its long scroll
+ *   seconds=<seconds>         how long the scroll test scrolls through each change (6 by default)
+ *   full=1                    the scroll test makes one pass over the whole diff, which takes minutes
  *   driver=js                 the scroll test scrolls from JavaScript and not from the UI thread
  *   chunk=<rows>              the most rows tokenised in one go (200 by default)
  *   draw=<points>             FlashList's drawDistance (250 by default)
+ *   panel=1                   open the numbers panel; panel=<points> opens it scrolled that far down; panel=0 closes it
+ *   at=<change>               without `auto`: jump to that change once loaded, and report "goto"
+ *   by=<points>               with `at`: stop that far past the top of the change's header (negative: short of it)
+ *   then=<points>             with `at`: then scroll down that far at `speed`
+ *   sticky=js                 FlashList moves the stuck header from JavaScript and not with the native driver
  */
-type Params = Partial<Record<"auto" | "run" | "colour" | "encoding" | "speed" | "cold" | "driver" | "chunk" | "draw", string>>;
+type Params = Partial<Record<
+  "auto" | "run" | "colour" | "encoding" | "speed" | "seconds" | "full" | "driver" | "chunk" | "draw" | "panel" | "at" | "by" | "then" | "sticky",
+  string
+>>;
 
 type Loaded = { readonly id: number; readonly fixture: DiffFixture; readonly list: DiffList; readonly highlighter: Highlighter };
 
@@ -54,7 +62,14 @@ type SelfTestReport = {
   readonly failures: Failure[];
 };
 
+// In the Simulator a link to this screen while it is open changed the parameters of the one copy and made no second
+// one: every load reported copy 1 of 1. The count stays in the load report so a device that does stack copies shows
+// it, and a copy that is not in front lets go of its diff, so a copy underneath would cost nothing.
+let screensMade = 0;
+let screensAlive = 0;
+
 const DEFAULT_SPEED = 4000;
+const DEFAULT_SECONDS = 6;
 
 const sleep = (time: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, time));
 const round = (value: number): number => Math.round(value * 10) / 10;
@@ -66,17 +81,31 @@ const positive = (value: string | undefined): number | undefined => {
 const kilobytes = (bytes: number | null): string => (bytes === null ? "–" : `${(bytes / 1024).toFixed(1)} KB`);
 
 const frameLine = (frames: FrameSummary | null | undefined): string =>
-  frames ? `${frames.frames} frames, ${frames.dropped} dropped, longest ${ms(frames.longestMs)}, ${frames.fps} a second` : "no frames counted";
+  frames ? `${frames.frames} frames, ${frames.dropped} dropped, longest ${ms(frames.longestMs)}` : "no frames counted";
 
-function blankLine(record: ScrollRecord | null): string {
-  const ui = record?.ui;
-  if (!ui) return "not measured";
-  if (!ui.blankKnown) return "not measured: judge blank rows by eye";
-  return ui.blankMs === 0 ? "none seen" : `${ms(ui.blankMs)}, at most ${ui.blankMaxPoints} points`;
+const blankLine = (known: boolean, blankMs: number, most: number): string =>
+  !known ? "not measured: judge blank rows by eye" : blankMs === 0 ? "none seen" : `${ms(blankMs)}, at most ${most} points`;
+
+const colouredLine = (colouredMs: number | null, colour: boolean): string =>
+  !colour ? "colour is off" : colouredMs === null ? "not within 3 s" : colouredMs === 0 ? "already coloured" : ms(colouredMs);
+
+const jumpLine = (jumps: readonly (Jump | null)[]): string =>
+  jumps
+    .map((jump) => (jump === null ? "" : `${jump.change}: ${jump.drawnMs === null ? "not seen" : ms(jump.drawnMs)}${jump.stuck === jump.change ? "" : " (wrong header)"}`))
+    // No-break spaces, so a wrapped line never parts a change from its time.
+    .map((text) => text.replaceAll(" ", "\u00a0"))
+    .join(", ");
+
+/** A number too long to sit beside its label on a phone: the label goes above it. */
+function Long({ label, value, tone }: { label: string; value: string; tone?: "good" | "bad" }) {
+  const theme = useTheme();
+  return (
+    <View>
+      <Text style={[styles.longLabel, { color: theme.muted }]}>{label}</Text>
+      <Text selectable style={[styles.longValue, { color: tone ? theme[tone] : theme.text }]}>{value}</Text>
+    </View>
+  );
 }
-
-const jumpLine = (jumps: readonly Jump[]): string =>
-  jumps.map((jump) => `${jump.change}: ${jump.drawnMs === null ? "not seen" : ms(jump.drawnMs)}`).join(", ");
 
 export default function DiffScreen() {
   const theme = useTheme();
@@ -88,16 +117,34 @@ export default function DiffScreen() {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [busy, setBusy] = useState<"load" | "encodings" | "self-test" | "scroll-test" | null>("load");
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(params.panel !== undefined);
   const [colour, setColour] = useState(params.colour !== "0");
   const [character, setCharacter] = useState(GUTTER_CHARACTER);
   const [loadTiming, setLoadTiming] = useState<LoadTiming | null>(null);
   const [encodings, setEncodings] = useState<EncodingResult[] | null>(null);
-  const [scrolls, setScrolls] = useState<{ count: number; last: ScrollRecord | null }>({ count: 0, last: null });
+  const [scrolls, setScrolls] = useState<{ count: number; last: ListScroll | null }>({ count: 0, last: null });
   const [scrollTest, setScrollTest] = useState<ScrollTest | null>(null);
   const [selfTest, setSelfTest] = useState<SelfTestReport | null>(null);
   // Bumped when the highlighter has gone quiet, so the panel shows its latest numbers.
   const [, setRefresh] = useState(0);
+
+  const [screenId] = useState(() => (screensMade += 1));
+  const [focused, setFocused] = useState(true);
+  const focusedRef = useRef(true);
+  useFocusEffect(useCallback(() => {
+    focusedRef.current = true;
+    setFocused(true);
+    return () => {
+      focusedRef.current = false;
+      setFocused(false);
+    };
+  }, []));
+  useEffect(() => {
+    screensAlive += 1;
+    return () => {
+      screensAlive -= 1;
+    };
+  }, []);
 
   const engine = useMemo(engineInfo, []);
   const loadedRef = useRef<Loaded | null>(null);
@@ -108,6 +155,8 @@ export default function DiffScreen() {
 
   /** Every failure is shown on the screen and sent to the test server, so it can be read without the device. */
   const fail = useCallback((where: string, cause: unknown) => {
+    // A test that lost its list to a newer load, or to this screen being covered, has nothing to say.
+    if (cause instanceof ListGone || !focusedRef.current) return;
     const text = `${where}: ${message(cause)}`;
     setError(text);
     report("diff", "error", { where, message: message(cause), stack: cause instanceof Error ? cause.stack?.slice(0, 1500) : undefined });
@@ -171,13 +220,13 @@ export default function DiffScreen() {
       chunks: waiting.list.chunks.length,
     };
     setLoadTiming(timing);
-    report("diff", "load", { ...timing, engine: engine.engine, dev: engine.dev, heap: heapInfo() });
+    report("diff", "load", { ...timing, engine: engine.engine, dev: engine.dev, heap: heapInfo(true), copy: { id: screenId, alive: screensAlive } });
     waiting.resolve(true);
-  }, [engine]);
+  }, [engine, screenId]);
 
-  const onScrollRecord = useCallback((record: ScrollRecord) => {
+  const onScrollRecord = useCallback((record: ListScroll) => {
     // A touch that moved nothing is not a scroll worth a line in the log.
-    if ((record.ui?.frames.frames ?? 0) < 2 && (record.js?.frames ?? 0) < 2) return;
+    if (record.ui.frames.frames < 2) return;
     setScrolls((previous) => ({ count: previous.count + 1, last: record }));
     report("diff", "scroll", { ...record, colour: colourRef.current, highlight: loadedRef.current?.highlighter.stats() });
   }, []);
@@ -226,21 +275,22 @@ export default function DiffScreen() {
   }, [engine, fail]);
 
   const speed = positive(params.speed) ?? DEFAULT_SPEED;
-  const cold = params.cold === "1";
+  const seconds = positive(params.seconds) ?? DEFAULT_SECONDS;
+  const full = params.full === "1";
   const forceJs = params.driver === "js";
   const runScroll = useCallback(async (): Promise<ScrollTest | null> => {
     setBusy("scroll-test");
     try {
       const list = listHandle.current;
       if (!list) throw new Error("There is no list to scroll yet.");
-      const result = await list.runScrollTest({ speed, cold, forceJs });
+      const result = await list.runScrollTest({ speed, seconds, full, forceJs });
       setScrollTest(result);
       const highlighter = loadedRef.current?.highlighter;
       report("diff", "scroll-test", {
         ...result,
         engine: engine.engine,
         dev: engine.dev,
-        heap: heapInfo(),
+        heap: heapInfo(true),
         highlighter: highlighter?.stats(),
         // Every chunk tokenised since the diff was loaded, as [rows, milliseconds], in the order they were done.
         chunkTimes: highlighter?.times.map((time) => [time.rows, time.ms]),
@@ -252,29 +302,55 @@ export default function DiffScreen() {
     } finally {
       setBusy(null);
     }
-  }, [cold, engine, fail, forceJs, speed]);
+  }, [engine, fail, forceJs, full, seconds, speed]);
 
   // The screen always loads the diff when it opens. With `auto=1` it goes on through both tests by itself, because
   // nothing can tap the Simulator's screen.
-  const { auto, encoding, run } = params;
-  const steps = useRef({ load, runSelf, runScroll });
-  steps.current = { load, runSelf, runScroll };
+  const { auto, encoding, run, at, by, then } = params;
+  /** Put the list where a link asked, so a screenshot can show a place nothing can scroll to by hand. */
+  const goTo = useCallback(async () => {
+    const change = positive(at);
+    const list = listHandle.current;
+    if (change === undefined || !list) return;
+    setBusy("scroll-test");
+    try {
+      const options = { change, by: Number(by) || 0, then: positive(then) ?? 0, speed };
+      report("diff", "goto", { ...options, ...(await list.goTo(options)), colour: colourRef.current });
+    } catch (cause) {
+      fail("goto", cause);
+    } finally {
+      setBusy(null);
+    }
+  }, [at, by, fail, speed, then]);
+  const steps = useRef({ load, runSelf, runScroll, goTo });
+  steps.current = { load, runSelf, runScroll, goTo };
   useEffect(() => {
+    if (!focused) {
+      loadedRef.current?.highlighter.dispose();
+      loadedRef.current = null;
+      setLoaded(null);
+      return;
+    }
     let cancelled = false;
     // One turn of the event loop later, so the layout has applied a link's `server` and `token` first.
     const timer = setTimeout(async () => {
       const shown = await steps.current.load(asEncoding(encoding));
-      if (cancelled || auto !== "1") return;
+      if (cancelled) return;
+      if (auto !== "1") {
+        if (shown) await steps.current.goTo();
+        return;
+      }
       const self = shown ? await steps.current.runSelf() : null;
       await sleep(500);
       const test = shown && !cancelled ? await steps.current.runScroll() : null;
+      if (cancelled) return;
       report("diff", "auto-done", {
         ok: shown && self !== null && self.failures.length === 0 && test !== null,
         loaded: shown,
         selfTest: self ? { combined: self.combined, failures: self.failures.length } : null,
-        scrollTest: test ? { driver: test.driver, reachedEnd: test.reachedEnd, steadyMs: test.steadyMs } : null,
+        scrollTest: test ? test.summary : null,
         highlighter: loadedRef.current?.highlighter.stats(),
-        heap: heapInfo(),
+        heap: heapInfo(true),
         engine: engine.engine,
         dev: engine.dev,
       });
@@ -283,11 +359,14 @@ export default function DiffScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [auto, encoding, engine, run]);
+  }, [at, auto, by, encoding, engine, focused, run, then]);
 
   useEffect(() => {
     if (params.colour === "0" || params.colour === "1") changeColour(params.colour === "1");
   }, [changeColour, params.colour]);
+  useEffect(() => {
+    if (params.panel !== undefined) setOpen(params.panel !== "0");
+  }, [params.panel]);
 
   useEffect(() => () => loadedRef.current?.highlighter.dispose(), []);
 
@@ -306,7 +385,7 @@ export default function DiffScreen() {
   const test = scrollTest;
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background, paddingBottom: insets.bottom }]}>
+    <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <View style={[styles.bar, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <Text style={[styles.switchLabel, { color: theme.text }]}>Colour</Text>
         <Switch accessibilityLabel="Syntax colour" value={colour} onValueChange={changeColour} />
@@ -321,7 +400,7 @@ export default function DiffScreen() {
       )}
 
       {open ? (
-        <ScrollView style={styles.panel} contentContainerStyle={styles.panelContent}>
+        <ScrollView key={params.panel} style={styles.panel} contentContainerStyle={styles.panelContent} contentOffset={{ x: 0, y: (positive(params.panel) ?? 1) - 1 }}>
           <Section title="Time to first row">
             {loadTiming ? (
               <>
@@ -349,34 +428,58 @@ export default function DiffScreen() {
           <Section title={`Last scroll (${scrolls.count} so far)`}>
             {last ? (
               <>
-                <Stat label="UI thread" value={frameLine(last.ui?.frames)} />
-                <Stat label="JavaScript thread" value={frameLine(last.js)} />
-                <Stat label="Display frame" value={ms(last.ui?.frames.intervalMs ?? last.js?.intervalMs)} />
-                <Stat label="Peak speed" value={last.ui ? `${last.ui.peakSpeed} points a second` : "–"} />
-                <Stat label="Blank space in view" value={blankLine(last)} tone={last.ui?.blankKnown && last.ui.blankMs > 0 ? "bad" : undefined} />
+                <Long label="UI thread" value={frameLine(last.ui.frames)} />
+                <Long label="JavaScript" value={frameLine(last.js)} />
+                <Stat label="Display frame" value={ms(last.ui.frames.intervalMs)} />
+                <Stat label="Peak speed" value={`${last.ui.peakSpeed} points a second`} />
+                <Stat label="Blank space" value={blankLine(last.ui.blankKnown, last.ui.blankMs, last.ui.blankMaxPoints)} tone={last.ui.blankKnown && last.ui.blankMs > 0 ? "bad" : undefined} />
+                <Stat label="Colours after stopping" value={colouredLine(last.colouredMs, colour)} />
               </>
             ) : <Note>Scroll the diff. The numbers appear when it stops.</Note>}
             <Note>
-              Blank space is counted on the UI thread, by comparing where the list has scrolled to with the rows React has
-              committed. It can miss about one frame for each batch of rows.
+              JavaScript's frames are the frames on which it answered a message from the UI thread. Blank space is counted
+              on the UI thread, from where the list has scrolled to and which rows React has committed. It can miss about
+              one frame for each batch of rows.
             </Note>
           </Section>
 
           <Section title="Scroll test">
             {test ? (
               <>
-                <Stat label="Scrolled by" value={test.driver === "ui-thread" ? "the UI thread" : "JavaScript"} tone={test.driver === "ui-thread" ? undefined : "bad"} />
                 {test.driverNote ? <Note tone="bad">{test.driverNote}</Note> : null}
-                <Stat label="Top to bottom" value={`${ms(test.steadyMs)} at ${test.speed} points a second`} tone={test.reachedEnd ? undefined : "bad"} />
-                {test.reachedEnd ? null : <Note tone="bad">The scroll stopped before the end of the diff.</Note>}
-                <Stat label="UI thread" value={frameLine(test.scroll.ui?.frames)} />
-                <Stat label="JavaScript thread" value={frameLine(test.scroll.js)} />
-                <Stat label="Blank space in view" value={blankLine(test.scroll)} tone={test.scroll.ui?.blankKnown && test.scroll.ui.blankMs > 0 ? "bad" : undefined} />
-                <Stat label="Coloured on the way" value={`${test.highlight.chunks} chunks in ${ms(test.highlight.ms)}, ${test.highlight.skipped} skipped`} />
-                {test.coldJumps.length > 0 ? <Stat label="Jumps before, by change" value={jumpLine(test.coldJumps)} /> : null}
-                <Stat label="Jumps after, by change" value={jumpLine(test.jumps)} />
+                {test.reachedEnd === false ? <Note tone="bad">The scroll stopped before the end of the diff.</Note> : null}
+                {test.segments.map((part) => (
+                  <View key={part.change ?? 0} style={styles.part}>
+                    <Text style={[styles.partTitle, { color: theme.text }]} numberOfLines={1} ellipsizeMode="middle">
+                      {part.change === null ? "The whole diff" : `Change ${part.change}: ${part.path}`}
+                    </Text>
+                    <Long label="UI thread" value={frameLine(part.scroll.ui.frames)} />
+                    <Long label="JavaScript" value={frameLine(part.scroll.js)} />
+                    <Stat
+                      label="Blank space"
+                      value={blankLine(part.scroll.ui.blankKnown, part.scroll.ui.blankMs, part.scroll.ui.blankMaxPoints)}
+                      tone={part.scroll.ui.blankKnown && part.scroll.ui.blankMs > 0 ? "bad" : undefined}
+                    />
+                    <Stat label="Colours after stopping" value={colouredLine(part.scroll.colouredMs, test.colour)} />
+                  </View>
+                ))}
+                <View style={styles.part}>
+                  <Text style={[styles.partTitle, { color: theme.text }]}>
+                    In all: {test.totals.distance} points in {ms(test.totals.ms)} at {test.speed} points a second
+                  </Text>
+                  <Long label="UI thread" value={`${test.totals.uiFrames} frames, ${test.totals.uiDropped} dropped, longest ${ms(test.totals.uiLongestMs)}`} />
+                  <Long label="JavaScript" value={`${test.totals.jsFrames} frames, ${test.totals.jsDropped} dropped, longest ${ms(test.totals.jsLongestMs)}`} />
+                  <Stat
+                    label="Blank space"
+                    value={blankLine(test.totals.blankKnown, test.totals.blankMs, test.totals.blankMaxPoints)}
+                    tone={test.totals.blankKnown && test.totals.blankMs > 0 ? "bad" : undefined}
+                  />
+                  <Stat label="Scrolled by" value={test.driver === "ui-thread" ? "the UI thread" : "JavaScript"} tone={test.driver === "ui-thread" ? undefined : "bad"} />
+                  {test.mode === "changes" ? <Long label="First jump to each change, until its rows were drawn" value={jumpLine(test.segments.map((part) => part.jump))} /> : null}
+                  <Long label="Jumps between changes afterwards" value={jumpLine(test.jumps)} />
+                </View>
               </>
-            ) : <Note>Scrolls from the top to the bottom at a steady speed, then jumps to the start of each change.</Note>}
+            ) : <Note>Jumps to each change and scrolls through it at a steady speed for a few seconds, then jumps between the changes.</Note>}
             <Button quiet label={busy === "scroll-test" ? "Scrolling" : "Run the scroll test"} disabled={busy !== null || loaded === null} onPress={() => void runScroll()} />
           </Section>
 
@@ -406,6 +509,7 @@ export default function DiffScreen() {
             <Stat label="Build" value={engine.dev ? "development (__DEV__)" : "release"} />
             {Object.entries(engine.properties).map(([key, value]) => <Stat key={key} label={key} value={String(value)} />)}
             <Stat label="JavaScript heap only" value={!heap || heap.source === "none" ? "cannot be read" : `${megabytes(heap.usedBytes)} used of ${megabytes(heap.totalBytes)}`} />
+            {engine.dev ? <Note>In a development build this grows by about 7 MB with each load. A heap snapshot showed React's developer tools keeping every diff that was loaded, and nothing else.</Note> : null}
           </Section>
         </ScrollView>
       ) : null}
@@ -419,7 +523,9 @@ export default function DiffScreen() {
             look={look}
             drawDistance={positive(params.draw)}
             onFirstDraw={onFirstDraw}
-            onScrollRecord={onScrollRecord}
+            stickyOnJs={params.sticky === "js"}
+            bottomInset={insets.bottom}
+            onScroll={onScrollRecord}
             onProblem={fail}
             handle={listHandle}
           />
@@ -467,5 +573,9 @@ const styles = StyleSheet.create({
   panel: { maxHeight: "50%", flexGrow: 0 },
   panelContent: { padding: 10, gap: 10 },
   list: { flex: 1 },
+  part: { gap: 4, paddingTop: 6 },
+  partTitle: { fontSize: 13, fontWeight: "600" },
+  longLabel: { fontSize: 15 },
+  longValue: { fontSize: 14, lineHeight: 20, fontFamily: MONO, fontVariant: ["tabular-nums"] },
   probe: { position: "absolute", opacity: 0, left: 0, top: 0 },
 });

@@ -8,8 +8,11 @@ import { Button, ms, Note, Section, Stat, useTheme } from "../../spike/ui";
 
 type Check =
   | { readonly state: "idle" | "checking" }
-  | { readonly state: "ok"; readonly roundTrip: number; readonly clock: number; readonly authorised: boolean }
+  | { readonly state: "ok"; readonly roundTrip: number; readonly clock: number; readonly authorised: boolean; readonly seen: Seen | null }
   | { readonly state: "failed"; readonly why: string };
+
+/** What the server saw of a request, which shows what a proxy such as Tailscale Serve did to it on the way. */
+type Seen = { readonly host: string; readonly origin: string | null; readonly remote: string; readonly forwarded: Record<string, string> };
 
 const screens = [
   { href: "/diff", title: "1. Large diff", about: "10,000 lines in FlashList, wrapped and coloured" },
@@ -33,7 +36,9 @@ export default function SpikeHome() {
       if (!health.ok || typeof body.time !== "number") throw new Error(`The server answered ${health.status}.`);
       // The token is checked on a route that needs it. /health answers anyone.
       const probe = await fetch(`${settings.baseUrl}/whoami`, { headers: authHeaders(settings) });
-      const result = { roundTrip: received - sent, clock: Math.round(body.time - (sent + received) / 2), authorised: probe.ok };
+      const who = probe.ok ? ((await probe.json()) as Partial<Seen>) : null;
+      const seen: Seen | null = who && typeof who.host === "string" ? { host: who.host, origin: who.origin ?? null, remote: who.remote ?? "", forwarded: who.forwarded ?? {} } : null;
+      const result = { roundTrip: received - sent, clock: Math.round(body.time - (sent + received) / 2), authorised: probe.ok, seen };
       setCheck({ state: "ok", ...result });
       report("app", "server-check", result);
     } catch (error) {
@@ -76,6 +81,13 @@ export default function SpikeHome() {
             <Stat label="Answered in" value={ms(check.roundTrip)} tone="good" />
             <Stat label="Token" value={check.authorised ? "accepted" : "refused"} tone={check.authorised ? "good" : "bad"} />
             <Stat label="Server clock ahead of this device by" value={ms(check.clock)} />
+            {check.seen ? (
+              <>
+                <Stat label="Host the server saw" value={check.seen.host} />
+                <Stat label="Origin the server saw" value={check.seen.origin ?? "none"} tone={check.seen.origin === null ? "good" : "bad"} />
+                <Stat label="Headers added on the way" value={Object.keys(check.seen.forwarded).join(", ") || "none"} />
+              </>
+            ) : null}
           </>
         ) : null}
         {check.state === "failed" ? <Note tone="bad">{check.why}</Note> : null}

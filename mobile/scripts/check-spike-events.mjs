@@ -190,38 +190,64 @@ async function checkMeasurements() {
   const client = createEventClient({ fetch: stream.fetch, onReport: (name, data) => reports.push({ name, ...data }) });
   // The server's clock runs five seconds ahead of this one.
   const server = () => Date.now() + 5000;
+  const lagsOf = (view) => view.rows.filter((row) => row.kind === "live").map((row) => row.arrivedAt + view.clockOffset - row.sentAt);
+  const near = (value, target, what) => assert.ok(Math.abs(value - target) < 40, `${what} is ${value}, not about ${target}`);
+
   client.connect("http://scripted.invalid/events", "token");
   stream.send(new Uint8Array(0));
-  stream.send(`: connected\n\nevent: hello\ndata: ${JSON.stringify({ epoch: "e", latest: 10, oldest: 1, time: server(), replay: 0 })}\n\n`);
+  // The hello reaches the client 120 ms after the server stamped it, and the first event 60 ms after its stamp.
+  stream.send(`: connected\n\nevent: hello\ndata: ${JSON.stringify({ epoch: "e", latest: 10, oldest: 1, time: server() - 120, replay: 0 })}\n\n`);
+  stream.send(tick("e", 11, server() - 60));
+  await until(() => client.view().summary.live === 1, 1000, "the first scripted event");
+  let view = client.view();
+  assert.equal(view.state, "open");
+  near(view.clockOffset, 4940, "the offset after a late hello and a faster event");
+  assert.deepEqual(lagsOf(view), [0]);
+  assert.equal(view.summary.lagWorst, 0);
+  ok("client: a late hello does not set the clock offset once a faster event has arrived");
+
+  // An event with no delay at all. The one before it turns out to have been 60 ms late.
+  await sleep(100);
+  stream.send(tick("e", 12, server()));
+  await until(() => client.view().summary.live === 2, 1000, "the second scripted event");
+  view = client.view();
+  near(view.clockOffset, 5000, "the offset after the fastest event");
+  assert.equal(lagsOf(view)[0], 0);
+  near(lagsOf(view)[1], 60, "the earlier event's lag");
+  near(view.summary.lagWorst, 60, "the worst lag");
+  ok("client: a faster event corrects the lags already taken, and none is negative");
+
   await sleep(450);
   // Five events made 100 ms apart reach the client in one piece, as a proxy that buffers would deliver them.
   const now = server();
-  stream.send([11, 12, 13, 14, 15].map((seq) => tick("e", seq, now - (15 - seq) * 100)).join(""));
+  stream.send([13, 14, 15, 16, 17].map((seq) => tick("e", seq, now - (17 - seq) * 100)).join(""));
   await sleep(150);
-  stream.send(tick("e", 16, server()));
-  await until(() => client.view().summary.live === 6, 1000, "six scripted events");
+  stream.send(tick("e", 18, server()));
+  await until(() => client.view().summary.live === 8, 1000, "eight scripted events");
 
-  let view = client.view();
-  assert.equal(view.state, "open");
-  assert.ok(Math.abs(view.clockOffset - 5000) < 40, `clock offset ${view.clockOffset}`);
-  assert.deepEqual(view.rows.map((row) => [row.seq, row.burst]), [[16, false], [15, true], [14, true], [13, true], [12, true], [11, false]]);
+  view = client.view();
+  assert.deepEqual(
+    view.rows.map((row) => [row.seq, row.burst]),
+    [[18, false], [17, true], [16, true], [15, true], [14, true], [13, false], [12, false], [11, false]],
+  );
   assert.equal(view.summary.burstEvents, 4);
   assert.equal(view.summary.bursts, 1);
   assert.equal(view.summary.missed, 0);
   ok("client: four of five events delivered in one piece are marked as one burst");
 
-  // The lags are 400, 300, 200, 100, 0 and 0 ms, whatever the clocks say.
-  assert.ok(Math.abs(view.summary.lagWorst - 400) < 40, `worst lag ${view.summary.lagWorst}`);
-  assert.ok(Math.abs(view.summary.lagMedian - 100) < 40, `median lag ${view.summary.lagMedian}`);
-  assert.ok(view.summary.longestGapMs >= 140 && view.summary.longestGapMs < 400, `longest gap ${view.summary.longestGapMs}`);
+  // The lags are 0, 0, 0, 60, 100, 200, 300 and 400 ms, whatever the clocks say.
+  assert.ok(lagsOf(view).every((lag) => lag >= 0), `lags ${lagsOf(view).join(", ")}`);
+  near(view.summary.lagWorst, 400, "the worst lag");
+  near(view.summary.lagMedian, 60, "the median lag");
+  assert.ok(view.summary.longestGapMs >= 400 && view.summary.longestGapMs < 700, `longest gap ${view.summary.longestGapMs}`);
   ok(`client: lag is corrected for a clock 5 s ahead (median ${Math.round(view.summary.lagMedian)} ms, worst ${Math.round(view.summary.lagWorst)} ms)`);
 
-  stream.send(tick("e", 19, server()));
-  await until(() => client.view().summary.live === 7, 1000, "the event after the gap");
+  stream.send(tick("e", 21, server()));
+  await until(() => client.view().summary.live === 9, 1000, "the event after the gap");
   view = client.view();
   assert.equal(view.summary.missed, 2);
   assert.equal(view.rows[0].gap, 2);
-  assert.match(view.log[0].text, /Events 17 to 18 never arrived/);
+  assert.match(view.log[0].text, /Events 19 to 20 never arrived/);
   ok("client: a gap in the sequence numbers is counted and logged");
 
   stream.end();
@@ -412,6 +438,14 @@ async function checkAgainst(server) {
   const reports = [];
   const client = createEventClient({ fetch: net.fetch, onReport: (name, data) => reports.push({ name, ...data }) });
   const named = (name) => reports.filter((report) => report.name === name);
+  let resumes = 0;
+  const nextResumed = async (what) => {
+    await until(() => named("resumed").length > resumes, 15000, what);
+    resumes += 1;
+    assert.equal(named("resumed").length, resumes, `more than one resume was reported for ${what}`);
+    return named("resumed")[resumes - 1];
+  };
+  const latestLog = (start) => client.view().log.find((entry) => entry.text.startsWith(start)).text;
   const moreLive = async (count, what) => {
     const from = client.view().summary.live;
     await until(() => client.view().summary.live >= from + count, 5000 + count * server.eventMs, what);
@@ -430,7 +464,9 @@ async function checkAgainst(server) {
     const first = named("connected")[0];
     assert.equal(first.lastEventId, null);
     assert.ok(first.headersMs >= 0 && first.firstByteMs >= first.headersMs, JSON.stringify(first));
-    assert.ok(Math.abs(view.summary.lagMedian) < 100, `median lag ${view.summary.lagMedian}`);
+    // The fastest event defines zero, so no lag is negative, and on one machine none is large.
+    assert.ok(view.rows.every((row) => row.arrivedAt + view.clockOffset - row.sentAt >= 0), "a lag is negative");
+    assert.ok(view.summary.lagMedian >= 0 && view.summary.lagMedian < 100, `median lag ${view.summary.lagMedian}`);
     assert.equal(view.summary.missed, 0);
     assert.match(view.lastEventId, /^[0-9a-f]{8}\.[0-9]+$/);
     assertUnbroken(view.rows, "first connection");
@@ -440,8 +476,8 @@ async function checkAgainst(server) {
     const idAtDrop = client.view().lastEventId;
     net.drop();
     await until(() => client.view().state === "waiting", 2000, "the retry wait");
-    await until(() => named("resumed").length === 1, 5000, "the resume after the drop");
-    let resumed = named("resumed")[0];
+    let resumed = await nextResumed("the resume after the drop");
+    assert.equal(resumed.cause, "failure");
     assert.equal(net.sent[1]["Last-Event-ID"], idAtDrop);
     assert.equal(resumed.lastEventId, idAtDrop);
     assert.equal(resumed.reset, null);
@@ -456,6 +492,27 @@ async function checkAgainst(server) {
     assertUnbroken(view.rows, "after the drop");
     say(`dropped and resumed with Last-Event-ID: ${resumed.replayed} events replayed in ${resumed.replayMs} ms, nothing missed`);
 
+    // Disconnect, wait for about ten events, Connect. The cursor is kept, so what was made meanwhile is replayed.
+    const idAtDisconnect = client.view().lastEventId;
+    client.disconnect();
+    assert.equal(client.view().state, "closed");
+    await sleep(10 * server.eventMs);
+    client.connect(stream, server.token);
+    resumed = await nextResumed("the resume after Disconnect and Connect");
+    assert.equal(net.sent.at(-1)["Last-Event-ID"], idAtDisconnect);
+    assert.equal(resumed.cause, "connect");
+    assert.equal(resumed.lastEventId, idAtDisconnect);
+    assert.equal(resumed.backgroundSeconds, null);
+    assert.equal(resumed.reset, null);
+    assert.equal(resumed.missed, 0);
+    assert.ok(resumed.replayed >= 6 && resumed.replayed <= 14, `replayed ${resumed.replayed}`);
+    assert.match(latestLog("Reconnected"), /^Reconnected \d+\.\d s after the last event, with Last-Event-ID [0-9a-f]{8}\.\d+\. \d+ events replayed in \d+ ms\. Nothing missed\.$/);
+    await moreLive(3, "events after Disconnect and Connect");
+    view = client.view();
+    assert.equal(view.summary.missed, 0);
+    assertUnbroken(view.rows, "after Disconnect and Connect");
+    say(`Disconnect, a wait of ten events, Connect. The log says: ${latestLog("Reconnected")}`);
+
     // The background, with a stream that goes silent without failing.
     client.background();
     net.freeze();
@@ -463,8 +520,8 @@ async function checkAgainst(server) {
     assert.equal(client.view().state, "open");
     const idInBackground = client.view().lastEventId;
     client.foreground();
-    await until(() => named("resumed").length === 2, 5000, "the resume after the background");
-    resumed = named("resumed")[1];
+    resumed = await nextResumed("the resume after the background");
+    assert.equal(resumed.cause, "background");
     assert.equal(net.sent.at(-1)["Last-Event-ID"], idInBackground);
     assert.equal(resumed.oldStream, "open");
     assert.equal(resumed.oldStreamEvents, 0);
@@ -475,23 +532,29 @@ async function checkAgainst(server) {
     assert.equal(resumed.reset, null);
     await moreLive(3, "events after the background");
     assertUnbroken(client.view().rows, "after the background");
-    assert.match(client.view().log.find((entry) => entry.text.startsWith("Back after")).text, /^Back after \d+\.\d s\. \d+ events replayed in \d+ ms\. Nothing missed\.$/);
+    assert.match(
+      latestLog("Back after"),
+      /^Back after \d+\.\d s\. The old stream was still open and delivered nothing\. Reconnected with Last-Event-ID [0-9a-f]{8}\.\d+\. \d+ events replayed in \d+ ms\. Nothing missed\.$/,
+    );
     say(`background with a silent stream: back after ${resumed.backgroundSeconds.toFixed(1)} s, ${resumed.replayed} events replayed, nothing missed`);
 
     // The background, with a stream that keeps delivering.
     client.background();
     await moreBackground(client, 3, server);
     client.foreground();
-    await until(() => named("resumed").length === 3, 5000, "the resume after the second background");
-    resumed = named("resumed")[2];
+    resumed = await nextResumed("the resume after the second background");
     assert.ok(resumed.oldStreamEvents >= 3);
+    assert.match(
+      latestLog("Back after"),
+      /^Back after \d+\.\d s\. The old stream was still open and delivered \d+ events, with a longest silence of \d+\.\d s\. Reconnected with Last-Event-ID [0-9a-f]{8}\.\d+\. \d+ events? replayed( in \d+ ms)?\. Nothing missed\.$/,
+    );
     assert.equal(resumed.missed, 0);
     await moreLive(3, "events after the second background");
     view = client.view();
     assert.equal(view.summary.missed, 0);
     assert.equal(view.summary.resets, 0);
     assertUnbroken(view.rows, "after the second background");
-    say(`background with a working stream: ${resumed.oldStreamEvents} events arrived meanwhile, ${resumed.replayed} replayed, nothing missed`);
+    say(`background with a working stream. The log says: ${latestLog("Back after")}`);
 
     // Away for longer than the server keeps events.
     client.background();
@@ -502,8 +565,8 @@ async function checkAgainst(server) {
       if (Date.now() > end) throw new Error("The server did not make enough events within 30 s.");
     }
     client.foreground();
-    await until(() => named("resumed").length === 4, 5000, "the resume after the long background");
-    resumed = named("resumed")[3];
+    resumed = await nextResumed("the resume after the long background");
+    assert.equal(resumed.cause, "background");
     assert.equal(resumed.reset, "expired");
     assert.ok(resumed.missed > server.keep, `lost ${resumed.missed}`);
     await moreLive(3, "events after the expired cursor");
@@ -517,8 +580,8 @@ async function checkAgainst(server) {
     await server.stop();
     await until(() => client.view().state === "waiting", 5000, "the retry wait after the server stopped");
     await server.start();
-    await until(() => named("resumed").length === 5, 15000, "the resume after the restart");
-    resumed = named("resumed")[4];
+    resumed = await nextResumed("the resume after the restart");
+    assert.equal(resumed.cause, "failure");
     assert.equal(net.sent.at(-1)["Last-Event-ID"], before.lastEventId);
     assert.equal(resumed.reset, "epoch");
     assert.equal(resumed.missed, null);

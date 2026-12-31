@@ -4,13 +4,26 @@
  * The UI thread's counter is a Reanimated frame callback. It decides by itself when a scroll starts and ends, from the
  * scroll offset Reanimated delivers on the UI thread, so its numbers do not depend on events reaching a busy
  * JavaScript thread. A scroll starts on the first frame the content moves and ends once it has been still for
- * IDLE_FRAMES frames, which covers a drag and the glide after it. The JavaScript thread's counter is a
- * requestAnimationFrame loop that does the same with the scroll events JavaScript receives.
+ * IDLE_FRAMES frames, which covers a drag and the glide after it.
+ *
+ * The JavaScript thread is measured by asking it: on every frame of a scroll the UI thread sends it one message, and
+ * JavaScript notes when it got round to each. A gap between answers is time in which JavaScript could not respond to
+ * anything. The message takes the same road as a touch or a scroll event: an immediate task in React Native's
+ * scheduler.
+ *
+ * `requestAnimationFrame` is the wrong probe, and so is any timer. In React Native 0.88 on iOS all three kinds of
+ * timer are fired by one display link that sits on the JavaScript thread's own run loop (RCTInstance.mm, "DisplayLink
+ * is used to call timer callbacks"). The scheduler runs its tasks in a loop that does not go back to the run loop
+ * while any task is waiting (RuntimeScheduler_Modern.cpp, `runEventLoop`). During a fast scroll there is always a
+ * scroll event or a render waiting, so no timer fires at all, although JavaScript finishes a task every few tens of
+ * milliseconds. In the Simulator a six-second scroll ran one to four animation frame callbacks, and the first full
+ * pass showed one gap of 47 seconds. Those gaps are still reported, as `raf`, because they are how late a
+ * `setTimeout` or an animation driven from JavaScript would be in the real app.
  */
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import { scrollTo, useAnimatedRef, useFrameCallback, useScrollOffset, useSharedValue, type AnimatedRef, type FrameInfo } from "react-native-reanimated";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { scrollTo, useAnimatedRef, useDerivedValue, useFrameCallback, useScrollOffset, useSharedValue, type AnimatedRef, type FrameInfo } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import { summariseGaps, type FrameSummary } from "./frames.ts";
+import { summariseAnswers, summariseGaps, type FrameSummary } from "./frames.ts";
 
 /** Frames without movement that end a scroll. Frames and not milliseconds, so a stalled thread cannot end its own scroll early. */
 const IDLE_FRAMES = 12;
@@ -43,10 +56,11 @@ export type UiScroll = {
 
 export type ScrollRecord = {
   readonly scripted: boolean;
-  /** Null when the UI thread's counter reported nothing for this scroll. */
-  readonly ui: UiScroll | null;
-  /** Null when no scroll event reached JavaScript. Judged against the UI thread's frame interval when there is one. */
+  readonly ui: UiScroll;
+  /** How JavaScript answered the UI thread's message of each frame, judged against the UI thread's frame interval. */
   readonly js: FrameSummary | null;
+  /** The gaps between `requestAnimationFrame` callbacks over the same time. See the note at the top of this file. */
+  readonly raf: FrameSummary | null;
 };
 
 const NONE = 0;
@@ -54,7 +68,14 @@ const NONE = 0;
 const DRIVE = 1;
 /** JavaScript moves the list and the frame callback only counts. */
 const WATCH = 2;
-type Command = { readonly id: number; readonly mode: number; readonly speed: number; readonly stop: boolean };
+type Command = {
+  readonly id: number;
+  readonly mode: number;
+  readonly speed: number;
+  /** The offset at which a driven scroll is finished. Past the end of the content means "to the end". */
+  readonly until: number;
+  readonly stop: boolean;
+};
 
 type UiState = {
   active: boolean;
@@ -84,80 +105,123 @@ const initialUi: UiState = {
   peak: 0, sampleY: [], sampleT: [], blankMs: 0, blankMax: 0, drawnKnown: false, scriptY: 0, endMs: 0,
 };
 
-type JsSession = { gaps: number[]; eventGaps: number; idle: number; held: boolean };
+type JsSession = {
+  /** When JavaScript answered each of the UI thread's messages. The first entry is when the session began. */
+  answers: number[];
+  /** `answers.length` at the last message sent from a frame on which the content moved. */
+  movedAnswers: number;
+  rafGaps: number[];
+  lastRaf: number;
+};
+
+const newSession = (): JsSession => ({ answers: [performance.now()], movedAnswers: 1, rafGaps: [], lastRaf: 0 });
 
 export type ScrollMeters = {
   /** Give this the list's native scroll view. Reanimated reads the offset from it and scrolls it. */
   readonly scrollRef: AnimatedRef;
-  /** Call for every scroll event JavaScript receives. */
-  noteScroll(): void;
   setDrawn(drawn: Drawn): void;
   /**
    * Record one scripted scroll on both threads. With a speed, the UI thread also scrolls the list down at that many
-   * points a second and finishes by itself at the end of the content. With null, JavaScript scrolls the list and calls
-   * `stop` when it is done. `stop` also ends a driven scroll early.
+   * points a second and finishes by itself at `until` or at the end of the content. With null, JavaScript scrolls the
+   * list and calls `stop` when it is done. `stop` also ends a driven scroll early. `done` gives null when the list
+   * was unmounted before the scroll finished.
    */
-  script(speed: number | null): { readonly done: Promise<ScrollRecord>; stop(): void };
+  script(speed: number | null, until?: number): { readonly done: Promise<ScrollRecord | null>; stop(): void };
   /** While quiet, scrolls are not reported. The scripted test's jumps are timed another way. */
   setQuiet(quiet: boolean): void;
 };
 
+/**
+ * The JavaScript side of the meters: what the UI thread's messages are answered with, and the state they keep.
+ *
+ * It is made out here and not inside the hook for a reason found in a heap snapshot. The UI thread keeps the three
+ * functions it sends messages to until its own engine next collects garbage, and that engine allocates so little that
+ * it rarely does. A function keeps the scope it was made in, and in a debug build Hermes keeps every local of that
+ * scope, used or not. Made inside the hook, the three functions kept the caller's callback, the list component behind
+ * it and the whole diff: each load of the diff added 6.7 MB that was never freed. Made here they can reach nothing but
+ * this object, and `onRecord` is taken out of it when the list goes.
+ */
+type Receiver = {
+  quiet: boolean;
+  commandId: number;
+  session: JsSession | null;
+  scripted: ((record: ScrollRecord | null) => void) | null;
+  onRecord: ((record: ScrollRecord) => void) | null;
+  /** The UI thread's message for a frame on which the content moved. */
+  readonly onMovedFrame: () => void;
+  /** The same for a frame on which it stood still. It is answered too, so a pause in the scroll is not read as JavaScript being busy. */
+  readonly onStillFrame: () => void;
+  readonly onUiScroll: (result: UiScroll) => void;
+};
+
+function makeReceiver(): Receiver {
+  const local: Receiver = {
+    quiet: false,
+    commandId: 0,
+    session: null,
+    scripted: null,
+    onRecord: null,
+    onMovedFrame() {
+      if (local.session === null) {
+        if (local.quiet) return;
+        local.session = newSession();
+        return;
+      }
+      local.session.answers.push(performance.now());
+      local.session.movedAnswers = local.session.answers.length;
+    },
+    onStillFrame() {
+      local.session?.answers.push(performance.now());
+    },
+    onUiScroll(result) {
+      // A scroll the user made can end just as a scripted one starts. Its late result must not take the script's session.
+      if (!result.scripted && local.scripted !== null) return;
+      const session = local.session;
+      local.session = null;
+      const interval = result.frames.medianMs;
+      const record: ScrollRecord = {
+        scripted: result.scripted,
+        ui: result,
+        js: session ? summariseAnswers(session.answers.slice(0, session.movedAnswers), interval) : null,
+        raf: session && session.rafGaps.length > 0 ? summariseGaps(session.rafGaps, interval) : null,
+      };
+      if (result.scripted) local.scripted?.(record);
+      else if (!local.quiet) local.onRecord?.(record);
+    },
+  };
+  return local;
+}
+
 export function useScrollMeters(onRecord: (record: ScrollRecord) => void): ScrollMeters {
+  // Reanimated 4.7.1 runs its mappers after every event a worklet handles (`registerEventHandler` in its core.ts).
+  // While the app has never made a mapper there is nothing to run, and the handler asks for an animation frame on
+  // every frame until there is. This spike makes none, so each scroll event left one such request repeating for good:
+  // after one six-second scroll the UI thread ran about 1,080 of them a frame, and after a few scroll tests it was
+  // busy all the time and dropped a quarter of its frames. A derived value is a mapper. This one is of no use in
+  // itself. It gives the handlers something to run, and they stop asking.
+  useDerivedValue(() => 0, []);
   const scrollRef = useAnimatedRef();
   const scrollY = useScrollOffset(scrollRef);
   const drawn = useSharedValue<Drawn>({ known: false, top: 0, bottom: 0, max: 0, viewport: 0 });
-  const command = useSharedValue<Command>({ id: 0, mode: NONE, speed: 0, stop: false });
+  const command = useSharedValue<Command>({ id: 0, mode: NONE, speed: 0, until: 0, stop: false });
   // Only the frame callback touches this, on the UI thread, where `.value` is the object itself and can be changed in
   // place. JavaScript never reads it: results come back through `scheduleOnRN`.
   const ui = useSharedValue<UiState>(initialUi);
 
-  const onRecordRef = useRef(onRecord);
-  onRecordRef.current = onRecord;
-  const local = useRef({
-    quiet: false,
-    commandId: 0,
-    lastFrame: 0,
-    session: null as JsSession | null,
-    pendingUi: null as UiScroll | null,
-    pendingJs: null as number[] | null,
-    flushTimer: null as ReturnType<typeof setTimeout> | null,
-    scripted: null as ((ui: UiScroll) => void) | null,
-  }).current;
-
-  /** Close the JavaScript thread's session and return its gaps, up to the frame after the last scroll event. */
-  const endJs = useCallback((): number[] | null => {
-    const session = local.session;
+  const [local] = useState(makeReceiver);
+  const { onMovedFrame, onStillFrame, onUiScroll } = local;
+  // Set in an effect and taken away when the list goes, so a list that has been replaced is not kept by its meters.
+  useEffect(() => {
+    local.onRecord = onRecord;
+    return () => {
+      local.onRecord = null;
+    };
+  }, [local, onRecord]);
+  useEffect(() => () => {
     local.session = null;
-    return session ? session.gaps.slice(0, Math.min(session.eventGaps, session.gaps.length)) : null;
+    local.scripted?.(null);
+    local.scripted = null;
   }, [local]);
-
-  const flush = useCallback(() => {
-    if (local.flushTimer !== null) clearTimeout(local.flushTimer);
-    local.flushTimer = null;
-    const uiPart = local.pendingUi;
-    const jsGaps = local.pendingJs;
-    local.pendingUi = null;
-    local.pendingJs = null;
-    if (local.quiet || (uiPart === null && jsGaps === null)) return;
-    const js = jsGaps !== null && jsGaps.length > 0 ? summariseGaps(jsGaps, uiPart?.frames.medianMs) : null;
-    onRecordRef.current({ scripted: false, ui: uiPart, js });
-  }, [local]);
-
-  // The two threads end a scroll within a few frames of each other. Whichever reports first waits for the other, and
-  // is reported alone if the other never comes, which is itself a finding.
-  const offer = useCallback(() => {
-    if (local.pendingUi !== null && local.pendingJs !== null) flush();
-    else if (local.flushTimer === null) local.flushTimer = setTimeout(flush, 1500);
-  }, [flush, local]);
-
-  const onUiScroll = useCallback((result: UiScroll) => {
-    if (result.scripted) {
-      local.scripted?.(result);
-      return;
-    }
-    local.pendingUi = result;
-    offer();
-  }, [local, offer]);
 
   useEffect(() => {
     let handle = 0;
@@ -165,22 +229,14 @@ export function useScrollMeters(onRecord: (record: ScrollRecord) => void): Scrol
       const at = performance.now();
       const session = local.session;
       if (session !== null) {
-        if (local.lastFrame > 0) session.gaps.push(at - local.lastFrame);
-        session.idle += 1;
-        if (!session.held && session.idle > IDLE_FRAMES) {
-          local.pendingJs = endJs() ?? [];
-          offer();
-        }
+        if (session.lastRaf > 0) session.rafGaps.push(at - session.lastRaf);
+        session.lastRaf = at;
       }
-      local.lastFrame = at;
       handle = requestAnimationFrame(tick);
     };
     handle = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(handle);
-      if (local.flushTimer !== null) clearTimeout(local.flushTimer);
-    };
-  }, [endJs, local, offer]);
+    return () => cancelAnimationFrame(handle);
+  }, [local]);
 
   const onFrame = useCallback((info: FrameInfo) => {
     "worklet";
@@ -230,6 +286,7 @@ export function useScrollMeters(onRecord: (record: ScrollRecord) => void): Scrol
         s.blankMs = 0;
         s.blankMax = 0;
         s.drawnKnown = false;
+        scheduleOnRN(onMovedFrame);
       }
       s.lastY = y;
       return;
@@ -246,8 +303,10 @@ export function useScrollMeters(onRecord: (record: ScrollRecord) => void): Scrol
       s.distance += Math.abs(y - s.lastY);
     }
 
+    let arrived = false;
     if (s.mode === DRIVE) {
-      const next = Math.min(s.scriptY + (order.speed * dt) / 1000, have.max);
+      const end = Math.min(have.max, order.until);
+      const next = Math.min(s.scriptY + (order.speed * dt) / 1000, end);
       if (next > s.scriptY) {
         s.scriptY = next;
         s.endMs = 0;
@@ -256,6 +315,8 @@ export function useScrollMeters(onRecord: (record: ScrollRecord) => void): Scrol
       } else {
         s.endMs += dt;
       }
+      // An offset short of the end of the content is reached for good. The end of the content can still move.
+      arrived = s.scriptY >= order.until;
     }
 
     if (advanced) {
@@ -264,6 +325,7 @@ export function useScrollMeters(onRecord: (record: ScrollRecord) => void): Scrol
     } else {
       s.idle += 1;
     }
+    scheduleOnRN(advanced ? onMovedFrame : onStillFrame);
 
     // Speed over the last four frames. One frame can hold two scroll events or none, so a single gap is too noisy.
     s.sampleY.push(y);
@@ -293,7 +355,7 @@ export function useScrollMeters(onRecord: (record: ScrollRecord) => void): Scrol
     }
 
     const scripted = s.held;
-    const finished = scripted ? order.stop || (s.mode === DRIVE && s.endMs >= END_MS) : s.idle >= IDLE_FRAMES;
+    const finished = scripted ? order.stop || arrived || (s.mode === DRIVE && s.endMs >= END_MS) : s.idle >= IDLE_FRAMES;
     if (finished) {
       const result: UiScroll = {
         scripted,
@@ -311,50 +373,36 @@ export function useScrollMeters(onRecord: (record: ScrollRecord) => void): Scrol
       scheduleOnRN(onUiScroll, result);
     }
     s.lastY = y;
-  }, [command, drawn, onUiScroll, scrollRef, scrollY, ui]);
+  }, [command, drawn, onMovedFrame, onStillFrame, onUiScroll, scrollRef, scrollY, ui]);
   useFrameCallback(onFrame);
 
   return useMemo<ScrollMeters>(() => ({
     scrollRef,
-    noteScroll() {
-      if (local.session === null) {
-        if (local.quiet) return;
-        local.session = { gaps: [], eventGaps: 0, idle: 0, held: false };
-      }
-      local.session.idle = 0;
-      // The gap that ends at the next frame belongs to the scroll too: this event arrived during it.
-      local.session.eventGaps = local.session.gaps.length + 1;
-    },
     setDrawn(next) {
       drawn.value = next;
     },
-    script(speed) {
-      local.session = { gaps: [], eventGaps: 0, idle: 0, held: true };
+    script(speed, until = Number.MAX_SAFE_INTEGER) {
+      local.session = newSession();
       local.commandId += 1;
       const id = local.commandId;
-      command.value = { id, mode: speed === null ? WATCH : DRIVE, speed: speed ?? 0, stop: false };
-      const done = new Promise<ScrollRecord>((resolve) => {
-        local.scripted = (uiPart) => {
+      command.value = { id, mode: speed === null ? WATCH : DRIVE, speed: speed ?? 0, until, stop: false };
+      const done = new Promise<ScrollRecord | null>((resolve) => {
+        local.scripted = (record) => {
           local.scripted = null;
-          const gaps = endJs() ?? [];
-          resolve({ scripted: true, ui: uiPart, js: gaps.length > 0 ? summariseGaps(gaps, uiPart.frames.medianMs) : null });
+          resolve(record);
         };
       });
       return {
         done,
         // The same order with `stop` set. The frame callback sees it on its next frame and reports what it has.
         stop() {
-          command.value = { id, mode: NONE, speed: 0, stop: true };
+          command.value = { id, mode: NONE, speed: 0, until: 0, stop: true };
         },
       };
     },
     setQuiet(quiet) {
       local.quiet = quiet;
-      if (quiet) {
-        local.pendingUi = null;
-        local.pendingJs = null;
-        if (local.session !== null && !local.session.held) local.session = null;
-      }
+      if (quiet) local.session = null;
     },
-  }), [command, drawn, endJs, local, scrollRef]);
+  }), [command, drawn, local, scrollRef]);
 }

@@ -63,3 +63,22 @@ export function summariseGaps(gaps: readonly number[], intervalMs?: number): Fra
     totalMs: round(total),
   };
 }
+
+/**
+ * Frames from the times at which a thread answered a message sent to it once a display frame. After the thread has
+ * been busy, the messages that queued up are all answered at once. Answers closer together than half a frame are
+ * therefore one frame, and the time the thread was busy shows as one long gap.
+ */
+export function summariseAnswers(times: readonly number[], intervalMs: number): FrameSummary {
+  const least = intervalMs > 0 ? intervalMs / 2 : 4;
+  const gaps: number[] = [];
+  let last = times[0] ?? 0;
+  for (let i = 1; i < times.length; i++) {
+    const gap = (times[i] ?? last) - last;
+    if (gap >= least) {
+      gaps.push(gap);
+      last += gap;
+    }
+  }
+  return summariseGaps(gaps, intervalMs);
+}
