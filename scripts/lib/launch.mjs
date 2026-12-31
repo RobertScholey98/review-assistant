@@ -45,6 +45,11 @@ export const HOST_STOP_MS = HOST_CLOSE_MS + 10_000;
 /** More than the longest `stopHost` takes: one look, the wait for the process, then both signals. */
 const EXIT_STOP_MS = HEALTH_MS + HOST_STOP_MS + 2 * KILL_WAIT_MS + 2000;
 const STDERR_TAIL = 4000;
+/**
+ * Preloaded into every app a script starts from a checkout. It keeps the app's questions off the screen, where nobody
+ * is there to answer them and Playwright can neither see nor click them, and notes each one in the run's folder.
+ */
+const UNATTENDED = join(root, "scripts", "lib", "unattendedApp.cjs");
 
 /** The promise's value, or undefined once `ms` have passed. It leaves no timer behind to keep the script alive. */
 function within(promise, ms) {
@@ -414,7 +419,9 @@ export function stopAtExit(home) {
 export async function launchApp(env, { packaged = process.env.REVIEW_PACKAGED, app = root, ...options } = {}) {
   // Loaded here, so a script that never opens a window never loads Playwright.
   const { _electron } = await import("playwright");
-  return _electron.launch({ ...(packaged ? { executablePath: packaged } : { args: [app] }), env, colorScheme: null, timeout: 30000, ...options });
+  // Electron's own command line preloads a module given with -r, before the app's main script. A packaged app takes no
+  // such argument, so its questions still reach the screen. A script that gives `args` replaces these.
+  return _electron.launch({ ...(packaged ? { executablePath: packaged } : { args: ["-r", UNATTENDED, app] }), env, colorScheme: null, timeout: 30000, ...options });
 }
 
 /** Closes the desktop app as a user's quit does, and kills it when it has not gone within `timeoutMs`. The host stays. */
@@ -435,6 +442,18 @@ export async function closeApp(app, { timeoutMs = 8000 } = {}) {
   await within(exit, KILL_WAIT_MS);
 }
 
+/** What the apps that noted in `file` asked or reported: `asked "<message>"` and `showed the error "<text>"`. */
+function asked(file) {
+  let lines;
+  try {
+    lines = readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    // No app of the run noted anything.
+    return [];
+  }
+  return lines.flatMap((line) => (typeof line.asked === "string" ? [`asked "${line.asked}"`] : typeof line.error === "string" ? [`showed the error "${line.error}"`] : []));
+}
+
 /**
  * One script's run: a temporary folder `dir`, the review `home` inside it and the `env` its processes share.
  *
@@ -442,6 +461,8 @@ export async function closeApp(app, { timeoutMs = 8000 } = {}) {
  * - `host(options)` starts the host alone (`startHost`). A script can start it again after stopping or killing it.
  * - `closeApp()` closes every app the run started that is still open and leaves the host, as a user's quit does.
  * - `finish()` closes the apps, stops the host and removes `dir`. Call it in a `finally`. A second call does nothing.
+ *   It fails the script, through its exit code, when an app of the run asked a question or showed an error box.
+ * - `asked()` lists those, for a script that wants to look sooner.
  *
  * A run that ends without `finish()`, through an uncaught error, `process.exit` or a signal, still kills its apps and
  * stops its host on the way out (`stopAtExit`). `KEEP=1` keeps `dir` and prints where it is.
@@ -454,7 +475,10 @@ export function launchRun(prefix, options = {}) {
   const home = typeof options.home === "function" ? options.home(dir) : (options.home ?? join(dir, "home"));
   mkdirSync(home, { recursive: true });
   const extra = typeof options.env === "function" ? options.env({ dir, home }) : options.env;
-  const env = launchEnv(home, { ...(options.idleMs === undefined ? {} : { REVIEW_HOST_IDLE_MS: String(options.idleMs) }), ...extra });
+  // Where scripts/lib/unattendedApp.cjs notes what the run's apps asked. A script that deals with questions itself
+  // names a file of its own for the apps it starts, as scripts/verify/host.mjs does.
+  const notes = join(dir, "app-notes");
+  const env = launchEnv(home, { REVIEW_VERIFY_STARTS: notes, ...(options.idleMs === undefined ? {} : { REVIEW_HOST_IDLE_MS: String(options.idleMs) }), ...extra });
   const apps = [];
   const hosts = [];
   const drop = atExit(() => {
@@ -493,9 +517,19 @@ export function launchRun(prefix, options = {}) {
         }),
       );
     },
+    /** What the run's apps put to a user who was not there, as phrases: each question and each error box. */
+    asked() {
+      return asked(notes);
+    },
     finish() {
       finished ??= (async () => {
         await run.closeApp();
+        // An app that asks as it is quit waits for an answer until it is killed, and a user would have been stopped
+        // there. So the run fails, whatever else it showed.
+        for (const what of run.asked()) {
+          console.error(`${prefix}: the app ${what}, with nobody there to answer`);
+          process.exitCode = 1;
+        }
         // Each host the run started first, which also ends one that stopped answering. Then whatever else serves the
         // home, which is a host the app or a `review` command started.
         for (const host of hosts.splice(0)) await host.stop();
