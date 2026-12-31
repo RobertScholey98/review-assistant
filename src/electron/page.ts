@@ -114,7 +114,8 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     void feed();
   });
   contents.on("did-navigate-in-page", (_event, at, isMainFrame) => {
-    if (isMainFrame && !read(at)?.hash.startsWith("#ui=")) taken = true;
+    // Only a page with a script moves by itself, so one given up a moment too soon is not down after all.
+    if (isMainFrame && bare(at) === home && !read(at)?.hash.startsWith("#ui=")) [taken, down] = [true, false];
   });
   contents.on("did-finish-load", check);
   contents.on("render-process-gone", (_event, details) => {
@@ -158,8 +159,10 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     async show(next, running) {
       const at = new URL(next.url);
       if (address === null || down) {
+        // The load that is under way goes on. A host seen again every second would otherwise start it over each time.
+        const under = address?.url === next.url && contents.isLoadingMainFrame();
         take(next, at, running);
-        return load();
+        return under ? undefined : load();
       }
       if (at.origin === origin) {
         // First, because the page can save to this host only with its token.

@@ -166,13 +166,15 @@ export async function keepHost(o: {
     // another would fail. A closing one has let go of its port first, so from the moment the events end nothing is sent
     // until the same host answers.
     for (;;) {
+      const opened = Date.now();
       if (there && running(pid) && await o.read(address)) closedSince = null;
       else closedSince ??= Date.now();
       o.lost();
       if (!running(pid) || (closedSince !== null && Date.now() - closedSince >= GIVE_UP_MS)) break;
+      // The pause comes before the look, so the events are followed again as soon as the page may send.
+      await wait(Math.max(0, opened + REOPEN_MS - Date.now()));
       there = await o.there(outcome.host);
       if (there) await o.show(address, () => running(pid));
-      await wait(REOPEN_MS);
     }
     brief = Date.now() - began < BRIEF_MS ? brief + 1 : 0;
     if (brief < BRIEF_LIVES) continue;

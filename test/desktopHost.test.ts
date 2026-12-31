@@ -458,6 +458,26 @@ describe("keeping the windows on a host", () => {
     expect(o.there).not.toHaveBeenCalled();
   });
 
+  it("follows the events again as soon as it has seen the host, so the page is never let to send with nobody watching", async () => {
+    const { o, log } = desk([on(1)]);
+    let end: () => void = () => {};
+    o.read.mockImplementation(() => new Promise(done => { end = () => done(true); }));
+    void keepHost(o);
+    await pass(5000);
+    // One that has lasted is looked for at once. One that ends as soon as it opens is not asked again within the second.
+    end();
+    await pass(0);
+    expect(log).toEqual(["attach", "show:4001", "lost", "show:4001"]);
+    expect(o.read).toHaveBeenCalledTimes(2);
+    end();
+    await pass(999);
+    expect(log.slice(4)).toEqual(["lost"]);
+    expect([o.there.mock.calls.length, o.read.mock.calls.length]).toEqual([1, 2]);
+    await pass(1);
+    expect(log.slice(4)).toEqual(["lost", "show:4001"]);
+    expect(o.read).toHaveBeenCalledTimes(3);
+  });
+
   it("sends nothing from the moment the events end until the same host answers, its token least of all", async () => {
     const { o, log } = desk([on(1), on(2)]);
     // As a host that is closing: its port is free, and its process still there.
@@ -466,13 +486,12 @@ describe("keeping the windows on a host", () => {
     void keepHost(o);
     await pass(0);
     expect(log).toEqual(["attach", "show:4001", "lost"]);
-    await pass(1999);
+    await pass(2999);
     expect(o.read).toHaveBeenCalledTimes(1);
     expect(log.slice(2).every(line => line === "lost")).toBe(true);
     await pass(1);
     expect(log.at(-1)).toBe("show:4001");
     expect(o.there).toHaveBeenLastCalledWith((on(1) as { host: unknown }).host);
-    await pass(1000);
     expect(o.read).toHaveBeenCalledTimes(2);
     expect(o.attach).toHaveBeenCalledTimes(1);
   });

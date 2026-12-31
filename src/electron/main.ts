@@ -289,7 +289,8 @@ async function run(): Promise<void> {
     },
     read: address => followSettings(address, apply),
     lost: () => page?.hold(),
-    there: host => stillThere(home, host.api, client),
+    // A close under way is waited out first, so the answer is not an old one by the time it is used.
+    there: async (host) => { await staying(); return stillThere(home, host.api, client); },
     retry: async (message) => {
       await staying();
       if (window === null) {

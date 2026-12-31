@@ -341,6 +341,42 @@ describe("a page that is lost", () => {
     expect(page.loads).toHaveLength(3);
   });
 
+  it("is not down after all when it takes its token late, so its words are still asked for", async () => {
+    const { page, main } = setup();
+    page.script = false;
+    await main.show(A, there);
+    main.hold();
+    page.arrive();
+    await main.show(A, there);
+    main.hold();
+    await passes(1000);
+    // The page gets to it only now.
+    [page.token, page.url] = ["first", HOME];
+    page.emit("did-navigate-in-page", {}, HOME, true);
+    page.writes = [async () => false];
+    expect(await main.save()).toBe(false);
+    await main.show(A, there);
+    expect(page.loads).toHaveLength(1);
+  });
+
+  it("goes on with a load that is under way when the same host is shown again", async () => {
+    const { page, main } = setup();
+    await main.show(A, there);
+    for (let n = 0; n < 5; n++) {
+      main.hold();
+      await main.show(A, there);
+      await passes(1000);
+    }
+    expect(page.loads).toHaveLength(1);
+    page.arrive();
+    expect(page.token).toBe("first");
+    // Another host's page is another load.
+    const other = setup();
+    await other.main.show(A, there);
+    await other.main.show(host(4100, "second"), there);
+    expect(other.page.loads).toHaveLength(2);
+  });
+
   it("carries on when the same host is shown again after a pause, and is given what it missed", async () => {
     const { page, main } = await shown();
     main.hold();
