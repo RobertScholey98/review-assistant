@@ -343,6 +343,7 @@ export class Reviews {
       service.#asks.reopen();
       service.#learn.reopen();
       service.#ctx.track(service.#source.sweep().catch((e: unknown) => ctx.log(`old source copies weren't cleared: ${reason(e)}`)), true);
+      service.#ctx.track(service.#ctx.pins.sweep(), true);
       return service;
     } catch (e) {
       // The caller never gets the service, so nothing else could close the store. Its own failure is the one to tell of.

@@ -260,7 +260,8 @@ export class ReviewActions {
   /**
    * Deletes a settled review for good: every row it has, then each image its words named that no other review's words
    * name, as a row and as a file. It waits its turn behind the user's actions on the review, so a settle sent just before it
-   * counts. Git and T3 are never touched, and the review's project stays.
+   * counts. T3 is never touched, and the review's project stays. In git only the review's pins go: their removal starts
+   * here and ends after the answer, and a repository that can't be written now is tried again at the next start.
    */
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>> {
     return this.#ctx.inTurn(id, async () => {
@@ -279,6 +280,7 @@ export class ReviewActions {
         return gone;
       });
       for (const hash of unused) this.#host.blobs.removeFile(hash, id);
+      this.#ctx.track(this.#ctx.pins.release(), true);
       this.#reads.forget(id);
       this.#ctx.invalidateRead(id);
       this.#ctx.emit({ kind: "reviews" });
