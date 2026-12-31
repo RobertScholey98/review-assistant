@@ -121,6 +121,26 @@ function writeHeaders(path: string, body: unknown): Result<Record<string, string
   }
 }
 
+/**
+ * Why `review host stop` and `review host start` are closed to a writer, as the failure to print, or null outside a
+ * writer's session. revdoc gives a writer's session REVIEW_MANAGED, and REVIEW_WRITER_TOKEN where its run has a grant.
+ * Either one, set to anything but nothing, marks the session as a writer's.
+ *
+ * Every other command that changes something goes through writeHeaders, which holds a writer to what its run was
+ * granted. A stop does not. It is signed with the home's key and not with the run's grant, so the server cannot tell a
+ * writer's stop from the user's, and nothing else would hold a writer to its own run: one writer could stop the host
+ * under every review and every other writer. When the host runs is for the person running revdoc to decide, so start
+ * is closed along with stop.
+ *
+ * This keeps a writer that follows its instructions from stopping everyone's work by accident or by a careless
+ * command. It is not a wall. The home's key is a file that any program on the machine can read, so a program that means
+ * to stop the host can sign a shutdown itself.
+ */
+function closedToWriter(action: "start" | "stop"): Failure | null {
+  if (!process.env.REVIEW_MANAGED && !process.env.REVIEW_WRITER_TOKEN) return null;
+  return { code: "invalid_action", message: `A writer can't ${action} revdoc's host. Only the person running revdoc can.` };
+}
+
 async function call<T>({ method, path, body }: RequestFor<"agent", T>): Promise<Result<T>> {
   const api = await connect();
   if ("code" in api) return { ok: false, error: api };
@@ -651,6 +671,9 @@ const COMMANDS: Record<string, Command> = {
       if (action !== "status" && action !== "start" && action !== "stop") return failed(usage(`review host takes status, start or stop, not "${action}"`));
       const force = flags.force === true;
       if (force && action !== "stop") return failed(usage("--force only applies to review host stop"));
+      // A writer is refused before the command looks for a host, so it asks no server anything, starts nothing and signs nothing.
+      const closed = action === "status" ? null : closedToWriter(action);
+      if (closed !== null) return failed(closed);
       // Every action looks before it starts anything, so status and stop never start a host only to report or stop it.
       const found = await connect(false);
       if ("code" in found && found.code !== "not_found") return failed(found);
