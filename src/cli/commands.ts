@@ -1,16 +1,16 @@
 import { localSignature } from "../server/authoring";
 import { agent } from "../core/http/agent";
 import type { RequestFor } from "../core/http/route";
-import { connectHost, hostHealth, openDesktop, stopHost } from "../server/hostClient";
+import { connectHost, hostClosing, hostHealth, openDesktop, stopHost } from "../server/hostClient";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { REPLY_OUTCOMES } from "../core/coordination/types";
 import { HANDOFF_CONTEXT_MAX_BYTES } from "../core/handoff";
 import { readArtifact } from "../core/importArtifact";
-import { reviewHome, configureLaunch, type ApiInfo } from "../server/appData";
+import { reviewHome, configureLaunch, readApi, type ApiInfo } from "../server/appData";
 import { asksForJson, parseCommandArgs, type ArgsSpec, type Flags, type Parsed } from "./args";
-import { commitLines, contextLines, failureLines, hostStartLines, hostStatusLines, hostStopLines, issueLine, plural, replyLines, type HostStatus, type HostStop } from "./lines";
+import { commitLines, contextLines, failureLines, hostStartLines, hostStatusLines, hostStopLines, issueLine, plural, replyLines, type HostRunning, type HostStatus, type HostStop } from "./lines";
 import {
   imageType,
   parseChainN,
@@ -80,9 +80,11 @@ async function connect(start = true): Promise<ApiInfo | Failure> {
 
 /**
  * Opens the desktop window after a command that made a review, when no window is open to show it. The host runs with
- * no window, so a review made from a terminal would otherwise have nobody looking at it. An older app reports no count
- * of windows because it has its own, and REVIEW_APP=headless asks for no window at all. The review already exists by
- * now, so a window that fails to open changes nothing the command says.
+ * no window, so a review made from a terminal would otherwise have nobody looking at it. The window attaches only to a
+ * host, so it is opened only on a server whose api.json says it is one. A server that a program runs inside itself
+ * counts its windows as a host does and reports none, and a window opened on it could show only the message about an
+ * older app. An older app has a window of its own, and REVIEW_APP=headless asks for no window at all. The review
+ * already exists by now, so a window that fails to open changes nothing the command says.
  */
 async function openWindowIfNoneOpen(): Promise<void> {
   if (process.env.REVIEW_APP === "headless") return;
@@ -90,12 +92,12 @@ async function openWindowIfNoneOpen(): Promise<void> {
     const api = await connect();
     if ("code" in api) return;
     const answer = await hostHealth(api);
-    if (answer?.clients === 0) openDesktop(reviewHome(), process.env);
+    if (api.host === true && answer?.clients === 0) openDesktop(reviewHome(), process.env);
   } catch {}
 }
 
 /** What serves the home, as `review host` reports it. It names each field, so the agent token that `api` carries never reaches the output. */
-async function hostStatus(home: string, api: ApiInfo): Promise<Extract<HostStatus, { running: true }>> {
+async function hostStatus(home: string, api: ApiInfo): Promise<HostRunning> {
   const answer = await hostHealth(api);
   return {
     running: true,
@@ -108,6 +110,17 @@ async function hostStatus(home: string, api: ApiInfo): Promise<Extract<HostStatu
     clients: answer?.clients ?? null,
     startedAt: api.startedAt,
   };
+}
+
+/**
+ * The host that is closing on the home, or null when none is. It is asked only once nothing has answered as the home's
+ * server. A host that was told to stop refuses every request while it closes, so to a caller that only asks for its
+ * health it looks the same as no host. It still holds the home until its process has gone, and no other host can
+ * serve the home before then. Calling the home free would be wrong, so the host is named.
+ */
+async function closingHost(home: string): Promise<ApiInfo | null> {
+  const api = readApi(home);
+  return api !== null && (await hostClosing(api)) ? api : null;
 }
 
 function writeHeaders(path: string, body: unknown): Result<Record<string, string>> {
@@ -679,14 +692,18 @@ const COMMANDS: Record<string, Command> = {
       if ("code" in found && found.code !== "not_found") return failed(found);
       const api = "code" in found ? null : found;
       const home = reviewHome();
+      // A start needs no look for a closing host, because connecting waits for one to go before it starts another.
+      const closing = api === null && action !== "start" ? await closingHost(home) : null;
       if (action === "stop") {
-        // Nothing to stop is a success, so stopping twice is harmless.
-        const stopped = api === null ? null : await stopHost(home, api, { force });
+        // The caller wants to know that the host has gone, so one that is already closing is waited for like one that
+        // was just told to stop, and stopHost asks it nothing. Nothing to stop is a success, so stopping twice is harmless.
+        const target = api ?? closing;
+        const stopped = target === null ? null : await stopHost(home, target, { force });
         if (stopped !== null && !stopped.ok) {
           const { error } = stopped;
           return failed(error.code === "invalid_action" && !force ? { ...error, message: `${error.message} Run review host stop --force to stop it anyway.` } : error);
         }
-        const data: HostStop = api === null ? { stopped: false, pid: null } : { stopped: true, pid: api.pid };
+        const data: HostStop = target === null ? { stopped: false, pid: null } : { stopped: true, pid: target.pid };
         return { result: { ok: true, data }, lines: hostStopLines(data) };
       }
       if (action === "start") {
@@ -695,7 +712,7 @@ const COMMANDS: Record<string, Command> = {
         const status = { ...(await hostStatus(home, now)), started: api === null };
         return { result: { ok: true, data: status }, lines: hostStartLines(status) };
       }
-      const status: HostStatus = api === null ? { running: false, home } : await hostStatus(home, api);
+      const status: HostStatus = api !== null ? await hostStatus(home, api) : closing !== null ? { running: false, closing: true, home, pid: closing.pid } : { running: false, home };
       return { result: { ok: true, data: status }, lines: hostStatusLines(status) };
     },
   },
