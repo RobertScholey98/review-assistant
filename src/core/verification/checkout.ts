@@ -3,9 +3,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, realpathSync } from "node:fs";
 import { lstat, readdir, readlink, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { HOST_LOCK_FILE } from "../hostLockFile";
 import type { Revision } from "./types";
 
 const TIMEOUT_MS = 60_000;
@@ -45,11 +44,9 @@ async function contentOf(path: string, depth: number): Promise<string> {
   if (info === null) return "missing";
   if (info.isSymbolicLink()) return `link ${await readlink(path)}`;
   if (info.isFile()) {
-    // A review home may sit in the checkout. Opening its lock file and closing it again would drop the server's lock on
-    // the home. The file is always empty, so its name says all there is to say of it.
-    if (basename(path) === HOST_LOCK_FILE) return "host lock";
     const hash = createHash("sha256");
-    await pipeline(createReadStream(path), hash);
+    // An empty file isn't opened, because it may be the lock of a review home in this checkout: see HOST_LOCK_FILE.
+    if (info.size > 0) await pipeline(createReadStream(path), hash);
     return `${info.mode & 0o111 ? "executable" : "file"} ${hash.digest("hex")}`;
   }
   // Git names a folder only for a submodule, or for a repo of its own that nothing tracks.
