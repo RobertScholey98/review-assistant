@@ -1,7 +1,7 @@
-// What the verify scripts and the demo seed share: a temp home, the built CLI, a headless server whose UI token is
-// read from its stdout, the window's routes as a client, git in a temp repo, pictures made without a dependency, and
-// the window's steps' waits, sizes and selections.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+// What the verify scripts and the demo seed share: a temp folder, the built CLI, the window's routes as a client, git
+// in a temp repo, pictures made without a dependency, and the window's steps' waits, sizes and selections. Starting
+// and stopping the app and its host is in launch.mjs, which imports this file.
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -37,12 +37,6 @@ export function removeQuietly(dir) {
   }
 }
 
-/** The environment every process of a run shares: its own home and no thread of the caller's. */
-export function runEnv(home, extra = {}) {
-  const { T3CODE_THREAD_ID: _thread, T3CODE_CLI_PATH: _cli, ELECTRON_RUN_AS_NODE: _node, ...env } = process.env;
-  return { ...env, REVIEW_HOME: home, REVIEW_APP: "headless", REVIEW_RUNTIME: "private", ...extra };
-}
-
 /** Runs the built `review` CLI, of this checkout or of the checkout `options.app`. */
 export function cli(env, args, options = {}) {
   const app = options.app ?? root;
@@ -59,42 +53,6 @@ export function cliJson(env, args, options) {
   } catch {
     throw new Error(`review ${args.join(" ")} printed no JSON (exit ${out.code}): ${out.stdout}${out.stderr}`);
   }
-}
-
-/**
- * Starts the headless server and resolves once it prints its UI URL, which is the only place the UI token appears. `app`
- * is the checkout whose built server runs, so a walk can run against another commit's build.
- */
-export function startHeadless(env, app = root) {
-  return new Promise((done, reject) => {
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(app, "dist", "server", "headless.js")], { env, stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    const timer = setTimeout(() => reject(new Error(`the headless server printed no URL within 20 s: ${out}${err}`)), 20_000);
-    child.stderr.setEncoding("utf8").on("data", (d) => (err += d));
-    child.stdout.setEncoding("utf8").on("data", (d) => {
-      out += d;
-      const url = /http:\/\/127\.0\.0\.1:(\d+)\/#ui=(\S+)/.exec(out);
-      if (url === null) return;
-      clearTimeout(timer);
-      done({
-        url: url[0],
-        origin: `http://127.0.0.1:${url[1]}`,
-        uiToken: url[2],
-        child,
-        stop: () =>
-          new Promise((stopped) => {
-            if (child.exitCode !== null) return stopped();
-            child.once("exit", () => stopped());
-            child.kill();
-          }),
-      });
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`the headless server exited with ${code}: ${err}`));
-    });
-  });
 }
 
 /** The window's routes, called the way the window calls them. */

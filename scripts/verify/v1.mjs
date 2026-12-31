@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium } from "playwright";
 import { cliPath, commit, git, initRepo, removeQuietly, root as checkout, tempDir, write } from "../lib/harness.mjs";
+import { IDLE_MS } from "../lib/launch.mjs";
 import { privateFixture } from "../lib/privateFixture.mjs";
 
 const dir = tempDir("upgrade-v1-");
@@ -16,10 +17,11 @@ try {
   for (const mode of ["external", "fixture"]) {
     const profile = join(dir, mode);
     mkdirSync(profile);
-    for (const args of [[cliPath, "list", "--json"], [join(checkout, "dist/server/headless.js")]]) {
+    // Both must refuse. If the CLI started a host instead, the host would outlive this script, so it gets a short idle time.
+    for (const args of [[cliPath, "list", "--json"], [join(checkout, "dist/server/host.js")]]) {
       const result = spawnSync(process.execPath, args, {
         encoding: "utf8", timeout: 10_000,
-        env: { ...process.env, REVIEW_APP: "headless", REVIEW_HOME: profile, REVIEW_RUNTIME: mode, REVIEW_FAKE_T3_STATE: join(profile, "state") },
+        env: { ...process.env, REVIEW_APP: "headless", REVIEW_HOME: profile, REVIEW_RUNTIME: mode, REVIEW_FAKE_T3_STATE: join(profile, "state"), REVIEW_HOST_IDLE_MS: String(IDLE_MS) },
       });
       assert.ifError(result.error);
       assert.ok(result.status > 0);

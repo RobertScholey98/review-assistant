@@ -4,10 +4,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { root, startHeadless, uiClient } from "../lib/harness.mjs";
+import { root, uiClient } from "../lib/harness.mjs";
+import { IDLE_MS, closeApp, findHost, launchApp, startHost, stopAtExit, stopHost } from "../lib/launch.mjs";
 
 async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
-  const { _electron: electron } = await import("playwright");
   const build = process.env.REVIEW_PREVIEW_ID ?? (process.argv.includes("--preview") ? "preview" : "");
   if (build) assert.match(build, /^(preview|hc-[0-9a-f]{12})$/);
   const contents = join(root, "release", build, "mac-" + process.arch, "revdoc.app/Contents");
@@ -15,14 +15,28 @@ async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
   if (build) assert.equal(readFileSync(marker, "utf8").trim(), build === "preview" ? "private" : build);
   else assert(!existsSync(marker));
   const { ELECTRON_RUN_AS_NODE, DEVELOPER_DIR, ...env } = childEnv;
-  const app = await electron.launch({ executablePath: join(contents, "MacOS/revdoc"), env, timeout: 30_000 });
+  const folder = "review-assistant-v2" + (build.startsWith("hc-") ? "-" + build : "");
+  const profile = env.REVIEW_HOME ?? join(env.HOME, "Library/Application Support", folder);
+  // The app starts a host that outlives it, so the profile is guarded from before the launch.
+  const release = stopAtExit(profile);
+  let app;
+  let stopped;
   try {
+    app = await launchApp(env, { packaged: join(contents, "MacOS/revdoc"), timeout: 30_000 });
     const page = await app.firstWindow();
     await page.locator("[data-window-start]").first().waitFor();
     await page.locator("[data-projects-open]").waitFor();
-    const folder = "review-assistant-v2" + (build.startsWith("hc-") ? "-" + build : "");
-    const profile = env.REVIEW_HOME ?? join(env.HOME, "Library/Application Support", folder);
     assert.equal(readFileSync(join(profile, "runtime-mode"), "utf8"), "private");
+    // An installed app has no Node to run the host with. It must run it with its own executable, as a second process.
+    const host = await findHost(profile);
+    assert(host, "no server answers /health under the pid in api.json");
+    assert.equal(host.api.host, true);
+    assert(host.api.build);
+    assert.notEqual(host.api.build, "dev", "the package has no dist/build-id");
+    assert.notEqual(host.api.pid, app.process().pid, "the server runs inside the app");
+    // The PATH of this run has a node, so the pid alone does not show which executable the host runs on.
+    const executable = execFileSync("ps", ["-p", String(host.api.pid), "-o", "comm="], { encoding: "utf8" }).trim();
+    assert(executable.startsWith(contents), "the host runs on " + executable);
     const mark = page.locator("[data-mark]").first();
     await mark.evaluate((image) => image.decode());
     const output = execFileSync(process.execPath, [
@@ -45,8 +59,12 @@ async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
     assert(requests.some((request) => request.body.includes(id)));
     console.log(provider, "verified packaged writer and reply in Activity");
   } finally {
-    await app.close();
+    // The app goes first, because an app that loses its host starts another.
+    if (app) await closeApp(app);
+    stopped = await stopHost(profile);
+    release();
   }
+  assert.notEqual(stopped, "none", "the host stopped with the app");
 }
 
 export async function verifyHandoff({ env, repo, home, requests, reply }) {
@@ -70,18 +88,23 @@ export async function verifyHandoff({ env, repo, home, requests, reply }) {
       ...env, ...(!useDefault && { REVIEW_HOME: reviewHome }), REVIEW_PROVIDER: provider,
       REVIEW_MODEL: provider === "codex" ? "gpt-6.1-terra" : "claude-sonnet-5-5", REVIEW_EFFORT: "low",
       T3CODE_THREAD_ID: "a1111111-1111-4444-8888-000000000000",
+      // A run that is killed outright cannot stop its host, so the host leaves after a short time with nothing to do.
+      REVIEW_HOST_IDLE_MS: String(IDLE_MS),
     };
     if (process.argv.includes("--desktop")) {
       await verifyDesktop({ childEnv, work, requests, reply, provider });
       continue;
     }
+    // This run has no window. Without this, `review handoff` would open one on the screen, because the host has no clients.
+    childEnv.REVIEW_APP = "headless";
     const { T3CODE_THREAD_ID, T3CODE_HOME, ...independent } = childEnv;
-    const server = await startHeadless(independent);
+    const release = stopAtExit(reviewHome);
     const command = (...args) => execFileSync(process.execPath, [join(root, "bin/review.mjs"), ...args], {
       cwd: work, env: childEnv, encoding: "utf8", timeout: 20_000,
     });
     const state = join(reviewHome, "runtime/userdata/server-runtime.json");
     try {
+      const server = await startHost(independent, { home: reviewHome });
       const id = JSON.parse(command("handoff", "--base", "main", "--tip", "feature", "--title", "Check independent review", "--json")).data.review;
       const ui = uiClient(server);
       assert.equal((await ui.call("GET", "/v1/ui/about")).privateRuntime, true);
@@ -116,21 +139,21 @@ export async function verifyHandoff({ env, repo, home, requests, reply }) {
         for (let i = 0; i < 150 && existsSync(state); i++) await sleep(100);
         assert.equal(existsSync(state), false, "private server survived parent crash");
         console.log("Runtime released its state after parent crash", pid);
-        const reopened = await startHeadless(independent);
-        try {
-          const restored = await uiClient(reopened).view(id);
-          assert.equal(restored.threads.length, 1);
-          assert.equal(restored.threads[0].thread, writer);
-          const context = execFileSync(process.execPath, [join(root, "bin/review.mjs"), "context", id, "--thread", restored.threads[0].thread],
-            { cwd: work, env: independent, encoding: "utf8", timeout: 20_000 });
-          assert.match(context, /agent handoff:/);
-          console.log("Reopened the same writer without the originating session");
-        } finally {
-          await reopened.stop();
-        }
+        const reopened = await startHost(independent, { home: reviewHome });
+        const restored = await uiClient(reopened).view(id);
+        assert.equal(restored.threads.length, 1);
+        assert.equal(restored.threads[0].thread, writer);
+        const context = execFileSync(process.execPath, [join(root, "bin/review.mjs"), "context", id, "--thread", restored.threads[0].thread],
+          { cwd: work, env: independent, encoding: "utf8", timeout: 20_000 });
+        assert.match(context, /agent handoff:/);
+        console.log("Reopened the same writer without the originating session");
       }
+      // The ordinary way out is the shutdown route. "killed" would mean the host did not leave when asked.
+      assert.equal(await stopHost(reviewHome), "stopped");
     } finally {
-      if (server.child.signalCode === null) await server.stop();
+      // Stops whichever host is on the home when a step above failed, and answers "none" otherwise.
+      await stopHost(reviewHome);
+      release();
     }
     assert.equal(existsSync(state), false);
   }

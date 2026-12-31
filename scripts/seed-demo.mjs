@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { privateFixture } from "./lib/privateFixture.mjs";
 import { cliPath, commit, initRepo, readJson, requireBuilt, root, tempDir, write } from "./lib/harness.mjs";
+import { IDLE_MS } from "./lib/launch.mjs";
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith("--")));
@@ -19,14 +20,18 @@ if (unknown.length > 0 || positional.length > 1) {
 }
 const headless = flags.has("--headless");
 const noOpen = flags.has("--no-open");
-requireBuilt("dist/cli/main.js", "dist/server/headless.js", ...(headless || noOpen ? [] : ["dist/electron/main.cjs", "dist/renderer/index.html"]));
+// Seeding uses the CLI and a server inside this process. Only the app it opens runs the host.
+requireBuilt("dist/cli/main.js", ...(headless || noOpen ? [] : ["dist/server/host.js", "dist/electron/main.cjs", "dist/renderer/index.html"]));
 
 const home = positional[0] === undefined ? tempDir("review-demo-home-") : resolve(positional[0]);
 mkdirSync(home, { recursive: true });
 const work = tempDir("review-demo-");
 const repo = initRepo(join(work, "storefront"));
 setupStorefront(repo);
-const env = { ...process.env, REVIEW_HOME: home, REVIEW_RUNTIME: "private" };
+// The app this opens starts a host that outlives its window. A demo home is used once, so its host leaves a minute after
+// the window closes, where the default would keep one process per demo for ten minutes. A REVIEW_HOST_IDLE_MS the
+// caller set wins. REVIEW_APP keeps a command below from opening a window while the server here reports no clients.
+const env = { REVIEW_HOST_IDLE_MS: String(IDLE_MS), ...process.env, REVIEW_HOME: home, REVIEW_RUNTIME: "private", REVIEW_APP: "headless" };
 delete env.T3CODE_THREAD_ID;
 delete env.ELECTRON_RUN_AS_NODE;
 const { server, bridge, create, ui } = await privateFixture(home);
