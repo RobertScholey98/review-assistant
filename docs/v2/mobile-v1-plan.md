@@ -86,8 +86,9 @@ Excluded: every agent route and every other UI route. That includes `saveSource`
 
 **Revocation.** From desktop Settings or `review device revoke`. It drops tokens, closes open event streams and clears the push token at once.
 
-**Before a second client exists.** An independent review of milestone 3 found four things that are harmless while the desktop is the only client and must be settled in milestone 4:
+**Before a second client exists.** An independent review of milestone 3 found five things that are harmless, or no worse than before, while the desktop is the only client. They must be settled in milestone 4:
 
+- **Sync, Tighten and Rerun tests say nothing of what the user saw.** A second request for one of them, sent after the first has ended, starts a second round or run. On the desktop the page has read the review again by then. A phone on a poor network sends again without knowing, so these writes need what a decision has: the last round or run the user was shown, which the host refuses when it is no longer the last.
 - **Receipts are shared between clients.** `request_operation` and `accepted_send` are keyed by review and operation ID, not by client. Two clients that use the same ID get one receipt. Scope both by client, and keep the desktop's existing receipts.
 - **A position sent again moves "Continue from" back.** Position writes ignore the operation ID. A device's position write has to honour it.
 - **Chat sends are outside the table of operations**, and a chat key sent again with other words is accepted. Chat is not in the first version of the app. It has to be fixed before it is.
