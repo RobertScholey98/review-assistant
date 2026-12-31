@@ -163,8 +163,8 @@ export async function keepHost(o: {
     let there = true;
     // A dead process is lost at once, and is looked for before each read, so its old token is not offered to whatever
     // takes the port. A live one that does not answer is busy, or still closing and holding host-lock.db, where starting
-    // another would fail. A closing one has let go of its port first, so from the moment the events end nothing is sent
-    // until the same host answers.
+    // another would fail. A closing one keeps its port until its close has ended, and the port is then free for any
+    // program, so from the moment the events end nothing is sent until the same host answers.
     for (;;) {
       const opened = Date.now();
       if (there && running(pid) && await o.read(address)) closedSince = null;
