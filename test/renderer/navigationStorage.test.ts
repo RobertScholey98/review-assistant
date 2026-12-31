@@ -5,7 +5,7 @@ import { commentDraftsOf } from "../../src/renderer/chainDrafts";
 import { draftsOf, setOpenDiveDraft } from "../../src/renderer/diveDrafts";
 import { draftsOf as sourceDrafts } from "../../src/renderer/inspection/draft";
 import { resumeDrafts } from "../../src/renderer/navigation/drafts";
-import { navigationStore, ReviewMemory, type Fields } from "../../src/renderer/navigation/storage";
+import { holdsWords, navigationStore, ReviewMemory, type Fields } from "../../src/renderer/navigation/storage";
 
 const id = "r_abcdef" as ReviewId;
 const other = "r_ghijkl" as ReviewId;
@@ -55,6 +55,105 @@ describe("navigation writes", () => {
     expect(await memory.drain()).toBe(true);
     expect(saveNavigation.mock.calls[2]).toEqual(saveNavigation.mock.calls[0]);
     memory.close();
+  });
+
+  it("asks at a close only over a field that can hold the user's words, and still tries to save every field", async () => {
+    const saveNavigation = vi.fn().mockResolvedValue(fail);
+    const memory = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+    const places: Fields = {
+      page: { kind: "overview" }, back: [], tabs: { open: [] }, tab: "files", guide: { open: true, width: 280 }, passages: [["overview:reading", { top: 40 }]],
+      files: [["src/a.ts", [0, 120]]], chapter: "c1", chapterItem: item, chapterPlaces: [], chapterLayouts: {}, treeFilter: "open", parkedViewer: { open: [] },
+      viewerWidth: 520, sourceOnly: true, chatOpen: true, browserOpen: false, browserTabs: { urls: ["http://localhost:3000"], active: 0 }, paneWindows: [],
+      notificationReads: ["n1"], commentAccess: { ask: true }, explainer: null, explainerOffsets: { intro: 12 }, indexFiles: true, indexOpen: false,
+      panes: { viewer: 500 }, diff: { layout: "split", wrap: false }, folds: [], inOrder: true,
+      ['chatScroll/"pencil"']: 300, ['chatModel/"pencil"']: { provider: "codex", model: "m", effort: "low" }, ['chatSeen/"pencil"']: 4,
+      "panels/review-diff": [600, 400], "evidence:pencil": ["src/a.ts"], "fileIndex:pencil": true, "references:overview": { query: "lock", group: "", filter: "", top: 0 },
+      "story:pencil:2:intro": true, "learn-3-position": { top: 80 },
+    };
+    expect(Object.keys(places).filter(holdsWords)).toEqual([]);
+    memory.patch(places);
+    expect(await memory.drain()).toBe(true);
+    // Both attempts carried every field: a place is still worth saving, only not worth a question.
+    expect(saveNavigation).toHaveBeenCalledTimes(2);
+    expect(saveNavigation.mock.calls[1]![1]).toMatchObject(places);
+
+    const words: Fields = {
+      comments: [["pencil", "Why a lock?"]], dives: [[2, { item, text: "What holds it?" }]], startingDive: "Where is it taken?", submissions: [],
+      ['chat/"pencil"']: [{ text: "And on Windows?" }], ['chatComment/"pencil"']: { turn: 1, text: "Use a mutex." }, ['chatFiles/"pencil"']: [{ id: "f1" }],
+      ["sourceDraft/" + "a".repeat(64)]: ["src/a.ts", { value: "let a;" }], "finishDraft/mine/abc": { title: "Locks", body: "Adds one." }, finishDraft: "finishDraft/mine/abc",
+      "finishDraft/mine/abc/undo": { title: "", body: "" }, "learn-3-draft": { text: "Explain the retry." }, settings: { modelGuidance: "Small models." },
+      // A field nobody has listed can hold words until someone says it can't.
+      somethingNew: 1, "learn-3-positions": 1, chatScroll: 1,
+    };
+    for (const [name, value] of Object.entries(words)) {
+      expect(holdsWords(name), name).toBe(true);
+      const one = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+      one.patch({ tab: "files", [name]: value });
+      expect(await one.drain(), name).toBe(false);
+      one.close();
+    }
+
+    memory.close();
+
+    // A word field that was saved stops counting, whatever becomes of the places sent after it.
+    const later = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+    saveNavigation.mockResolvedValueOnce(ok);
+    later.patch({ comments: [["pencil", "Why a lock?"]] });
+    later.flush();
+    await Promise.resolve();
+    later.patch({ tab: "items" });
+    expect(await later.drain()).toBe(true);
+    later.close();
+  });
+
+  it("asks over words whose save is still on its way when the close has tried twice, and not over a place", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [typed, saved] of [[{ comments: [["pencil", "Why a lock?"]] }, false], [{ treeFilter: "open" }, true]] as const) {
+        const second = deferred<Result<null>>();
+        const saveNavigation = vi.fn().mockResolvedValueOnce(fail).mockReturnValueOnce(second.promise).mockReturnValue(new Promise(() => {}));
+        const memory = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+        memory.patch({ tab: "files" });
+        const draining = memory.drain();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(saveNavigation).toHaveBeenCalledTimes(2);
+        // Typed while the second attempt is out. Its own save starts when that attempt is answered, and has no answer yet.
+        memory.patch(typed);
+        await vi.advanceTimersByTimeAsync(200);
+        second.complete(fail);
+        expect(await draining).toBe(saved);
+        expect(saveNavigation.mock.calls.at(-1)![1]).toMatchObject(typed);
+        memory.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits a moment for a hanging save that carries only places, and all the way for one that carries words", async () => {
+    vi.useFakeTimers();
+    try {
+      const saveNavigation = vi.fn().mockReturnValue(new Promise(() => {}));
+      const places = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+      places.patch({ tab: "files" });
+      const answered = vi.fn();
+      void places.drain().then(answered);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(answered).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(answered).toHaveBeenCalledWith(true);
+      places.close();
+
+      const words = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+      words.patch({ tab: "files", comments: [["pencil", "Why a lock?"]] });
+      const saved = vi.fn();
+      void words.drain().then(saved);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(saved).not.toHaveBeenCalled();
+      words.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hydrates once before editing, reads other reviews independently, retries failed reads", async () => {

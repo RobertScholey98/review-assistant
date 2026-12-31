@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ChainN, ItemView, Reminder, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
 import { useReading } from "./readingState";
+import { useUnsaved } from "./closing";
 import { replyText, targetName } from "./feedback/conversation";
 import { reasons, reminderLink, reminderOptions, reminderStatus, type LinkedReminder } from "./feedback/reminders";
 import { privateLabel } from "./navigation/copy";
@@ -29,6 +30,9 @@ export function ReminderBar({ review, item, onConversation }: {
   const [draft, setDraft] = useState<LinkedReminder | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  // What the form opens with. Saving trims the words, so spaces around them are no change.
+  const kept: LinkedReminder = current ?? { reason: "later", text: "" };
+  useUnsaved(draft !== null && (draft.text.trim() !== kept.text.trim() || draft.reason !== kept.reason || draft.chain !== kept.chain || draft.seq !== kept.seq));
   const links = draft && (draft.reason === "feedback" || draft.reason === "waiting");
   const options = links ? reminderOptions(draft.reason, review, item.id) : [];
   const selected = draft && reminderLink(draft, review);
@@ -50,7 +54,7 @@ export function ReminderBar({ review, item, onConversation }: {
         {linked.chain.ask?.clarification?.question === linked.question.seq ? "Reply" : linked.reply ? "Open reply" : "Open message"} <ArrowUpRight aria-hidden />
       </Button>}
       <Button size="xs" variant="ghost" data-reminder-open
-        onClick={() => { setFailed(false); setDraft(current ?? { reason: "later", text: "" }); }}>
+        onClick={() => { setFailed(false); setDraft(kept); }}>
         {current ? <><Pencil aria-hidden />Edit reminder</> : "Add a reminder"}
       </Button>
     </div>

@@ -1,6 +1,6 @@
-import { onDesktopClose } from "./closing";
+import { confirming, NO_ANSWER } from "./closing";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ItemId, PrivateNote, Reminder, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
+import type { ItemId, PrivateNote, Reminder, Result, ReviewId, ReviewView, WorkspaceMark } from "../core/types";
 import { answered, type Api } from "./api";
 import type { Notice } from "./notice";
 
@@ -27,10 +27,21 @@ export function markKey(mark: WorkspaceMark): string {
   return mark.kind + ":" + (mark.kind === "file" ? mark.path : mark.item);
 }
 
+/**
+ * What a mark asks for, by which one that succeeds answers for one that had no answer. A block's mark owns that block
+ * only, whatever else was marked when it was made. A note and a reminder are stored whole, so a later one on the same
+ * item takes the place of the one before it.
+ */
+export function markAsk(id: ReviewId, mark: WorkspaceMark): string {
+  const what = mark.kind !== "file" ? []
+    : mark.block === undefined ? [mark.value]
+    : [mark.block, mark.value === "all" || mark.value.includes(mark.block)];
+  return JSON.stringify(["mark", id, markKey(mark), ...what]);
+}
+
 export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void, view?: ReviewView | null): Reading {
   const [marks, setMarks] = useState<Map<string, WorkspaceMark> | null>(null);
   const writes = useRef(Promise.resolve());
-  useEffect(() => onDesktopClose(() => writes.current), []);
   useEffect(() => {
     let current = true;
     void answered(() => api.workspace(id), () => current, (detail) => notify({ title: "Couldn't read your review progress", detail })).then((saved) => {
@@ -55,9 +66,11 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
     });
   }, [view, marks === null]);
   const save = useCallback((mark: WorkspaceMark) => {
-    const request = writes.current.then(() => api.mark(id, mark)).catch(() => ({
-      ok: false as const, error: { message: "Couldn’t confirm the save. Keep your draft and try again." },
-    }));
+    // A mark that threw on its way had no answer, like one the server never got.
+    const sent = writes.current.then(() => api.mark(id, mark)).catch((): Result<WorkspaceMark> => NO_ANSWER);
+    // Counted from here and not from its turn, or a close would pass a mark that waits behind another. The app marks an
+    // item read by itself when it opens, which is nothing the user would miss.
+    const request = mark.kind === "read" ? sent : confirming(markAsk(id, mark), sent);
     writes.current = request.then(() => {});
     return request.then((r) => {
       if (!r.ok) {

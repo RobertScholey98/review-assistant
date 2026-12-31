@@ -16,6 +16,7 @@ import { preferredModel } from "../../core/prefs";
 import { displayModel, effortLabel } from "../planning/modelCatalog";
 import { providerName } from "../progress/labels";
 import { sendOnChord } from "../sendOnChord";
+import { useUnsaved } from "../closing";
 import type { AgentChoice, ChainN, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { viewOf } from "../panes/windows";
@@ -39,6 +40,11 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   const result = comparing ? saved : undefined;
   const agent = result?.agent ?? other;
   const reader = review.agent ? providerName(review.agent.provider) : "Review";
+  const readOnly = savedOnly || !!review.review.settledAt;
+  // The question outlives the dialog, so it counts while the dialog is closed too. One a second reader was given has been
+  // asked, and one in a review that takes no more questions can't be reached again.
+  const kept = question.trim();
+  useUnsaved(!readOnly && kept !== "" && !(saved && saved.state !== "failed" && saved.question === kept));
   const open = (from: HTMLButtonElement, resume = false) => {
     const selection = viewOf(from).getSelection();
     const source = from.closest("[data-chain-seq]")?.querySelector("[data-chain-text]");
@@ -86,7 +92,6 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
       refresh();
     } finally { send(false); }
   };
-  const readOnly = savedOnly || !!review.review.settledAt;
   if (readOnly && !saved) return null;
   const action = api.advice ? "Ask about this reply or get a second opinion" : "Ask about this reply";
   const savedLabel = saved?.state === "reading" ? "Reading…" : saved?.state === "failed" ? "Opinion unavailable" : "View opinion";

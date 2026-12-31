@@ -12,6 +12,7 @@ import type { Progress } from "./Changes";
 import { RevisionLink } from "./RevisionLink";
 import { PartControls } from "./PartControls";
 import { activityWaiting } from "./model";
+import { useUnsaved } from "../closing";
 
 const groups: Record<TopicGroup, string> = { needs: "Needs you", working: "Working", pending: "Pending", resolved: "Resolved" };
 const positions = new Map<string, number>();
@@ -165,6 +166,7 @@ function TopicPane({ p, topic, chain, back }: { back: () => void } & TopicProps)
   const [error, fail] = useState("");
   const [saving, busy] = useState(false);
   const sends = useSends(p.review.review.id);
+  useUnsaved(rename !== undefined && rename.title !== rename.expected);
   if (!p.api) return null;
   const api = p.api;
   const id = p.review.review.id;

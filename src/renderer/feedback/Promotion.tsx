@@ -1,11 +1,11 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Copy, MessageSquare, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Hint } from "@/components/ui/tooltip";
 import { Textarea } from "@/components/ui/textarea";
-import { onDesktopClose } from "../closing";
+import { useUnsaved } from "../closing";
 import type { ChainAnchor, ItemAnchor, ReviewView } from "../../core/types";
 import type { Seen } from "../../core/learning/types";
 import { cn } from "cn";
@@ -31,8 +31,26 @@ function PreviewButton({ copy, open, disabled, note }: { copy: boolean; open: ()
   </Hint>;
 }
 
+/** The words of a preview: what it opened with, what it says now, and whether that is what was last copied. */
+type Sharing = { opened: string; value: string; copied: boolean };
+/** A copy starts with where it is from. That line is the app's, so on its own it is nothing to lose. */
+function sharing(about: ChainAnchor, text: string, tip: string | null | undefined, review: ReviewView, copy: boolean): Sharing {
+  const location = targetName(about, review) + (tip ? " · " + tip.slice(0, 8) : "");
+  const opened = text && copy ? location + "\n\n" + text : text;
+  return { opened, value: opened, copied: false };
+}
+/** Whether closing the app would lose it. Copied text is delivered, until it is edited again. */
+const unsent = (draft: Sharing | undefined) => !!draft && draft.value !== draft.opened && !draft.copied;
+
+/** A preview opened from a card. It is inside no other dialog, so it holds its own words. */
+function CopyPreview({ text, tip, ...props }: { about: ChainAnchor; text: string; tip?: string | null; review: ReviewView; close: () => void }) {
+  const [draft, share] = useState<Sharing | undefined>(() => sharing(props.about, text, tip, props.review, true));
+  useUnsaved(unsent(draft));
+  return draft && <Preview {...props} draft={draft} share={share} />;
+}
+
 export function FeedbackButton(props: { about: ChainAnchor; text: string; tip?: string | null; review: ReviewView }) {
-  const { show, dialog } = useCardDialog(close => <Preview {...props} close={close} />);
+  const { show, dialog } = useCardDialog(close => <CopyPreview {...props} close={close} />);
   return (
     <>
       <PreviewButton copy open={show} />
@@ -62,15 +80,14 @@ function Source({ about, review, seen }: { about: ChainAnchor; review: ReviewVie
   </div>;
 }
 
-function Preview({ about, text, tip, review, host, seen, close }: {
-  about: ChainAnchor; text: string; tip?: string | null; review: ReviewView; host?: Context; seen?: Seen; close: () => void;
+/** Its words belong to whoever opened it: everything inside a dialog is mounted again when the dialog moves to another window. */
+function Preview({ about, review, host, seen, close, draft, share }: {
+  about: ChainAnchor; review: ReviewView; host?: Context; seen?: Seen; close: () => void; draft: Sharing; share: Dispatch<SetStateAction<Sharing | undefined>>;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const copy = !host || review.ownership === "peer";
-  const location = targetName(about, review) + (tip ? " · " + tip.slice(0, 8) : "");
-  const [value, edit] = useState(text && copy ? location + "\n\n" + text : text);
+  const { value, copied } = draft;
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [error, fail] = useState("");
   const promote = async (access: "read-only" | "change") => {
     if (busy || !value.trim()) return;
@@ -80,7 +97,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
     try {
       if (copy) {
         await copyText(value);
-        setCopied(true);
+        share(now => now && { ...now, copied: now.value === value });
       } else {
         const result = await converse(host, about, value.trim(), { access, now: false, seen });
         if ("refused" in result) fail(result.refused.why);
@@ -103,7 +120,7 @@ function Preview({ about, text, tip, review, host, seen, close }: {
           <label className={composerSurface}>
             <span className="px-1 text-xs font-medium text-fg-muted">{copy ? "Text to copy" : "Message to share"}</span>
             <Textarea ref={field} aria-label="Feedback text" rows={5} className={cn(composerField, "max-h-thumb min-h-shot")} readOnly={busy} value={value}
-              onChange={(e) => { edit(e.target.value); setCopied(false); }} data-feedback-text />
+              onChange={(e) => share({ ...draft, value: e.target.value, copied: false })} data-feedback-text />
           </label>
           {!copy && <div className="grid gap-1.5 text-sm text-fg-muted">
             <p><strong className="font-medium text-fg">Ask read-only</strong> starts a private question now. Sending a change request here later shares the conversation with the writer.</p>
@@ -142,16 +159,15 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   const note = notes[index] ?? fresh;
   const [value, edit] = useState(note.text);
   const [busy, setBusy] = useState(false);
-  const [preview, show] = useState(false);
+  const [preview, show] = useState<Sharing>();
   const [discard, confirmDiscard] = useState(false);
   const [error, fail] = useState("");
   const dirty = value !== note.text;
   const remove = !!notes[index] && !value.trim();
   const legacy = !!notes[index] && !note.seen;
   const canSave = reading?.ready && !busy && dirty && (remove || !!value.trim());
-  // Until they are saved these words are nowhere but here, so closing the app asks first. A save under way answers for them.
-  const saving = useRef<Promise<boolean> | null>(null);
-  useEffect(() => onDesktopClose(async () => (await saving.current) ?? !dirty), [dirty]);
+  // Until they are saved or sent these words are nowhere but here, so closing the app asks first.
+  useUnsaved(dirty || unsent(preview));
   const save = async () => {
     if (!canSave) return;
     if ((reading.notes.get(item) ?? "") !== previous) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
@@ -159,11 +175,9 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
     try {
-      saving.current = reading.save(mark);
-      if (await saving.current) close();
+      if (await reading.save(mark)) close();
       else fail("Couldn’t save. Your edits are still here. Check for changes in another window.");
     } finally {
-      saving.current = null;
       setBusy(false);
     }
   };
@@ -206,12 +220,12 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
               <Button variant="destructive" onClick={close}>Discard edits</Button>
             </> : <>
               {!review.review.settledAt && <PreviewButton note copy={(review.ownership === "peer")}
-                disabled={busy || !value.trim()} open={() => show(true)} />}
+                disabled={busy || !value.trim()} open={() => show(sharing(note.about, legacy ? "" : value, note.seen?.tip, review, review.ownership === "peer"))} />}
               <Button variant={remove ? "destructive" : "accent"} aria-keyshortcuts={remove ? undefined : "Control+Enter Meta+Enter"} disabled={!canSave} onClick={() => void save()} data-save-note>{remove ? "Remove note" : "Save note"}</Button>
             </>}
           </div>
         </DialogFooter>
-        {preview && <Preview about={note.about} review={review} host={host} seen={note.seen} tip={note.seen?.tip} text={legacy ? "" : value} close={() => show(false)} />}
+        {preview && <Preview about={note.about} review={review} host={host} seen={note.seen} draft={preview} share={show} close={() => show(undefined)} />}
       </DialogContent>
     </Dialog>
   );

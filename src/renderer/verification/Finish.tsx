@@ -10,7 +10,7 @@ import type { Blocker, Completion, VerificationView } from "../../core/verificat
 import type { Api } from "../api";
 import { localTimestamp } from "../time";
 import { displayModel, effortLabel } from "../planning/modelCatalog";
-import { onDesktopClose } from "../closing";
+import { finishing, onDesktopClose } from "../closing";
 import type { ReviewMemory } from "../navigation/storage";
 import { canCopy, destination, groupOf, readyDraft, testLabel, type DraftSource } from "./status";
 import { Commit } from "./Revision";
@@ -237,18 +237,21 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
     }
     buffer.current?.patch(draftPatch(value, head, state.ownership, replace ? draft : undefined));
   };
+  /** Resolves to whether the draft was saved and `action` was taken. */
   const afterSave = async (action: () => void, needsApproval = false) => {
-    if (checking) return;
+    if (checking) return false;
     const initiator = document.activeElement;
     setCopied("");
     setCopyError("");
     check(true);
     const ok = await buffer.current?.drain();
-    if (!alive.current) return;
+    if (!alive.current) return false;
     if (!ok) blockedAction.current = initiator;
     check(false);
     setError(ok ? "" : "Couldn’t save your draft locally. Retry before continuing.");
-    if (ok && (!needsApproval || currentToken.current === source.token)) action();
+    const taken = !!ok && (!needsApproval || currentToken.current === source.token);
+    if (taken) action();
+    return taken;
   };
   const copy = async (text: string, label: string) => {
     if (blocked || busy || checking || currentToken.current !== source.token) return;
@@ -318,7 +321,9 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
             <Button className="ml-auto self-start" variant={blocked ? "ghost" : "outline"} onClick={() => void afterSave(home)} disabled={checking} focusableWhenDisabled data-finish-home>
               <House aria-hidden />Back to all reviews
             </Button> :
-            !blocked && <Button key="finish" variant="accent" onClick={() => void afterSave(finish, true)} disabled={disabled} focusableWhenDisabled data-finish-review>
+            !blocked && <Button key="finish" variant="accent" disabled={disabled} focusableWhenDisabled data-finish-review
+              // Held from the click: the draft is saved first, and the decision is sent only once that has an answer.
+              onClick={() => void finishing(afterSave(finish, true), Boolean)}>
               <Check aria-hidden />Finish review
             </Button>}
         </div>

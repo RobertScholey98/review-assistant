@@ -187,6 +187,13 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
   useEffect(() => {
     if (changed) onRefresh();
   }, [changed, onRefresh]);
+  // The Application tab holds words: a page path, and the project's setup in a dialog of its own. A check that fails, as
+  // every one does while the server is away, would drop them with the page, so the last page stays mounted behind it.
+  // It is hidden and busy then, so no command on it can be run until a check succeeds.
+  const kept = useRef<typeof data>(undefined);
+  if (data) kept.current = data;
+  const application = tab === "application" ? kept.current : undefined;
+  const shown = !!data && !changed;
   // A visit to Tests unmounts Finish. Remember the draft the reviewer saw,
   // never a draft from an unseen check or from another comparison.
   const current = useMemo(() => state && readyDraft(state), [state]);
@@ -284,14 +291,16 @@ function ReviewChecks({ review, checkoutCheck, api, initial, route, onClose, onV
                     )}
                   </div>
                 )}
-                {tab === "tests" ? <TestCommands held={!!held} selected={plan} select={select} fromBlocker={fromBlocker}
+                {tab === "tests" && <TestCommands held={!!held} selected={plan} select={select} fromBlocker={fromBlocker}
                     refresh={refresh} finish={() => dialog.current?.querySelector<HTMLButtonElement>('[data-verify-tab="finish"]')?.focus()}
-                    decision={!!current?.completedAt} blockers={state.readiness.blockers} data={data} execute={execute} busy={checking} />
-                  : <ServiceCommands data={data} route={route} execute={execute} busy={busy}
-                      items={review.items} setup={<ProjectSetup api={api} onSaved={refresh}
-                        project={{ id: review.project.id, name: review.project.name, path: review.project.repoPath, environment: data.environment ?? null }} />} />}
+                    decision={!!current?.completedAt} blockers={state.readiness.blockers} data={data} execute={execute} busy={checking} />}
               </>
             )}
+          {application && <div hidden={!shown} className="grid min-w-0 content-start gap-3" data-application>
+            <ServiceCommands data={application} route={route} execute={execute} busy={busy || !shown}
+              items={review.items} setup={<ProjectSetup api={api} onSaved={refresh}
+                project={{ id: review.project.id, name: review.project.name, path: review.project.repoPath, environment: application.environment ?? null }} />} />
+          </div>}
         </DialogBody>
       </DialogContent>
     </Dialog>

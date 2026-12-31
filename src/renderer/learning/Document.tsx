@@ -16,6 +16,7 @@ import { providerName } from "../progress/labels";
 import { LearnIntegration } from "./integration";
 import { activeQuestion, addQuotes, askAction, learnMemory, passageDifference, questionTitle, readDraft, revisionSummary, selectedQuotes, withSuggestion, type Draft, type Position } from "./model";
 import { find, focused, listen, viewOf } from "../panes/windows";
+import { useUnsaved } from "../closing";
 
 type Props = {
   api: Api;
@@ -45,6 +46,9 @@ export function Document({ api, review, refresh, target, initialQuestion, start,
   const { load, save } = learnMemory(id, memory);
   const [draft, setDraft] = useState(() => readDraft(n ? load("draft", n) : null));
   const earlyDraft = useRef<Draft | undefined>(initialQuestion ? { text: initialQuestion, quotes: [] } : undefined);
+  // Until the document has its number the question has no kept draft to go to. Every write to the ref comes with
+  // `setDraft`, and the number arrives only after the words were copied, so each render reads it as it is.
+  useUnsaved(!n && !!earlyDraft.current?.text.trim());
   const box = useRef<HTMLTextAreaElement>(null);
   const focusQuote = useRef<number | null>(null);
   const page = useRef<HTMLDivElement>(null);

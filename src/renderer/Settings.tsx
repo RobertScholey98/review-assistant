@@ -22,6 +22,7 @@ import { ThemeLibrary } from "./appearance/ThemeLibrary";
 import { nativeThemeSource, selectedPair } from "../core/appearance/themeChoice";
 import { themeShortcut, cycleAppearanceShortcut, backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
+import { useUnsaved } from "./closing";
 import { updateMove, updateStatus, type UpdateActions } from "./Update";
 
 export type SettingsPage = "reading" | "general" | "appearance" | "agent" | "files" | "updates" | "shortcuts";
@@ -92,6 +93,7 @@ function ModelGuidance({ value, save }: { value: string; save: (text: string) =>
   const actions = useRef<HTMLDivElement>(null);
   const text = edit ?? value;
   const dirty = text !== value;
+  useUnsaved(dirty);
   useEffect(() => {
     if (dirty) actions.current?.scrollIntoView({ block: "nearest" });
   }, [dirty]);

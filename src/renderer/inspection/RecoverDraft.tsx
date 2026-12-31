@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { SourceTokens } from "../SourceTokens";
 import { defaultSubject, type SourceDraft } from "./draft";
 import { recoverText } from "./reconcile";
+import { useUnsaved } from "../closing";
 
 /** No writes here. The user applies a resolution to a new draft, then sees its diff against the new commit. */
 export function RecoverDraft({ path, draft, latest, onPreview }: {
@@ -10,6 +11,8 @@ export function RecoverDraft({ path, draft, latest, onPreview }: {
 }) {
   const resolution = useMemo(() => recoverText(draft.original, draft.value, latest.original), [draft, latest]);
   const [choice, setChoice] = useState<string>();
+  // Either starting point is one press away again. Lines typed over one are not.
+  useUnsaved(resolution.kind === "overlap" && choice !== undefined && choice !== resolution.current && choice !== resolution.mine);
   const value = resolution.kind === "disjoint" ? resolution.text
     : choice === undefined ? null : resolution.prefix + choice + resolution.suffix;
   const code = (label: string, body: string) => (

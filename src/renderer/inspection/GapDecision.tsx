@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { Gap, Treatment, TreatmentAction } from "../../core/review/treatments";
+import { useUnsaved } from "../closing";
 
 export type DirectReview = { gap: Gap; inspected: boolean; save: (action: TreatmentAction) => Promise<void> };
 const labels: Record<Treatment["kind"], string> = {
@@ -17,6 +18,9 @@ export function GapDecision({ review: { gap, inspected, save }, path }: { review
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // The reason stays in the field once it is recorded, and the review that says so arrives a moment after the answer.
+  const [recorded, setRecorded] = useState<string>();
+  useUnsaved(!gap.treatment && reason.trim() !== "" && reason !== recorded);
   async function record() {
     setBusy(true);
     setError("");
@@ -29,6 +33,7 @@ export function GapDecision({ review: { gap, inspected, save }, path }: { review
         decision: gap.treatment ? "undo" : decision,
         reason: gap.treatment ? "Undo direct review" : reason,
       });
+      if (!gap.treatment) setRecorded(reason);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Check the file before trying again.");
     } finally {

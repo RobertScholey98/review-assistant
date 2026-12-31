@@ -8,6 +8,7 @@ import { Truncate } from "@/components/ui/truncate";
 import { CHAT_BYTES, CHAT_FILES, CHAT_IMAGE_BYTES, isChatImage, type ChatFile } from "../../core/learning/chat";
 import type { ItemId, ReviewId } from "../../core/types";
 import type { Api } from "../api";
+import { finishing } from "../closing";
 import type { ReviewMemory } from "../navigation/storage";
 
 function Attachment({ api, id, file, remove }: {
@@ -80,36 +81,41 @@ export function useChatFiles(api: Api, memory: ReviewMemory, item: ItemId | null
     error("");
     const next = files.slice();
     const failures: string[] = [];
-    try {
-      for (const file of additions) {
-        const mimeType = file.type || "application/octet-stream";
-        const image = isChatImage(mimeType);
-        if (!file.size) { failures.push(file.name + " is empty."); continue; }
-        if (image && file.size > CHAT_IMAGE_BYTES) { failures.push(file.name + " exceeds 10 MB."); continue; }
-        const meta: ChatFile = { id: crypto.randomUUID(), name: file.name, mimeType, type: image ? "image" : "file", sizeBytes: file.size };
-        try {
-          const data = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(",")[1]!);
-            reader.onerror = reject;
-            reader.readAsDataURL(file);
-          });
-          const stored = await api.chat(memory.id, { kind: "attach", item, file: { ...meta, data } });
-          if (!stored.ok) { failures.push(file.name + " could not be attached."); continue; }
-          next.push(meta);
-          update(next.slice());
-        } catch { failures.push("Couldn’t read " + file.name + "."); }
+    const attach = async () => {
+      try {
+        for (const file of additions) {
+          const mimeType = file.type || "application/octet-stream";
+          const image = isChatImage(mimeType);
+          if (!file.size) { failures.push(file.name + " is empty."); continue; }
+          if (image && file.size > CHAT_IMAGE_BYTES) { failures.push(file.name + " exceeds 10 MB."); continue; }
+          const meta: ChatFile = { id: crypto.randomUUID(), name: file.name, mimeType, type: image ? "image" : "file", sizeBytes: file.size };
+          try {
+            const data = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result).split(",")[1]!);
+              reader.onerror = reject;
+              reader.readAsDataURL(file);
+            });
+            const stored = await api.chat(memory.id, { kind: "attach", item, file: { ...meta, data } });
+            if (!stored.ok) { failures.push(file.name + " could not be attached."); continue; }
+            next.push(meta);
+            update(next.slice());
+          } catch { failures.push("Couldn’t read " + file.name + "."); }
+        }
+        if (failures.length) error(failures.join(" "));
+        return failures.length === 0;
+      } finally {
+        reading.current = false;
+        setLoading(false);
       }
-      if (failures.length) error(failures.join(" "));
-    } finally {
-      reading.current = false;
-      setLoading(false);
-    }
+    };
+    // Held from the drop to the last file. Each is read and then sent, and a close between two would find nothing on its way.
+    await finishing(attach(), Boolean);
   }
   function remove(file: ChatFile) {
     if (!enabled || reading.current) return;
     update(files.filter(f => f.id !== file.id));
-    void api.chat(memory.id, { kind: "detach", item, id: file.id }).then(result => {
+    void finishing(api.chat(memory.id, { kind: "detach", item, id: file.id }), result => result.ok).then(result => {
       if (!result.ok) error(result.error.message);
     }).catch(() => error("Removed from the draft. Couldn’t delete the local copy."));
   }

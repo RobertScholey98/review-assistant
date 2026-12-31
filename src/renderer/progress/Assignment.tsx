@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { requestKey, type AssignmentView, type CoordinatedRequest, type CoordinationAction, type Hold, type RequestRef } from "../../core/coordination/types";
 import type { ReviewSession } from "../../core/types";
 import { Effects, type Progress } from "./Changes";
+import { useUnsaved } from "../closing";
 import { FileList, FilteredList } from "./FileList";
 import { interruption, pendingNow } from "./session";
 import { agentLabel, progressLabel, sessionStatus } from "./labels";
@@ -24,6 +25,8 @@ function Resolve({ progress: p, assignment, hold, busy, submit, cancel }: WorkPr
   const consequence = useId();
   const files = hold.detail.files ?? [];
   const touches = files.some((file) => file.touches);
+  // One note serves two fields. The guidance for a conflict comes back with "Keep both", so it counts under any choice.
+  useUnsaved(note.trim() !== "" && (hold.kind === "edits" ? !touches : hold.kind === "conflict"));
   if (hold.kind === "edits") return (
     <div className="grid min-w-0 gap-2">
       {hold.detail.fileCount && <p>Showing {files.length} of {hold.detail.fileCount} paths, with overlaps first. Check <code>git status</code> for the full checkout. This decision covers all {hold.detail.fileCount} paths.</p>}
@@ -137,7 +140,10 @@ function Controls({ progress: p, assignment: a, busy, submit, plan }: WorkProps 
   const [confirmed, confirm] = useState(false);
   const [note, setNote] = useState("");
   const [cancel, setCancel] = useState(false);
-  if (!p.api || a.state === "done" || a.state === "cancelled") return null;
+  const over = !p.api || a.state === "done" || a.state === "cancelled";
+  // The note stays here once it has closed the requests, and has gone with that.
+  useUnsaved(!over && note.trim() !== "");
+  if (over) return null;
   const readOnly = p.review.ownership === "peer" || p.review.review.settledAt !== null;
   const assignment = a.id;
   const attempt = a.attempts.at(-1);
