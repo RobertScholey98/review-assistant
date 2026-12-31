@@ -86,6 +86,13 @@ Excluded: every agent route and every other UI route. That includes `saveSource`
 
 **Revocation.** From desktop Settings or `review device revoke`. It drops tokens, closes open event streams and clears the push token at once.
 
+**Before a second client exists.** An independent review of milestone 3 found four things that are harmless while the desktop is the only client and must be settled in milestone 4:
+
+- **Receipts are shared between clients.** `request_operation` and `accepted_send` are keyed by review and operation ID, not by client. Two clients that use the same ID get one receipt. Scope both by client, and keep the desktop's existing receipts.
+- **A position sent again moves "Continue from" back.** Position writes ignore the operation ID. A device's position write has to honour it.
+- **Chat sends are outside the table of operations**, and a chat key sent again with other words is accepted. Chat is not in the first version of the app. It has to be fixed before it is.
+- **A saved layout sent again can replace newer text** when two saves carry the same time. The device routes leave `navigation` out, and that must stay so.
+
 ## Sync and events
 
 Milestone 3 built this section. [sync.md](sync.md) describes it as the code has it, and the list below is the plan it was built from. The build differs from the plan in three places:
