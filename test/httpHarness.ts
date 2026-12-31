@@ -89,6 +89,34 @@ export class TestGit extends Git {
     return { asked, letGo };
   }
 
+  /**
+   * Runs `move` between the two answers of the `nth` look that resolves the comparison and looks the checkout up at the
+   * same time, counted from now: the comparison is resolved, and the checkout is not looked up yet. `moved` says whether
+   * that has happened. `stop` ends the counting.
+   */
+  moveBetween(nth: number, move: () => void): { moved: boolean; stop: () => void } {
+    const [state, worktrees] = [this.state.bind(this), this.worktrees.bind(this)];
+    const seen = { moved: false, stop: () => void Object.assign(this, { state, worktrees }) };
+    const resolved = gate();
+    let states = 0;
+    let lookups = 0;
+    this.state = async (...args) => {
+      const turn = ++states;
+      const read = await state(...args);
+      if (turn === nth) resolved.letGo();
+      return read;
+    };
+    this.worktrees = async (...args) => {
+      if (++lookups === nth) {
+        await resolved.wait();
+        move();
+        seen.moved = true;
+      }
+      return worktrees(...args);
+    };
+    return seen;
+  }
+
   /** Fails the next reading with `message`. */
   failNext(message: string): void {
     this.#next = () => Promise.reject(new Error(message));
