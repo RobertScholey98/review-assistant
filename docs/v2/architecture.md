@@ -50,7 +50,7 @@ In a checkout, Node runs the host. In an installed app, or when the desktop star
 
 `src/server/hostClient.ts` does not pass the caller's `ELECTRON_RUN_AS_NODE` or `T3CODE_THREAD_ID` on to the host or the window. An agent inside an Electron program such as T3 can hand `ELECTRON_RUN_AS_NODE` down, which would start the window as plain Node. The host and the window outlive the thread that launched them, so neither may pass for that thread. The host clears `ELECTRON_RUN_AS_NODE` from its own environment as it starts, so an Electron app that the host starts does not come up as plain Node either.
 
-The host does not start at login, an installer does not stop it, and it does not keep the machine awake. Those are later milestones of the [mobile plan](mobile-v1-plan.md#host).
+[Not done](#not-done) lists what the host does not do yet.
 
 ### Single instance
 
@@ -136,8 +136,8 @@ A close may take at most 15 seconds (`HOST_CLOSE_MS` in `src/server/hostTimes.ts
 - **Token.** The window loads the host's address without the UI token, then gives the page the token as a change of hash. The page keeps the token in memory and wipes it from its address. Electron prints the whole address of a failed load to stderr, which can be a log file, so the token never travels in a load.
 - **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. The desktop reads its own build from disk for each comparison, so a rebuild under an open app counts. If the host refuses because work is active, the desktop shows one question with **Restart now** and **Quit**. While the question is open, the desktop keeps asking the host to stop without force. When the work ends, the host stops, the question closes itself and the desktop starts its own host. **Restart now** forces the stop. **Quit** closes the desktop and leaves the host and its work running.
 - **Older app.** A healthy server whose `api.json` has no `host` field belongs to an older app, whose server closes with its window. The desktop says so and neither attaches to it nor stops it. A launch that finds another copy of the app open on the home quits. When that copy is an older app, the launch says the same first.
-- **Host lost.** The desktop follows the host's event stream. When the stream ends, the page loads nothing from the host and sends it nothing until the same host answers again, so another program on the old port cannot take a draft. A host whose process has gone is lost at once. A host that is alive but busy or closing gets half a minute to open the stream again. The desktop then connects again, which starts a host when none is running. On the same port and build, the page carries on with the new token and loses nothing. On another port or build, the page saves and loads again, and the desktop asks first when the page cannot save. After three hosts in a row that each last under a minute, the desktop asks before it starts another.
-- **Quit.** The desktop waits for the page to save its drafts, then exits. When the page cannot save, the desktop asks whether to keep reviewing. It does not stop the host.
+- **Host lost.** The desktop follows the host's event stream. When the stream ends, the page loads nothing from the host and sends it nothing until the same host answers again, so another program on the old port cannot take a draft. A host whose process has gone is lost at once. A host that is alive but busy or closing gets half a minute to open the stream again. The desktop then connects again, which starts a host when none is running. On the same port and build, the page carries on with the new token and loses nothing. On another port or build, the page has to load again. The desktop first asks the page what that would lose, by the same rule as a quit, and asks the user before it loads again over anything. After three hosts in a row that each last under a minute, the desktop asks before it starts another.
+- **Quit.** The desktop asks the page whether a quit would lose anything, and the page answers yes or no (`src/renderer/closing.ts`). The page saves its drafts and waits for every write that the user started: an approval, a comment, a mark, a batch send, a finish or an attachment. The desktop then asks whether to keep reviewing when a write failed or got no answer, or when a field holds words that are saved nowhere. The page never sends a write again by itself, because a write that got no answer may have gone through. Scroll places and layout never ask. The desktop does not stop the host.
 - **Folder dialog.** The preload exposes `window.reviewDesktop.pickFolder()`, which asks the main process over IPC. The renderer uses it when present and falls back to the `pickFolder` route. That route answers `unavailable` where there is no window.
 - **Settings.** The main process reads the saved settings before it makes the window, and again each time the event stream opens. After that it follows the `settings` event.
 
@@ -164,6 +164,15 @@ After a build, run `npm run verify:host` (`scripts/verify/host.mjs`). It runs si
 6. A forced stop is obeyed while a writer is working.
 
 Every verification script that starts the app or the host goes through `scripts/lib/launch.mjs`. The helper gives the run a temporary home, stops the host at the end even when the script fails, and sets `REVIEW_HOST_IDLE_MS` to 60 seconds. A script that only closed the window would leave a host running on its temporary home.
+
+### Not done
+
+- **Start at login, sleep and installers.** The host does not start at login, an installer does not stop it, and it does not keep the machine awake. Those are later milestones of the [mobile plan](mobile-v1-plan.md#host).
+- **Windows.** Nothing in this section has been run on Windows. The host, its launch through the app's own executable, the lock, the marker and `npm run verify:host` have run on macOS only. The branches of that script for Windows, which list processes through PowerShell and quit the app with `taskkill`, are written and untested. The host tests that send `SIGTERM`, read file modes or suspend a process are skipped there.
+- **Page files come from the build on disk.** The host reads `dist/renderer` for each request. After a rebuild or an update, a host that is still running serves the new page files from the old server, until a desktop of the new build replaces it.
+- **Words are not carried to a host on another port.** When a lost host comes back on another port or build, the page has to load again from the new address. Words that the old host never saved cannot be handed to the new one. The desktop asks first, and the user can keep the page open to copy them.
+- **Words can be lost inside the page.** The question before a close covers a quit and a page that loads again. Switching the settings page, the topic or the file while a field holds words asks nothing.
+- **A write that got no answer can ask more than once.** One that the user edits before sending it again asks once at each quit. A part merge that got no answer can keep asking after a second try succeeds.
 
 ## Agent runtime
 
