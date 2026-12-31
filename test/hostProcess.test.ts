@@ -1,8 +1,8 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { closeSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished } from "vitest";
 import { HOST_LOCK_FILE } from "../src/core/hostLockFile";
@@ -12,7 +12,7 @@ import type { RequestFor } from "../src/core/http/route";
 import type { Result } from "../src/core/types";
 import { apiFile, checkReviewHome, logFile, readApi, writeApi, type ApiInfo } from "../src/server/appData";
 import { localSignature } from "../src/server/authoring";
-import { disposeTemps, tempDir, until } from "./helpers";
+import { disposeTemps, makeReviewedRepo, tempDir, until } from "./helpers";
 
 /**
  * The host as it really runs: the built entry, started as its own process on a home of its own. No agent session is
@@ -252,6 +252,25 @@ it.skipIf(process.platform === "win32")("gives up without a word on SIGTERM whil
   } finally {
     next.close();
   }
+});
+
+// The app's own executable runs the host as Node by this variable. An Electron program that inherited it, such as VS Code
+// or an app under review, would come up as plain Node too.
+it.skipIf(process.platform === "win32")("hands nothing it starts the variable that made it run as Node", async () => {
+  const home = tempDir("review-host-");
+  const bin = tempDir("review-host-bin-");
+  const seen = join(bin, "seen");
+  mkdirSync(join(bin, "path"));
+  // A git that first writes down whether it was given the variable, and then is the real one.
+  const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "path", "git"), `#!/bin/sh\necho "\${ELECTRON_RUN_AS_NODE-none}" >> "${seen}"\nexec "${real}" "$@"\n`);
+  chmodSync(join(bin, "path", "git"), 0o755);
+  const host = start(home, { env: { ELECTRON_RUN_AS_NODE: "1", PATH: `${join(bin, "path")}${delimiter}${process.env.PATH}` } });
+  const { port, agentToken } = await found(host);
+  const { root: repo } = makeReviewedRepo();
+  const listed = await fetch(`http://127.0.0.1:${port}/v1/agent/reviews?path=${encodeURIComponent(repo)}`, { headers: { authorization: `Bearer ${agentToken}` } });
+  expect(await listed.json()).toMatchObject({ ok: true });
+  expect(new Set(readFileSync(seen, "utf8").trim().split("\n"))).toEqual(new Set(["none"]));
 });
 
 it("starts on a home whose last host was killed", async () => {
