@@ -6,7 +6,8 @@ Keep the Electron app and repository. Extract a one-time copy of the required T3
 
 | Layer | Owns | Must not assume |
 | --- | --- | --- |
-| Desktop and CLI | Private runtime lifetime, trusted selection of project and revision, workspace restoration | A T3 desktop installation, author credentials or a live originating session |
+| Host | The review server, `review.db`, the trackers and the private runtime's lifetime | An open window or a running desktop app |
+| Desktop and CLI | Trusted selection of project and revision, workspace restoration, finding or starting the host | A T3 desktop installation, author credentials, a live originating session or a host that is already running |
 | Review service | Review IDs, changes, decisions, provenance, discussions, planning, approval history and coordination | A long-lived model context or one session per comment |
 | Execution runtime | Provider drivers, sessions, tool permissions, cancellation, streams, tasks, checkpoints and recovery | Whether a code change satisfies a review or a PR can be published |
 | Renderer | Reading, navigation, contextual actions and explicit user consent | Access to provider credentials, agent control tokens or raw SQL |
@@ -24,12 +25,113 @@ Each directory under `src/` can import its own modules. Keep dependencies betwee
 | `cli` and `electron` | `core`, `server` |
 | `renderer` | `core` |
 
+`electron` can import `server` modules such as `hostClient` and `appData`. It never imports `src/server/index`, because the server runs in the [host](#host) and not in the desktop's process.
+
 The renderer calls the server through the HTTP contracts and uses the preload bridge for desktop operations. Keep React in the renderer and imports of `electron` and `electron-updater` in the desktop process and preload. A core module used by the browser must also work there. Storage and Git code in core can still use Node.
 
 - **Appearance.** `core/appearance` holds the shared palettes, file parser, theme selection and colour calculations. Preferences validate the same colour roles that the desktop and renderer display. The renderer reads T3 and VS Code files, asks before including custom CSS and filters external loads before sharing rules with detached windows. A light/dark pair selects built-in or saved themes. Older single-palette settings remain readable. Keep the copied T3 sources with their licence.
 - **Dictation.** `electron/dictation.ts` validates IPC requests and owns cancellation. `electron/speechRuntime.ts` selects the pinned models, starts the worker and returns a text stream. Only this adapter imports the built worker, the vendored speech catalogue and Silero metadata. `electron/speechModels.ts` verifies files and manages the local cache. The build places the worker in `dist/electron/speech.mjs` beside the main bundle for loading on demand.
 
-Run `npx vitest run test/architecture.test.ts` to check direct imports, including re-exports and type imports. The renderer entry uses a Vite glob for its demo fixture. The check cannot resolve computed paths there. The v2 checks also exercise theme persistence and speech startup. After a build, run `node scripts/verify/speech.mjs` to exercise the bundled worker with synthetic audio and simulated models.
+Run `npx vitest run test/architecture.test.ts` to check direct imports, including re-exports and type imports. The same test fails when a file under `src/electron` imports `src/server/index`, or loads a module that does. The renderer entry uses a Vite glob for its demo fixture. The check cannot resolve computed paths there. The v2 checks also exercise theme persistence and speech startup. After a build, run `node scripts/verify/speech.mjs` to exercise the bundled worker with synthetic audio and simulated models.
+
+## Host
+
+The review server runs in its own background process, the host. One host serves one review home. Closing or quitting the desktop app leaves reviews, writers and tests running in the host.
+
+| Process | Entry | Owns |
+| --- | --- | --- |
+| Host | `src/server/host.ts`, built to `dist/server/host.js` | `review.db`, the HTTP server, the trackers, the private runtime |
+| Desktop | `src/electron/main.ts` | Windows, panes, the browser pane, dictation, the folder dialog |
+| CLI | `src/cli/main.ts` | Nothing that outlives the command |
+
+`startServer` in `src/server/index.ts` is the one place a server is built. The host calls it, and tests call it directly.
+
+In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. Nothing writes its stdout to disk, because the output could carry a token.
+
+### Single instance
+
+`src/server/hostLock.ts` holds an exclusive lock on `<home>/host-lock.db` for the life of a server, through an open SQLite transaction. The operating system releases the lock when the process dies. `startServer` takes the lock before it opens `review.db` and releases it in `close()`. A second server on the same home fails with an error that names the running one.
+
+### Discovery
+
+A client finds a server through `api.json` in the home. The file carries two fields for the host.
+
+| Field | Meaning |
+| --- | --- |
+| `host` | `true` when a host process wrote the file. An older app that runs the server inside its window leaves the field out. |
+| `build` | The build that is running, from `buildId()` in `src/server/appData.ts`. |
+
+`GET /health` also answers `build`, and `clients`, the number of open UI event streams. Both are optional in the type, because an older server answers without them.
+
+`scripts/build.mjs` writes `dist/build-id` on every build, and the file ships in the packaged app. `buildId()` reads it and answers `"dev"` when it is missing.
+
+The host tries the port it last used, which it keeps in the home, and takes a free port when that one is busy.
+
+A host that dies leaves a stale `api.json`. A client treats a file whose server does not answer `/health` with the same `pid` as no server.
+
+### Host client
+
+The CLI and the desktop reach a host only through `src/server/hostClient.ts`.
+
+| Function | What it does |
+| --- | --- |
+| `connectHost` | Finds the home's healthy server, or starts a host and waits for it. Concurrent starts wait behind `start.lock` in the home. |
+| `attachHost` | Asks the host for the window's address and UI token. |
+| `stopHost` | Asks the host to stop and waits for its process to go. |
+| `openDesktop` | Opens the desktop app's window, which then attaches. |
+
+### Local routes
+
+`src/core/http/local.ts` declares two routes under `/v1/local`, in the `local` access group. They are for programs on this machine that can read the home's `authoring.key`. Neither takes a bearer token. Each needs the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body. Attach sends an empty object, because the signature cannot cover a missing body.
+
+| Route | Body | Answers |
+| --- | --- | --- |
+| `POST /v1/local/attach` | `{}` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
+| `POST /v1/local/shutdown` | `{ force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while a writer, generation or test run is active, unless `force` is set. |
+
+Every attach answers the same UI token for the life of the host.
+
+### Settings event
+
+The UI event stream carries a `settings` event whenever a saved change touches the settings. Its data is the `AppSettings` as JSON. The desktop's main process reads the stream with the UI token and applies the theme from the event. The renderer ignores it.
+
+### When the host stops
+
+- **A signal or a request.** The host stops on a signal, or on `POST /v1/local/shutdown`.
+- **Idle exit.** The host exits by itself after `REVIEW_HOST_IDLE_MS` with no open UI event stream, no request, and no active writer, generation or test run. The default is ten minutes, and `0` means never. Each preview build has its own home, so hosts that never stopped would leave one process per preview.
+
+### Desktop
+
+`src/electron/main.ts` builds no server. It calls `connectHost`, then `attachHost`, and loads the address it is given.
+
+- **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. If the host refuses because work is active, the desktop asks the user whether to wait or restart now.
+- **Older app.** A healthy server whose `api.json` has no `host` field belongs to an older app. The desktop says so and does not attach.
+- **Host lost.** When the event stream ends and the host no longer answers, the desktop connects again and reloads the window with the new address.
+- **Quit.** The desktop waits for the page to save its drafts, then exits. It does not stop the host.
+- **Folder dialog.** The preload exposes `window.reviewDesktop.pickFolder()`, which asks the main process over IPC. The renderer uses it when present and falls back to the `pickFolder` route. That route answers `unavailable` where there is no window.
+- **Settings.** The main process reads the saved settings once after it attaches, then follows the `settings` event.
+
+### CLI
+
+Every command connects through `connectHost`, which starts the host when none is running and opens no window.
+
+- **`review handoff` and `review new`.** Each also opens the desktop window when `/health` reports no clients. Set `REVIEW_APP=headless` to keep the window closed.
+- **`review host status`.** Reports the home's host.
+- **`review host start`.** Starts the host with no window.
+- **`review host stop [--force]`.** Asks the host to stop. The host refuses while a writer, generation or test run is active, unless you pass `--force`.
+- **An older server.** A server that an older app runs on the home still works for every command that existed before the host, because the agent routes are unchanged.
+
+### Verification
+
+After a build, run `npm run verify:host` (`scripts/verify/host.mjs`). It checks five things.
+
+- Two launches on one home give one host.
+- A writer keeps working after its window closes.
+- A newer desktop replaces an older host.
+- The host refuses a stop while work is active, and a forced stop succeeds.
+- An idle host exits.
+
+Every verification script that starts the app or the host goes through `scripts/lib/launch.mjs`. The helper gives the run a temporary home, stops the host at the end even when the script fails, and sets `REVIEW_HOST_IDLE_MS` to 60 seconds. A script that only closed the window would leave a host running on its temporary home.
 
 ## Agent runtime
 
@@ -41,9 +143,9 @@ Run `npx vitest run test/providerControl.test.ts` for the contract shared by the
 
 ## HTTP contracts
 
-The CLI and renderer build requests from `src/core/http/agent.ts` and `src/core/http/ui.ts`. Each route declares its method, path, access group, transport and TypeScript input and success types. Path arguments come first in template order. A GET can take query fields, including repeated values. A JSON POST takes its body last.
+The CLI and renderer build requests from `src/core/http/agent.ts` and `src/core/http/ui.ts`. The host client builds the two [local routes](#local-routes) from `src/core/http/local.ts`. Each route declares its method, path, access group, transport and TypeScript input and success types. Path arguments come first in template order. A GET can take query fields, including repeated values. A JSON POST takes its body last.
 
-Register a handler under the same name in `src/server/http.ts`. TypeScript checks handler coverage, path parameter names and success types. The server still authenticates the caller, enforces byte limits, decodes identifiers and validates untrusted input. The CLI and renderer each keep their own bearer token. Image bytes and the UI event stream use their own transport. Health is public.
+Register a handler under the same name in `src/server/http.ts`. TypeScript checks handler coverage, path parameter names and success types. The server still authenticates the caller, enforces byte limits, decodes identifiers and validates untrusted input. The CLI and renderer each keep their own bearer token. A route in the `local` access group takes a signature and no token. Image bytes and the UI event stream use their own transport. Health is public.
 
 Keep the agent wire format stable for existing writers. The compatibility test compares every method, access group, transport and path pattern against the pre-refactor server in `test/fixtures/httpRoutes.txt`. The reviews-only UI listing remains available to the verification harness while the window uses Home. Run `npx vitest run test/http test/renderer/httpClient.test.ts` to exercise the routes and clients.
 
@@ -86,7 +188,7 @@ Use `npx vitest run test/reviewContext.test.ts test/reviewDispatch.test.ts test/
 
 ## Runtime boundary
 
-A private process serves one revdoc home on loopback. Give it a dedicated data directory, project registry, state file and logs. Ignore inherited T3 connection settings. Ensure readiness refers to the child actually launched. Avoid duplicate starts on simultaneous requests. If startup fails, show an actionable failure and allow a new attempt. Never fall back to the author's live T3. Stop only owned processes. No automatic updates of the upstream client or unsolicited publication.
+A private process serves one revdoc home on loopback. The [host](#host) starts it and owns its lifetime, so a writer keeps working after the desktop's window closes. Give it a dedicated data directory, project registry, state file and logs. Ignore inherited T3 connection settings. Ensure readiness refers to the child actually launched. Avoid duplicate starts on simultaneous requests. If startup fails, show an actionable failure and allow a new attempt. Never fall back to the author's live T3. Stop only owned processes. No automatic updates of the upstream client or unsolicited publication.
 
 Keep arbitrary commands out of renderer input. Use typed operations, bounded output and explicit permission handling. Untrusted evidence, repository content, PR descriptions and author handoff text cannot authorise code changes or override scope. Any read-only interaction must remain read-only through tool calls and delegation.
 

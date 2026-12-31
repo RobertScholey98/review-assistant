@@ -29,14 +29,14 @@ Left out of the first version:
 
 The host is a background process on the same Mac or PC as the checkout and the agents. Nothing in the first version runs on another server. The host cannot move to a remote server, because it reads the local git checkout and runs the agent sessions on that machine.
 
-Today the review server runs inside the desktop app and stops when the last window closes (`src/electron/main.ts`). It moves into its own process first, before any phone work, so everything after is built on the final shape.
+Milestone 2 is built. The review server no longer runs inside the desktop app or stops when the last window closes. It moved into its own process first, before any phone work, so everything after is built on the final shape. The [architecture guide](architecture.md#host) describes the host as built. Process, single instance, attaching and the private runtime are built, and so is the part of upgrades that replaces a host from another build. Start at login, sleep and an installer that stops the host are still to do.
 
-- **Process.** New `src/server/host.ts` replaces `headless.ts`. Packaged builds run it with revdoc's own executable and `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships.
-- **Single instance.** Nothing stops two servers opening one `review.db` today; `start.lock` only guards CLI launches. Add `src/server/hostLock.ts`, holding an exclusive SQLite transaction on `<home>/host-lock.db`, which the operating system releases after a crash.
-- **Attaching.** `connect()` and `launch()` move from `src/cli/main.ts` into `src/server/hostClient.ts`, shared by the CLI and Electron. Electron stops calling `startServer`. It attaches through a local route signed with the existing `authoring.key` and receives a UI token. The folder picker moves to preload IPC, and settings arrive as an event. Closing the desktop app leaves the host running.
-- **Private runtime.** `src/core/bridge/private.ts` is unchanged and becomes the host's child, so writers survive the window closing.
-- **Start at login.** A LaunchAgent on macOS and a per-user scheduled task on Windows, installed with `review host install`. A Windows Service would lack the user's Codex and Claude logins. Until this lands, opening the desktop app or running a CLI command starts the host.
-- **Upgrades.** `/health` gains a build ID. On a mismatch the desktop asks the host to restart once no writer or test is active.
+- **Process.** `src/server/host.ts` replaces `headless.ts`. Packaged builds run it with revdoc's own executable and `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships.
+- **Single instance.** Before the split nothing stopped two servers opening one `review.db`, because `start.lock` only guards launches. `src/server/hostLock.ts` holds an exclusive SQLite transaction on `<home>/host-lock.db`, which the operating system releases after a crash.
+- **Attaching.** `connect()` and `launch()` moved from `src/cli/main.ts` into `src/server/hostClient.ts`, shared by the CLI and Electron. Electron no longer calls `startServer`. It attaches through a local route signed with the existing `authoring.key` and receives a UI token. The folder picker moved to preload IPC, and settings arrive as an event. Closing the desktop app leaves the host running.
+- **Private runtime.** `src/core/bridge/private.ts` is unchanged and is the host's child, so writers survive the window closing.
+- **Start at login.** A LaunchAgent on macOS and a per-user scheduled task on Windows, installed with `review host install`. A Windows Service would lack the user's Codex and Claude logins. Until this lands, opening the desktop app or running a CLI command starts the host. The host exits after ten minutes with nothing to do, so one started at login has to set `REVIEW_HOST_IDLE_MS=0`.
+- **Upgrades.** `/health` carries a build ID. On a mismatch the desktop stops the host and starts its own. When a writer, generation or test run is active, it asks the user whether to wait or restart now. An installer does not stop the host yet.
 - **Sleep.** A sleeping machine is unreachable, and this Mac is set to idle-sleep after one minute. The host keeps the machine awake while a session, generation or test run is active. While a phone is paired and the machine is on mains power, it also stays awake for up to eight hours after a review becomes ready. A setting turns this off. macOS uses `caffeinate`; Windows uses a helper that calls `SetThreadExecutionState`. A closed lid still sleeps.
 
 Files: `src/server/host.ts`, `src/server/hostLock.ts`, `src/server/hostClient.ts`, `src/server/service/{macos,windows}.ts`, `src/electron/main.ts`, `src/electron/preload.ts`, `src/cli/main.ts`.
@@ -156,7 +156,7 @@ S is about one pull request, M is two to four, L is five or more.
 | # | Delivers | Verified by | Size |
 | --- | --- | --- | --- |
 | 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request | Measured on the phone | S |
-| 2 | Host as its own process; the desktop app attaches | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
+| 2 | Host as its own process; the desktop app attaches. Built. | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
 | 3 | Sync contract and commit pins | Two-client tests, replay and crash tests, migration tests | M |
 | 4 | Device listener and pairing | Route fixture; forged Host, Origin and replay tests; revocation closes a live stream | M |
 | 5 | Phone reads reviews | A real review matches the desktop | L |
@@ -166,7 +166,7 @@ S is about one pull request, M is two to four, L is five or more.
 | 9 | Push and idempotent handoff | A handoff with the phone locked gives exactly one push, showing the title | M |
 | 10 | Hardening | A 300-file review on cellular, VoiceOver, large text, a Windows host pass | M |
 
-Milestones 1 and 2 do not depend on each other. The spike needs the phone in hand; the host split can start at once. Build the split on its own branch in a separate worktree, so it does not wait for the uncommitted coordination changes on the current branch. Those changes need to land before the split merges.
+Milestones 1 and 2 do not depend on each other. The spike needs the phone in hand. The host split was built on its own branch in a separate worktree.
 
 Development happens on this Mac, which iOS builds need. The Windows PC is on the tailnet and linked to T3 as "Rob-desktop", so the Windows checks in milestones 2, 7 and 10 can be run there.
 
