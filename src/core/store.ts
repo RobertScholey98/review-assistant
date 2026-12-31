@@ -3,6 +3,7 @@ import { Inbox } from "./requests/inbox";
 import { ReaderJournal } from "./requests/journal";
 import { SendQueue } from "./requests/queue";
 import { RequestBook } from "./requests/book";
+import { OperationBook } from "./sync/operations";
 /** SQL only. The `Reviews` service is the one caller; nothing here knows a rule. */
 import { projectEnvironment } from "./verification/projects";
 import { ReviewRecords } from "./storage/records";
@@ -11,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DecisionHistory } from "./decisions/history";
 import { Coordinator } from "./coordination/coordinator";
 import { RunHistory } from "./verification/history";
+import type { Origin } from "./sync/client";
 import type {
   WorkspaceMark,
   AskThread,
@@ -347,6 +349,7 @@ const itemOf = (r: Row): ItemRow => ({
 export class Store {
   readonly inbox:Inbox;
   readonly parts: RequestBook;
+  readonly operations: OperationBook;
   readonly sends: SendQueue;
   readonly readers: ReaderJournal;
   readonly #db: DatabaseSync;
@@ -367,6 +370,7 @@ export class Store {
       // write lock. Wait for SQLite, never replay an acknowledged action.
       if (sharedCase) this.#db.exec("PRAGMA busy_timeout = 2000");
       this.parts = new RequestBook(this.#db);
+      this.operations = new OperationBook(this.#db);
       this.inbox=new Inbox(this.#db,this.parts);
       this.sends = new SendQueue(this.#db,this.parts);
       this.readers = new ReaderJournal(this.#db);
@@ -390,6 +394,20 @@ export class Store {
 
   close(): void {
     this.#db.close();
+  }
+
+  /**
+   * Runs `fn` in one transaction, as the write that a client's operation asked for. When `origin` names an operation and
+   * `fn` made the write, the same transaction records that the operation was applied, so a host that dies before it
+   * answers never applies it a second time. `fn` says it made no write by answering null, false or a refusal.
+   */
+  effect<T>(origin: Origin | undefined, fn: () => T): T {
+    return this.transaction(() => {
+      const out = fn();
+      const refused = typeof out === "object" && out !== null && "ok" in out && out.ok === false;
+      if (origin && out !== null && out !== false && !refused) this.operations.applied(origin);
+      return out;
+    });
   }
 
   /** Runs `fn` in one transaction: all of its writes land, or none. */

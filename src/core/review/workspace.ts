@@ -5,6 +5,7 @@ import { fail, ok, type WorkspaceMark, type Result, type ReviewId } from "../typ
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
 import type { Origin } from "../sync/client";
+import { stale } from "../sync/stale";
 
 /** Stores navigation and validates reading marks against the current comparison. */
 export class WorkspaceMarks {
@@ -42,7 +43,7 @@ export class WorkspaceMarks {
     return ok(await this.#coverage.workspace(found.project.repoPath, id, live, this.#ctx.store.workspace(id)));
   }
 
-  async mark(id: ReviewId, mark: WorkspaceMark, _origin?: Origin): Promise<Result<WorkspaceMark>> {
+  async mark(id: ReviewId, mark: WorkspaceMark, origin?: Origin): Promise<Result<WorkspaceMark>> {
     return this.#ctx.inTurn(id, async (): Promise<Result<WorkspaceMark>> => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
@@ -62,7 +63,7 @@ export class WorkspaceMarks {
             saved.notes.some(n => n.about.item !== mark.item || !n.text.trim() ||
               (n.about.kind === "diff" && n.about.diff.lines && n.about.diff.lines.from > n.about.diff.lines.to)) ||
             JSON.stringify(saved.notes).length > 160000)) return fail("invalid_action", "Check each note and its source before saving.");
-          return this.#ctx.store.transaction(() => {
+          return this.#ctx.store.effect(origin, () => {
             const current = this.#ctx.store.workspace(id).find(m => m.kind === "note" && m.item === mark.item);
             if (previous !== undefined && (current?.value ?? "") !== previous)
               return fail("invalid_action", "Your notes changed in another window. Keep your draft and reopen the review before saving.");
@@ -70,7 +71,7 @@ export class WorkspaceMarks {
             return ok(saved);
           });
         }
-        this.#ctx.store.transaction(() => {
+        this.#ctx.store.effect(origin, () => {
           this.#ctx.store.mark(id, mark);
           if (mark.kind === "park") this.#ctx.store.advanceDecision(id);
         });
@@ -84,20 +85,22 @@ export class WorkspaceMarks {
       const file = live.files.find((f) => f.path === mark.path);
       if (!file || fileIdentity(file, live) !== mark.fingerprint) {
         this.#ctx.changed(id);
-        return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
+        return stale("code_changed", { revision: null, token: file ? fileIdentity(file, live) : null }, "changed");
       }
       const proof = await this.#coverage.proof(project.repoPath, live, file).catch(() => null);
       if (!proof) return fail("git_unavailable", "Couldn't verify this file. Refresh the comparison and try again.");
-      if (!await this.#reads.stillCurrent(review, project, live)) return fail("invalid_action", "The comparison changed. Refresh the file before approving it.");
+      if (!await this.#reads.stillCurrent(review, project, live)) return stale("code_changed", { revision: null, token: null }, "changed");
       const comparison = live.git;
-      const decision = this.#ctx.store.transaction(() => {
+      const decision = this.#ctx.store.effect(origin, () => {
         const next = this.#coverage.decide(id, proof, mark, () =>
           this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
         if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next);
         return next;
       });
       this.#ctx.changed(id);
-      if (!decision) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
+      // With no `previous` there is nothing to compare, so nothing is known to have moved.
+      if (!decision && mark.previous === undefined) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
+      if (!decision) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
     });
   }

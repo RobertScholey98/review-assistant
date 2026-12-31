@@ -512,6 +512,7 @@ describe("a database from v0.1", () => {
       "chain",
       "chain_entry",
       "chapter",
+      "client_operation",
       "coordination_account",
       "coordination_assignment",
       "coordination_attempt",

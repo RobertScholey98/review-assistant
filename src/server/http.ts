@@ -3,6 +3,9 @@ import { local, type HostAttach, type HostIdentity, type HostShutdown } from "..
 import { matcher, type Auth, type Captures, type RequestFor, type Route } from "../core/http/route";
 import { ui, uiEvents } from "../core/http/ui";
 import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
+import { DESKTOP, type Origin } from "../core/sync/client";
+import { OPERATION_HEADER, OPERATION_ID } from "../core/sync/operations";
+import { missingExpected } from "../core/sync/stale";
 import { CHAT_BYTES, CHAT_FILES } from "../core/learning/chat";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,6 +24,7 @@ import { handoffMessage } from "../core/handoff";
 import { packageRoot } from "../core/packageRoot";
 import { PANE_PAGE } from "../core/panes/window";
 import type { OpenEditor } from "./editor";
+import { runWrite } from "./operations";
 import { zBranded } from "../core/parse";
 import { saveProject } from "../core/verification/projects";
 import { suggestSetup } from "../core/verification/suggest";
@@ -44,6 +48,7 @@ import {
   type Result,
   type ReviewId,
   type UserAction,
+  type WorkspaceMark,
 } from "../core/types";
 
 /** JSON bodies: a commit is text and hashes, and an import is a whole review's text. */
@@ -77,6 +82,7 @@ const STATUS: Record<FailureCode, number> = {
   not_found: 404,
   invalid_action: 409,
   git_unavailable: 409,
+  stale: 409,
   validation_failed: 422,
   unavailable: 503,
   internal: 500,
@@ -212,7 +218,7 @@ const workspaceMark = z.discriminatedUnion("kind", [
   }),
 ]);
 const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
-const operation = z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/);
+const operation = z.string().regex(OPERATION_ID);
 const words = { shared:z.array(z.number().int().positive()).optional(), surface:z.enum(["item","review","activity"]).optional(),revision:z.number().int().positive().optional(), operation:operation.optional(), now:z.boolean().optional(), text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
 const conversation = z.union([
   z.strictObject({ ...words, about: chainAnchor, seen }),
@@ -289,12 +295,20 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
 
 const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
 
-function parseAction(raw: unknown): Result<UserAction> {
+/** With `strict`, a decision that doesn't say what the caller read is refused here. A device's listener asks for that. */
+function parseAction(raw: unknown, strict = false): Result<UserAction> {
   const kind = typeof raw === "object" && raw !== null ? (raw as { kind?: unknown }).kind : undefined;
   if (!isActionKind(kind)) return usage(`kind must be one of ${Object.keys(ACTIONS).join(", ")}`);
   const schema: z.ZodType<UserAction> = ACTIONS[kind];
-  return parseBody(schema, raw);
+  return said(parseBody(schema, raw), strict);
 }
+
+function parseMark(raw: unknown, strict = false): Result<WorkspaceMark> {
+  return said(parseBody(workspaceMark, raw), strict);
+}
+
+const said = <T extends UserAction | WorkspaceMark>(parsed: Result<T>, strict: boolean): Result<T> =>
+  (strict && parsed.ok ? missingExpected(parsed.data) : null) ?? parsed;
 
 const usage = (message: string): { ok: false; error: Failure } => ({ ok: false, error: { code: "usage", message } });
 
@@ -316,7 +330,7 @@ const decodeSegment = (raw: string): string | null => {
 type Bytes = { readonly bytes: Buffer; readonly mime: string };
 const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
 
-type Input<P> = { readonly grant?: MutationGrant; readonly params: P; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
+type Input<P> = { readonly grant?: MutationGrant; readonly origin?: Origin; readonly params: P; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
 type Endpoint = Route & ((...args: never[]) => RequestFor<Auth, unknown, Route["format"]>);
 type ResponseOf<E extends Endpoint> = E["format"] extends "bytes"
   ? Bytes | Result<never>
@@ -333,7 +347,7 @@ function register<R extends Record<string, Endpoint>>(
     const handler = handlers[key]!;
     // The matcher creates one named group for every parameter in this template.
     const handle: Handler = input => handler({ ...input, params: input.params as Captures<R[string]["template"]> });
-    return { route, path: matcher(route), handle };
+    return { name: key, route, path: matcher(route), handle };
   });
 }
 
@@ -671,9 +685,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return target.ok ? options.openEditor(target.data.folder, target.data.files) : target;
       }),
       workspace: withReview(async (id) => service.workspace(id)),
-      mark: withReview(async (id, { body }) => {
-        const parsed = parseBody(workspaceMark, body);
-        return parsed.ok ? service.mark(id, parsed.data) : parsed;
+      mark: withReview(async (id, { body, origin }) => {
+        const parsed = parseMark(body);
+        return parsed.ok ? service.mark(id, parsed.data, origin) : parsed;
       }),
       diff: withReview(async (id, { query }) => {
         const path = query.get("path");
@@ -683,9 +697,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         if (rawThread !== null && thread === null) return usage(`"${rawThread}" is not a thread number`);
         return service.diff(id, path, thread, query.get("context") === "file");
       }),
-      act: withReview(async (id, { body }) => {
+      act: withReview(async (id, { body, origin }) => {
         const action = parseAction(body);
-        return action.ok ? service.act(id, action.data) : action;
+        return action.ok ? service.act(id, action.data, origin) : action;
       }),
       startChain: withReview(async (id, { body }) => {
         const from = parseBody(chainFrom, body);
@@ -910,7 +924,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return sendPage(res, "text/html; charset=utf-8", Buffer.from(PANE_DOCUMENT), "no-store");
       }
 
-      for (const { route, path, handle } of routes) {
+      for (const { name, route, path, handle } of routes) {
         if (route.method !== req.method) continue;
         const match = path.exec(url.pathname);
         if (match === null) continue;
@@ -975,7 +989,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         if (startsWork) working += 1;
         let result: Result<unknown> | Bytes;
         try {
-          result = await handle({ grant, params: match.groups ?? {}, query: url.searchParams, body, contentType });
+          const input = { grant, params: match.groups ?? {}, query: url.searchParams, body, contentType };
+          // A write from the window is the desktop's. One that carries an ID is run once, however often it is sent.
+          result = route.auth === "ui" && route.method !== "GET"
+            ? await runWrite({ service, name, client: DESKTOP, header: req.headers[OPERATION_HEADER], required: false, method: route.method, path: url.pathname, input, handle })
+            : await handle(input);
         } finally {
           if (startsWork) working -= 1;
         }

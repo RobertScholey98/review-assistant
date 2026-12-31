@@ -656,7 +656,7 @@ describe("a review whose words need tightening", () => {
     await good(ui(ctx, "POST", url, { ...file, previous: "all" }));
     ctx.repo.write("src/app.ts", "export const a = 77;");
     ctx.repo.commit("Change the approved file");
-    expect((await bad(ui(ctx, "POST", url, file))).code).toBe("invalid_action");
+    expect(await bad(ui(ctx, "POST", url, file))).toMatchObject({ code: "stale", message: expect.stringMatching(/code changed/) });
     expect((await read()).fingerprint).not.toBe(file.fingerprint);
     await good(ui(ctx, "POST", url, { ...note, value: "" }));
     expect(await good(ui(ctx, "GET", url))).toEqual([file]);

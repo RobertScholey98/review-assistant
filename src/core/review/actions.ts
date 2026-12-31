@@ -37,6 +37,7 @@ import type { ReviewFixes } from "./fixes";
 import type { ReviewViews } from "./views";
 import type { ReviewApprovals } from "./approvals";
 import type { Origin } from "../sync/client";
+import { stale } from "../sync/stale";
 
 type ByKind = { [A in UserAction as A["kind"]]: A };
 type Kind = keyof ByKind;
@@ -184,11 +185,20 @@ export class ReviewActions {
       if(!viewed.ok) return viewed;
       const file=viewed.data.files.find(f=>f.path===action.path);
       const gap=file?.gap;
-      if(!file || !gap || gap.expected!==action.expected || (action.decision==="undo")!==!!gap.treatment ||
-         !await this.#reads.stillCurrent(review,project,live)) return fail("invalid_action","The change or its explanation moved. Inspect it again.");
+      if(!file || !gap || live.git.kind!=="ok") return fail("invalid_action","The change or its explanation moved. Inspect it again.");
+      if(!await this.#reads.stillCurrent(review,project,live)) return stale("code_changed",{revision:null,token:null},"changed");
+      // A decision is stored under the file's changes as they are now. One that is already there was made after the user
+      // read them. One to undo that is not there was undone, unless it is still stored for the changes as they were.
+      const decided=action.decision==="undo"
+        ? !gap.treatment && ![...store.records.all(id,"direct").values()].some(t=>t?.path===action.path) : !!gap.treatment;
+      if(decided) return stale("decided_elsewhere",{revision:null,token:gap.expected},"changed");
+      // The token is one hash of the code, the file's decisions and the document, so it cannot say which of them moved.
+      if(gap.expected!==action.expected || (action.decision==="undo")!==!!gap.treatment)
+        return fail("invalid_action","The change or its explanation moved. Inspect it again.");
       if(action.decision!=="undo" && !file.coverage?.approved) return fail("invalid_action","Inspect the entire change before recording a direct decision.");
       const next=(await this.#reads.reconciliation.files(id,project.repoPath,live,[{...file,gap:undefined}]))[0]?.gap;
-      if(next?.expected!==action.expected || !await this.#reads.stillCurrent(review,project,live)) return fail("invalid_action","The inspection changed. Check the current evidence.");
+      if(next?.expected!==action.expected) return fail("invalid_action","The inspection changed. Check the current evidence.");
+      if(!await this.#reads.stillCurrent(review,project,live)) return stale("code_changed",{revision:null,token:null},"changed");
       const at=this.#ctx.at();
       store.transaction(()=>{
         store.records.set(id,"direct",gap.key,action.decision==="undo"?null:{
@@ -203,8 +213,11 @@ export class ReviewActions {
     part: async (review,project,action) => {
       const live = await this.#reads.liveOf(review,project,true);
       if(live.git.kind==="ok" && !await this.#reads.stillCurrent(review,project,live))
-        return fail("invalid_action","The comparison moved. Check the request against the current code.");
+        return stale("code_changed",{revision:null,token:null},"changed");
       const {store}=this.#ctx;
+      // A write sent again is answered as it was the first time, so only a new one is held to the current comparison.
+      if(live.git.kind==="ok" && action.comparison!==digest(live.git) && store.parts.replay(review.id,action.operation,action)===null)
+        return stale("code_changed",{revision:null,token:digest(live.git)},"changed");
       const result = store.transaction(() => {
         const previous=store.parts.get(review.id,action.key);
         const result=actOnPart(store,review.id,action,live.git,this.#ctx.at());
@@ -231,9 +244,9 @@ export class ReviewActions {
         const part=this.#ctx.store.parts.forChain(review.id,action.chain).find(p=>p.state==="open");
         if(!part) return this.#host.chains.act(review, action);
         const live=await this.#reads.liveOf(review,project,true);
-        if (live.git.kind !== "ok" || action.expected.comparison !== digest(live.git) ||
-            !await this.#reads.stillCurrent(review, project, live))
-          return fail("invalid_action", "The comparison changed. Check the latest code before resolving.");
+        if (live.git.kind !== "ok" || action.expected.comparison === undefined) return fail("invalid_action", "The comparison changed. Check the latest code before resolving.");
+        if (action.expected.comparison !== digest(live.git)) return stale("code_changed", { revision: null, token: digest(live.git) }, "changed");
+        if (!await this.#reads.stillCurrent(review, project, live)) return stale("code_changed", { revision: null, token: null }, "changed");
         return this.#host.chains.act(review,action,()=>{
           const decided=this.#ctx.store.parts.get(review.id,part.key);
           if(decided) this.#reads.reconciliation.resolved(review.id,decided,live);

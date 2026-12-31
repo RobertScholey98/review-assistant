@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { type ReviewId, type ReviewView, type UserAction } from "../../core/types";
-import { ReviewResponses } from "./responses";
+import { outdates, ReviewResponses } from "./responses";
 import type { Api } from "../api";
 import { listen, outOfSight } from "../panes/windows";
 import { failedTitle, type Notice } from "../notice";
@@ -60,7 +60,7 @@ export function useReviewData(api: Api, reviewId: ReviewId, revision: number, pr
       apply,
       clearNotice,
       refuse: error => {
-        if (responses.active && error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove")) {
+        if (responses.active && outdates(error, request)) {
           setViewTurn(n => n + 1);
           setItemTurn(n => n + 1);
         }

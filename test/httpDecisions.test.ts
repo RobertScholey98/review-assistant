@@ -130,10 +130,12 @@ describe("versioned review decisions", () => {
     expect(await good(save({ block: 1, previous: [0], value: "all" }))).toEqual({ ...mark, value: [1] });
     expect(await good(ui(ctx, "GET", route))).toContainEqual({ ...mark, value: [1] });
     // A stale undo would silently withdraw someone else's work. File-wide decisions compare all ranges.
-    expect((await bad(save({ block: 0, previous: [0], value: [] }))).code).toBe("invalid_action");
-    expect((await bad(save({ previous: [], value: "all" }))).code).toBe("invalid_action");
-    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("invalid_action");
-    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("invalid_action");
+    expect((await bad(save({ block: 0, previous: [0], value: [] }))).code).toBe("stale");
+    expect((await bad(save({ previous: [], value: "all" }))).code).toBe("stale");
+    // A selection that could not have been shown is refused the same way: the service cannot tell it from an old one.
+    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("stale");
+    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("stale");
+    // With no selection to compare, nothing is known to have moved.
     expect((await bad(save({ block: 0, value: "all" }))).code).toBe("invalid_action");
     expect((await good(save({ previous: [1], block: 0, value: "all" })))).toEqual({ ...mark, value: "all" });
     expect(await good(save({ previous: "all", block: 1, value: [0] }))).toEqual({ ...mark, value: [0] });
@@ -151,10 +153,10 @@ describe("versioned review decisions", () => {
     const first = await press("approve", before.decisionToken);
     const opened = await press("unapprove", first.decisionToken);
     expect(opened.approval.state).toBe("none");
-    expect((await refused(ctx, id, { kind: "approve", item, expected: before.decisionToken })).code).toBe("invalid_action");
+    expect((await refused(ctx, id, { kind: "approve", item, expected: before.decisionToken })).code).toBe("stale");
     const later = await press("approve", opened.decisionToken);
     expect(later.decisionToken).not.toEqual(first.decisionToken);
-    expect((await refused(ctx, id, { kind: "unapprove", item, expected: first.decisionToken })).code).toBe("invalid_action");
+    expect((await refused(ctx, id, { kind: "unapprove", item, expected: first.decisionToken })).code).toBe("stale");
     expect((await itemView(ctx, id, item)).approval).toEqual(later.approval);
     expect((await press("unapprove", later.decisionToken)).approval.state).toBe("none");
   });
@@ -167,8 +169,8 @@ describe("versioned review decisions", () => {
     expect(item.decisionToken).toMatch(/^[a-f0-9]{64}$/);
     ctx.repo.write(path, "export const b = 77;\n");
     ctx.repo.commit("someone edited the displayed code");
-    expect((await refused(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken })).message).toMatch(/changed/i);
-    expect((await bad(ui(ctx, "POST", "/v1/ui/reviews/" + id + "/workspace", { kind: "file", path, value: "all", fingerprint: file.fingerprint }))).message).toMatch(/changed/i);
+    expect(await refused(ctx, id, { kind: "approve", item: item.id, expected: item.decisionToken })).toMatchObject({ code: "stale", message: expect.stringMatching(/code changed/i) });
+    expect(await bad(ui(ctx, "POST", "/v1/ui/reviews/" + id + "/workspace", { kind: "file", path, value: "all", fingerprint: file.fingerprint }))).toMatchObject({ code: "stale", message: expect.stringMatching(/code changed/i) });
     expect((await itemView(ctx, id, item.id)).approval.state).toBe("none");
     expect(rows(ctx, "SELECT * FROM review_decision")).toEqual([]);
   });

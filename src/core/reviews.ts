@@ -77,6 +77,7 @@ import { SessionActions } from "./review/sessions";
 import { ReviewWriters } from "./review/writers";
 import { ChangePlanning } from "./review/planning";
 import { ReviewHistory } from "./review/history";
+import { Operations } from "./sync/operations";
 import { WorkspaceMarks } from "./review/workspace";
 import { ReviewFixes } from "./review/fixes";
 import { ReviewFeedback } from "./review/feedback";
@@ -115,6 +116,8 @@ export class Reviews {
   readonly #writers: ReviewWriters;
   readonly #planning: ChangePlanning;
   readonly #completion: ReviewCompletion;
+  /** Runs each client's write once, however often it is sent. A listener puts every write that carries an ID through it. */
+  readonly operations: Operations;
   readonly #history: ReviewHistory;
   readonly #workspace: WorkspaceMarks;
   readonly #fixes: ReviewFixes;
@@ -135,6 +138,7 @@ export class Reviews {
       },
     });
     this.#reads = new ReviewReadings(this.#ctx, coverage);
+    this.operations = new Operations(store.operations, () => this.#ctx.at(), () => this.#ctx.closed);
     this.#settings = new ReviewSettings(this.#ctx, options.bridge);
     this.#projects = new ReviewProjects(this.#ctx, this.#settings, options.bridge);
     this.#blobs = new ReviewBlobs(this.#ctx, options.blobsDir);

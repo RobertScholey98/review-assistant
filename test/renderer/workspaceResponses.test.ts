@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ok, fail, type ReviewId, type ReviewView } from "../../src/core/types";
-import { ReviewResponses } from "../../src/renderer/workspace/responses";
+import { ok, fail, type ItemId, type ReviewId, type ReviewView, type Stale, type UserAction } from "../../src/core/types";
+import { outdates, ReviewResponses } from "../../src/renderer/workspace/responses";
 
 const first = "first" as ReviewId;
 const second = "second" as ReviewId;
@@ -83,5 +83,16 @@ describe("workspace response order", () => {
     expect(next.accept(next.issue(), view(first))).toBe(false);
     expect(next.loaded).toBe(false);
     expect(next.accept(next.issue(), view(second))).toBe(true);
+  });
+
+  it("reads the review again after any stale refusal, and after any refused approval or reopening", () => {
+    const item = "one" as ItemId;
+    const moved: Stale = { code: "stale", message: "The code changed.", reason: "code_changed", revision: null, token: null };
+    const actions: UserAction[] = [
+      { kind: "approve", item }, { kind: "unapprove", item }, { kind: "send_sync" }, { kind: "approve_chain", chain: 1 as never, fix: "f" },
+    ];
+    expect(actions.map((action) => outdates(moved, action))).toEqual([true, true, true, true]);
+    expect(actions.map((action) => outdates(refused.error, action))).toEqual([true, true, false, false]);
+    expect(actions.map((action) => outdates(fail("git_unavailable", "No git").error, action))).toEqual([false, false, false, false]);
   });
 });
