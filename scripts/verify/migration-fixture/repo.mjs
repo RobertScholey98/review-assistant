@@ -64,8 +64,10 @@ export function prepare(temp, { clean = false } = {}) {
   git(repo, "add", "notes.md");
   write(repo, FORM, "DISK_ONLY unstaged\n");
   write(repo, "untracked-draft", "DISK_ONLY untracked\n");
+  // revdoc pins the commits a review was read at under refs/revdoc/. Every other ref is the user's and must stay as it was.
+  const refs = () => git(repo, "for-each-ref").split("\n").filter((line) => !line.includes("\trefs/revdoc/")).join("\n");
   const snapshot = () => [
-    git(repo, "for-each-ref"), git(repo, "status", "--porcelain"), git(repo, "diff"), git(repo, "diff", "--cached"),
+    refs(), git(repo, "status", "--porcelain"), git(repo, "diff"), git(repo, "diff", "--cached"),
     readFileSync(join(repo, "untracked-draft"), "utf8"),
   ].join("\n");
   const initial = snapshot();

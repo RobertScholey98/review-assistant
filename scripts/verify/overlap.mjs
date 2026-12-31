@@ -220,7 +220,8 @@ try {
     await wait(button(1, false));
     await eventually(async () => !(await coverage(target)).covered);
   });
-  check("An out-of-date whole-file click is refused", (await staleFile.json()).error?.code, "invalid_action");
+  const refusal = (await staleFile.json()).error;
+  check("An out-of-date whole-file click is refused, and says a decision was made elsewhere", [refusal?.code, refusal?.reason], ["stale", "decided_elsewhere"]);
   await second.locator(button(1, false)).waitFor();
   check("The stale approval changes neither the file nor either behaviour", [(await coverage(target)).selection, await approvals()], [[], ["none", "none"]]);
   await second.close();
@@ -240,7 +241,7 @@ try {
   await shot("first", "Two behaviours share one change, with the other block still unexplained");
   const openQuestion = (await view()).items[1];
   check("A question cannot be silently approved", !!openQuestion.reviewCheck?.questions.length, true);
-  await assert.rejects(() => client.act(id, { kind: "approve", item: openQuestion.id, expected: openQuestion.decisionToken }), /invalid_action/);
+  await assert.rejects(() => client.act(id, { kind: "approve", item: openQuestion.id, expected: openQuestion.decisionToken }), /: stale: The questions, requests or code to check on this item changed, or were not checked\./);
   await click('[data-approve-item="attempt-window"]');
   await wait("[data-decision-check]");
   check("The open question is shown before approval", (await page.locator("[data-decision-check]").innerText()).includes("Should notifications"), true);
@@ -348,7 +349,7 @@ try {
   const stale = (await view()).items[0];
   const old = await client.call("GET", "/v1/ui/reviews/" + id + "/diff?path=queue.ts&context=file");
   check("Previous links survive but cannot carry a decision", old.annotations.filter((a) => a.historical && !a.approved).length, 2);
-  await assert.rejects(() => client.act(id, { kind: "approve", item: stale.id, expected: stale.decisionToken }), /invalid_action/);
+  await assert.rejects(() => client.act(id, { kind: "approve", item: stale.id, expected: stale.decisionToken }), /: stale: The questions, requests or code to check on this item changed, or were not checked\./);
   await click("[data-approve-again]");
   await wait("[data-decision-check]");
   await shot("changed", "The previous explanation needs a check against the exact new revision");
