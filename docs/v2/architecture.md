@@ -134,7 +134,7 @@ A close may take at most 15 seconds (`HOST_CLOSE_MS` in `src/server/hostTimes.ts
 
 - **Attach.** The desktop calls `connectHost`, then `attachHost`, and loads the address it is given. It attaches only when the answer's port, build and address are those of the host it found, because another host can take the home between the two requests.
 - **Token.** The window loads the host's address without the UI token, then gives the page the token as a change of hash. The page keeps the token in memory and wipes it from its address. Electron prints the whole address of a failed load to stderr, which can be a log file, so the token never travels in a load.
-- **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. The desktop reads its own build from disk for each comparison, so a rebuild under an open app counts. If the host refuses because work is active, the desktop shows one question with **Restart now** and **Quit**. While the question is open, the desktop keeps asking the host to stop without force. When the work ends, the host stops, the question closes itself and the desktop starts its own host. **Restart now** forces the stop. **Quit** closes the desktop and leaves the host and its work running.
+- **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. The desktop reads its own build from disk for each comparison, so a rebuild under an open app counts. If the host refuses because work is active, the desktop shows one question with **Restart now** and **Quit**. While the question is open, the desktop keeps asking the host to stop without force. When the work ends, the host stops, the question closes itself and the desktop starts its own host. **Restart now** forces the stop, which interrupts the work, and the window says that revdoc is restarting its server until the page comes. A writer that was cut off runs again on the new host, and a handoff in its checkout is refused while it does. What a forced stop does to a generation or to tests under way has not been checked. **Quit** closes the desktop and leaves the host and its work running.
 - **Older app.** A healthy server whose `api.json` has no `host` field belongs to an older app, whose server closes with its window. The desktop says so and neither attaches to it nor stops it. A launch that finds another copy of the app open on the home quits. When that copy is an older app, the launch says the same first.
 - **Host lost.** The desktop follows the host's event stream. When the stream ends, the page loads nothing from the host and sends it nothing until the same host answers again, so another program on the old port cannot take a draft. A host whose process has gone is lost at once. A host that is alive but busy or closing gets half a minute to open the stream again. The desktop then connects again, which starts a host when none is running. On the same port and build, the page carries on with the new token and loses nothing. On another port or build, the page has to load again. The desktop first asks the page what that would lose, by the same rule as a quit, and asks the user before it loads again over anything. After three hosts in a row that each last under a minute, the desktop asks before it starts another.
 - **Quit.** The desktop asks the page whether a quit would lose anything, and the page answers yes or no (`src/renderer/closing.ts`). The page saves its drafts and waits for every write that the user started: an approval, a comment, a mark, a batch send, a finish or an attachment. The desktop then asks whether to keep reviewing when a write failed or got no answer, or when a field holds words that are saved nowhere. The page never sends a write again by itself, because a write that got no answer may have gone through. Scroll places and layout never ask. The desktop does not stop the host.
@@ -154,16 +154,28 @@ A command connects through `connectHost`, which starts the host when none is run
 
 ### Verification
 
-After a build, run `npm run verify:host` (`scripts/verify/host.mjs`). It runs six steps on a temporary home, with a real writer on a mock model.
+After a build, run `npm run verify:host` (`scripts/verify/host.mjs`). It runs 14 steps on a temporary home, with the real host, CLI and desktop app, and a real writer on a mock model. It takes about a minute and opens the app eight times.
 
-1. An idle host exits, and `review host status` starts none.
-2. Two launches on one home give one host, and a third host on the same home fails and names the first.
-3. The host refuses a stop while a writer is working.
-4. Closing the window leaves the writer working, and the app, opened again, shows its reply.
-5. A desktop of another build replaces the running host.
-6. A forced stop is obeyed while a writer is working.
+1. An idle host exits and leaves a stale `api.json`, and `review host status` starts none.
+2. Two `review host start` at once give one host, and a third host on the same home fails and names the first.
+3. `review handoff` opens the window when none is open, and a further `review new` starts no second app. With `REVIEW_APP=headless` a handoff opens none.
+4. The host refuses a stop while a writer is working.
+5. The window comes up in the saved colours and follows a save.
+6. Closing the window leaves the writer working. It finishes with no window open, and the app, opened again, shows its reply.
+7. A host killed under the open window is replaced on the same port. The page carries on without loading again, with the words typed before and after the kill, and the app then quits without a question.
+8. A host comes back on another port, because another program took the old one. The app asks before it gives up words the page could not save, and **Load again** loads the page from the new port with the saved words. The program on the old port is sent nothing that the page started after its host had gone.
+9. A new host of another build makes the page save and load again, with no question and with every word that was typed and not sent.
+10. A desktop of another build replaces a host that has no work, with no question.
+11. A desktop of another build asks before it stops a host at work, and **Quit** leaves the host and its writer.
+12. That question closes itself when the work ends. The app then replaces the host, and its window says that the server is restarting until the page comes.
+13. **Restart now** replaces a host at work. The writer that was cut off runs again on the new host, and a second handoff in its checkout is refused.
+14. `review host stop --force` stops a host whose writer is working.
+
+A line of its output that starts with `FAULT` is a fault in the app that the run does not fail on, because whether it happens depends on milliseconds. Step 8 prints one for the request that [Not done](#not-done) describes.
 
 Every verification script that starts the app or the host goes through `scripts/lib/launch.mjs`. The helper gives the run a temporary home, stops the host at the end even when the script fails, and sets `REVIEW_HOST_IDLE_MS` to 60 seconds. A script that only closed the window would leave a host running on its temporary home.
+
+The helper also preloads `scripts/lib/unattendedApp.cjs` into each app that a script starts from a checkout. The module shows none of the app's questions and records each one. A script that expects a question answers it, as `verify:host` does. Any other script fails when its app asked a question or showed an error box, because a user would have been stopped there. A packaged app takes no preload, so its questions still reach the screen.
 
 ### Not done
 
@@ -172,6 +184,10 @@ Every verification script that starts the app or the host goes through `scripts/
 - **Page files come from the build on disk.** The host reads `dist/renderer` for each request. After a rebuild or an update, a host that is still running serves the new page files from the old server, until a desktop of the new build replaces it.
 - **Words are not carried to a host on another port.** When a lost host comes back on another port or build, the page has to load again from the new address. Words that the old host never saved cannot be handed to the new one. The desktop asks first, and the user can keep the page open to copy them.
 - **Words can be lost inside the page.** The question before a close covers a quit and a page that loads again. Switching the settings page, the topic or the file while a field holds words asks nothing.
+- **A request under way when the host dies is sent again.** When a host is killed while a request from the page is under way, the request is sent again to the same port, with its token and body, and the desktop's check of where a request goes is not asked a second time. `verify:host` saw it sent again in 8 of 8 rounds. In 7 nothing listened and it was refused. It reached another program only when one had taken the port within milliseconds: in 2 of 15 runs of step 8, and in 1 of 16 rounds of a loop. The request was the page's own `POST /v1/ui/models`. The token is the dead host's and opens nothing. A write under way at that moment would carry its body, though no draft was seen to go. No request that the page started after the kill reached the port in any run. The cause is believed to be Chromium sending a request again when its connection is cut, and was not proven.
+- **A desktop of another build can ask about work that is not there.** The host refuses an unforced stop while any `POST` is under way, the page's own `POST /v1/ui/models` included. A desktop of another build that opens within about 0.3 seconds of an earlier window therefore asks whether to restart, in 5 of 5 tries. At 0.7 seconds and more it did not, in 3 tries. The question closes itself about 2 seconds later.
+- **A page that loads again starts at the list of reviews.** After the page loads again on a host of another build or port, it shows the list and not the review it was on. The typed words are kept, and are there when the review is opened.
+- **A stop can wait 17 seconds behind a missed look.** `stopHost` waits its whole limit when its look at `/health` misses on a host that is alive, and the desktop's replacement of a host waits for it. This was read in the code and not seen in a run.
 - **A write that got no answer can ask more than once.** One that the user edits before sending it again asks once at each quit. A part merge that got no answer can keep asking after a second try succeeds.
 
 ## Agent runtime
