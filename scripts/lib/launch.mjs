@@ -41,7 +41,7 @@ const KILL_WAIT_MS = 2000;
  * script waits ten, because the machine may be busy with other runs and what a script does next is kill. Every wait
  * for a host to go is this one.
  */
-const HOST_STOP_MS = HOST_CLOSE_MS + 10_000;
+export const HOST_STOP_MS = HOST_CLOSE_MS + 10_000;
 /** More than the longest `stopHost` takes: one look, the wait for the process, then both signals. */
 const EXIT_STOP_MS = HEALTH_MS + HOST_STOP_MS + 2 * KILL_WAIT_MS + 2000;
 const STDERR_TAIL = 4000;
