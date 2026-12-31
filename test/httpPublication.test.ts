@@ -230,37 +230,33 @@ describe("the last look before an agent's write", () => {
     expect((await view(ctx, id)).items.map((i) => i.id)).toEqual(["app-constants", "rename-helper"]);
   });
 
-  it.each([
-    ["the reviewed branch gains a commit", (ctx: Ctx) => {
-      ctx.repo.write("docs/later.md", "Later.\n");
-      ctx.repo.commit("Later");
-    }],
-    ["the base gains a commit", (ctx: Ctx) => commitFiles(ctx.repo, "main", "main", { "docs/later.md": "Later.\n" })],
-    ["the base goes back a commit", (ctx: Ctx) => void git(ctx.repo.root, "branch", "-f", "main", "main~1")],
-    ["the base moves to the reviewed branch", (ctx: Ctx) => void git(ctx.repo.root, "branch", "-f", "main", "feature")],
-  ])("removes nothing and publishes nothing when %s while that look finds the checkout", async (_, move) => {
-    const reader = new TestGit();
-    const ctx = await setup(reader);
-    commitFiles(ctx.repo, "main", "main", { "docs/base.md": "The base went on.\n" });
-    const id = await seeded(ctx);
-    const root = `/v1/agent/reviews/${id}`;
-    const kept = () => rows(ctx, "SELECT id, revision FROM item ORDER BY id");
-    const before = kept();
-    const refs = () => git(ctx.repo.root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/");
-    const was = [ctx.repo.sha("main"), ctx.repo.sha("feature")];
+  describe.each([
+    ["removal", "remove", 2, () => ({ items: ["rename-helper"] })],
     // A publication looks at git once more than a removal does, before its turn to write.
-    for (const [write, last] of [["remove", 2], ["commit", 3]] as const) {
+    ["publication", "commit", 3, (files: PullResult["files"]) => ({ files: { ...files, "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "Said otherwise." }) } })],
+  ] as const)("of a %s", (_what, write, last, sent) => {
+    it.each([
+      ["the reviewed branch gains a commit", (ctx: Ctx) => {
+        ctx.repo.write("docs/later.md", "Later.\n");
+        ctx.repo.commit("Later");
+      }],
+      ["the base gains a commit", (ctx: Ctx) => commitFiles(ctx.repo, "main", "main", { "docs/later.md": "Later.\n" })],
+      ["the base goes back a commit", (ctx: Ctx) => void git(ctx.repo.root, "branch", "-f", "main", "main~1")],
+      ["the base moves to the reviewed branch", (ctx: Ctx) => void git(ctx.repo.root, "branch", "-f", "main", "feature")],
+    ])("sees that %s while the checkout is looked up, and changes nothing", async (_, move) => {
+      const reader = new TestGit();
+      const ctx = await setup(reader);
+      commitFiles(ctx.repo, "main", "main", { "docs/base.md": "The base went on.\n" });
+      const id = await seeded(ctx);
+      const root = `/v1/agent/reviews/${id}`;
+      const kept = () => rows(ctx, "SELECT id, revision FROM item ORDER BY id");
+      const before = kept();
       const { basis, files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=rename-helper`));
       const look = reader.moveBetween(last, () => move(ctx));
-      const sent = write === "remove" ? { items: ["rename-helper"] } : { files: { ...files, "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "Said otherwise." }) } };
-      const at = refs();
-      expect(await bad(agent(ctx, "POST", `${root}/${write}`, { thread: null, basis, ...sent }))).toMatchObject({ status: 409, code: "invalid_action" });
-      expect([look.moved, refs() === at]).toEqual([true, false]);
+      expect(await bad(agent(ctx, "POST", `${root}/${write}`, { thread: null, basis, ...sent(files) }))).toMatchObject({ status: 409, code: "invalid_action" });
+      expect(look.moved).toBe(true);
       expect(kept()).toEqual(before);
-      look.stop();
-      git(ctx.repo.root, "branch", "-f", "main", was[0]!);
-      git(ctx.repo.root, "reset", "-q", "--hard", was[1]!);
-    }
+    });
   });
 });
 

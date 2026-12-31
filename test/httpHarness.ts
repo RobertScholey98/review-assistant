@@ -92,11 +92,11 @@ export class TestGit extends Git {
   /**
    * Runs `move` between the two answers of the `nth` look that resolves the comparison and looks the checkout up at the
    * same time, counted from now: the comparison is resolved, and the checkout is not looked up yet. `moved` says whether
-   * that has happened. `stop` ends the counting.
+   * that has happened.
    */
-  moveBetween(nth: number, move: () => void): { moved: boolean; stop: () => void } {
+  moveBetween(nth: number, move: () => void): { readonly moved: boolean } {
     const [state, worktrees] = [this.state.bind(this), this.worktrees.bind(this)];
-    const seen = { moved: false, stop: () => void Object.assign(this, { state, worktrees }) };
+    const seen = { moved: false };
     const resolved = gate();
     let states = 0;
     let lookups = 0;

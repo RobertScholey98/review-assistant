@@ -89,18 +89,19 @@ const samePath = (a: string, b: string): boolean => {
 export const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "starting" || thread.phase.kind === "started";
 /**
  * The revisions of an item that an approval with no decision may have been given for, out of all it has, newest first.
- * An import writes the review, each item's first revision and its approval at one time, so an approval of that time was
- * given for the first revision, whatever the later ones say. Any other was given while the newest revision no later than
- * it was the current one. The times are those of the host that wrote the rows, and its clock can have gone back. Where
- * they don't rise with the revisions, or none is early enough, any revision may be the one. Where two share the
- * approval's time, both may.
+ * That is the one that was current at the approval's time, and for an imported approval the first, which has the same
+ * time. The times are those of the host that wrote the rows, and its clock can have gone back. Where they don't rise in
+ * the order the rows were written, or no revision is early enough, any may be the one. Where two fit, both may.
+ *
+ * `undone` is the item's latest decision when an undo put this approval back. It names the revision of the later approval
+ * that was undone, or of the first of them, so this one was given for that revision or an earlier one.
  */
-function revisionsApproved(at: string, reviewMade: string | undefined, revisions: readonly RevisionMeta[]): readonly number[] {
-  const first = revisions.at(-1);
-  if (first && first.at === at && reviewMade === at) return [first.n];
-  const inOrder = revisions.every((r, i) => i === 0 || r.at <= revisions[i - 1]!.at);
-  const current = inOrder ? revisions.filter((r, i) => r.at <= at && (i === 0 || at <= revisions[i - 1]!.at)) : [];
-  return (current.length > 0 ? current : revisions).map((r) => r.n);
+function revisionsApproved(at: string, revisions: readonly RevisionMeta[], undone: { readonly revision: number; readonly at: string } | undefined): readonly number[] {
+  const possible = undone ? revisions.filter((r) => r.n <= undone.revision) : revisions;
+  const times = [...(undone ? [undone.at] : []), ...possible.map((r) => r.at)];
+  const inOrder = times.every((time, i) => i === 0 || time <= times[i - 1]!) && (!undone || at <= undone.at);
+  const current = inOrder ? possible.filter((r, i) => r.at <= at && (i === 0 || at <= possible[i - 1]!.at)) : [];
+  return (current.length > 0 ? current : possible).map((r) => r.n);
 }
 
 export const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
@@ -296,7 +297,6 @@ export class ReviewReadings {
   async listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[], commented: ReadonlySet<ItemId>): Promise<ItemListing[]> {
     const verdicts = this.#ctx.store.verdicts(id);
     const decisions = this.#ctx.store.decisions.latest(id, "item");
-    const reviewMade = this.#ctx.store.review(id)?.createdAt;
     const rows = threads.map((t) => t.row);
     const listings: ItemListing[] = [];
     for (const item of items) {
@@ -311,7 +311,7 @@ export class ReviewReadings {
         // from before decisions were stored, has none, also after an undo put it back. It was given for the words the
         // item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
         const given=decision?.approved ? decision : undefined;
-        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,reviewMade,this.#ctx.store.revisions(id,row.id));
+        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,this.#ctx.store.revisions(id,row.id),decision);
         const changed=(revision:number)=>{
           const earlier=this.#ctx.store.content(id,row.id,revision);
           return earlier ? scopeChange(approvalScope(earlier),content):"The previously approved explanation is unavailable.";

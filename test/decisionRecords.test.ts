@@ -593,113 +593,133 @@ describe("an approval and a later revision of its item", () => {
   });
 
   /**
-   * Puts the times an older host could have left on the rows, in minutes: the review's, each of the item's revisions',
-   * oldest first, and the approval's. An import gives the review, the first revision and the approval one time.
+   * Puts the times an older host could have left on the rows, in minutes: each of the item's revisions', oldest first,
+   * the approval's, and with `undone` that of the undo that put it back. An import gives the first revision and the
+   * approval one time.
    */
-  type Times = { review: number; revisions: number[]; approval: number };
-  function date(ctx: Ctx, { review, revisions, approval }: Times): void {
-    const at = (minutes: number) => new Date(Date.parse("2026-07-01T12:00:00.000Z") + minutes * 60_000).toISOString();
+  type Times = { revisions: number[]; approval: number; undone?: number };
+  function date(ctx: Ctx, { revisions, approval, undone }: Times): void {
+    const at = (minutes: number) => new Date(Date.parse("2020-07-01T12:00:00.000Z") + minutes * 60_000).toISOString();
     const db = new DatabaseSync(dbFile(ctx.home));
     try {
       expect(db.prepare("SELECT COUNT(*) AS n FROM item_revision WHERE item_id = ?").get(ITEM)).toEqual({ n: revisions.length });
-      db.prepare("UPDATE review SET created_at = ?").run(at(review));
       db.prepare("UPDATE verdict SET at = ?").run(at(approval));
       revisions.forEach((minutes, i) => db.prepare("UPDATE item_revision SET created_at = ? WHERE item_id = ? AND n = ?").run(at(minutes), ITEM, i + 1));
+      if (undone !== undefined) {
+        const { changes } = db.prepare("UPDATE review_decision SET record_json = json_set(record_json, '$.at', ?) WHERE seq = (SELECT MAX(seq) FROM review_decision WHERE scope = 'item' AND subject = ?)").run(at(undone), ITEM);
+        expect(changes).toBe(1);
+      }
     } finally {
       db.close();
     }
   }
-  /** What the item's approval reads as with each of these times on the rows. */
-  async function standings(ctx: Ctx, id: ReviewId, times: Record<string, Times>): Promise<Record<string, string>> {
+  /** Checks what the item's approval reads as with each of these times on the rows. */
+  async function reads(ctx: Ctx, id: ReviewId, cases: Record<string, Times & { as: "approved" | "stale" }>): Promise<void> {
     const read: Record<string, string> = {};
-    for (const [name, one] of Object.entries(times)) {
-      date(ctx, one);
+    for (const [name, times] of Object.entries(cases)) {
+      date(ctx, times);
       read[name] = await standing(ctx, id);
     }
-    return read;
+    expect(read).toEqual(Object.fromEntries(Object.entries(cases).map(([name, { as }]) => [name, as])));
   }
-  const all = (times: Record<string, Times>, state: string) => Object.fromEntries(Object.keys(times).map((name) => [name, state]));
 
   it.each([
-    ["has no decision", imported],
-    ["was put back by the quick undo of a later approval", putBackByUndo],
-  ] as const)("that came with an imported guide and %s holds for the imported words, whatever the clock said when they were rewritten", async (_, given) => {
+    // Nothing on the rows says that this one is older than the revisions dated no later than it.
+    ["has no decision", imported, "stale"],
+    // The approval that was undone was of the first revision, and this one is older.
+    ["was put back by the quick undo of a later approval", putBackByUndo, "approved"],
+  ] as const)("that came with an imported guide and %s never holds for rewritten words, whatever the clock said when they were rewritten", async (_, given, back) => {
     const ctx = await setup();
     const id = await given(ctx);
-    const rewritten = {
-      "a minute earlier": { review: 0, revisions: [0, -1], approval: 0 },
-      "at the same time": { review: 0, revisions: [0, 0], approval: 0 },
-      "a minute later": { review: 0, revisions: [0, 1], approval: 0 },
-    };
     await publishAndKeep(ctx, id, { ...CONSTANTS, ...CLAIM });
-    expect(await standings(ctx, id, rewritten)).toEqual(all(rewritten, "stale"));
-    date(ctx, rewritten["a minute earlier"]);
+    await reads(ctx, id, {
+      "a minute later": { revisions: [0, 1], approval: 0, as: "stale" },
+      "at the same time": { revisions: [0, 0], approval: 0, as: "stale" },
+      "a minute earlier": { revisions: [0, -1], approval: 0, as: "stale" },
+    });
     expect((await listed(ctx, id)).reviewCheck?.description).toBe("The explanation or its conditions changed.");
     await act(ctx, id, { kind: "settle", settled: true });
     expect(await standing(ctx, id)).toBe("stale");
     await act(ctx, id, { kind: "settle", settled: false });
 
-    // The imported words come back under a new title. The approval was given for them, so what was between doesn't count.
-    const back = {
-      "each a minute earlier": { review: 0, revisions: [0, -1, -2], approval: 0 },
-      "all at the same time": { review: 0, revisions: [0, 0, 0], approval: 0 },
-      "each a minute later": { review: 0, revisions: [0, 1, 2], approval: 0 },
-    };
+    // The imported words come back under a new title.
     await publishAndKeep(ctx, id, { ...CONSTANTS, ...TITLE });
-    expect(await standings(ctx, id, back)).toEqual(all(back, "approved"));
+    await reads(ctx, id, {
+      "each a minute later": { revisions: [0, 1, 2], approval: 0, as: "approved" },
+      "all at the same time": { revisions: [0, 0, 0], approval: 0, as: back },
+      "each a minute earlier": { revisions: [0, -1, -2], approval: 0, as: back },
+    });
   });
 
-  it("with no decision and no import reads stale on rewritten words unless the rows' times say it was given for them", async () => {
+  it("with no decision reads stale on rewritten words unless the rows' times say it was given for them", async () => {
     const ctx = await setup();
     const id = await imported(ctx);
-    const settled = {
-      "given before the rewrite": { review: 0, revisions: [1, 3], approval: 2 },
-      "given at the first revision's time, before the rewrite": { review: 0, revisions: [1, 2], approval: 1 },
-      "given after the rewrite": { review: 0, revisions: [1, 2], approval: 3 },
-      "given after two revisions of one time": { review: 0, revisions: [1, 1], approval: 2 },
-    };
-    const unsettled = {
-      "given at the rewrite's time": { review: 0, revisions: [1, 2], approval: 2 },
-      "given at the time of both revisions": { review: 0, revisions: [1, 1], approval: 1 },
-      "given after a rewrite dated before the words it replaced": { review: 0, revisions: [2, 1], approval: 3 },
-      "given between a rewrite and the later date of the words it replaced": { review: 0, revisions: [3, 1], approval: 2 },
-      "given before every revision": { review: 0, revisions: [2, 3], approval: 1 },
-    };
     await publishAndKeep(ctx, id, { ...CONSTANTS, ...CLAIM });
-    expect(await standings(ctx, id, settled)).toEqual({
-      "given before the rewrite": "stale",
-      "given at the first revision's time, before the rewrite": "stale",
-      "given after the rewrite": "approved",
-      "given after two revisions of one time": "approved",
+    await reads(ctx, id, {
+      "given before the rewrite": { revisions: [1, 3], approval: 2, as: "stale" },
+      "given after the rewrite": { revisions: [1, 2], approval: 3, as: "approved" },
+      "given after two revisions of one time": { revisions: [1, 1], approval: 2, as: "approved" },
+      "given at the rewrite's time": { revisions: [1, 2], approval: 2, as: "stale" },
+      "given at the time of both revisions": { revisions: [1, 1], approval: 1, as: "stale" },
+      "given after a rewrite dated before the words it replaced": { revisions: [2, 1], approval: 3, as: "stale" },
+      "given between a rewrite and the later date of the words it replaced": { revisions: [3, 1], approval: 2, as: "stale" },
+      "given before every revision": { revisions: [2, 3], approval: 1, as: "stale" },
     });
-    expect(await standings(ctx, id, unsettled)).toEqual(all(unsettled, "stale"));
     // The first words come back. An approval given for the ones between them is not one of these.
     await publishAndKeep(ctx, id, CONSTANTS);
-    expect(await standings(ctx, id, {
-      "given for the first": { review: 0, revisions: [1, 3, 4], approval: 2 },
-      "given for the second": { review: 0, revisions: [1, 2, 4], approval: 3 },
-      "given for the third": { review: 0, revisions: [1, 2, 3], approval: 4 },
-      "given for the second or the third": { review: 0, revisions: [1, 2, 3], approval: 3 },
-    })).toEqual({ "given for the first": "approved", "given for the second": "stale", "given for the third": "approved", "given for the second or the third": "stale" });
+    await reads(ctx, id, {
+      "given for the first": { revisions: [1, 3, 4], approval: 2, as: "approved" },
+      "given for the second": { revisions: [1, 2, 4], approval: 3, as: "stale" },
+      "given for the third": { revisions: [1, 2, 3], approval: 4, as: "approved" },
+      "given for the second or the third": { revisions: [1, 2, 3], approval: 3, as: "stale" },
+    });
   });
 
-  it("with no decision and no import stands whatever the rows' times say while no revision changed the claim or the evidence", async () => {
+  it("with no decision stands whatever the rows' times say while no revision changed the claim or the evidence", async () => {
     const ctx = await setup();
     const id = await imported(ctx);
-    const one = {
-      "given after it": { review: 0, revisions: [1], approval: 2 },
-      "given at its time": { review: 0, revisions: [1], approval: 1 },
-      "given before it": { review: 0, revisions: [2], approval: 1 },
-    };
-    expect(await standings(ctx, id, one)).toEqual(all(one, "approved"));
+    await reads(ctx, id, {
+      "given after it": { revisions: [1], approval: 2, as: "approved" },
+      "given at its time": { revisions: [1], approval: 1, as: "approved" },
+      "given before it": { revisions: [2], approval: 1, as: "approved" },
+    });
     await publishAndKeep(ctx, id, { ...CONSTANTS, ...TITLE });
-    const two = {
-      "given between them": { review: 0, revisions: [1, 3], approval: 2 },
-      "given at the time of both": { review: 0, revisions: [1, 1], approval: 1 },
-      "given with the later one dated earlier": { review: 0, revisions: [2, 1], approval: 3 },
-      "given before both": { review: 0, revisions: [2, 3], approval: 1 },
-    };
-    expect(await standings(ctx, id, two)).toEqual(all(two, "approved"));
+    await reads(ctx, id, {
+      "given between them": { revisions: [1, 3], approval: 2, as: "approved" },
+      "given at the time of both": { revisions: [1, 1], approval: 1, as: "approved" },
+      "given with the later one dated earlier": { revisions: [2, 1], approval: 3, as: "approved" },
+      "given before both": { revisions: [2, 3], approval: 1, as: "approved" },
+    });
+  });
+
+  it("that an undo put back is no approval of a revision later than the first one approved and undone over it", async () => {
+    const ctx = await setup();
+    const id = await putBackByUndo(ctx);
+    await publishAndKeep(ctx, id, { ...CONSTANTS, ...CLAIM });
+    const dated = async () => reads(ctx, id, { "given after the rewrite, by its time": { revisions: [0, 1], approval: 2, as: "stale" } });
+    await dated();
+    // The rewritten words are approved too, and that is undone.
+    await undo(ctx, id, await approveAndGoOn(ctx, id));
+    expect(approvals(ctx, id)).toEqual([true, false, true, false]);
+    await dated();
+  });
+
+  it("that an undo put back on rewritten words holds for them only if the times up to the undo are in order", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx);
+    await publishAndKeep(ctx, id, { ...CONSTANTS, ...CLAIM });
+    await undo(ctx, id, await approveAndGoOn(ctx, id));
+    await reads(ctx, id, {
+      "given after the rewrite": { revisions: [0, 1], approval: 2, undone: 3, as: "approved" },
+      "given after the rewrite, and dated later than the undo": { revisions: [0, 1], approval: 3, undone: 2, as: "stale" },
+    });
+    // The first words come back after the undo.
+    await publishAndKeep(ctx, id, CONSTANTS);
+    await reads(ctx, id, {
+      "given for the first": { revisions: [0, 2, 4], approval: 1, undone: 3, as: "approved" },
+      "given for the second": { revisions: [0, 1, 4], approval: 2, undone: 3, as: "stale" },
+      "given for the first or the second, which is dated later than the undo": { revisions: [0, 3, 4], approval: 1, undone: 2, as: "stale" },
+    });
   });
 
   it("that an undo put back on words it was not given for reads stale on them, and approved once its own words are back", async () => {
