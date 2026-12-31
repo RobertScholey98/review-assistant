@@ -375,6 +375,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   let unfinished = 0;
   /** Handlers that can start work and haven't settled. */
   let working = 0;
+  /** Local requests whose body is still arriving, which is before anything can say whether they are accepted. */
+  let reading = 0;
 
   const withReview =
     <P extends { review: string }, T>(fn: (id: ReviewId, input: Input<P>) => Promise<Result<T>>) =>
@@ -750,7 +752,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const attach: HostAttach = { url: `http://127.0.0.1:${port()}/#ui=${options.uiToken}`, uiToken: options.uiToken, port: port(), build: options.build };
         return { ok: true, data: attach };
       },
-      // Nothing here waits, so no other handler can start between the checks and the mark.
+      // Nothing here waits, so no other handler can start between the checks and the mark. The service is halted in
+      // the same tick, since the stop itself waits for this answer to leave, and work that was read to its end in
+      // between would otherwise start the next piece of work just before the close cuts it off.
       shutdown: async ({ body }): Promise<Result<HostShutdown>> => {
         const b = parseBody(z.strictObject({ force: z.boolean().optional() }), body);
         if (!b.ok) return b;
@@ -758,6 +762,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         if (b.data.force !== true && (service.active() || working > 0))
           return { ok: false, error: { code: "invalid_action", message: "An agent or a test run is still working. Wait for it to finish, or force the stop." } };
         closing = true;
+        service.halt();
         return { ok: true, data: { stopping: true } };
       },
     }),
@@ -805,9 +810,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       unfinished -= 1;
       options.onUse?.();
     };
-    // A response whose connection has already gone will never say so again.
-    if (res.destroyed) part();
-    else res.once("close", part);
+    whenGone(res, part);
     return part;
   };
 
@@ -824,7 +827,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       stop();
     };
     const timer = setTimeout(ask, STOP_ANSWER_MS);
-    res.once("close", ask);
+    whenGone(res, ask);
   };
 
   const allowedHosts = () => [`127.0.0.1:${port()}`, `localhost:${port()}`];
@@ -857,7 +860,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     const unsubscribeUpdates = updates.subscribe((state) => res.write(`event: update\ndata: ${JSON.stringify(state)}\n\n`));
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), HEARTBEAT_MS);
     // The request's own close can come as soon as its headers are read, long before the stream ends.
-    res.on("close", () => {
+    whenGone(res, () => {
       clearInterval(heartbeat);
       unsubscribe();
       unsubscribeUpdates();
@@ -901,7 +904,16 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
           // A bearer token opens no local route, and nothing is read from a caller that sends no signature.
           const proof = req.headers["x-review-grant"];
           if (typeof proof !== "string" || proof === "") return refuse(res, "a local signature is required");
-          body = await readJson(req, MAX_LOCAL_BYTES);
+          // The body can be slow to come, and the host mustn't idle out under a caller it would go on to accept. The
+          // request counts as use only once it is accepted, so one with a stale signature still keeps nothing.
+          reading += 1;
+          try {
+            body = await readJson(req, MAX_LOCAL_BYTES);
+          } finally {
+            reading -= 1;
+          }
+          // A stop accepted while the body came is the answer, whatever the body turned out to be.
+          if (closing) return refuseClosing(res);
           if (body instanceof BodyError) return send(res, usage(body.message));
           // The signature covers the body, so a call with none can't have a good one.
           if (body === undefined || !options.local(proof, url.pathname, body)) return refuse(res, "a local signature is required");
@@ -911,6 +923,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
           // Health counts too. A client that has just found this host is about to attach to it, so it mustn't idle out in between.
           settled = track(res);
           body = route.method !== "POST" ? undefined : route.format === "upload" ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req, MAX_BODY_BYTES);
+          if (closing) return refuseClosing(res);
           if (body instanceof BodyError) return send(res, usage(body.message));
         }
         const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
@@ -923,6 +936,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
             if (!writer || route === agent.newReview || route === agent.importReview || route === agent.handoff)
               return refuse(res, "Use the updated bundled review CLI. This operation needs a local grant or an active writer.");
             const status = await options.bridge.status(writer.thread).catch(() => null);
+            if (closing) return refuseClosing(res);
             if (status?.kind !== "ok" || status.status.activeRunId !== writer.run) return refuse(res, "The writer run is no longer active.");
             // Runtime status can lag a credential rotation. Check the live
             // binding again synchronously where the operation takes effect.
@@ -969,8 +983,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       for (const res of streams) res.end();
       streams.clear();
     },
-    /** True while an accepted request is unfinished or an event stream is open. */
-    busy: () => unfinished > 0 || streams.size > 0,
+    /** True while an accepted request is unfinished, a local request's body is still arriving or an event stream is open. */
+    busy: () => unfinished > 0 || reading > 0 || streams.size > 0,
   };
 }
 
@@ -1002,6 +1016,25 @@ function sendPage(res: ServerResponse, type: string, body: Buffer, cache: string
 }
 
 class BodyError extends Error {}
+
+/**
+ * Calls `gone` once, when the response has closed or its connection has. A response queued behind an event stream on
+ * the same connection hasn't been given that connection, and on an older Node, 24.11 among them, it never says `close`
+ * when the connection drops.
+ */
+function whenGone(res: ServerResponse, gone: () => void): void {
+  const { socket } = res.req;
+  // One that has already gone will never say so again.
+  if (res.destroyed || socket.destroyed) return gone();
+  const once = (): void => {
+    // A connection outlives many responses, so nothing of this one is left on it.
+    res.off("close", once);
+    socket.off("close", once);
+    gone();
+  };
+  res.once("close", once);
+  socket.once("close", once);
+}
 
 async function readBytes(req: IncomingMessage, max: number): Promise<Buffer | BodyError> {
   const chunks: Buffer[] = [];
