@@ -54,8 +54,8 @@ const opened = [];
 const hosts = new Map();
 const usageLog = join(home, "fixture.log");
 const processes = new Set();
-// `server` is the pid of the process that serves the profile: its host, or the app itself when it was built before the
-// host split. The private runtime and the SDK sessions are that process's children.
+// `server` is the pid of the profile's host, the process that serves it. The private runtime and the SDK sessions are
+// the host's children.
 async function checkRuntime(profile, server) {
   // The existing model picker requests provider discovery at launch. Waiting
   // for it avoids racing the runtime while checking for unexpected sessions.
@@ -128,7 +128,7 @@ async function checkAdvisory(page, app, server) {
     await failed.getByText(/Paused at 65%/).waitFor();
     await failed.getByText(/0 of 3 starts/).waitFor();
     assert.deepEqual(readFileSync(usageLog, "utf8").slice(before.length).trim().split("\n"), [
-      "open " + app.process().pid,
+      "open " + server,
       "initialize",
       "get_settings",
       "mcp_status",
@@ -168,15 +168,11 @@ async function launch(fixture, expectJobs = []) {
   assert.ok(serving, "the profile's server answers under the pid in api.json");
   const { api } = serving;
   assert.equal(api.version, "2.1.0");
-  if (api.host) {
-    // A host is a process of its own, which runs the build this app was packaged with.
-    assert.notEqual(api.pid, app.process().pid);
-    assert.equal(api.build, readFileSync(join(packageRoot, "dist", "build-id"), "utf8").trim());
-    assert.equal(serving.health.build, api.build);
-  } else {
-    // An app built before the host split serves from its own process.
-    assert.equal(api.pid, app.process().pid);
-  }
+  // The server is a host: a process of its own, which runs the build this app was packaged with.
+  assert.equal(api.host, true, "a host serves the profile");
+  assert.notEqual(api.pid, app.process().pid);
+  assert.equal(api.build, readFileSync(join(packageRoot, "dist", "build-id"), "utf8").trim());
+  assert.equal(serving.health.build, api.build);
   assert.equal(new URL(page.url()).port, String(api.port));
   if (fixture) {
     assert.equal(await page.locator("[data-review-card]").count(), 1);
