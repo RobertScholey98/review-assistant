@@ -208,7 +208,10 @@ export async function serve(home: string, bridge: FakeRuntime, logged: string[] 
 }
 
 export async function stopServer(ctx: Ctx) {
-  open.splice(open.indexOf(ctx.server), 1);
+  // A context stopped before is no longer listed. splice(-1) would drop a server that is still open, and nothing would
+  // close it or release its home's lock.
+  const at = open.indexOf(ctx.server);
+  if (at !== -1) open.splice(at, 1);
   await ctx.server.close();
 }
 

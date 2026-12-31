@@ -47,12 +47,15 @@ async function setup(): Promise<Ctx> {
 }
 
 type Run = { code: number | null; stdout: string; stderr: string };
-/** The real command, run as an agent in a T3 thread would run it. It is async since the server it calls is in this process. */
+/**
+ * The real command, run as an agent in a T3 thread would run it. It is async since the server it calls is in this process.
+ * REVIEW_APP keeps `handoff` and `new` from opening the desktop app, which they do when the server reports no window.
+ */
 function review(ctx: Ctx, args: readonly string[], options: { cwd?: string; stdin?: string; standalone?: boolean; managed?: boolean } = {}): Promise<Run> {
   return new Promise((done, reject) => {
     const child = spawn(process.execPath, [cli, ...args], {
       cwd: options.cwd ?? ctx.repo.root,
-      env: { ...process.env, REVIEW_MANAGED: options.managed ? "1" : "", REVIEW_WRITER_TOKEN: "", REVIEW_HOME: ctx.home, REVIEW_RUNTIME: "private", T3CODE_THREAD_ID: options.standalone ? "" : CALLER },
+      env: { ...process.env, REVIEW_MANAGED: options.managed ? "1" : "", REVIEW_WRITER_TOKEN: "", REVIEW_HOME: ctx.home, REVIEW_RUNTIME: "private", REVIEW_APP: "headless", T3CODE_THREAD_ID: options.standalone ? "" : CALLER },
     });
     const run: Run = { code: null, stdout: "", stderr: "" };
     child.stdout.on("data", (d) => (run.stdout += String(d)));
