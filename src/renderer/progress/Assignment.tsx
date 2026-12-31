@@ -25,8 +25,8 @@ function Resolve({ progress: p, assignment, hold, busy, submit, cancel }: WorkPr
   const consequence = useId();
   const files = hold.detail.files ?? [];
   const touches = files.some((file) => file.touches);
-  // One note serves two fields, and counts only while one of them is shown.
-  useUnsaved(note.trim() !== "" && (hold.kind === "edits" ? !touches : hold.kind === "conflict" && choice === "both"));
+  // One note serves two fields. The guidance for a conflict comes back with "Keep both", so it counts under any choice.
+  useUnsaved(note.trim() !== "" && (hold.kind === "edits" ? !touches : hold.kind === "conflict"));
   if (hold.kind === "edits") return (
     <div className="grid min-w-0 gap-2">
       {hold.detail.fileCount && <p>Showing {files.length} of {hold.detail.fileCount} paths, with overlaps first. Check <code>git status</code> for the full checkout. This decision covers all {hold.detail.fileCount} paths.</p>}
