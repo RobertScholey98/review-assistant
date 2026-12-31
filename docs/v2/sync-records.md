@@ -15,7 +15,7 @@ Three commits are pinned for a comparison: the base, the merge base and the tip.
 | When | What is pinned |
 | --- | --- |
 | An agent commits to the review (`review commit`) | The review's comparison at that moment. `review validate` pins nothing. |
-| A guide is imported | The review's comparison, when both refs resolve, and the commit the guide was written against |
+| A guide is imported | The review's comparison, when both refs resolve and share history, and the commit the guide was written against |
 | A decision is stored: approving or reopening an item, marking or reopening a file, undoing an approval, accepting a fix that restores an approval, or reopening items after a dependency changed | The comparison on screen, and the one the decision is bound to when that is another. For an undo, those of the decision it puts back. |
 
 The transaction that stores a decision also stores which commits it needs, in `review_pin`. The refs are written straight after it, before the request is answered. If the app stops in between, the next start writes them.
@@ -35,16 +35,18 @@ The decision and the publication stand. Refusing them would stop a review in a r
 | --- | --- | --- |
 | `wanted` | Not tried yet, or the app stopped first | At the next decision, publication or start |
 | `held` | The ref is there and points to the commit | The same, if the ref has gone since |
-| `failed` | Git couldn't write the ref: the repository is gone, read-only or locked, git took longer than 10 seconds, the repository gets no pins, or the commit is damaged | The same |
+| `failed` | Git couldn't write the ref: the repository is gone, read-only or locked, git took longer than 10 seconds in all, the repository gets no pins, or the commit is damaged or can't be read | The same |
 | `gone` | The repository no longer has the commit, or another tool has pointed the ref at something else | Only when a decision or publication is made on the commit again |
 
 A problem is written to `server.log` when a commit's state changes to `failed` or `gone`, and not again at each start. The app shows nothing.
 
-**Damaged commits.** Git accepts a ref to a commit whose tree, parent or file it has already deleted. The user's own `git gc` and `git fetch` then fail on it. So before it writes a ref, revdoc has Git walk everything the commit needs that no ref already keeps. A commit that fails the walk gets no ref. Like the check that `git fetch` makes, it takes a commit that a branch already reaches to be whole. It fetches nothing in a partial clone.
+**Damaged commits.** Git accepts a ref to a commit whose tree, parent or file it has already deleted. The user's own `git gc` and `git fetch` then fail on it. So before it writes a ref, revdoc has Git walk everything the commit needs that no ref already keeps. A commit that fails the walk gets no ref. The walk finds objects that are missing, not files whose stored contents are damaged. Like the check that `git fetch` makes, it takes a commit that a branch already reaches to be whole. It fetches nothing in a partial clone.
+
+A branch or another ref that points to a missing commit makes every walk in the repository fail, so nothing is pinned there until it is repaired. `git gc` and `git prune` refuse to run in such a repository too, so they delete nothing meanwhile.
 
 **Repositories that get no pins.** revdoc writes none where a pin would leave the machine or could do harm:
 
-- One with a mirror remote (`remote.<name>.mirror`, which `git clone --mirror` sets) or a push setting whose pattern takes in the pins, such as `refs/*:refs/*`. A plain `git push` would publish the pinned commits.
+- One with a mirror remote (`remote.<name>.mirror`, which `git clone --mirror` sets) or a push setting whose pattern takes in the pins, such as `refs/*:refs/*`. A plain `git push` would publish the pinned commits. The settings of each linked worktree count, and one is enough.
 - One that borrows objects from another repository (`git clone --shared` or `--reference`). The other repository can delete a borrowed object, and `git gc` then fails here on the pin.
 
 ### When pins are removed
@@ -74,16 +76,17 @@ Checked with Git 2.54:
 | `git gc`, `git prune` | Kept, with everything the commit needs. `gc` packs the refs into one file. |
 | `git log --all`, `git for-each-ref`, `git show-ref`, `git describe --all`, `git bundle create --all` | Included, because these ask for every ref. After a rebase, `git log --all` still lists the old commits. |
 | `git name-rev` | Can name a commit by its pin when no branch or tag reaches it |
+| `git fetch --prune` in a clone whose fetch setting takes in every ref (`git clone --mirror`, `git remote add --mirror=fetch`) | **Deleted**. The next start or decision writes them again, if the commits are still there and the clone may get pins. |
 | `git push --mirror` | **Pushed**, and so are the commits. `git clone --mirror` of the repository copies them too. |
 | `git ls-remote` and `git fetch` from another clone of this repository | Listed, and fetched when asked for by name |
 
 Git before 2.38 also prints the ref's name beside a pinned commit in `git log`.
 
-A mirror remote that is added after a review was pinned does push the pins that are there. revdoc doesn't change the user's Git settings to prevent it.
+A mirror remote that is added after a review was pinned does push the pins that are there. So does a push setting that applies only while some branch is checked out. revdoc doesn't change the user's Git settings to prevent it.
 
 ### How many there are
 
-A comparison adds at most three refs, and one that shares its base with the last adds one. In a test repository with 12,000 commits, 10,000 pins from 2,000 reviews changed the time of `git status`, `git log` and `git commit` by nothing measurable. Until `git gc` packed the refs, `git fetch` took 0.65 seconds instead of 0.04, and the refs took 39 MB. Packed, they took 1 MB and `git fetch` was as fast as before.
+A comparison adds at most three refs, and one that shares its base with the last adds one. Writing them takes about 50 milliseconds of an approval, and finding them there about 10. In a test repository with 12,000 commits, 10,000 pins from 2,000 reviews changed the time of `git status`, `git log` and `git commit` by nothing measurable. Until `git gc` packed the refs, `git fetch` took 0.65 seconds instead of 0.04, and the refs took 39 MB. Packed, they took 1 MB and `git fetch` was as fast as before.
 
 To remove every pin by hand, with the host stopped:
 
@@ -138,6 +141,8 @@ Rows from before this change have these columns empty, and so has an undo that p
 `comparison` has the shape of `git` in the review's view: `baseSha`, `mergeBase` and `tipSha`.
 
 A fingerprint names the file's two versions, the one at the merge base and the one at the tip. When only the base moves on, `baseSha` changes and the fingerprint doesn't. `plain.fingerprint` covers the file's path and content but not its mode, and no decision is made with it.
+
+In a repository that uses `git replace`, the text shown is the replacement's and the fingerprint names the original, so the two can disagree.
 
 A fingerprint doesn't cover how Git draws the patch, which follows the `context` asked for and the user's Git settings, or the annotations, which follow the review.
 

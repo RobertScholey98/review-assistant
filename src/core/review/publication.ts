@@ -534,11 +534,14 @@ export class ReviewPublication {
         const selected = [...new Set([...input.basis.selected, ...created])];
         return ok({ ...result, basis: publicationBasis(this.#ctx.store, id, fresh, selected) });
       });
-      if (done.ok && write) await this.#ctx.pins.hold(id);
+      if (done.ok && write) {
+        // Before the pins, so that no reading made across the write is shown while git works.
+        this.#ctx.changed(id);
+        await this.#ctx.pins.hold(id);
+      }
       return done;
     });
     if (!saved.ok || !write) return saved;
-    this.#ctx.changed(id);
     // The author of a sync round learns what is left, so it knows when to stop. The tip's reading from before the write still holds.
     if (owes?.sync !== true) return saved;
     return ok({ ...saved.data, sync: await this.#reads.syncWork(id, project, live, this.#reads.items(id)) });

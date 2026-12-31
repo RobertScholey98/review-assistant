@@ -1802,6 +1802,8 @@ describe("a database from before decisions said what was read", () => {
     // A branch's name, a number, an ID in capitals, one a digit short and one followed by a line break name no commit. The whole ID beside them does.
     { review_id: REVIEW, scope: "file", subject: "docs/notes.md", record_json: mark(on("feature", 7, sha("A"))) },
     { review_id: REVIEW, scope: "file", subject: "docs/notes.md", record_json: mark(on(sha("f", 39), `${sha("f")}\n`, WHOLE)) },
+    // SQLite's text functions stop at a NUL, so this one must not pass for the six characters before it.
+    { review_id: REVIEW, scope: "file", subject: "docs/notes.md", record_json: mark(on(`abcdef\0${"x".repeat(33)}`, WHOLE, WHOLE)) },
     { review_id: REVIEW, scope: "item", subject: "cut-short", record_json: '{"kind":"item","comparison":{"baseSha":"' + sha("9") },
   ].map((row, i) => ({ seq: i + 1, ...row }));
   const LISTED = [

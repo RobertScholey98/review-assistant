@@ -36,7 +36,7 @@ const PINS = `
       json_extract(d.record_json, '$.comparison.baseSha'),
       json_extract(d.record_json, '$.comparison.mergeBase'),
       json_extract(d.record_json, '$.comparison.tipSha')) ELSE '[]' END) c
-  ) WHERE length(CAST(sha AS BLOB)) IN (40, 64) AND sha NOT GLOB '*[^0-9a-f]*';
+  ) WHERE length(sha) IN (40, 64) AND length(CAST(sha AS BLOB)) = length(sha) AND sha NOT GLOB '*[^0-9a-f]*';
 `;
 
 /**

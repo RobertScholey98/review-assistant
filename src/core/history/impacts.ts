@@ -230,7 +230,9 @@ export async function scanImpacts(db: Store, git: Git, repo: string, review: Rev
     }
     said.push(...css.notes);
   }
-  return { impacts, notes:[...new Set(said)] };
+  // Reopening from an impact stores the comparison and each item's revision as what the user read, so its token names both.
+  const seenAt = (impact: Impact): string => digest([impact.token, live.git, impact.groups.flatMap((g) => g.items.map(({ id }) => db.item(review, id)?.revision))]);
+  return { impacts: impacts.map((impact) => ({ ...impact, token: seenAt(impact) })), notes:[...new Set(said)] };
 }
 
 /** The impacts alone. `scanImpacts` also says when an empty answer is an incomplete one. */
