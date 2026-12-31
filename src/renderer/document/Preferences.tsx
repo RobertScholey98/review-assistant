@@ -12,6 +12,7 @@ import type { ItemView, ReviewView } from "../../core/types";
 import { Prose } from "../page";
 import { composerField, composerSurface } from "../feedback/Composer";
 import { useAdvice } from "./advice";
+import { useUnsaved } from "../closing";
 
 type Preferences = { settings: AppSettings; save: (patch: Partial<AppSettings>) => Promise<boolean> };
 export const ReadingPreferences = createContext<Preferences | null>(null);
@@ -30,6 +31,8 @@ function SavedText({ text }: { text: string }) {
 export function Remembered({ entries, update }: { entries: readonly Insight[]; update: (entries: Insight[]) => void }) {
   const [editing, edit] = useState<Insight>();
   const [words, write] = useState("");
+  // The field shows only while its entry is still in the list.
+  useUnsaved(editing !== undefined && entries.includes(editing) && words !== editing.text);
   return <div className="mt-3 grid gap-3">
     {entries.length === 0 && <p className="text-sm text-fg-muted">Select text in a review to give feedback.</p>}
     {entries.toReversed().map((entry, i) => <div key={i} className="grid gap-1 border-t border-border pt-3">
@@ -52,6 +55,7 @@ export function Feedback({ api, review, item, reaction, close, onSave }: {
   const prefs = useContext(ReadingPreferences);
   const project = !!reaction.knowledge;
   const [words, write] = useState(reaction.knowledge ?? "");
+  useUnsaved(words !== (reaction.knowledge ?? ""));
   const choices = useAdvice(api, review, project ? undefined : {
     kind: "feedback", item: item.id, text: reaction.quote.slice(0, 1800), vote: reaction.vote,
   });

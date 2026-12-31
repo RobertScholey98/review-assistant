@@ -10,6 +10,7 @@ import { getThemeColorsForAppearance, type ThemeAppearance, type ThemeDefinition
 import { savedId, savedThemes, selectedPair } from "../../core/appearance/themeChoice";
 import { assign, copyPalette, createTheme, library, modes, removeTheme, uniqueTheme, type Palette } from "./library";
 import { readThemeFile, themeJson } from "./themeSettings";
+import { useUnsaved } from "../closing";
 import { ThemeEditor } from "./ThemeEditor";
 import { ThemePreview } from "./ThemePreview";
 import "./themes.css";
@@ -48,6 +49,8 @@ export function ThemeLibrary({ settings, save }: { settings: AppSettings; save: 
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
+  // A theme file that was chosen and is not in the library yet.
+  useUnsaved(pending !== null || reading);
   const themes = library(settings);
   const saved = savedThemes(settings);
   const pair = selectedPair(settings);

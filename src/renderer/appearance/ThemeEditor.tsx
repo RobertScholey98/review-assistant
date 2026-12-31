@@ -12,6 +12,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { createVividThemeColors, getDefaultThemeColors, themeColorToHex } from "../../core/appearance/t3/themeColors";
 import { getThemeColorsForAppearance, type ThemeAppearance, type ThemeColorRole, type ThemeDefinition } from "../../core/appearance/t3/themePalettes";
 import { ThemePreview } from "./ThemePreview";
+import { createTheme } from "./library";
+import { useUnsaved } from "../closing";
 
 const fields = [
   ["canvas", "Canvas"], ["accent", "Accent"], ["sidebar", "Sidebar"], ["surface", "Cards"],
@@ -41,11 +43,23 @@ function ColourField({ name, role, value, change }: {
   </div>;
 }
 
+/** An emptied stylesheet is saved as none. Every edit copies the theme, so the keys keep their order. */
+const written = (theme: ThemeDefinition) => JSON.stringify({ ...theme, css: theme.css || undefined });
+/**
+ * Whether closing the editor would lose something the user made. A saved theme is compared with what is saved. A new one
+ * is compared with what Create theme starts from, so a copy of another theme counts from the start and an untouched
+ * blank never does.
+ */
+export const unsavedTheme = (draft: ThemeDefinition, initial: ThemeDefinition, blank: ThemeDefinition): boolean =>
+  written(draft) !== written(initial.id ? initial : blank);
+
 export function ThemeEditor({ settings, initial, saved, close, save }: {
   settings: AppSettings; initial: ThemeDefinition; saved: readonly ThemeDefinition[]; close: () => void; save: (theme: ThemeDefinition) => void;
 }) {
   const [panel, setPanel] = useState<"palette" | "css">("palette");
   const [draft, setDraft] = useState(initial);
+  const [blank] = useState(() => createTheme(settings));
+  useUnsaved(unsavedTheme(draft, initial, blank));
   const [mode, setMode] = useState<ThemeAppearance>(() => {
     const active = currentAppearance(nativeThemeSource(settings));
     return getThemeColorsForAppearance(initial, active) ? active : initial.appearance;
