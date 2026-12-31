@@ -77,7 +77,7 @@ export const ui = {
   revert: post<{ sha: string }, PathInput & Token & { commit: string }>()("/reviews/:review/history/revert"),
   reassess: post<null, Token & { reopen: readonly ItemId[] }>()("/reviews/:review/impacts"),
   imports: post<ImportIndex, Revision>()("/reviews/:review/imports"),
-  source: post<{ text: string; revision: string; tip?: string }, PathInput & { fingerprint: string }>()("/reviews/:review/source"),
+  source: post<{ text: string; revision: string; tip?: string; fingerprint: string; comparison: NonNullable<FileDiff["comparison"]> }, PathInput & { fingerprint: string }>()("/reviews/:review/source"),
   saveSource: post<{ sha: string }, Revision & { text: string; subject?: string }>()("/reviews/:review/source/commit"),
   diff: query<FileDiff, PathInput & { thread?: ThreadN; context?: "file" }>()("/reviews/:review/diff"),
   navigation: get<Record<string, unknown>>()("/reviews/:review/navigation"),

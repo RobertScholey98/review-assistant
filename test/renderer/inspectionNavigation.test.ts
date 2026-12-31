@@ -91,8 +91,8 @@ describe("plain source", () => {
   it("keeps only the new side, preserving empty lines, literal signs and indentation", () => {
     expect(sourceLines({ text: "@@ -1,2 +1,4 @@\n-old\n+  ++ a\r\n \n+-\n+last\n\\ No newline at end of file\n" }))
       .toEqual(["  ++ a", "", "-", "last"]);
-    expect(sourceLines({ text: null, plain: { text: "a\r\n\r\nb\r\n", revision: "tip" } })).toEqual(["a", "", "b"]);
-    expect(sourceLines({ text: null, plain: { text: "", revision: "tip" } })).toEqual([]);
+    expect(sourceLines({ text: null, plain: { text: "a\r\n\r\nb\r\n", revision: "tip", fingerprint: "f" } })).toEqual(["a", "", "b"]);
+    expect(sourceLines({ text: null, plain: { text: "", revision: "tip", fingerprint: "f" } })).toEqual([]);
   });
 
   it("visits repeated matches on one line before wrapping", () => {

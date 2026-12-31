@@ -173,8 +173,8 @@ describe("private planning, session ownership and review guides", () => {
     expect(comparison.kind).toBe("ok");
     expect((await good(read("src/app.ts"))).revision).toBe(comparison.kind === "ok" ? comparison.tipSha : null);
     expect(snapshot).toEqual({
-      path: "docs/notes.md", text: null, from: "main", to: "feature",
-      plain: { revision: comparison.kind === "ok" ? comparison.tipSha : null, text: "# Notes\n" },
+      path: "docs/notes.md", text: null, from: "main", to: "feature", comparison,
+      plain: { revision: comparison.kind === "ok" ? comparison.tipSha : null, text: "# Notes\n", fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) },
     });
     await bad(agent(ctx, "GET", url + "/diff?context=file&path=docs%2Fnotes.md"));
     for (const badPath of ["untracked.md", "../notes.md", ".git/config", "HEAD:docs/notes.md"]) await bad(read(badPath));
