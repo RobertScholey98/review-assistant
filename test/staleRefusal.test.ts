@@ -11,7 +11,7 @@ import { itemToken, missingExpected, stale, whatMoved } from "../src/core/sync/s
 import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
 import { dbFile } from "../src/server/appData";
 import { git } from "./helpers";
-import { type Ctx, CONSTANTS, PR, RENAME, TestGit, act, agent, bad, good, itemJson, itemView, manifest, refused, rows, seeded, setup, ui, view } from "./httpHarness";
+import { type Ctx, CONSTANTS, PR, RENAME, TestGit, act, agent, bad, good, itemJson, itemView, manifest, refresh, refused, rows, seeded, setup, ui, view } from "./httpHarness";
 
 const ITEM = "app-constants" as ItemId;
 const PATH = "src/app.ts";
@@ -286,6 +286,9 @@ describe("a reopening and a quick undo look again just before they are stored", 
   const CONVERSATION = `
     INSERT INTO chain(review_id, n, item_id, created_at) SELECT review_id, 1, id, '2026-01-01T00:00:00.000Z' FROM item WHERE id = '${ITEM}';
     INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, created_at) SELECT review_id, n, 1, 'user', 'comment', 'Is twenty right?', created_at FROM chain;`;
+  const DECISION = `
+    INSERT INTO review_decision(review_id, scope, subject, record_json)
+      SELECT review_id, scope, subject, record_json FROM review_decision WHERE scope = 'item' AND subject = '${ITEM}';`;
   /** A write from outside the service, since a review's own writes wait their turn. */
   function writeOutside(ctx: Ctx, sql: string): void {
     const db = new DatabaseSync(dbFile(ctx.home));
@@ -336,12 +339,13 @@ describe("a reopening and a quick undo look again just before they are stored", 
   it.each(KINDS)("gives %s that the code moved under the token of the item as it is once that code was read", async (_, undo) => {
     const { ctx, id, reopen } = await approved(undo);
     moveAtSecondLook(ctx);
-    // Reading new code can reopen a request on the item. Here a conversation begins on it while the code is read again.
+    // Reading new code can reopen a request on the item. Here a conversation begins on it, and a decision is made, while
+    // the code is read again.
     const live = ReviewReadings.prototype.liveOf;
     let reads = 0;
     const reading = vi.spyOn(ReviewReadings.prototype, "liveOf").mockImplementation(async function (this: ReviewReadings, ...args) {
       const read = await live.apply(this, args);
-      if (++reads === 2) writeOutside(ctx, CONVERSATION);
+      if (++reads === 2) writeOutside(ctx, CONVERSATION + DECISION);
       return read;
     });
     const refusal = await staleOf(reopen());
@@ -355,9 +359,7 @@ describe("a reopening and a quick undo look again just before they are stored", 
       INSERT INTO item_revision(review_id, item_id, n, hash, content_json, described_rev, thread_n, note, created_at)
         SELECT review_id, item_id, n + 1, hash, content_json, described_rev, thread_n, note, created_at FROM item_revision WHERE item_id = '${ITEM}';
       UPDATE item SET revision = revision + 1 WHERE id = '${ITEM}';`],
-    ["decided_elsewhere", 1, "a decision on the item is made", `
-      INSERT INTO review_decision(review_id, scope, subject, record_json)
-        SELECT review_id, scope, subject, record_json FROM review_decision WHERE scope = 'item' AND subject = '${ITEM}';`],
+    ["decided_elsewhere", 1, "a decision on the item is made", DECISION],
     ["check_needed", 1, "a conversation on the item begins", CONVERSATION],
   ];
   describe.each(KINDS)("%s", (_, undo) => {
@@ -550,8 +552,8 @@ describe("a question is resolved against the code its answer was read on", () =>
   const ON_REVIEW: ChainAnchor = { kind: "review" };
 
   /** A private question that has its answer and is not resolved yet. */
-  async function answered(about: ChainAnchor = ON_ITEM) {
-    const ctx = await setup(), id = await seeded(ctx);
+  async function answered(about: ChainAnchor = ON_ITEM, reader?: TestGit) {
+    const ctx = await setup(reader), id = await seeded(ctx);
     const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", `/v1/ui/reviews/${id}/conversation`, { access: "read-only", about, text: "What does b do?" }));
     await ctx.server.service.idle();
     ctx.bridge.finish(ctx.bridge.started.at(-1)!.thread, false, "b is 20.");
@@ -602,6 +604,32 @@ describe("a question is resolved against the code its answer was read on", () =>
     expect(gone.expected.comparison).not.toBe(read.expected.comparison);
     await good(resolve(gone.expected));
     expect((await shown()).resolved).toBe(true);
+  });
+
+  it("refuses to resolve a question that was read while git couldn't be read, when the code comes back in the meantime", async () => {
+    const reader = new TestGit();
+    const { ctx, id, shown, resolve } = await answered(ON_ITEM, reader);
+    const base = ctx.repo.sha("main");
+    git(ctx.repo.root, "branch", "-D", "main");
+    expect((await refresh(ctx, id)).git.kind).toBe("unavailable");
+    const gone = await shown();
+    // The base is missing when git first looks for it. It comes back, with a new commit on the tip, before that read ends.
+    const resolveRef = reader.resolve.bind(reader);
+    let back = false;
+    reader.resolve = async (repo, ref) => {
+      const sha = await resolveRef(repo, ref);
+      if (ref === "main" && sha === null && !back) {
+        back = true;
+        git(ctx.repo.root, "branch", "main", base);
+        commitCode(ctx);
+      }
+      return sha;
+    };
+    const refusal = await staleOf(resolve(gone.expected));
+    expect(back).toBe(true);
+    const now = await shown();
+    expect(refusal).toMatchObject({ reason: "code_changed", token: now.basis });
+    expect([now.state, now.resolved]).toEqual(["waiting", false]);
   });
 
   it("refuses to resolve a question when the comparison it was read on is not named", async () => {

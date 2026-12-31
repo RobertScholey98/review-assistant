@@ -289,12 +289,15 @@ export class ReviewReadings {
       let approval = approvalOf(verdict ?? null, tipRev);
       const decision = decisions.get(row.id);
       let description:string|undefined;
-      if (verdict && decision?.approved) {
+      // A withdrawal beside a verdict is what an undo leaves when it puts an approval without a decision back. It holds
+      // the scope the approval was put back on, so new words need a new approval there as well.
+      if (verdict && decision) {
         const earlier=!decision.scope && decision.revision!==row.revision ? this.#ctx.store.content(id,row.id,decision.revision):null;
         const scope=decision.scope??(earlier && approvalScope(earlier));
         description=scope ? scopeChange(scope,content):decision.revision!==row.revision?"The previously approved explanation is unavailable.":undefined;
         // The scope needs no git. The code does, so without git it is never called changed.
-        const valid = live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, decision, approval.state === "approved").catch(() => false);
+        const valid = !decision.approved ? approval.state === "approved"
+          : live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, decision, approval.state === "approved").catch(() => false);
         approval = { state: valid && !description ? "approved" : "stale", at: verdict.at };
       }
       const freshness = await this.#freshness(repo, live, rows, item, tipRev);
@@ -494,10 +497,9 @@ export class ReviewReadings {
   }
 
   async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
-    const [now, same] = await Promise.all([
-      this.#ctx.git.state(project.repoPath, review.base, review.tip),
-      checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true,
-    ]);
+    const same = !checkCheckout || await this.#sameCheckout(review, project, live).catch(() => false);
+    // The refs are resolved last, so a commit made while the checkout was looked up is seen.
+    const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip);
     if (same && live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase) return true;
     this.#live.delete(review.id);
     this.#ctx.changed(review.id);

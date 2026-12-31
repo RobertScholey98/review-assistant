@@ -9,7 +9,7 @@ import { RECORD_SCHEMA } from "../src/core/sync/recordSchema";
 import type { ChainN, CommitResult, ImportResult, ItemId, NewReviewResult, PullResult, ReviewId, ReviewView, UserAction } from "../src/core/types";
 import { dbFile } from "../src/server/appData";
 import { commitFiles } from "./helpers";
-import { act, agent, CONSTANTS, good, itemJson, itemView, manifest, PR, refresh, RENAME, rows, setup, ui, view, type Ctx } from "./httpHarness";
+import { TestGit, act, agent, CONSTANTS, good, itemJson, itemView, manifest, PR, refresh, RENAME, rows, setup, ui, view, type Ctx } from "./httpHarness";
 import { pin, pinned as refs, stored, unpin } from "./pinsHarness";
 
 const ITEM = "app-constants" as ItemId;
@@ -130,6 +130,33 @@ async function undo(ctx: Ctx, id: ReviewId, approved: NonNullable<ReviewView["ju
   return result.data;
 }
 
+/** An approved item, a change the user asked for on it, the one commit a writer made for that, and what accepting it would do. */
+async function fixed(ctx: Ctx, id: ReviewId): Promise<{ chain: ChainN; preview: FixPreview }> {
+  const { service } = ctx.server;
+  const root = `/v1/ui/reviews/${id}`;
+  await press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1"));
+  const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", `${root}/chains`, { about: { kind: "item", item: ITEM }, text: "Make borders lighter" }));
+  await act(ctx, id, { kind: "send_round", operation: crypto.randomUUID(), batchToken: (await view(ctx, id)).batchToken });
+  await service.idle();
+  ctx.bridge.finish(ctx.bridge.started.at(-1)!.thread, false, '{"groups":[["1.1"]],"conflicts":[]}');
+  await service.pollAsks();
+  await service.idle();
+  const writer = ctx.bridge.started.at(-1)!.thread;
+  ctx.repo.write("src/added.ts", 'export const borderColor = "#ccc";\n');
+  ctx.repo.commit(`Lighten borders\n\nReview-Comment: ${id}/${chain}`);
+  await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/reply`, { thread: writer, chain, text: "Lightened borders.", outcome: "changed" }));
+  ctx.bridge.finish(writer);
+  for (let i = 0; i < 4; i++) {
+    await service.pollRounds();
+    await service.pollAsks();
+    await service.idle();
+  }
+  await refresh(ctx, id);
+  const preview = await good(ui<FixPreview>(ctx, "POST", `${root}/fix-preview`, { chain }));
+  expect(preview.restore.kind).toBe("restore");
+  return { chain, preview };
+}
+
 describe("what a decision's row says the user had read", () => {
   it("stores the item's revision and hash, the comparison, the token and the sender for an approval", async () => {
     const ctx = await setup();
@@ -211,33 +238,11 @@ describe("what a decision's row says the user had read", () => {
   it("stores the fix token with the item's hash and with each file's fingerprint when an accepted fix restores the approval", async () => {
     const ctx = await setup();
     const id = await reviewed(ctx);
-    const service = ctx.server.service;
-    const root = `/v1/ui/reviews/${id}`;
-    await press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1"));
-    // The user asks for a change, a writer makes it in one commit and says so, and its turn ends.
-    const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", `${root}/chains`, { about: { kind: "item", item: ITEM }, text: "Make borders lighter" }));
-    await act(ctx, id, { kind: "send_round", operation: crypto.randomUUID(), batchToken: (await view(ctx, id)).batchToken });
-    await service.idle();
-    ctx.bridge.finish(ctx.bridge.started.at(-1)!.thread, false, '{"groups":[["1.1"]],"conflicts":[]}');
-    await service.pollAsks();
-    await service.idle();
-    const writer = ctx.bridge.started.at(-1)!.thread;
-    ctx.repo.write("src/added.ts", 'export const borderColor = "#ccc";\n');
-    ctx.repo.commit(`Lighten borders\n\nReview-Comment: ${id}/${chain}`);
-    await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/reply`, { thread: writer, chain, text: "Lightened borders.", outcome: "changed" }));
-    ctx.bridge.finish(writer);
-    for (let i = 0; i < 4; i++) {
-      await service.pollRounds();
-      await service.pollAsks();
-      await service.idle();
-    }
-    await refresh(ctx, id);
+    const { chain, preview } = await fixed(ctx, id);
     const before = decisions(ctx, id).length;
-    const preview = await good(ui<FixPreview>(ctx, "POST", `${root}/fix-preview`, { chain }));
-    expect(preview.restore.kind).toBe("restore");
     const fingerprint = await fingerprintOf(ctx, id);
 
-    const accepted = await pinning(ctx, id, () => service.act(id, { kind: "approve_chain", chain, fix: preview.token }, from(TABLET, "accept-1")));
+    const accepted = await pinning(ctx, id, () => ctx.server.service.act(id, { kind: "approve_chain", chain, fix: preview.token }, from(TABLET, "accept-1")));
     expect(accepted.ok && accepted.data.items.find((i) => i.id === ITEM)?.approval.state).toBe("approved");
     const [item, file, ...others] = decisions(ctx, id).slice(before);
     expect(others).toEqual([]);
@@ -246,6 +251,38 @@ describe("what a decision's row says the user had read", () => {
     expect(made(item!)).toEqual({ ...sent, ...revisionOf(ctx, id, ITEM) });
     expect([file!.scope, file!.subject, file!.record.via]).toEqual(["file", PATH, ITEM]);
     expect(made(file!)).toEqual({ ...sent, item_revision: 1, content_hash: fingerprint });
+  });
+
+  it("stores nothing for an accepted fix when a commit lands while the checkout is looked up again", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const id = await reviewed(ctx);
+    const { chain, preview } = await fixed(ctx, id);
+    const before = decisions(ctx, id);
+    // The commit lands during the last lookup of the checkout, and after the last look at the branch if that was made first.
+    const [state, checkoutOf] = [reader.state.bind(reader), reader.checkoutOf.bind(reader)];
+    let looked = () => {};
+    const branchRead = new Promise<void>((resolve) => { looked = resolve; });
+    let states = 0;
+    let lookups = 0;
+    reader.state = async (...args) => {
+      const read = await state(...args);
+      if (++states === 2) looked();
+      return read;
+    };
+    reader.checkoutOf = async (...args) => {
+      if (++lookups === 2) {
+        await Promise.race([branchRead, new Promise((resolve) => setTimeout(resolve, 300))]);
+        ctx.repo.write(PATH, "export const b = 21;\n");
+        ctx.repo.commit("The constants change");
+      }
+      return checkoutOf(...args);
+    };
+    const accepted = await ctx.server.service.act(id, { kind: "approve_chain", chain, fix: preview.token });
+    expect(lookups).toBeGreaterThanOrEqual(2);
+    expect(accepted).toMatchObject({ ok: false, error: { message: "The review changed while you were accepting this fix. Check the latest version." } });
+    expect(decisions(ctx, id)).toEqual(before);
+    expect((await refresh(ctx, id)).itemChains.find((c) => c.n === chain)?.state).not.toBe("approved");
   });
 
   it("stores what is on screen and the dependency's token for each item reopened after a dependency changed", async () => {
@@ -483,6 +520,7 @@ describe("an approval and a later revision of its item", () => {
   const FILE_CHANGED = "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n";
   /** Words that change what the item claims, and words that change only how it is presented. */
   const CLAIM = { summary: "These constants turn every check off for a signed-out user." };
+  const EVIDENCE = { steps: { ...CONSTANTS.steps, see: "Every check is off." } };
   const TITLE = { title: "A fourth constant" };
 
   /** The item as it reads after a fresh look at git. */
@@ -517,14 +555,38 @@ describe("an approval and a later revision of its item", () => {
   }
 
   it.each([
-    ["has no decision", imported],
-    ["was put back by the quick undo of a later approval", putBackByUndo],
-  ])("that came with an imported guide and %s is withdrawn by a revision that changes the claim", async (_, given) => {
+    ["has no decision", "claim", imported, CLAIM],
+    ["has no decision", "evidence", imported, EVIDENCE],
+    ["was put back by the quick undo of a later approval", "claim", putBackByUndo, CLAIM],
+    ["was put back by the quick undo of a later approval", "evidence", putBackByUndo, EVIDENCE],
+  ] as const)("that came with an imported guide and %s is withdrawn by a revision that changes the %s", async (_, _what, given, words) => {
     const ctx = await setup();
     const id = await given(ctx);
     expect(await standing(ctx, id)).toBe("approved");
-    await publish(ctx, id, { ...CONSTANTS, ...CLAIM });
+    await publish(ctx, id, { ...CONSTANTS, ...words });
     expect(await standing(ctx, id)).toBe("none");
+  });
+
+  it.each([
+    ["claim", CLAIM, "The explanation or its conditions changed."],
+    ["evidence", EVIDENCE, "The files, excerpts or supporting evidence changed."],
+  ])("that an undo put back, and that an earlier version then left standing after the %s changed, reads stale and says why", async (_, words, description) => {
+    const ctx = await setup();
+    const id = await putBackByUndo(ctx);
+    const [verdict] = rows(ctx, "SELECT * FROM verdict");
+    await publish(ctx, id, { ...CONSTANTS, ...words });
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.prepare("INSERT INTO verdict(review_id, item_id, rev, at) VALUES (?, ?, ?, ?)").run(id, ITEM, verdict!.rev as string, verdict!.at as string);
+    } finally {
+      db.close();
+    }
+    const left = { approval: { state: "stale", at: verdict!.at }, reviewCheck: { description } };
+    expect(await listed(ctx, id)).toMatchObject(left);
+    await publish(ctx, id, { ...CONSTANTS, ...words, ...TITLE });
+    expect(await listed(ctx, id)).toMatchObject(left);
+    await press(ctx, id, { kind: "approve", item: ITEM });
+    expect(await standing(ctx, id)).toBe("approved");
   });
 
   it("that an undo put back stands through a revision that changes only the title, and is withdrawn by the next one that changes the claim", async () => {
@@ -563,12 +625,13 @@ describe("an approval and a later revision of its item", () => {
     const ctx = await setup();
     const id = await putBackByUndo(ctx);
     const undone = decisions(ctx, id)[0]!;
+    await publish(ctx, id, { ...CONSTANTS, ...TITLE });
     await press(ctx, id, { kind: "unapprove", item: ITEM });
     expect(await standing(ctx, id)).toBe("none");
     const reopening = decisions(ctx, id).at(-1)!;
-    expect(said(reopening.record)).toEqual({ kind: "item", item: ITEM, revision: 1, bindings: [], approved: false, comparison: comparison(commits(ctx)) });
-    expect(reopening.tip_sha).toBe(commits(ctx).tip_sha);
-    expect(undone.tip_sha).not.toBe(reopening.tip_sha);
+    expect(said(reopening.record)).toEqual({ kind: "item", item: ITEM, revision: 2, bindings: [], approved: false, comparison: comparison(commits(ctx)) });
+    expect([reopening.item_revision, reopening.tip_sha]).toEqual([2, commits(ctx).tip_sha]);
+    expect([undone.item_revision, undone.tip_sha === reopening.tip_sha]).toEqual([1, false]);
   });
 
   it("made after an undone one over an imported approval reads stale once the claim is rewritten", async () => {
