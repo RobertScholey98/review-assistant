@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostAttach } from "../src/core/http/local";
-import { PREPARE_CLOSE } from "../src/core/types";
+import { PREPARE_CLOSE, STOP_INPUT } from "../src/core/types";
 import { askedBy, mainPage } from "../src/electron/page";
 
 const host = (port: number, token: string, build = "b1"): HostAttach => ({ url: `http://127.0.0.1:${port}/#ui=${token}`, uiToken: token, port, build });
@@ -31,6 +31,8 @@ class Page extends EventEmitter {
   /** The page's unsaved work: each answers false when it could not be written. */
   writes: (() => Promise<unknown>)[] = [];
   readonly window = new EventTarget();
+  /** Whether the page takes no keys or clicks, as src/renderer/panes/windows.ts has it. */
+  stopped = false;
   readonly mainFrame: { url: string } | null;
   #pending: { url: string; done: () => void; fail: (error: Error) => void } | null = null;
 
@@ -39,6 +41,7 @@ class Page extends EventEmitter {
     const page = this;
     this.mainFrame = { get url() { return page.url; } };
     this.window.addEventListener(PREPARE_CLOSE, event => { (event as CustomEvent<unknown[]>).detail.push(...this.writes.map(write => write())); });
+    this.window.addEventListener(STOP_INPUT, event => { this.stopped = (event as CustomEvent<boolean>).detail; });
   }
   get loads() { return this.log.filter(line => /^(?:load|reload)/.test(line)); }
   getURL = () => this.url;
@@ -65,9 +68,9 @@ class Page extends EventEmitter {
     this.log.push("reload");
     this.#start(bare(this.url)).catch(() => {});
   };
-  executeJavaScript = (script: string): Promise<unknown> => {
-    this.log.push("save");
-    return new Function("window", "return " + script)(this.window) as Promise<unknown>;
+  executeJavaScript = async (script: string): Promise<unknown> => {
+    if (script.includes(PREPARE_CLOSE)) this.log.push("save");
+    return new Function("window", "return " + script)(this.window);
   };
   #start(url: string): Promise<void> {
     this.abort();
@@ -235,6 +238,159 @@ describe("a host shown to a window that has a page", () => {
     expect(lose).toHaveBeenCalledTimes(2);
     expect(page.log.slice(2)).toEqual(["save", "save", "load http://127.0.0.1:4200/"]);
     expect(done).toBe(true);
+  });
+});
+
+describe("a host shown while the app is asked to quit", () => {
+  const answers = () => {
+    let give!: (saved: boolean) => void;
+    const answer = new Promise<boolean>(done => { give = done; });
+    return { give, write: () => answer };
+  };
+  const OLD = "http://127.0.0.1:4100";
+
+  it("changes nothing until the user has stayed and the page has saved again, so a second quit asks about it too", async () => {
+    const { page, main, state } = await shown();
+    main.hold();
+    const first = answers();
+    page.writes = [first.write];
+    const showing = main.show(B, there);
+    // The quit is asked while the page saves, and by then the user has typed what can't be saved.
+    state.closing = true;
+    page.writes = [async () => false];
+    expect(await main.save()).toBe(false);
+    first.give(true);
+    await passes(5000);
+    expect([main.origin(), page.loads.length]).toEqual([OLD, 1]);
+    // They stay, and quit again at once.
+    state.closing = false;
+    expect(await main.save()).toBe(false);
+    page.writes = [async () => true];
+    await passes(1000);
+    await showing;
+    expect(page.log.slice(2)).toEqual(["save", "save", "save", "save", "load http://127.0.0.1:4200/"]);
+  });
+
+  it("asks the page again when a quit came and went while it saved, which can be longer ago than the last words", async () => {
+    const { page, main, state, lose } = await shown();
+    const first = answers();
+    page.writes = [first.write];
+    const showing = main.show(B, there);
+    state.closing = true;
+    page.writes = [async () => false];
+    await main.save();
+    state.closing = false;
+    lose.mockResolvedValueOnce(false);
+    first.give(true);
+    await passes(0);
+    expect(lose).toHaveBeenCalledTimes(1);
+    expect(page.log.slice(2)).toEqual(["save", "save", "save"]);
+    page.writes = [];
+    await passes(60_000);
+    await showing;
+    expect(page.log.at(-1)).toBe("load http://127.0.0.1:4200/");
+  });
+
+  it("asks again after a quit that began while the user was asked to give the page up", async () => {
+    const { page, main, state, lose } = await shown();
+    page.writes = [async () => false];
+    lose.mockImplementationOnce(async () => { state.closing = true; return true; });
+    const showing = main.show(B, there);
+    await passes(5000);
+    expect([main.origin(), page.loads.length]).toEqual([OLD, 1]);
+    [page.writes, state.closing] = [[], false];
+    await passes(1000);
+    await showing;
+    expect(page.log.slice(2)).toEqual(["save", "save", "load http://127.0.0.1:4200/"]);
+  });
+
+  it("leaves the page where it is when the next host has gone by the time it may be replaced", async () => {
+    for (const next of [B, host(4100, "second", "b2")]) {
+      const { page, main } = await shown();
+      const gate = answers();
+      let running = true;
+      page.writes = [gate.write];
+      const showing = main.show(next, () => running);
+      await passes(0);
+      running = false;
+      gate.give(true);
+      await showing;
+      expect([page.loads.length, main.origin(), page.stopped]).toEqual([1, OLD, false]);
+      // The page is still the app's, so a quit asks it.
+      page.writes = [async () => false];
+      expect(await main.save()).toBe(false);
+    }
+  });
+});
+
+describe("typing between the page's last answer and its load", () => {
+  it("is stopped as the page answers that all is saved, and only for a load", async () => {
+    const { page, main } = await shown();
+    await main.save();
+    expect(page.stopped).toBe(false);
+    let during: boolean | null = null;
+    page.writes = [async () => { during = page.stopped; }];
+    const move = page.loadURL;
+    let atLoad: boolean | null = null;
+    page.loadURL = url => { atLoad = page.stopped; return move(url); };
+    await main.show(B, there);
+    expect([during, atLoad]).toEqual([false, true]);
+  });
+
+  it("goes on in a page that keeps its words, and after an answer that came too late to be used", async () => {
+    const { page, main, lose } = await shown();
+    lose.mockResolvedValue(false);
+    page.writes = [async () => false];
+    void main.show(B, there);
+    await passes(0);
+    expect(page.stopped).toBe(false);
+    let late!: () => void;
+    page.writes = [() => new Promise<void>(done => { late = done; })];
+    await passes(60_000 + 3500);
+    expect(lose).toHaveBeenCalledTimes(2);
+    late();
+    await passes(0);
+    expect([page.stopped, page.loads.length]).toEqual([false, 1]);
+  });
+
+  it("goes on in a page that came back from a crash with the next build, which needs no other load", async () => {
+    const { page, main, lose } = await shown();
+    page.writes = [async () => false];
+    lose.mockImplementationOnce(async () => {
+      page.crash();
+      page.arrive();
+      page.writes = [];
+      return false;
+    });
+    const showing = main.show(host(4100, "second", "b2"), there);
+    await passes(60_000);
+    await showing;
+    expect([page.stopped, page.loads.length]).toEqual([false, 2]);
+  });
+
+  it("stays stopped while the page of another build on the same address is on its way, whatever asks then", async () => {
+    const { page, main } = await shown();
+    await main.show(host(4100, "second", "b2"), there);
+    expect(await main.save()).toBe(true);
+    expect([page.stopped, page.isLoadingMainFrame()]).toEqual([true, true]);
+  });
+
+  it("goes on once a quit asks the page, whichever of the two answers last", async () => {
+    for (const quitFirst of [false, true]) {
+      const { page, main, state } = await shown();
+      let answer!: () => void;
+      page.writes = [() => new Promise<void>(done => { answer = done; })];
+      void main.show(B, there);
+      await passes(0);
+      if (!quitFirst) answer();
+      state.closing = true;
+      page.writes = [async () => false];
+      const quit = main.save();
+      if (quitFirst) answer();
+      expect(await quit).toBe(false);
+      await passes(0);
+      expect([page.stopped, page.loads.length], String(quitFirst)).toEqual([false, 1]);
+    }
   });
 });
 
@@ -455,8 +611,8 @@ describe("a page that is lost", () => {
     crashed.page.crash();
     failed.page.reload();
     failed.page.fail();
-    await moved.main.show(host(4100, "second", "b2"), there);
-    await moved.main.show(B, there);
+    void moved.main.show(host(4100, "second", "b2"), there);
+    void moved.main.show(B, there);
     await passes(5000);
     expect(crashed.page.loads).toEqual(["load " + HOME]);
     expect(failed.page.loads).toEqual(["load " + HOME, "reload"]);

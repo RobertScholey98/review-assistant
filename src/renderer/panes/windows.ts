@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { boundsFeatures, PANE_PAGE, paneFrame, windowAt, type Bounds, type Carried, type Point } from "../../core/panes/window";
+import { STOP_INPUT } from "../../core/types";
 import { onThemeChange, themeCss } from "../appearance/applyReviewTheme";
 import { MAIN } from "./arrangement";
 import { resettleObservers } from "./observer";
@@ -303,6 +304,25 @@ export function closeWindowNow(window: AppWindow) {
   if (drop(window)) window.view.close();
 }
 
+/** What gives each window its input back. Null while the app takes input. */
+let stopped: (() => void)[] | null = null;
+/**
+ * Stops keys and clicks in every window while the desktop replaces the page, so that nothing typed goes with it. A page
+ * that stays after all has the keyboard back where it was.
+ */
+export function stopInput(stop: boolean, all: readonly AppWindow[] = windows) {
+  if (stop === (stopped !== null)) return;
+  const giveBack = stopped;
+  stopped = stop ? all.map(({ document }) => {
+    const root = document.documentElement;
+    const active = document.activeElement as HTMLElement | null;
+    root.inert = true;
+    active?.blur();
+    return () => { root.inert = false; active?.focus({ preventScroll: true }); };
+  }) : null;
+  for (const give of giveBack ?? []) give();
+}
+
 /** Hears where the reviewer puts each pane window. Returns how to stop. */
 export const onBounds = (listener: (window: AppWindow, bounds: Bounds) => void): (() => void) =>
   bridge()?.onBounds((name, bounds) => {
@@ -311,6 +331,9 @@ export const onBounds = (listener: (window: AppWindow, bounds: Bounds) => void):
   }) ?? (() => {});
 
 if (here) {
+  here.addEventListener(STOP_INPUT, event => stopInput((event as CustomEvent<boolean>).detail));
+  // A shortcut is heard with nothing in focus. This is asked for first, so it comes before every other listener.
+  listen("window", "keydown", event => { if (stopped) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
   bridge()?.onFocus(name => { const window = windows.find(window => window.name === name); if (window) touch(window.id); });
   bridge()?.onAway((name, is) => { if (is) away.add(name); else away.delete(name); });
   here.addEventListener("focus", () => touch(MAIN));
