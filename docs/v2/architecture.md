@@ -54,6 +54,8 @@ In a checkout, Node runs the host. In an installed app, or when the desktop star
 
 An app from before the host takes no lock. It opens a home only when `<home>/runtime-mode` reads exactly `private`. So a server that holds the lock writes `private-host <pid>` to that file, with its own process ID, before it opens `review.db`. A clean `close()` writes `private` back just before it releases the lock. The older app is therefore refused while a host runs, and stays refused after a host crashed or failed to close. A host that then runs on the home and stops cleanly lets the older app in again. Every build with a host accepts both values.
 
+A start also looks for an older app that is already there. It gives up when that app answers `/health`, or stays silent for the whole wait while its process lives. An older app that is quitting closes its port before its database, so a start waits up to 12 seconds for its process to go.
+
 ### Discovery
 
 A client finds a server through `api.json` in the home. The file carries two fields for the host.

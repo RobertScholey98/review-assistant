@@ -798,15 +798,12 @@ describe("the marker of a home that a server has", () => {
     return home;
   }
 
-  /**
-   * What listens on the port that the home's `api.json` names, for a process that isn't this one. Each question a start
-   * asks it is answered by the next of `answers`, and by the last of them from then on. Null is no answer at all.
-   */
-  async function namedServer(home: string, answers: readonly (number | null)[]): Promise<{ readonly port: number; asked(): number }> {
+  /** A server that answers every question with `pid`, and with nothing at all for null. `onAsked` runs before each answer. */
+  async function answering(pid: number | null, onAsked = () => {}): Promise<{ readonly port: number; asked(): number }> {
     let asked = 0;
     const server = createHttpServer((_req, res) => {
-      const pid = answers[Math.min(asked, answers.length - 1)];
       asked += 1;
+      onAsked();
       if (pid !== null) res.end(JSON.stringify({ ok: true, data: { pid } }));
     });
     opened.push(() => {
@@ -814,9 +811,21 @@ describe("the marker of a home that a server has", () => {
       server.closeAllConnections();
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
-    const { port } = server.address() as AddressInfo;
-    writeApi(home, { port, agentToken: "agent", pid: another, version: "0.0.0", startedAt: new Date().toISOString() });
-    return { port, asked: () => asked };
+    return { port: (server.address() as AddressInfo).port, asked: () => asked };
+  }
+
+  /**
+   * A home whose `api.json` is stale, and an older app that comes up on it while a start asks after the server the file
+   * names: by the time that question is answered, the file names the older app. It answers with `pid`.
+   */
+  async function comesUpLate(home: string, pid: number | null) {
+    const name = (port: number) => writeApi(home, { port, agentToken: "agent", pid: another, version: "0.0.0", startedAt: new Date().toISOString() });
+    checkReviewHome(home, true);
+    const older = await answering(pid);
+    // Another program has the port of the server that is gone.
+    const stale = await answering(0, () => name(older.port));
+    name(stale.port);
+    return { older, stale };
   }
 
   it("names the server's process for as long as it has the home, and frees the home when it closes", async () => {
@@ -1033,26 +1042,22 @@ describe("the marker of a home that a server has", () => {
 
   it("finds a server that came up after the start first asked, and frees the home it had just marked", async () => {
     const home = tempDir("review-home-");
-    checkReviewHome(home, true);
-    // An older app's server, which answers as some other process until it has come up.
-    const older = await namedServer(home, [0, another]);
-    const api = readApi(home);
+    const { older, stale } = await comesUpLate(home, another);
 
     await expect(plain(home)).rejects.toThrow(`revdoc is already running for this home (process ${another}, port ${older.port}).`);
-    expect(older.asked()).toBe(2);
+    expect([stale.asked(), older.asked()]).toEqual([1, 1]);
     expect(marker(home)).toBe("private");
     // Nothing of the home was opened, and the older server's file still stands.
     expect(readdirSync(home).sort()).toEqual(["api.json", "host-lock.db", "runtime-mode"]);
-    expect(readApi(home)).toEqual(api);
+    expect(readApi(home)?.port).toBe(older.port);
   });
 
   it("refuses a home whose server came up after the start first asked and is too busy to answer", async () => {
     const home = tempDir("review-home-");
-    checkReviewHome(home, true);
-    const older = await namedServer(home, [0, null]);
+    const { older, stale } = await comesUpLate(home, null);
 
     await expect(plain(home)).rejects.toThrow("Another revdoc process has this home and isn't answering. Quit it, then try again.");
-    expect(older.asked()).toBe(2);
+    expect([stale.asked(), older.asked()]).toEqual([1, 1]);
     expect(marker(home)).toBe("private");
     expect(readdirSync(home).sort()).toEqual(["api.json", "host-lock.db", "runtime-mode"]);
   });

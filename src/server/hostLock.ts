@@ -14,6 +14,11 @@ const HEALTH_TIMEOUT_MS = 1500;
  * until its answer has left and then for as long as its close may take, and the start must outwait both.
  */
 const LOCK_WAIT_MS = HOST_CLOSE_MS + 2000;
+/**
+ * How long an app older than the host split may take to quit once its port is closed. It gives its test runs five
+ * seconds to end, and then its runtime five more.
+ */
+const OLDER_QUIT_MS = 12_000;
 
 /** Whether a process with this ID exists, whoever owns it. */
 function alive(pid: number): boolean {
@@ -33,14 +38,18 @@ function alive(pid: number): boolean {
  *
  * `answers`: it said on `/health` that it is that process.
  *
- * `gone`: nothing listens on its port, or what does is another process or says nothing a server says, or its process
- * no longer exists. A host that is closing counts as gone too, since it refuses `/health` before it lets go of the home.
+ * `gone`: its process no longer exists, or a host wrote the file and nothing listens on its port, or what listens there
+ * is another process or says nothing a server says. A host that is closing counts as gone too, since it refuses `/health` before it lets go of the home.
  *
  * `silent`: its process lives and no answer came in time. An app that is busy or suspended looks like this, and it
  * still has its database open. Only a stale file whose process ID and port have both gone to programs that never answer
  * reads the same.
+ *
+ * `quitting`: nothing takes a call on its port, its process lives, and no host wrote the file. An app older than the
+ * host split closes its port before its database, and has no lock to show that it isn't done. A stale file whose
+ * process ID another program has since been given reads the same, so this can only be waited for and never refused.
  */
-type ServerState = "answers" | "gone" | "silent";
+type ServerState = "answers" | "gone" | "silent" | "quitting";
 
 /**
  * The CLI has a check of its own for whether a host answers. It is being moved, so this file keeps its copy. A start
@@ -52,9 +61,12 @@ async function ask(api: ApiInfo, stopped?: AbortSignal): Promise<ServerState> {
     const res = await fetch(`http://127.0.0.1:${api.port}${health.template}`, { method: health.method, signal: stopped ? AbortSignal.any([stopped, limit]) : limit });
     const body = (await res.json()) as { ok?: boolean; data?: { pid?: number } };
     return body.ok === true && body.data?.pid === api.pid ? "answers" : "gone";
-  } catch {
+  } catch (error) {
+    if (!alive(api.pid)) return "gone";
     // A port that nothing listens on refuses at once, so running out of time means that something took the call.
-    return limit.aborted && alive(api.pid) ? "silent" : "gone";
+    if (limit.aborted) return "silent";
+    // `fetch` fails with a TypeError when there is no connection or it is cut. An answer that isn't JSON fails otherwise.
+    return error instanceof TypeError && api.host !== true ? "quitting" : "gone";
   }
 }
 
@@ -114,11 +126,14 @@ function tryLock(home: string): HostLock | null {
 /**
  * Takes the home for this process, or throws an Error naming the server that has it. A holder of the lock that doesn't
  * answer, and a server that is silent while its process lives, are waited for, and the Error then says that a process
- * has the home and isn't answering. When `stopped` aborts, the wait ends and the signal's reason is thrown, with the
+ * has the home and isn't answering. An older app that is quitting is waited for as well, for a shorter time, and then
+ * the home is taken. When `stopped` aborts, the wait ends and the signal's reason is thrown, with the
  * home left free.
  */
 export async function takeHostLock(home: string, waitMs = LOCK_WAIT_MS, stopped?: AbortSignal): Promise<HostLock> {
   const deadline = performance.now() + waitMs;
+  /** When an older app that is quitting has had its time. Null until one is seen. */
+  let quitBy: number | null = null;
   for (;;) {
     stopped?.throwIfAborted();
     const lock = tryLock(home);
@@ -136,7 +151,9 @@ export async function takeHostLock(home: string, waitMs = LOCK_WAIT_MS, stopped?
       // The stop may have come while that server was asked. A start that was stopped keeps nothing, and the end of the
       // question must not read as a server that doesn't answer.
       stopped?.throwIfAborted();
-      if (lock !== null && state === "gone") return lock;
+      if (state === "quitting") quitBy ??= Math.min(deadline, performance.now() + OLDER_QUIT_MS);
+      const quit = state === "quitting" && quitBy !== null && performance.now() >= quitBy;
+      if (lock !== null && (state === "gone" || quit)) return lock;
     } catch (error) {
       lock?.release();
       throw error;

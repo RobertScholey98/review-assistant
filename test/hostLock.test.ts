@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { writeApi, type ApiInfo } from "../src/server/appData";
+import { apiFile, writeApi, type ApiInfo } from "../src/server/appData";
 import { takeHostLock, type HostLock } from "../src/server/hostLock";
 import { disposeTemps, tempDir } from "./helpers";
 
@@ -274,9 +274,40 @@ describe("the lock on a review home", () => {
     }
   });
 
+  // An app older than the host split closes its port before its database, so for a moment it is there and can't be called.
+  it("waits for an older app that is quitting, and takes the home once its process has gone", async () => {
+    const home = tempDir("review-home-");
+    const { child } = await other("serve");
+    writeApi(home, api(await deadPort(), child.pid!));
+    let taken = false;
+    const taking = take(home).then(() => (taken = true));
+    // Long enough for the start to have tried more than once.
+    await new Promise((done) => setTimeout(done, 700));
+    expect(taken).toBe(false);
+    await end(child);
+    await taking;
+  });
+
+  it("takes the home of an older app that is never seen to quit, once its time is up", async () => {
+    const home = tempDir("review-home-");
+    // The file is stale and its process ID was given to another program, which may run for as long as the machine does.
+    writeApi(home, api(await deadPort(), living));
+    const began = performance.now();
+    await take(home, 600);
+    expect(performance.now() - began).toBeGreaterThanOrEqual(590);
+  });
+
+  it("doesn't wait when a host wrote the file, since a host holds the lock until it is done", async () => {
+    const home = tempDir("review-home-");
+    writeApi(home, api(await deadPort(), living, true));
+    const began = performance.now();
+    await take(home);
+    // A start that waited would try again after a fifth of a second at the earliest, and give up waiting after many.
+    expect(performance.now() - began).toBeLessThan(5000);
+  });
+
   it("takes a home whose server is gone, though a living process has its ID", async () => {
     const gone: readonly (readonly [string, () => Promise<number>])[] = [
-      ["nothing listens on its port", deadPort],
       ["another process answers there", async () => (await answering(() => healthOf(living + 1))).port],
       ["a host that is closing answers there", async () => (await answering(() => JSON.stringify({ ok: false, error: { code: "unavailable", message: "revdoc is closing." } }))).port],
       ["what answers there is no server of this kind", async () => (await answering(() => "<html></html>")).port],
@@ -325,6 +356,8 @@ describe("the lock on a review home", () => {
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
     writeApi(home, api((server.address() as AddressInfo).port, process.pid + 1, true));
     await expect(take(home, undefined, stop.signal)).rejects.toBe(reason);
+    // Without the file there is no server to ask, so only a lock that was kept can stand in the way.
+    rmSync(apiFile(home));
     await take(home, 0);
   });
 
