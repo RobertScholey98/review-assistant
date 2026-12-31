@@ -43,6 +43,7 @@
     "verify:verification": "node scripts/verify/verification.mjs",
     "verify:inspection": "node scripts/verify/inspection.mjs",
     "verify:workspace": "node scripts/verify/workspace.mjs",
+    "verify:sync": "node scripts/verify/sync.mjs",
     "verify:browser": "node scripts/verify/browser.mjs",
     "verify:ports": "node scripts/verify/ports.mjs",
     "verify:project-setup": "node scripts/verify/project-setup.mjs",
