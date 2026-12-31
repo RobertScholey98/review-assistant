@@ -144,7 +144,7 @@ async function run(): Promise<void> {
       if (window !== null && page !== null && !await page.save() && !window.isDestroyed()) {
         const result = await dialog.showMessageBox(window, {
           type: "warning", message: "Some recent edits may not have been saved.",
-          detail: "Keep the review open to check your drafts and try again.",
+          detail: "Keep the review open to check your drafts and try again. An approval or comment that got no answer may have gone through, so look before you repeat it.",
           buttons: ["Keep reviewing", "Quit anyway"], defaultId: 0, cancelId: 0,
         });
         if (result.response !== 1) return;
@@ -175,7 +175,7 @@ async function run(): Promise<void> {
   };
   const lose = async (): Promise<boolean> => await ask({
     type: "warning", message: "Some recent edits couldn't be saved.",
-    detail: "revdoc's server stopped, and this window has to load again to reach the new one. Keep the page open if you want to copy your words first.",
+    detail: "revdoc's server stopped, and this window has to load again to reach the new one. Keep the page open if you want to copy your words first. An approval or comment that got no answer may have gone through, so look before you repeat it.",
     buttons: ["Keep the page open", "Load again"], defaultId: 0, cancelId: 0,
   }) === 1;
 
