@@ -164,6 +164,8 @@ describe("a writer whose start lost its reply, with no checkout held for it", ()
     const time = clock();
     await lostStart(ctx, "deliver_then_fail");
     time.pass(LONG);
+    // The time is over, and nothing has looked for the writer yet. A stop that comes now would cut it off.
+    expect(service.active()).toBe(true);
     await service.pollAsks();
     expect(service.active()).toBe(true);
     ctx.bridge.finish(ctx.bridge.started[0]!.thread);

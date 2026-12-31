@@ -79,7 +79,9 @@ export class SetupRuns {
   /**
    * Whether a run is still at work, or may be. One that failed here while the runtime may still run it counts until its
    * limit as well: its start didn't say whether it got through or named no run, or its run failed and the runtime may
-   * start that again. One past its limit is over, though nothing has asked for its answer since to say so.
+   * start that again. One past its limit is over, though nothing has asked for its answer since to say so. One the app
+   * has asked to stop doesn't count, whatever the runtime said to that: nobody waits for its answer, so closing the app
+   * only ends what was to end.
    */
   active(): boolean {
     const now = this.#host.now();

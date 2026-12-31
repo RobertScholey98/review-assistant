@@ -93,7 +93,7 @@ export class ReviewSessions {
   #inFlight = 0;
   /** The sessions that may be at work and that nothing else here stands for, by thread. Each poll asks the runtime after them. */
   readonly #unaccounted = new Map<ThreadId, Unaccounted>();
-  /** Until when, on `performance.now()`, a start whose reply was lost may yet show as a writer. Zero when no start is in doubt. */
+  /** Until when, on `performance.now()`, a start whose reply was lost may yet show as a writer. Zero once a poll has looked after that, and when no start is in doubt. */
   #startDoubtUntil = 0;
   #polling = false;
 
@@ -438,9 +438,10 @@ export class ReviewSessions {
    * writer the runtime has that a start whose reply was lost may have made. Each poll asks the runtime after these, and
    * one counts until the runtime says that nothing runs in it and nothing will. Only what can't be asked about yet
    * counts by the time, for ten minutes: such a start until its writer shows, and such a message until its run does.
+   * It is the poll after the ten minutes that ends either, once it has looked a last time.
    */
   active(): boolean {
-    return this.#inFlight > 0 || this.#watching.size > 0 || this.#unaccounted.size > 0 || performance.now() < this.#startDoubtUntil;
+    return this.#inFlight > 0 || this.#watching.size > 0 || this.#unaccounted.size > 0 || this.#startDoubtUntil !== 0;
   }
 
   async #status(thread: ThreadId): Promise<StatusResult> {
