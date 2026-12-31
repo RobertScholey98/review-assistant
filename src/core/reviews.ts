@@ -122,8 +122,8 @@ export class Reviews {
   /** The one close, which a signal, a route and an idle exit may each ask for. */
   #closing: Promise<void> | null = null;
 
-  private constructor(options: ReviewsOptions) {
-    this.#ctx = new ReviewContext(options);
+  private constructor(options: ReviewsOptions, ctx: ReviewContext) {
+    this.#ctx = ctx;
     const coverage = new Coverage(this.#ctx.git, this.#ctx.store.decisions);
     const { store } = this.#ctx;
     this.#verification = new Verification(store.runHistory, id => this.#ctx.changed(id), {
@@ -327,8 +327,10 @@ export class Reviews {
 
   static open(options: ReviewsOptions): Reviews {
     mkdirSync(options.blobsDir, { recursive: true });
-    const service = new Reviews(options);
+    const ctx = new ReviewContext(options);
+    let service: Reviews | null = null;
     try {
+      service = new Reviews(options, ctx);
       service.#ctx.store.runHistory.recoverInterrupted();
       for (const row of service.#ctx.store.threadsInState("starting")) service.#ctx.store.updateThread(row.review, row.n, { state: "start_failed", error: CLOSED_BEFORE_START });
       // A thread closed while it was starting is such a start too. Every answer T3 gives is written down as an id or an
@@ -339,11 +341,20 @@ export class Reviews {
       service.#rounds.reopen();
       service.#asks.reopen();
       service.#learn.reopen();
-      service.#ctx.track(service.#source.sweep().catch((e: unknown) => service.#ctx.log(`old source copies weren't cleared: ${reason(e)}`)), true);
+      service.#ctx.track(service.#source.sweep().catch((e: unknown) => ctx.log(`old source copies weren't cleared: ${reason(e)}`)), true);
       return service;
     } catch (e) {
       // The caller never gets the service, so nothing else could close the store. Its own failure is the one to tell of.
-      void service.close().catch(() => undefined);
+      if (service !== null) void service.close().catch(() => undefined);
+      else {
+        // Building the service writes down what the last run left, so that can fail as well.
+        try {
+          ctx.close();
+        } catch {
+          // The advisory service didn't close either. The store still has to.
+        }
+        ctx.store.close();
+      }
       throw e;
     }
   }
@@ -351,15 +362,9 @@ export class Reviews {
   get advisory() { return this.#ctx.advisory; }
 
   /**
-   * Starts nothing more. From the call on, everything that asks whether the service has closed reads yes, exactly as
-   * during a close, but the store stays open until `close`. The host calls it in the tick that decides to stop, so
-   * nothing begins between the decision and the close. It may be called twice, and `active` is false after it.
+   * Closes every part, whichever of them fail, and then rejects with the first failure. Every call gives the same promise.
+   * Nothing starts from the call on, so the host makes it in the tick that decides to stop.
    */
-  halt(): void {
-    this.#ctx.halt();
-  }
-
-  /** Closes every part, whichever of them fail, and then rejects with the first failure. Every call gives the same promise. */
   close(): Promise<void> {
     this.#closing ??= this.#closeAll();
     return this.#closing;
@@ -376,7 +381,6 @@ export class Reviews {
         return undefined;
       }
     };
-    this.halt();
     attempt(() => this.#ctx.close());
     const parts = [() => this.#verification.close(), () => this.#projects.close(), () => this.#source.close(), () => this.#planning.close()].map((part) => attempt<Promise<unknown>>(part));
     attempt(() => this.#ctx.store.close());
@@ -522,10 +526,10 @@ export class Reviews {
    * whose reply was lost, or after the readings gave up on a stopped session that holds no checkout, and for a setup
    * suggestion's five minutes after its start failed that way.
    * An assignment that waits in the queue or on the user doesn't count, since it is stored and goes on at the next
-   * start. A running application doesn't either. Nothing counts once the service has halted or closed.
+   * start. A running application doesn't either. Nothing counts once the service has closed.
    */
   active(): boolean {
-    // Nothing more starts after a halt. The database is closed with the service, and the coordinator reads it.
+    // The database is closed with the service, and the coordinator reads it.
     if (this.#ctx.closed) return false;
     return this.#ctx.working || this.#ctx.store.coordination.inUse() || this.#sessions.active() || this.#projects.suggesting();
   }

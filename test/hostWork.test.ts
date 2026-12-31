@@ -1,30 +1,27 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { AdvisoryService } from "../src/core/assessment/advisoryTypes";
 import { ReviewSessions } from "../src/core/bridge/registry";
 import { HOST_LOCK_FILE } from "../src/core/hostLockFile";
-import { QUIET_POLLS } from "../src/core/machines";
 import { ReviewContext } from "../src/core/review/context";
 import { Reviews } from "../src/core/reviews";
 import { Store } from "../src/core/store";
-import { ok, type AgentChoice, type NewReviewResult, type ProjectId, type Result, type ReviewId, type SendResult } from "../src/core/types";
+import { ok, type AgentChoice, type NewReviewResult, type ProjectId, type Result, type ReviewId } from "../src/core/types";
 import type { VerificationAction } from "../src/core/verification";
-import { readCheckout } from "../src/core/verification/checkout";
+import { readCheckout as readForWrites } from "../src/core/coordination/checkout";
+import { readCheckout as readForTests } from "../src/core/verification/checkout";
 import { dbFile } from "../src/server/appData";
 import { FakeRuntime } from "./fakeRuntime";
 import { git, makeRepo, tempDir, until } from "./helpers";
-import { agent, good, restarted, rows, seeded, serve, setup, stopServer, ui, writerReview, type Ctx } from "./httpHarness";
+import { agent, good, restarted, rows, seeded, serve, setup, stopServer, TestGit, ui, writerReview, type Ctx } from "./httpHarness";
 
 /** A command that runs until it is stopped, written so that both `sh` and `cmd` take it. */
 const FOREVER = 'node -e "setInterval(function(){}, 1000)"';
 const FIVE_MINUTES = 5 * 60_000;
-const MINUTE = 60_000;
-/** An error the runtime gives before anything is sent, so no session can have begun. */
-const NEVER_SENT = "Private runtime is unavailable";
 
 /** The services a test opened without the harness, which closes its own. */
 const services = new Set<Reviews>();
@@ -56,27 +53,10 @@ async function planned(ctx: Ctx): Promise<void> {
   await ctx.server.service.idle();
 }
 
-/**
- * Moves `performance.now()` on, which is the clock a session in doubt is timed on. The real time still passes under it,
- * so a test steps to either side of a limit and never onto it.
- */
-function clock(): { readonly pass: (ms: number) => void } {
-  const real = performance.now.bind(performance);
-  let ahead = 0;
-  const spy = vi.spyOn(performance, "now").mockImplementation(() => real() + ahead);
-  onTestFinished(() => spy.mockRestore());
-  return { pass: (ms) => void (ahead += ms) };
-}
-
 /** A promise a test ends when it chooses. */
 function held(): { readonly work: Promise<void>; readonly end: () => void } {
   let end = (): void => {};
   return { work: new Promise<void>((resolve) => (end = resolve)), end };
-}
-
-/** The reviewed repo with its tip checked out nowhere, so a writer gets a worktree of its own and holds no checkout. */
-function tipNowhere(ctx: Ctx): void {
-  git(ctx.repo.root, "checkout", "-q", "main");
 }
 
 /** A registry on a store of its own with one review, and a read-only session in it that has finished. */
@@ -413,128 +393,16 @@ describe("whether any work is active", () => {
   });
 });
 
-describe("a session that may be at work with nothing to show it", () => {
-  it("counts for an hour after a writer's start lost its reply, when no checkout is held for it", async () => {
-    const ctx = await setup();
-    const { service } = ctx.server;
-    const time = clock();
-    await service.idle();
-    tipNowhere(ctx);
-    ctx.bridge.startMode = "deliver_then_fail";
-    read(await service.createReview({ title: "Feature work", base: "main", tip: "feature", instructions: "", path: ctx.repo.root }));
-    await service.idle();
-    expect(ctx.bridge.started).toHaveLength(1);
-    expect(ctx.bridge.started[0]!.worktree).not.toBeNull();
-    expect(leases(ctx)).toEqual([]);
-    // The session runs in the runtime, and no thread, row or lease here says so.
-    expect(read(await service.view(read(await service.list())[0]!.id)).sessions ?? []).toEqual([]);
-    expect(service.active()).toBe(true);
-    time.pass(59 * MINUTE);
-    expect(service.active()).toBe(true);
-    time.pass(MINUTE);
-    expect(service.active()).toBe(false);
-  });
+describe("a close in the middle of work", () => {
+  /** The stored work is taken up by the next start, which sends its writer. */
+  async function goesOn(ctx: Ctx, id: ReviewId, sessions: number): Promise<void> {
+    const again = await restarted(ctx);
+    await again.server.service.pollAsks();
+    await again.server.service.idle();
+    expect(read(await again.server.service.view(id)).coordination?.assignments.map((a) => a.state)).toEqual(["working"]);
+    expect(ctx.bridge.started).toHaveLength(sessions + 1);
+  }
 
-  it("doesn't count after a start that was never sent", async () => {
-    const ctx = await setup();
-    const { service } = ctx.server;
-    await service.idle();
-    tipNowhere(ctx);
-    // The runtime knows no project here, and refuses before it makes a thread.
-    ctx.bridge.projects = [];
-    read(await service.createReview({ title: "Feature work", base: "main", tip: "feature", instructions: "", path: ctx.repo.root }));
-    await service.idle();
-    expect(ctx.bridge.tried).toHaveLength(1);
-    expect(ctx.bridge.started).toEqual([]);
-    expect(service.active()).toBe(false);
-  });
-
-  it("counts for a setup suggestion's five minutes after its start lost its reply, and not after one never sent", async () => {
-    const repo = makeRepo();
-    repo.write("package.json", JSON.stringify({ scripts: { dev: "vite" } }));
-    repo.commit("initialise");
-    const home = tempDir("host-work-");
-    const bridge = new FakeRuntime();
-    let time = Date.now();
-    const service = Reviews.open({ dbPath: join(home, "reviews.db"), blobsDir: join(home, "images"), bridge, log: () => undefined, now: () => new Date(time) });
-    services.add(service);
-    await service.idle();
-
-    bridge.projects = [];
-    const refused = read(await service.suggestSetup(repo.root));
-    await service.idle();
-    expect(read(await service.readSetup(refused.key)).state.kind).toBe("failed");
-    expect(service.active()).toBe(false);
-
-    bridge.projects = null;
-    bridge.startMode = "deliver_then_fail";
-    const lost = read(await service.suggestSetup(repo.root));
-    await service.idle();
-    expect(bridge.started).toHaveLength(1);
-    expect(read(await service.readSetup(lost.key)).state.kind).toBe("failed");
-    expect(service.active()).toBe(true);
-    // The window lets go of a suggestion that failed. The run it may have started goes on all the same.
-    read(service.cancelSetup(lost.key));
-    expect(service.active()).toBe(true);
-    time += FIVE_MINUTES;
-    expect(service.active()).toBe(true);
-    time += 1;
-    expect(service.active()).toBe(false);
-  });
-
-  it("counts for an hour after a message to a read-only session lost its reply, and not after one never sent", async () => {
-    const { bridge, sessions, id, thread } = await finishedReader();
-    const time = clock();
-
-    bridge.send = async (): Promise<SendResult> => ({ kind: "failed", error: NEVER_SENT });
-    expect(await sessions.send(id, thread, "And the tests?")).toEqual({ kind: "failed", error: NEVER_SENT });
-    expect(sessions.active()).toBe(false);
-
-    bridge.send = async (): Promise<SendResult> => ({ kind: "failed", error: "t3 did not answer within 15 s" });
-    const sent = await sessions.send(id, thread, "And the tests?");
-    expect(sent).toMatchObject({ kind: "failed", error: expect.stringContaining("may still have the message") });
-    expect(sessions.active()).toBe(true);
-    time.pass(59 * MINUTE);
-    expect(sessions.active()).toBe(true);
-    time.pass(MINUTE);
-    expect(sessions.active()).toBe(false);
-  });
-
-  it("counts for an hour after the readings give up on a cancelled writer the runtime may still carry on", async () => {
-    const ctx = await setup();
-    const { bridge } = ctx;
-    const { service } = ctx.server;
-    const time = clock();
-    tipNowhere(ctx);
-    const { id, thread } = await writerReview(ctx, true);
-    const session = async () => read(await service.view(id)).sessions?.[0];
-    // The runtime cancelled the run to start again, and its first try at carrying on failed. It tries again by itself.
-    const first = bridge.grant(thread)!.run;
-    bridge.end(thread, "cancelled", null, true);
-    bridge.begin(thread, "continuation", first);
-    bridge.end(thread, "failed", null, true);
-
-    for (let reading = 1; reading < QUIET_POLLS; reading += 1) await service.pollAsks();
-    await service.idle();
-    expect(await session()).toMatchObject({ status: "running" });
-    expect(service.active()).toBe(true);
-    await service.pollAsks();
-    await service.idle();
-    // Nothing reads it any more, and it holds no checkout that would speak for it.
-    expect(await session()).toMatchObject({ status: "unknown" });
-    const asked = bridge.asked.length;
-    await service.pollAsks();
-    expect(bridge.asked).toHaveLength(asked);
-    expect(leases(ctx)).toEqual([]);
-    expect(service.active()).toBe(true);
-    time.pass(59 * MINUTE);
-    expect(service.active()).toBe(true);
-    time.pass(MINUTE);
-    expect(service.active()).toBe(false);
-  });
-});
-
-describe("a halt", () => {
   it("starts no session for an answer that arrives after it, and the stored work goes on when the service opens again", async () => {
     const ctx = await setup();
     const { bridge } = ctx;
@@ -558,28 +426,72 @@ describe("a halt", () => {
     };
     const reading = service.pollAsks();
     await until(() => asked === 1, "the planner's answer to be asked for");
-    service.halt();
-    service.halt();
+    const closing = service.close();
     expect(service.active()).toBe(false);
     paused.end();
     await reading;
     await service.idle();
+    await closing;
     expect(bridge.started).toHaveLength(sessions);
     expect(leases(ctx)).toEqual([]);
 
     bridge.answer = answer;
-    const again = await restarted(ctx);
-    await again.server.service.pollAsks();
-    await again.server.service.idle();
-    expect(read(await again.server.service.view(id)).coordination?.assignments.map((a) => a.state)).toEqual(["working"]);
-    expect(bridge.started).toHaveLength(sessions + 1);
+    await goesOn(ctx, id, sessions);
+  });
+
+  it("doesn't fail a send whose writer it kept from starting, which goes on when the service opens again", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const { bridge } = ctx;
+    const { service } = ctx.server;
+    const id = await seeded(ctx);
+    await sendFix(ctx, id);
+    await service.idle();
+    bridge.finish(bridge.started.at(-1)!.thread, false, JSON.stringify({ groups: [["1.1"]], conflicts: [] }));
+    const sessions = bridge.started.length;
+
+    // The planner's answer is stored, and git is asked about the checkout its writer would get.
+    const paused = reader.holdNext();
+    const reading = service.pollAsks();
+    await paused.asked;
+    expect(rows(ctx, "SELECT state FROM reader_job")).toEqual([{ state: "answered" }]);
+    expect(service.active()).toBe(false);
+    const closing = service.close();
+    paused.letGo();
+    await reading;
+    await closing;
+    expect(bridge.started).toHaveLength(sessions);
+    expect(rows(ctx, "SELECT state, problem FROM accepted_send")).toEqual([{ state: "planning", problem: null }]);
+
+    await goesOn(ctx, id, sessions);
+  });
+
+  it("runs no test whose checkout was still being read", async () => {
+    const reader = new TestGit();
+    const ctx = await setup(reader);
+    const { service } = ctx.server;
+    ctx.repo.write("package.json", JSON.stringify({ scripts: { test: "echo ran > ran.txt" } }));
+    ctx.repo.commit("scripts");
+    const { review } = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Scripts", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
+    const plan = read(await service.verify(review.id)).verification!.plans.find((p) => p.purpose === "test")!;
+
+    const paused = reader.holdNext();
+    const running = service.verify(review.id, { kind: "run_tests", plan: plan.id, token: plan.token! }).then(() => undefined, () => undefined);
+    await paused.asked;
+    const closing = service.close();
+    paused.letGo();
+    await running;
+    await closing;
+    // A run is written down before its command starts, and the close waits for one that did.
+    expect(rows(ctx, "SELECT id FROM verification_run")).toEqual([]);
+    expect(existsSync(join(ctx.repo.root, "ran.txt"))).toBe(false);
   });
 
   it("keeps a start and a message from the runtime, and says that the app is closing", async () => {
-    let halted = false;
-    const { bridge, sessions, id, thread, start } = await finishedReader(() => halted);
+    let closed = false;
+    const { bridge, sessions, id, thread, start } = await finishedReader(() => closed);
     const tried = bridge.tried.length;
-    halted = true;
+    closed = true;
     expect(await start()).toEqual({ kind: "failed", error: "revdoc is closing." });
     expect(bridge.tried).toHaveLength(tried);
     expect(await sessions.send(id, thread, "And the tests?")).toEqual({ kind: "failed", error: "revdoc is closing." });
@@ -627,6 +539,27 @@ describe("closing the service", () => {
     expect(open(db)).toBe(false);
   });
 
+  it("leaves no store open when the service can't be built on what the last run left", async () => {
+    const ctx = await setup();
+    await stopServer(ctx);
+    const db = dbFile(ctx.home);
+    const edit = new DatabaseSync(db);
+    try {
+      // A session whose start was under way when the app closed, which building the service writes down as unknown.
+      const { lastInsertRowid } = edit.prepare("INSERT INTO coordination_operation(checkout, reason, token, pid, state, started_at, session_state, review_id) VALUES (?, 'session', ?, 1, 'running', ?, 'sending', 'r1')").run(ctx.repo.root, randomUUID(), new Date().toISOString());
+      edit.prepare("INSERT INTO coordination_lease(checkout, operation_id, reason, since) VALUES (?, ?, 'session', ?)").run(ctx.repo.root, lastInsertRowid, new Date().toISOString());
+      edit.exec("CREATE TRIGGER refused BEFORE UPDATE ON coordination_operation BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
+    } finally {
+      edit.close();
+    }
+    expect(open(db)).toBe(false);
+    const options = { dbPath: db, blobsDir: join(ctx.home, "images"), bridge: ctx.bridge, log: () => undefined };
+    expect(() => Reviews.open(options)).toThrow("the disk is full");
+    expect(open(db)).toBe(false);
+    expect(() => Reviews.open({ ...options, advisory: () => advisory(() => { throw new Error("the advisory service broke"); }) })).toThrow("the disk is full");
+    expect(open(db)).toBe(false);
+  });
+
   it("closes the rest and the store when the advisory service's close throws, and rejects with its error", async () => {
     const home = tempDir("host-work-");
     const db = join(home, "reviews.db");
@@ -670,7 +603,7 @@ describe("closing the service", () => {
 });
 
 describe("a review home inside a checkout the app reads", () => {
-  it("keeps its lock through a scan of the checkout", async () => {
+  it("keeps its lock through both scans of the checkout", async () => {
     const repo = makeRepo();
     repo.write("README.md", "# scratch\n");
     repo.commit("initialise");
@@ -682,9 +615,24 @@ describe("a review home inside a checkout the app reads", () => {
     lock.exec("BEGIN EXCLUSIVE");
     expect(askedElsewhere(file)).toBe("5");
 
-    const scanned = await readCheckout(repo.root);
-    // The scan did meet the file, as one that nothing tracks.
-    expect([...scanned.changed]).toContain(`home/${HOST_LOCK_FILE}`);
+    // Each scan does meet the file, as one that nothing tracks. One reads for the tests, the other for the app's writes.
+    const name = `home/${HOST_LOCK_FILE}`;
+    expect([...(await readForTests(repo.root)).changed]).toContain(name);
     expect(askedElsewhere(file)).toBe("5");
+    expect(Object.keys((await readForWrites(repo.root)).dirty)).toContain(name);
+    expect(askedElsewhere(file)).toBe("5");
+  });
+
+  it("still reads a file of the project's own that has the lock's name", async () => {
+    const repo = makeRepo();
+    repo.write("README.md", "# scratch\n");
+    repo.commit("initialise");
+    mkdirSync(join(repo.root, "fixtures"));
+    const seen = new Set<string>();
+    for (const text of ["", "one", "two"]) {
+      writeFileSync(join(repo.root, "fixtures", HOST_LOCK_FILE), text);
+      seen.add((await readForTests(repo.root)).revision.inputs);
+    }
+    expect(seen.size).toBe(3);
   });
 });

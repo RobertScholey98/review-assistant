@@ -147,6 +147,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
 
     let port = 0;
     let idle: ReturnType<typeof watchIdle> | null = null;
+    let tracker: NodeJS.Timeout | null = null;
     const stored = service.prefs();
     options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
     const http = createHttpHandler(
@@ -171,11 +172,17 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     const last = options.host ? readApi(home)?.port : undefined;
     if (last === undefined) await listen(0);
     else await listen(last).catch(() => listen(0));
+    // The first thing a close does, all in the tick that asks for it, so that nothing starts between the decision to stop
+    // and the close, where it would be cut off.
     opened.push(() => {
+      idle?.close();
+      if (tracker !== null) clearInterval(tracker);
       // From here on every request is told that the app is closing. The ones still open, such as a thread start waiting
       // on T3, are cut off before the store closes under them.
       http.closeStreams();
       listening.closeAllConnections();
+      // It has a stage of its own, which waits for it and reports it if it fails.
+      void service.close().catch(() => {});
     });
     port = (listening.address() as AddressInfo).port;
     // A client takes the file as a server to wait for, so a start that was stopped on the way here writes none.
@@ -189,18 +196,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       void service.pollRounds().catch(() => {});
       void service.pollAsks().catch(() => {});
     };
-    const tracker = trackerMs > 0 ? setInterval(beat, trackerMs) : null;
-    opened.push(() => {
-      if (tracker !== null) clearInterval(tracker);
-    });
-    if (options.host && options.host.idleMs > 0) {
-      const watch = watchIdle({ idleMs: options.host.idleMs, busy: () => http.busy() || service.active(), stop: options.host.stop });
-      idle = watch;
-      opened.push(() => watch.close());
-    }
-    // Last in, so first out: it runs in the tick that asks for the close, before anything else closes. Nothing new
-    // may start between the decision to stop and the close, where it would be cut off.
-    opened.push(() => service.halt());
+    if (trackerMs > 0) tracker = setInterval(beat, trackerMs);
+    if (options.host && options.host.idleMs > 0) idle = watchIdle({ idleMs: options.host.idleMs, busy: () => http.busy() || service.active(), stop: options.host.stop });
     // A signal, the shutdown route and idle exit can each ask for the close, and it must run once.
     let closed: Promise<void> | null = null;
     return {

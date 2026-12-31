@@ -752,9 +752,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const attach: HostAttach = { url: `http://127.0.0.1:${port()}/#ui=${options.uiToken}`, uiToken: options.uiToken, port: port(), build: options.build };
         return { ok: true, data: attach };
       },
-      // Nothing here waits, so no other handler can start between the checks and the mark. The service is halted in
-      // the same tick, since the stop itself waits for this answer to leave, and work that was read to its end in
-      // between would otherwise start the next piece of work just before the close cuts it off.
+      // Nothing here waits, so no other handler can start between the checks and the mark. The service closes in the
+      // same tick, though the stop itself waits for this answer to leave. Work that was read to its end in between
+      // would otherwise start the next piece of work just before it was cut off.
       shutdown: async ({ body }): Promise<Result<HostShutdown>> => {
         const b = parseBody(z.strictObject({ force: z.boolean().optional() }), body);
         if (!b.ok) return b;
@@ -762,7 +762,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         if (b.data.force !== true && (service.active() || working > 0))
           return { ok: false, error: { code: "invalid_action", message: "An agent or a test run is still working. Wait for it to finish, or force the stop." } };
         closing = true;
-        service.halt();
+        // The stop waits for this same close, and reports it if it fails.
+        void service.close().catch(() => {});
         return { ok: true, data: { stopping: true } };
       },
     }),
@@ -970,6 +971,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       }
       send(res, usage(`no route ${req.method} ${url.pathname}`));
     } catch (e) {
+      // A handler that was at work when a stop was forced finds the store closed, which says nothing to anyone.
+      if (closing) return refuseClosing(res);
       send(res, { ok: false, error: { code: "internal", message: e instanceof Error ? e.message : String(e) } });
     } finally {
       settled?.();
@@ -1026,7 +1029,12 @@ function whenGone(res: ServerResponse, gone: () => void): void {
   const { socket } = res.req;
   // One that has already gone will never say so again.
   if (res.destroyed || socket.destroyed) return gone();
+  let over = false;
   const once = (): void => {
+    // The connection's close can bring on the response's own while both are being told, so taking a listener off isn't
+    // enough to hear of it once.
+    if (over) return;
+    over = true;
     // A connection outlives many responses, so nothing of this one is left on it.
     res.off("close", once);
     socket.off("close", once);

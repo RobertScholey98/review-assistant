@@ -220,6 +220,19 @@ describe("the lock on a review home", () => {
     await expect(take(tempDir("review-home-"), undefined, stop.signal)).rejects.toBe(reason);
   });
 
+  it("says that the start was stopped, though the time to wait ran out while the holder was being asked", async () => {
+    const home = tempDir("review-home-");
+    await take(home);
+    const stop = new AbortController();
+    const reason = new Error("the start was stopped");
+    // The holder's server never answers, and by the time the stop comes no time is left to wait.
+    const server = createServer(() => setTimeout(() => stop.abort(reason), 60));
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+    writeApi(home, api((server.address() as AddressInfo).port, process.pid, true));
+    await expect(take(home, 1, stop.signal)).rejects.toBe(reason);
+  });
+
   it("keeps no lock it took while the start was being stopped", async () => {
     const home = tempDir("review-home-");
     const stop = new AbortController();

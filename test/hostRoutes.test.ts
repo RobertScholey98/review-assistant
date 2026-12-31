@@ -361,7 +361,7 @@ describe("stopping a host", () => {
     await writerReview(at, true);
     expect(service.active()).toBe(true);
     const closing = at.server.close();
-    // A halted service says that nothing is active, as a closed one does. Nothing else can have run yet.
+    // A closed service says that nothing is active. Nothing else can have run yet.
     expect(service.active()).toBe(false);
     await closing;
   });
@@ -760,6 +760,29 @@ describe("a host with nothing to do", () => {
       return socket;
     });
     socket.destroy();
+    await until(() => at.stops() === 1, "the idle stop");
+  });
+
+  it("stays while a request is unfinished, though an earlier one was cut off in the middle of its body", async () => {
+    /** A window's call that has sent half its body, which the server has taken. */
+    const half = async (at: Started): Promise<Socket> => {
+      const caller = wire(at);
+      caller.socket.write(`POST /v1/ui/prefs HTTP/1.1\r\n${hostLine(at)}Authorization: Bearer ${at.server.uiToken}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n{`);
+      await until(() => caller.answer().includes("100 Continue"), "the server to take the request");
+      return caller.socket;
+    };
+    // The stream keeps the host while the first call comes and goes, and the second is what keeps it after that.
+    const { at, held } = await kept({}, async (at) => {
+      const stream = await listen(at);
+      const first = await half(at);
+      first.destroy();
+      await pause(50);
+      return { stream, second: await half(at) };
+    });
+    await held.stream.close();
+    await outlast();
+    expect(at.stops()).toBe(0);
+    held.second.destroy();
     await until(() => at.stops() === 1, "the idle stop");
   });
 

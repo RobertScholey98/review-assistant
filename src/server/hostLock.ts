@@ -86,6 +86,8 @@ export async function takeHostLock(home: string, waitMs = 16_000, stopped?: Abor
       return lock;
     }
     if (api !== null && (await healthy(api, stopped))) throw running(api);
+    // Stopping ends the question above as well, and that must not read as a holder that doesn't answer.
+    stopped?.throwIfAborted();
     // A holder that doesn't answer is starting or closing. A closing host refuses `/health` before it lets go, and a
     // client that finds no healthy server launches a new host into that gap, so the new host waits for the old one.
     const left = deadline - performance.now();

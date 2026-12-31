@@ -194,14 +194,6 @@ export class ReviewContext {
     return turn;
   }
 
-  /**
-   * Starts nothing more. From here on everything that asks `closed` reads true, as it does once `close` has run, while
-   * the store stays open for what is already under way to finish reading. It may be called twice.
-   */
-  halt(): void {
-    this.#closed = true;
-  }
-
   /** The advisory service closes first, since it writes to the store. The rest happens even when that throws. */
   close(): void {
     try {
