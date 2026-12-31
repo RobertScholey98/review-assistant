@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { samePlace, type ReadingPlace, type ReadingPosition } from "../../core/sync/place";
 import type { ItemId, ReviewId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
-import { fileMemory, restoreFile, visibleLine, type Positions } from "../inspection/position";
+import { comparedCommits, fileMemory, restoreFile, visibleLine, type Positions } from "../inspection/position";
 import type { Target } from "../navigation/notifications";
 import type { Left, Route } from "../navigation/state";
 import type { ReviewMemory } from "../navigation/storage";
@@ -130,9 +130,13 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
     moved(PAGE);
   }, [jump, moved]);
   // Continuing in a file the panel has open moves it there, and Back has to put it where it was. The panel reads a
-  // file's saved places as it draws, so they go back before it does.
+  // file's saved places as it draws, so they go back before it does, and `restores` has it draw a file it already shows.
   const last = useRef({ itemId, restored });
-  if (restored?.left && restored !== last.current.restored) restoreFile(files, restored.left.files);
+  const restores = useRef(0);
+  if (restored?.left && restored !== last.current.restored) {
+    restoreFile(files, restored.left.files);
+    restores.current++;
+  }
   // The item the review opens at is where the route was left, so only a change from it is a move. Back is one even to
   // the same item: it puts back the file and the line the user left.
   useLayoutEffect(() => {
@@ -232,7 +236,8 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
     const tab = inTab(awaited.current, move.current, viewer, positions.find((position) => position.mine)?.place ?? null);
     // The scroll of the file that is shown is kept, and that of the one they go to. Both can be moved before they come back.
     const paths = new Set([...(viewer?.kind === "diff" ? [viewer.path] : []), ...(place.kind === "file" ? [place.path] : [])]);
-    const left: Left = { tab, files: [...paths].flatMap((path) => fileMemory(files, path)) };
+    const commits = review ? comparedCommits(review) : "none";
+    const left: Left = { tab, files: [...paths].flatMap((path) => fileMemory(files, path, commits)) };
     dismiss(offer);
     if (place.kind === "file") opened({ kind: "diff", path: place.path, thread: null, item: null });
     else {
@@ -240,7 +245,7 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
       moved(PAGE);
     }
     return left;
-  }, [dismiss, opened, moved, forget, files, positions]);
+  }, [dismiss, opened, moved, forget, files, positions, review]);
 
-  return { offer, opened, dismiss, taken };
+  return { offer, opened, dismiss, taken, restores: restores.current };
 }

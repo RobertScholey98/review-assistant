@@ -220,6 +220,13 @@ export type Offer = ReadingPosition & { readonly place: ReadingPlace };
 /** What an offer is known by once it is dismissed. A later position of the same client is another one. */
 export const offerKey = (position: ReadingPosition): string => position.client + " " + position.at;
 
+/** Whether a page that shows `here` shows this place. A file with no item says nothing of which item's page it was on. */
+function shows(here: readonly ReadingPlace[], place: ReadingPlace): boolean {
+  if (place.kind === "item") return here.some((at) => samePlace(place, at));
+  return here.some((at) => at.kind === "file" && at.path === place.path && (at.line ?? 1) === (place.line ?? 1)) &&
+    (place.item === null || here.some((at) => at.item === place.item));
+}
+
 /**
  * The position to offer to continue from: the newest that isn't the desktop's own, when its place can be opened, it is
  * newer than the desktop's own, the user isn't there already, and it isn't the one they dismissed. `here` is what the
@@ -238,7 +245,7 @@ export function offered(
   }
   if (newest === null || newest.place === null || (mine !== null && newest.at <= mine.at)) return null;
   const { place } = newest;
-  if (here.some((at) => samePlace(place, at)) || dismissed === offerKey(newest) || !opens(place)) return null;
+  if (shows(here, place) || dismissed === offerKey(newest) || !opens(place)) return null;
   return { ...newest, place };
 }
 
@@ -248,13 +255,26 @@ export function opensIn(review: ReviewView | null): (place: ReadingPlace) => boo
     (place.kind === "item" || review.review.settledAt === null);
 }
 
+/** What the files of all Back stops may take, in characters. A review's saved layout has a limit, and is refused whole beyond it. */
+const LEFT_MAX = 200_000;
+
+/** The oldest stops beyond the limit forget where their files stood. Back still goes to their page and tabs. */
+function bounded(back: Route["back"]): Route["back"] {
+  let room = LEFT_MAX;
+  return back.toReversed().map((stop) => {
+    if (!stop.left) return stop;
+    room -= JSON.stringify(stop.left.files).length;
+    return room >= 0 ? stop : { ...stop, left: { ...stop.left, files: [] } };
+  }).reverse();
+}
+
 /**
  * The route after continuing from a place: its item's page, with its file open at its line. The page left is a Back
  * stop even when only the file or the line changes, and `left` goes with it. A file with no line opens at its start.
  */
 export function continued(at: Route, place: ReadingPlace, review: ReviewView, left: Left, top?: number): Route {
   const visited = visit(at, place.item === null ? at.page : { kind: "item", item: place.item }, false, top, true);
-  const next = { ...visited, back: visited.back.map((stop, i, back) => (i === back.length - 1 ? { ...stop, left } : stop)) };
+  const next = { ...visited, back: bounded(visited.back.map((stop, i, back) => (i === back.length - 1 ? { ...stop, left } : stop))) };
   if (place.kind === "item") return next;
   // Only a file of the comparison belongs to an item, whose other files its tab steps through.
   const item = review.files.some((file) => file.path === place.path) ? place.item : null;

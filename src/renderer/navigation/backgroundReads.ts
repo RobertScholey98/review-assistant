@@ -13,6 +13,8 @@ export class BackgroundReads {
   readonly #failed: () => void;
   readonly #busy: (busy: boolean) => void;
   readonly #due = new Set<ReviewId>();
+  /** The reviews worth reading, once that is known. */
+  #live: ReadonlySet<ReviewId> | null = null;
   #open: ReviewId | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running = false;
@@ -47,8 +49,9 @@ export class BackgroundReads {
     this.#soon();
   }
 
-  /** Forgets each review that isn't one of these. */
+  /** Forgets each review that isn't one of these, such as one that was archived or deleted. */
   keep(live: ReadonlySet<ReviewId>): void {
+    this.#live = live;
     for (const id of this.#due) if (!live.has(id)) this.#due.delete(id);
   }
 
@@ -61,6 +64,7 @@ export class BackgroundReads {
     for (let id = this.#next(); this.#started && id !== null; id = this.#next()) {
       this.#due.delete(id);
       const end = await this.#read(id).catch(() => this.#failed);
+      if (this.#live?.has(id) === false) continue;
       // Its page reads it now, and can be left before it has.
       if (id === this.#open) this.#due.add(id);
       if (this.#started && !this.#due.has(id)) end();

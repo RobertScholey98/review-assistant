@@ -298,7 +298,7 @@ export function ReviewWorkspace({
     limits, stacked, width, setViewerWidth,
   } = layout;
   const { order, panels, wrap } = mainDesk;
-  const { offer, opened, dismiss: dismissOffer, taken } = useReadingPlace({
+  const { offer, opened, dismiss: dismissOffer, taken, restores } = useReadingPlace({
     api, reviewId, review: view, memory, positionsTurn, itemId, viewer, jump, pane: slots.diff, files: filePositions, restored: route.restored,
   });
   // A page link anywhere in the review opens here, over whatever dialog offered it.
@@ -1202,6 +1202,7 @@ export function ReviewWorkspace({
               orderedItems={items}
               item={shown}
               positions={filePositions}
+              restores={restores}
               maximised={maximised}
               onMaximise={deskOf("diff") === reviewDesk ? () => maximise(!maximised) : undefined}
               stacked={stacked}

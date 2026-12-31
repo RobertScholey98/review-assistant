@@ -34,7 +34,9 @@ export function ReminderBar({ review, item, onConversation }: {
   const field = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState<LinkedReminder | null>(null);
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"save" | "remove" | null>(null);
+  /** A removal had no answer, or was refused. It is offered until a save works, though the reminder may be gone by now. */
+  const [removing, setRemoving] = useState(false);
   /** What was stored when the form opened, or when the user was last told that it had changed. */
   const [seen, setSeen] = useState<{ held: boolean; reminder?: LinkedReminder }>({ held });
   const [elsewhere, setElsewhere] = useState("");
@@ -46,19 +48,24 @@ export function ReminderBar({ review, item, onConversation }: {
   const selected = draft && reminderLink(draft, review);
   const key = selected ? selected.chain.n + "/" + selected.question.seq : draft?.chain ? "missing" : "none";
   const update = async (reminder?: Reminder) => {
-    setFailed(false);
+    setFailed(null);
     // A save whose answer never came can have been stored all the same. It is sent again, so that it has an answer.
     const stored = held && same(reminder, current);
     if (!stored && (seen.held !== held || !same(seen.reminder, current))) {
       setSeen({ held, reminder: current });
-      return setElsewhere(!held ? "This item was unparked elsewhere. Save again to park it with this reminder."
+      return setElsewhere(!held ? "This item was unparked elsewhere. " + (reminder ? "Save again to park it with this reminder." : "Press again to park it with no reminder.")
         : "This reminder changed elsewhere. Press again to " + (reminder ? "replace it." : "remove it."));
     }
     setElsewhere("");
     setSaving(true);
     try {
-      if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }), previous: seen.held && (seen.reminder ?? null) })) setDraft(null);
-      else setFailed(true);
+      if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }), previous: seen.held && (seen.reminder ?? null) })) {
+        setRemoving(false);
+        setDraft(null);
+      } else {
+        if (!reminder) setRemoving(true);
+        setFailed(reminder ? "save" : "remove");
+      }
     } finally { setSaving(false); }
   };
   const linked = current && reminderLink(current, review);
@@ -70,7 +77,7 @@ export function ReminderBar({ review, item, onConversation }: {
         {linked.chain.ask?.clarification?.question === linked.question.seq ? "Reply" : linked.reply ? "Open reply" : "Open message"} <ArrowUpRight aria-hidden />
       </Button>}
       <Button size="xs" variant="ghost" data-reminder-open
-        onClick={() => { setFailed(false); setElsewhere(""); setSeen({ held, reminder: current }); setDraft(kept); }}>
+        onClick={() => { setFailed(null); setElsewhere(""); setSeen({ held, reminder: current }); setDraft(kept); }}>
         {current ? <><Pencil aria-hidden />Edit reminder</> : "Add a reminder"}
       </Button>
     </div>}
@@ -132,13 +139,13 @@ export function ReminderBar({ review, item, onConversation }: {
             setDraft({ ...draft, text: ("What should I check about “" + plainProse(item.content.title) + "” before approving?").slice(0, 2000) });
             field.current?.focus();
           }}>Start with a question</Button>}
-          {failed && <p role="alert" className="text-danger">Couldn’t save. Your reminder is still here. Try again.</p>}
+          {failed && <p role="alert" className="text-danger">{failed === "save" ? "Couldn’t save. Your reminder is still here. Try again." : "Couldn’t confirm that the reminder was removed. Try again."}</p>}
           {elsewhere && <p role="alert" className="text-danger">{elsewhere}</p>}
           <p className="text-xs text-fg-muted">This reminder stays private. Saving sends nothing.</p>
         </DialogBody>}
         <DialogFooter>
           <div className="flex w-full min-w-0 flex-wrap justify-end gap-1.5">
-            {current && <Button variant="ghost" className="mr-auto" disabled={saving} onClick={() => void update()}>Remove reminder</Button>}
+            {(current || removing) && <Button variant="ghost" className="mr-auto" disabled={saving} onClick={() => void update()} data-reminder-remove>Remove reminder</Button>}
             <Button variant="ghost" disabled={saving} onClick={() => setDraft(null)}>Cancel</Button>
             <Button variant="accent" data-reminder-save disabled={saving || !draft}
               onClick={() => draft && void update({ ...draft, text: draft.text.trim() })}>Save reminder</Button>

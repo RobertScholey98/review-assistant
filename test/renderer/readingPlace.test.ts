@@ -337,6 +337,14 @@ describe("the offer to continue", () => {
     // The page shows an item and a file beside it, and either can be the place.
     expect(offered([mine, there], [item(first), file("src/a.ts", 7, first)], opens, none)).toBeNull();
     expect(offered([mine, phone], [item(second), file("src/a.ts", 7, second)], opens, none)).toBeNull();
+    // A file that came with no item is the same lines beside any. One that came with another item is on another page.
+    const alone = position(PHONE, file("src/a.ts", 7), phone.at);
+    expect(offered([mine, alone], [item(first), file("src/a.ts", 7, first)], opens, none)).toBeNull();
+    expect(offered([mine, alone], [item(first), file("src/a.ts", 8, first)], opens, none)).toEqual(alone);
+    expect(offered([mine, there], [item(first), file("src/a.ts", 7)], opens, none)).toBeNull();
+    expect(offered([mine, there], [item(second), file("src/a.ts", 7, second)], opens, none)).toEqual(there);
+    // The start of a file has no line, and is where its first line is shown.
+    expect(offered([mine, position(PHONE, file("src/a.ts", 1, first), phone.at)], [item(first), file("src/a.ts", null, first)], opens, none)).toBeNull();
   });
 
   it("is none when the place can no longer be opened", () => {
@@ -458,6 +466,16 @@ describe("continuing from a place", () => {
     expect(next.back).toEqual([{ page: at.page, tabs: at.tabs, top: 12, left }]);
   });
 
+  it("keeps where the files of the newest stops stood, as far as the saved layout has room for them", () => {
+    const large: Left = { tab: tabKey(shown), files: [["focus:" + "a".repeat(30_000), [7, 20]]] };
+    let next = at;
+    for (let n = 0; n < 60; n++) next = continued(next, item(n % 2 ? first : second), open, large, n);
+    expect(next.back).toHaveLength(50);
+    expect(next.back.map((stop) => stop.left!.files.length)).toEqual([...Array(44).fill(0), ...Array(6).fill(1)]);
+    expect(next.back.every((stop) => stop.left!.tab === large.tab)).toBe(true);
+    expect(JSON.stringify(next).length).toBeLessThan(250_000);
+  });
+
   it("stays on the page for a file with no item, and opens a file with no line at its start", () => {
     const next = continued(at, file("src/b.ts"), open, left);
     expect(next.page).toEqual(at.page);
@@ -566,7 +584,7 @@ describe("a file's saved places", () => {
     const positions = { current: new Map<string, [number, number]>([
       [a, [840, 3]], [a + ":window", [12, 0]], [mode("src/a.ts"), [1, 0]], [focus("src/a.ts"), [7, 20]], [other, [100, 1]], ["layout", [1, 0]],
     ]) };
-    const before = fileMemory(positions, "src/a.ts");
+    const before = fileMemory(positions, "src/a.ts", "base..tip");
     expect(before.map(([key]) => key)).toEqual([a, a + ":window", mode("src/a.ts"), focus("src/a.ts")]);
 
     positions.current.set(a, [60, 0]).set(mode("src/a.ts"), [0, 0]).set(focus("src/a.ts"), [99, 300]).set(other, [555, 4]).set("layout", [2, 0]);
@@ -578,13 +596,13 @@ describe("a file's saved places", () => {
     expect(positions.current.get("layout")).toEqual([2, 0]);
   });
 
-  it("are those of that path alone: not of a file whose path ends with it, a thread's diff of it, or a screenshot", () => {
+  it("are those of that path as it is compared now: not of a file whose path ends with it, other commits, a thread's diff of it, or a screenshot", () => {
     const others = [
       scroll("lib/a.ts"), scroll("lib/a.ts") + ":window", mode("lib/a.ts"), focus("lib/a.ts"), scroll("a.tsx"), mode("a.tsx"),
-      scroll("a.ts", 3), focus("a.ts", 3), JSON.stringify(["r_1", "shot:a.ts:0", "both", "fit"]), "layout", "a.ts",
+      scroll("a.ts", 3), focus("a.ts", 3), scroll("a.ts").replace("base..tip", "base..old"), mode("a.ts").replace("base..tip", "base..old"), JSON.stringify(["r_1", "shot:a.ts:0", "both", "fit"]), "layout", "a.ts",
     ];
     const own = [scroll("a.ts"), scroll("a.ts", null, "plain") + ":window", mode("a.ts"), focus("a.ts")];
     const positions = { current: new Map<string, [number, number]>([...others, ...own].map((key) => [key, [1, 1]])) };
-    expect(fileMemory(positions, "a.ts").map(([key]) => key)).toEqual(own);
+    expect(fileMemory(positions, "a.ts", "base..tip").map(([key]) => key)).toEqual(own);
   });
 });

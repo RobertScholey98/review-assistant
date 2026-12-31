@@ -107,11 +107,33 @@ it("forgets a review that is gone, says when a read failed, and goes on with the
   reads.opened(null);
   await gathered();
   expect(asked).toEqual([]);
+  reads.keep(new Set([locks, queue]));
   void reads.now([locks, queue]);
   await fail();
   expect(failed).toHaveBeenCalledTimes(1);
   await answer();
   expect([asked, taken]).toEqual([[locks, queue], [queue]]);
+});
+
+it("neither takes in, reads again nor complains of a review that went while it was read", async () => {
+  const { reads, asked, taken, failed, answer, fail, gathered } = reading();
+  reads.start();
+  reads.keep(new Set([locks, queue]));
+  reads.changed(locks);
+  await gathered();
+  // Opened and archived before its answer came.
+  reads.opened(locks);
+  reads.keep(new Set([queue]));
+  await answer();
+  reads.opened(null);
+  await gathered();
+  expect([asked, taken]).toEqual([[locks], []]);
+  // Deleted, which makes the read fail.
+  reads.changed(queue);
+  await gathered();
+  reads.keep(new Set());
+  await fail();
+  expect([asked, taken, failed.mock.calls]).toEqual([[locks, queue], [], []]);
 });
 
 it("reads nothing and takes nothing in once it is stopped", async () => {

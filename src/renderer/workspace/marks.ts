@@ -63,8 +63,8 @@ export class ReviewMarks {
   readonly #overtaken = new Set<string>();
   /** The keys written while a read is under way. Null between reads. */
   #crossed: Set<string> | null = null;
-  /** A read left out what was being written, so there is one more to make when the writes are over. */
-  #owed = false;
+  /** The keys that a read left as they are here because their write was still under way. Each is read again once it is over. */
+  readonly #skipped = new Set<string>();
   #visiting: ItemId | undefined;
   /** This visit to the open item has still to mark it read. */
   #arriving = false;
@@ -88,7 +88,7 @@ export class ReviewMarks {
   open(): () => void {
     const reader = (this.#reader = {});
     this.#reading = false;
-    this.#owed = false;
+    this.#skipped.clear();
     void this.#read(reader);
     return () => { if (this.#reader === reader) this.#reader = null; };
   }
@@ -133,10 +133,7 @@ export class ReviewMarks {
       if (left > 0) this.#writing.set(key, left);
       else this.#writing.delete(key);
       const overtaken = left <= 0 && this.#overtaken.delete(key);
-      if (this.#owed && this.#writing.size === 0) {
-        this.#owed = false;
-        this.reload();
-      }
+      if (left <= 0 && this.#skipped.delete(key)) this.reload();
       if (!r.ok) {
         this.#notify({ review: this.#id, title: "Couldn't save your review progress", detail: r.error.message });
         return false;
@@ -168,11 +165,12 @@ export class ReviewMarks {
         this.#take(saved, crossed);
         if (first) this.#arrive();
       }
-      if (crossed.size === 0) continue;
       // What was written meanwhile was kept as it is here. The server may hold something else if a write failed. A write
-      // can be long without an answer, and what changes elsewhere is still read and shown until it has one.
-      if (this.#writing.size === 0) this.#again = true;
-      else this.#owed = true;
+      // can be long without an answer, and holds up neither the reads nor the other keys until it has one.
+      for (const key of crossed) {
+        if (this.#writing.has(key)) this.#skipped.add(key);
+        else this.#again = true;
+      }
     } while (this.#again);
     this.#reading = false;
   }

@@ -162,6 +162,13 @@ try {
   await wait("[data-parked-reminder]");
   same("The second press parks it again", await find("[data-parked-reminder]").innerText().then((text) => text.includes("Ask about the timeout.")), true);
 
+  /** Whether the page lets the app close without asking. */
+  const closes = () => page.evaluate(() => {
+    const answers = [];
+    window.dispatchEvent(new CustomEvent("review:prepare-close", { detail: answers }));
+    return Promise.all(answers).then((all) => all.every(Boolean));
+  });
+
   // A click on Unpark takes back the reminder that the user saw, and not one they haven't.
   const parked = async () => done(await service.workspace(id)).find((m) => m.kind === "park" && m.item === "beta")?.reminder?.text ?? null;
   marksGate = Promise.withResolvers();
@@ -178,6 +185,25 @@ try {
   await click('[aria-label="Unpark"]');
   await gone("[data-parked-reminder]");
   same("Unpark takes it back once it has been seen", await parked(), null);
+
+  // Taking a reminder away can be tried again when its answer was lost, though the reminder is gone by then.
+  await mark({ kind: "park", item: "beta", value: true, reminder: { reason: "later", text: "Take this away." } });
+  await comes("A reminder to take away", () => find("[data-parked-reminder]").innerText({ timeout: 500 }).then((text) => text.includes("Take this away."), () => false), true);
+  await click("[data-reminder-open]");
+  answersLost = true;
+  await click("[data-reminder-remove]");
+  await wait('[data-reminder-form] [role="alert"]');
+  await pause(500);
+  answersLost = false;
+  same("It is gone, and a close asks since the page had no answer", [await parked(), await closes()], [null, false]);
+  await click('[data-reminder-form] button:text-is("Cancel")');
+  await gone("[data-reminder-form]");
+  await click("[data-reminder-open]");
+  await click("[data-reminder-remove]");
+  await gone("[data-reminder-form]");
+  same("The second try has one, and a close asks nothing", [await parked(), await closes()], [null, true]);
+  await click('[aria-label="Unpark"]');
+  await gone("[data-parked-reminder]");
 
   // A mark whose answer is long in coming holds up nothing else.
   await click('[data-item-row="alpha"]');
@@ -209,7 +235,7 @@ try {
   await gone("[data-private-note]");
   same("Saving a note again after its answer was lost succeeds, and a close asks nothing",
     [done(await service.workspace(id)).find((m) => m.kind === "note" && m.item === "beta")?.value,
-      await page.evaluate(() => { const answers = []; window.dispatchEvent(new CustomEvent("review:prepare-close", { detail: answers })); return Promise.all(answers).then((all) => all.every(Boolean)); })],
+      await closes()],
     ["From the desktop.", true]);
 
   // A stream that was cut and comes back.
@@ -358,6 +384,17 @@ try {
   await back();
   await comes("Back from there returns to the file and its line", async () => [(await body().catch(() => null))?.line, await place()], [271, inLong(271)]);
 
+  // A pinned file stays open beside the other item, and can be scrolled there.
+  await click("[data-viewer-pin]");
+  await take({ kind: "item", item: "beta" });
+  await wait('[data-item-page="beta"] h1');
+  await pause(1200);
+  const pinned = await wheel(2400);
+  same("The pinned file moves while the other item is open", pinned.line > 271, true);
+  await back();
+  await comes("Back returns a pinned file to its line too", async () => [(await body()).line, await place()], [271, inLong(271)]);
+  await click("[data-viewer-pin]");
+
   // The same after the review was closed and the page loaded again.
   const reopen = async (item) => {
     await click("[data-title-home]");
@@ -380,6 +417,11 @@ try {
   phone(inLong(271));
   await reopen("alpha");
   same("No offer is made for the line that the review opens at", [(await positions())[0].mine, (await body()).line, await offers()], [false, 271, 0]);
+  const heard = reads("/positions");
+  phone({ kind: "file", path: "src/long.ts", line: 271, item: null });
+  await until("the positions to be read", () => reads("/positions") > heard);
+  await pause(400);
+  same("Nor for the same line of the file with no item", await offers(), 0);
   await take(inLong(150));
   await comes("An offer taken before any move", async () => [(await body()).line, await place()], [150, inLong(150)]);
   await back();

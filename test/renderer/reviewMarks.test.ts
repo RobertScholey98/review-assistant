@@ -116,7 +116,7 @@ it("keeps the marks and says nothing when a later read fails", async () => {
   expect(workspace).toHaveBeenCalledTimes(2);
 });
 
-it("keeps what is being written over what a read says of it, and reads again once the writes have their answers", async () => {
+it("keeps what is being written over what a read says of it, and reads again as each write has its answer", async () => {
   const { marks, workspace, notify, answer, wrote, shown } = await opened([note("Old."), park(true), read(pen)]);
   // One write waits when the read begins, and another is made during it.
   void marks.save(note("Mine."));
@@ -129,14 +129,15 @@ it("keeps what is being written over what a read says of it, and reads again onc
 
   await wrote();
   expect(shown()).toEqual([note("Mine."), park(true)]);
-  expect(workspace).toHaveBeenCalledTimes(2);
+  expect(workspace).toHaveBeenCalledTimes(3);
+  await answer([note("Mine."), park(true)]);
   // The second write is refused, so the server holds something other than what the user chose.
   await wrote(refused);
   expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't save your review progress" }));
-  expect(workspace).toHaveBeenCalledTimes(3);
+  expect(workspace).toHaveBeenCalledTimes(4);
   await answer([note("Mine."), park(true, pen)]);
   expect(shown()).toEqual([note("Mine."), park(true, pen)]);
-  expect(workspace).toHaveBeenCalledTimes(3);
+  expect(workspace).toHaveBeenCalledTimes(4);
 });
 
 it("goes on reading what changes elsewhere while a write has no answer, and reads once more when it has one", async () => {
@@ -157,6 +158,27 @@ it("goes on reading what changes elsewhere while a write has no answer, and read
   expect(shown()).toEqual([note("Mine."), park(true, pen)]);
   await turn();
   expect(workspace).toHaveBeenCalledTimes(5);
+});
+
+it("shows what the server holds after a refusal, though a write behind it has no answer yet", async () => {
+  const { marks, workspace, answer, wrote, shown } = await opened([park(true)]);
+  const refusal = marks.save(park(false));
+  void marks.save(read(pen));
+  // Another client changed the reminder, so the first write is refused.
+  const theirs: WorkspaceMark = { kind: "park", item: pencil, value: true, reminder: { reason: "later", text: "Ask first." } };
+  marks.reload();
+  await answer([theirs]);
+  expect(shown()).toEqual([park(true)]);
+  await wrote(refused);
+  expect(await refusal).toBe(false);
+  await answer([theirs]);
+  expect(shown()).toEqual([theirs]);
+  // The other write is still on its way, and is read after once too.
+  expect(workspace).toHaveBeenCalledTimes(3);
+  await wrote();
+  await answer([theirs, read(pen)]);
+  expect(shown()).toEqual([theirs, read(pen)]);
+  expect(workspace).toHaveBeenCalledTimes(4);
 });
 
 it("keeps a mark made before the saved marks were read", async () => {

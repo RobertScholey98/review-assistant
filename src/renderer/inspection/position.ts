@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from "react";
+import type { ReviewView } from "../../core/types";
 import { tabKey } from "../viewerTabs";
 
 export type Positions = RefObject<Map<string, [number, number]>>;
@@ -54,26 +55,29 @@ export function visibleLine(body: HTMLElement | null) {
 /** One file's saved places: its layout, the citation it last showed, and its scroll in each layout. */
 export type FilePlaces = readonly (readonly [string, [number, number]])[];
 
+/** The commits that a review compares, as the panel's keys name them. */
+export const comparedCommits = ({ git }: Pick<ReviewView, "git">): string => (git.kind === "ok" ? `${git.mergeBase}..${git.tipSha}` : "none");
+
 /**
- * The file a key is about when it is one the panel keeps for the review's own comparison of it: the comparison and its
- * layout as JSON for a scroll, the same with `:window` after it for the panned window, and `mode:` before the
- * comparison for the layout chosen. A thread's diff of the same path is another file.
+ * Whether a key is one the panel keeps for the review's own comparison of a file: the comparison and its layout as JSON
+ * for a scroll, the same with `:window` after it for the panned window, and `mode:` before the comparison for the
+ * layout chosen. A thread's diff of the same path is another file, and so is the comparison of other commits.
  */
-function comparedPath(key: string): string | null {
+function compares(key: string, path: string, commits: string): boolean {
   const json = key.startsWith("mode:") ? key.slice(5) : key.endsWith(":window") ? key.slice(0, -7) : key;
-  if (!json.startsWith("[")) return null;
+  if (!json.startsWith("[")) return false;
   try {
     const parts: unknown = JSON.parse(json);
-    return Array.isArray(parts) && typeof parts[1] === "string" && parts[2] === null ? parts[1] : null;
+    return Array.isArray(parts) && parts[1] === path && parts[2] === null && parts[3] === commits;
   } catch {
-    return null;
+    return false;
   }
 }
 
-/** What the panel remembers of a file, to put back with `restoreFile` after a visit elsewhere in it. */
-export function fileMemory(positions: Positions, path: string): FilePlaces {
+/** What the panel remembers of a file as it is compared now, to put back with `restoreFile` after a visit elsewhere in it. */
+export function fileMemory(positions: Positions, path: string, commits: string): FilePlaces {
   const cited = "focus:" + tabKey({ kind: "diff", path, thread: null, item: null });
-  return [...positions.current].filter(([key]) => key === cited || comparedPath(key) === path);
+  return [...positions.current].filter(([key]) => key === cited || compares(key, path, commits));
 }
 
 export function restoreFile(positions: Positions, places: FilePlaces) {

@@ -24,7 +24,7 @@ import { sourceLink } from "./sourceLink";
 import { ImportPicker } from "./inspection/Imports";
 import { PaneGrip } from "./panes/PaneGrip";
 import { PlainSource } from "./inspection/PlainSource";
-import { visibleLine, wrapAnchor, type Positions } from "./inspection/position";
+import { comparedCommits, visibleLine, wrapAnchor, type Positions } from "./inspection/position";
 import { usePresentation } from "./inspection/presentation";
 import { WorkingCopy, draftsOf } from "./inspection/WorkingCopy";
 import { linkedDecision, metadataFor, recheckingDiff, type InspectionDiff, type Layout } from "./inspection/model";
@@ -230,6 +230,7 @@ export function Viewer({
   tabs,
   stacked,
   positions,
+  restores,
   onTabs,
   width,
   limits,
@@ -260,6 +261,8 @@ export function Viewer({
   /** Never empty: the workspace shows no panel when nothing is open. */
   stacked: boolean;
   positions: Positions;
+  /** Changes when places in `positions` were put back, which a file that is already shown has to go to. */
+  restores?: number;
   tabs: ViewerTabs;
   onTabs: (tabs: ViewerTabs) => void;
   width: number;
@@ -290,7 +293,7 @@ export function Viewer({
   const id = review.review.id;
   // A diff is read again when the commits under it move: the review's own with the tip, a thread's with its branch.
   const thread = state.kind === "diff" && state.thread !== null ? review.threads.find((t) => t.n === state.thread) : undefined;
-  const under = review.git.kind === "ok" ? `${review.git.mergeBase}..${review.git.tipSha}` : "none";
+  const under = comparedCommits(review);
   const path = state.kind === "diff" ? state.path : null;
   const threadN = state.kind === "diff" ? state.thread : null;
   const comparison = [id, path, threadN, under, thread?.work?.ahead];
@@ -298,7 +301,7 @@ export function Viewer({
   const request = state.kind === "diff" ? state.focusRequest : undefined;
   const line = state.kind === "diff" ? state.focusLine : undefined;
   const shared = path !== null && threadN === null && !file && !!(request || line);
-  const { mode, choose, previous, focusLine: requestedLine, focusKey, sourceLine, viewKey } = usePresentation(positions, state, JSON.stringify(comparison), shared, prefs.layout);
+  const { mode, choose, previous, focusLine: requestedLine, focusKey, sourceLine, viewKey } = usePresentation(positions, state, JSON.stringify(comparison), shared, prefs.layout, restores);
   const layout: Layout = mode === "plain" ? "file" : mode;
   const full = layout === "file";
   const positionKey = JSON.stringify([...comparison, mode]);

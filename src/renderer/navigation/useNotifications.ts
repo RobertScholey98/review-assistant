@@ -26,8 +26,8 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
   // read only one inactive review at a time.
   const read = useRef<(id: ReviewId) => Promise<() => void>>(undefined);
   read.current = async (id) => {
-    const [memory, result] = await Promise.all([store.load(id), api.view(id)]);
-    if (result.ok && result.data.review.id === id) {
+    const [memory, result] = await Promise.all([store.load(id).catch(() => null), api.view(id)]);
+    if (memory && result.ok && result.data.review.id === id) {
       const facts = activityFacts(result.data);
       return () => receive(memory, facts);
     }
