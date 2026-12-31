@@ -15,18 +15,15 @@ import { useUnsaved } from "./closing";
  */
 export function EditReview({ review, act, open, onOpenChange }: { review: ReviewView; act: Act; open: boolean; onOpenChange: (open: boolean) => void }) {
   const r = review.review;
-  const [title, setTitle] = useState(r.title);
-  const [base, setBase] = useState(r.base);
-  const [tip, setTip] = useState(r.tip);
+  /** The fields typed in since the form opened. One left alone shows the review as it is now, which can change under the form. */
+  const [typed, setTyped] = useState<{ title?: string; base?: string; tip?: string }>({});
+  const { title = r.title, base = r.base, tip = r.tip } = typed;
   const [saving, setSaving] = useState(false);
   const settled = r.settledAt !== null;
-  // Each opening starts from the review as it is now. Only an opening does: the review changes under an open form
-  // when the title is saved, and the branches typed next to it are still waiting for their own answer then.
+  // Only an opening starts again: the review changes under an open form when the title is saved, and the branches typed
+  // next to it are still waiting for their own answer then.
   useEffect(() => {
-    if (!open) return;
-    setTitle(r.title);
-    setBase(r.base);
-    setTip(r.tip);
+    if (open) setTyped({});
   }, [open]);
 
   const [b, t] = [base.trim(), tip.trim()];
@@ -60,16 +57,16 @@ export function EditReview({ review, act, open, onOpenChange }: { review: Review
         />
         <label className="grid gap-1.5">
           <FieldLabel>Title</FieldLabel>
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} data-edit-title />
+          <Input value={title} onChange={(e) => setTyped((t) => ({ ...t, title: e.target.value }))} data-edit-title />
         </label>
         <div className="flex gap-3">
           <label className="grid min-w-0 flex-1 gap-1.5">
             <FieldLabel>Tip</FieldLabel>
-            <Input value={tip} onChange={(e) => setTip(e.target.value)} spellCheck={false} disabled={settled} className="font-mono" data-edit-tip />
+            <Input value={tip} onChange={(e) => setTyped((t) => ({ ...t, tip: e.target.value }))} spellCheck={false} disabled={settled} className="font-mono" data-edit-tip />
           </label>
           <label className="grid min-w-0 flex-1 gap-1.5">
             <FieldLabel>Base</FieldLabel>
-            <Input value={base} onChange={(e) => setBase(e.target.value)} spellCheck={false} disabled={settled} className="font-mono" data-edit-base />
+            <Input value={base} onChange={(e) => setTyped((t) => ({ ...t, base: e.target.value }))} spellCheck={false} disabled={settled} className="font-mono" data-edit-base />
           </label>
         </div>
         <PopoverFooter hint={why ?? undefined}>
