@@ -18,6 +18,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // Node strips the types, so the signature is made by the code that checks it.
 import { localSignature as sign } from "../../src/server/authoring.ts";
+import { HOST_CLOSE_MS } from "../../src/server/hostTimes.ts";
 import { removeQuietly, root, sleep, tempDir } from "./harness.mjs";
 
 /**
@@ -35,11 +36,12 @@ const HEALTH_MS = 1500;
 /** How long a process gets to go after each signal. */
 const KILL_WAIT_MS = 2000;
 /**
- * How long a host that was asked to stop gets to go before it is killed. A host may take 15 s and still stop as it
- * should: a second for its answer to leave, then the 14 s a close may take (`CLOSE_LIMIT_MS` in src/server/index.ts).
- * The rest is room for a slow machine. Every wait for a host to go is this one.
+ * How long a host that was asked to stop gets to go before it is killed. A close may take `HOST_CLOSE_MS`, and the
+ * stop's own answer up to a second before it begins. The host's own client waits two seconds longer than a close. A
+ * script waits ten, because the machine may be busy with other runs and what a script does next is kill. Every wait
+ * for a host to go is this one.
  */
-const HOST_STOP_MS = 25_000;
+const HOST_STOP_MS = HOST_CLOSE_MS + 10_000;
 /** More than the longest `stopHost` takes: one look, the wait for the process, then both signals. */
 const EXIT_STOP_MS = HEALTH_MS + HOST_STOP_MS + 2 * KILL_WAIT_MS + 2000;
 const STDERR_TAIL = 4000;
@@ -97,13 +99,15 @@ async function look(home) {
 
 /**
  * The body of a local route, for the host whose `api.json` was read. Every call to `/attach` and `/shutdown` in this
- * file gets its body here, and this is where the host's name goes in when the routes ask for it: `pid` and `startedAt`
- * from `api`, so that a host that has taken the home since the file was read refuses. The server takes neither yet.
+ * file gets its body here. Each names the host it is meant for, with the `pid` and `startedAt` of that file, and a
+ * host that has taken the home since the file was read answers `not_found` and does nothing. The server refuses a
+ * body without the two fields, and one with a field it does not know.
  */
-function localBody(path, _api, { force } = {}) {
+function localBody(path, api, { force } = {}) {
   const route = path.replace(/^\//, "");
-  if (route === "attach") return {};
-  if (route === "shutdown") return force === undefined ? {} : { force };
+  const meant = { pid: api.pid, startedAt: api.startedAt };
+  if (route === "attach") return meant;
+  if (route === "shutdown") return force === undefined ? meant : { ...meant, force };
   throw new Error(`no local route /v1/local/${route}`);
 }
 
@@ -306,8 +310,8 @@ export async function startHost(env, { app = root, exec, home, timeoutMs = 20_00
  * Stops the home's server, whoever started it, and answers `"none"`, `"stopped"` or `"killed"`. It asks through
  * `POST /v1/local/shutdown`, with `force` unless told otherwise, waits for the process to go, and kills it when the
  * route is missing or refuses, or the process is still there after `timeoutMs`. A host that is already closing is
- * waited for the same way. A script that checks a refusal uses `localPost`. Close the desktop app first: an app that
- * loses its host starts another.
+ * waited for the same way, so when this answers, the host's process has gone and the home is free. A script that
+ * checks a refusal uses `localPost`. Close the desktop app first: an app that loses its host starts another.
  */
 export async function stopHost(home, { force = true, timeoutMs = HOST_STOP_MS } = {}) {
   const found = await findHost(home);
@@ -315,10 +319,16 @@ export async function stopHost(home, { force = true, timeoutMs = HOST_STOP_MS } 
     // A closing host is not found, but its process holds the home until it goes. A script that removed the folder
     // or started a host on "none" would do so under that process.
     const closing = await closingPid(home);
-    if (closing === null) return "none";
-    if (await goes(closing, Date.now() + timeoutMs)) return "stopped";
-    await kill(closing);
-    return "killed";
+    if (closing !== null) {
+      if (await goes(closing, Date.now() + timeoutMs)) return "stopped";
+      await kill(closing);
+      return "killed";
+    }
+    // A host lets go of its port a moment before its process ends, and in that moment nothing answers there. The
+    // process `api.json` names is given a short time to go. It is never killed: a process that says nothing may be
+    // another program with the pid of a host that died long ago.
+    const last = named(home);
+    return last !== null && !gone(last.pid) && (await goes(last.pid, Date.now() + KILL_WAIT_MS)) ? "stopped" : "none";
   }
   const { pid, port } = found.api;
   const deadline = Date.now() + timeoutMs;
