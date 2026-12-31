@@ -1,8 +1,9 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli/commands";
 import type { Failure, NewReviewResult } from "../src/core/types";
+import { buildId, readApi } from "../src/server/appData";
 import type { StartedHost } from "../src/server/hostClient";
 import { disposeTemps, tempDir } from "./helpers";
 import { BUSY_MESSAGE, closeFakes, FAKE_BUILD, fakeHome, startFakeHost, type FakeHost, type FakeHostOptions } from "./hostClientFake";
@@ -149,6 +150,14 @@ function alive(pid: number): boolean {
   }
 }
 
+/** The names of what the home holds, in order. A start would add `start.lock`, a spawned host `server.log`, and a server `api.json`. */
+const holds = (): string[] => readdirSync(home).sort();
+
+/** The server is alive, was not asked to stop by anything it accepted, and is still the one the home's api.json names. */
+function expectStillServing(host: FakeHost): void {
+  expect({ alive: alive(host.pid), stopped: host.stopped, named: readApi(home) }).toEqual({ alive: true, stopped: false, named: host.api });
+}
+
 /** What `review host status --json` says of a running host. An older app has `host` false and neither a build nor a count of windows. */
 const statusOf = (host: FakeHost, clients = 0) => ({
   running: true,
@@ -273,6 +282,18 @@ describe.each(MAKERS)("review $name and the desktop window", ({ name, route, out
     expect(handles.openDesktop).not.toHaveBeenCalled();
   });
 
+  it("sends an older app's server the command and nothing else, and leaves it serving the home", async () => {
+    const host = await serve({ older: true });
+
+    // The starter in place refuses, so a host started beside the older app would fail the command.
+    expect(await make()).toEqual({ code: 0, out, err: "" });
+    // Its health aside, the one request is the command. So nothing asked it to stop, which only review host stop may.
+    expect(seen(host).filter((request) => request !== "GET /health")).toEqual([route]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([]);
+    expectStillServing(host);
+    expect(holds()).not.toContain("start.lock");
+  });
+
   it("opens nothing when REVIEW_APP is headless, and prints the same", async () => {
     await serve({ clients: 0 });
     process.env.REVIEW_APP = "headless";
@@ -323,6 +344,78 @@ describe("the commands that make no review", () => {
   });
 });
 
+describe("a host of another build", () => {
+  it("is used as it is by every command, which neither stops it nor starts another", async () => {
+    // Only the desktop app replaces a host of another build. Every test in this file runs against another build, and this one says so.
+    expect(buildId()).not.toBe(FAKE_BUILD);
+    // A window is open, so handoff and new have none to open.
+    const host = await serve({ clients: 1 });
+    const commands = [["list", "--project", project], ["handoff", ...REFS, "--project", project], ["new", ...REFS, "--project", project], ["host", "status"], ["host", "start"]];
+
+    const codes: number[] = [];
+    // The starter in place refuses, so a host started in its place would fail the command.
+    for (const argv of commands) codes.push((await run(...argv)).code);
+    expect(codes).toEqual([0, 0, 0, 0, 0]);
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([]);
+    // Everything the five commands asked of it. No route under /v1/local is among them.
+    expect([...new Set(seen(host))].sort()).toEqual(["GET /health", "GET /v1/agent/reviews", "POST /v1/agent/handoff", "POST /v1/agent/reviews"]);
+    expectStillServing(host);
+    expect(holds()).not.toContain("start.lock");
+    // After all of them the status is of the same host, and the build in it is the host's own and not this command's.
+    const status = answer(await run("host", "status", "--json"));
+    expect(status).toEqual({ code: 0, json: { ok: true, data: statusOf(host, 1) } });
+    expect((status.json as { data: { build: string } }).data.build).toBe(host.build);
+  });
+});
+
+/** The commands `review --help` lists, in its order. `npm run lint:skill` reads the same lines. */
+const LISTED = ["handoff", "new", "list", "context", "pull", "validate", "commit", "remove", "reply", "import", "host"];
+
+// `npm run lint:skill` runs `review --help` against the user's real home, so help must answer before anything reads
+// the home, asks a server or starts a host.
+describe.each([
+  { name: "review --help", argv: ["--help"], code: 0 },
+  { name: "review help", argv: ["help"], code: 0 },
+  { name: "review with no arguments", argv: [] as string[], code: 2 },
+])("$name", ({ argv, code }) => {
+  it(`prints the usage on stdout, nothing on stderr, and exits ${code}`, async () => {
+    const help = await run(...argv);
+
+    expect({ code: help.code, err: help.err }).toEqual({ code, err: "" });
+    const lines = help.out.split("\n");
+    expect(lines[0]).toBe("usage:");
+    expect(lines.filter((line) => line.startsWith("  review ")).map((line) => line.trim().split(/\s+/)[1])).toEqual(LISTED);
+    expect(help.out.endsWith("\n")).toBe(true);
+  });
+
+  it("asks a host that is serving the home nothing, not even its health", async () => {
+    const host = await serve();
+
+    await run(...argv);
+    expect(host.requests).toEqual([]);
+    expectStillServing(host);
+  });
+
+  it("starts no host and leaves the home holding only what it held, when nothing serves it", async () => {
+    const before = holds();
+
+    // The starter in place refuses, so a start would fail this test.
+    await run(...argv);
+    // So no start.lock, no server.log and no api.json.
+    expect(holds()).toEqual(before);
+    expect(before).toEqual(["runtime-mode"]);
+  });
+
+  it("does not make a home that does not exist yet", async () => {
+    // As on a machine where revdoc has never run.
+    home = join(home, "not-made-yet");
+    process.env.REVIEW_HOME = home;
+
+    await run(...argv);
+    expect(existsSync(home)).toBe(false);
+  });
+});
+
 describe("review host status", () => {
   it("says the host is not running for a home nothing serves, exits 0 and starts nothing", async () => {
     expect(await run("host", "status")).toEqual({ code: 0, out: NOT_RUNNING, err: "" });
@@ -367,6 +460,51 @@ describe("review host status", () => {
     expect([...new Set(seen(host))]).toEqual(["GET /health"]);
     expect(host.stopped).toBe(false);
     expect(alive(host.pid)).toBe(true);
+  });
+
+  it("writes nothing to a home that nothing serves", async () => {
+    const before = holds();
+
+    // The starter in place refuses, so a start would fail this test.
+    await run("host", "status");
+    await run("host", "status", "--json");
+    // So no start.lock, no server.log and no api.json.
+    expect(holds()).toEqual(before);
+    expect(before).toEqual(["runtime-mode"]);
+  });
+
+  it("starts nothing for a home whose host has died, and leaves the api.json that names it", async () => {
+    const host = await serve();
+    await host.close();
+    const before = holds();
+
+    expect(answer(await run("host", "status", "--json"))).toEqual({ code: 0, json: { ok: true, data: { running: false, home } } });
+    expect(holds()).toEqual(before);
+    expect(holds()).not.toContain("start.lock");
+    // A new server would have written its own.
+    expect(readApi(home)).toEqual(host.api);
+  });
+
+  it("adds no start.lock and no new server beside a host that is running", async () => {
+    const host = await serve();
+    const before = holds();
+
+    await run("host", "status");
+    await run("host", "status", "--json");
+    expect(holds()).toEqual(before);
+    expect(holds()).not.toContain("start.lock");
+    expectStillServing(host);
+  });
+
+  it("asks an older app only for its health, and leaves it serving the home", async () => {
+    const host = await serve({ older: true });
+
+    // The starter in place refuses, so a host started beside the older app would fail the command.
+    await run("host", "status");
+    await run("host", "status", "--json");
+    expect([...new Set(seen(host))]).toEqual(["GET /health"]);
+    expectStillServing(host);
+    expect(holds()).not.toContain("start.lock");
   });
 
   it("fails with exit 3, and does not say not running, for a home that belongs to another runtime", async () => {
@@ -434,6 +572,17 @@ describe("review host start", () => {
     expect(handles.openDesktop).not.toHaveBeenCalled();
   });
 
+  it("exits 3 with an unavailable failure on stderr, or as JSON on stdout, when the host cannot be started", async () => {
+    handles.start = () => {
+      throw new Error("the host is not built");
+    };
+
+    const asJson = answer(await run("host", "start", "--json"));
+    expect(asJson).toEqual({ code: 3, json: { ok: false, error: { code: "unavailable", message: expect.stringContaining("the host is not built") } } });
+    const { message } = (asJson.json as { error: { message: string } }).error;
+    expect(await run("host", "start")).toEqual({ code: 3, out: "", err: `error unavailable: ${message}\n` });
+  });
+
   it("starts nothing when an older app is serving the home, and prints its status", async () => {
     const host = await serve({ older: true });
 
@@ -490,6 +639,25 @@ describe("review host stop", () => {
     expect(alive(host.pid)).toBe(false);
   });
 
+  it("answers the pid of a busy host it stopped with --force as JSON", async () => {
+    const host = await serve({ busy: true });
+
+    expect(answer(await run("host", "stop", "--force", "--json"))).toEqual({ code: 0, json: { ok: true, data: { stopped: true, pid: host.pid } } });
+    expect(sent(host, "POST /v1/local/shutdown")).toEqual([{ body: { force: true }, signed: true }]);
+    expect(alive(host.pid)).toBe(false);
+  });
+
+  it("asks an older app to stop once, is refused, and the older app goes on serving the home", async () => {
+    const host = await serve({ older: true });
+
+    expect(answer(await run("host", "stop", "--json"))).toEqual({ code: 3, json: { ok: false, error: { code: "unavailable", message: OLDER_APP } } });
+    // An older app has no such route, so it refuses the one request and stays up.
+    expect(sent(host, "POST /v1/local/shutdown")).toHaveLength(1);
+    expectStillServing(host);
+    // The starter in place refuses, so this list is answered by the older app and by no host started in its place.
+    expect(await run("list", "--project", project)).toEqual({ code: 0, out: "no reviews in this project. Start one with review handoff\n", err: "" });
+  });
+
   it("is unavailable for an older app, which it tells the user to quit, and leaves it running", async () => {
     const host = await serve({ older: true });
 
@@ -519,6 +687,17 @@ describe("review host with arguments it cannot take", () => {
 
   it("prints a usage error as JSON on stdout with --json", async () => {
     expect(answer(await run("host", "restart", "--json"))).toEqual({ code: 2, json: { ok: false, error: { code: "usage", message: 'review host takes status, start or stop, not "restart"' } } });
+  });
+
+  it.each([
+    { name: "review host", argv: ["host"], message: "review host takes <status|start|stop>, got 0" },
+    { name: "review host bogus", argv: ["host", "bogus"], message: 'review host takes status, start or stop, not "bogus"' },
+    { name: "review host status --force", argv: ["host", "status", "--force"], message: "--force only applies to review host stop" },
+  ])("answers $name --json with one usage failure, exits 2 and asks the server nothing", async ({ argv, message }) => {
+    const host = await serve();
+
+    expect(answer(await run(...argv, "--json"))).toEqual({ code: 2, json: { ok: false, error: { code: "usage", message } } });
+    expect(host.requests).toEqual([]);
   });
 
   it("is listed by review help, which exits 0", async () => {
