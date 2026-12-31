@@ -31,10 +31,14 @@ export function BatchPlan({ api, review, batch, close, send, busy, problem, retu
   // The batch changes under this dialog's own send once that is accepted, which is no reason to plan again or to say
   // that a send is underway.
   const [own, setOwn] = useState(false);
+  // A send can wait a long time for its answer. The dialog can be put aside then, and it comes back with the words if
+  // the send is refused.
+  const [aside, setAside] = useState(false);
+  const dismiss = () => { if (own) setAside(true); else close(); };
   const stale = batch !== review.batchToken;
   const planner = review.orchestrator ?? review.agent;
   const provider = planner ? providerName(planner.provider) : "Review";
-  return <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
+  return <Dialog open={!aside} onOpenChange={open => { if (!open) dismiss(); }}>
     <DialogContent size="form" data-batch-plan initialFocus={field} finalFocus={returnTo}>
       <DialogHeader heading="Plan changes" />
       <DialogBody>
@@ -67,10 +71,10 @@ export function BatchPlan({ api, review, batch, close, send, busy, problem, retu
           : <BatchSharing review={review} requests={requests} />}
       </DialogBody>
       <DialogFooter>
-        <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
+        <Button variant="ghost" onClick={dismiss}>{own ? "Close" : "Cancel"}</Button>
         <Button variant="accent" disabled={!words.trim() || stale || busy || plan.busy} onClick={() => {
           setOwn(true);
-          void send(words.trim()).finally(() => setOwn(false));
+          void send(words.trim()).finally(() => { setOwn(false); setAside(false); });
         }}>Send with plan</Button>
       </DialogFooter>
     </DialogContent>
