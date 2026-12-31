@@ -252,7 +252,7 @@ describe("the last look before an agent's write", () => {
       const kept = () => rows(ctx, "SELECT id, revision FROM item ORDER BY id");
       const before = kept();
       const { basis, files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=rename-helper`));
-      const look = reader.moveBetween(last, () => move(ctx));
+      const look = reader.moveAtEndOf(last, () => move(ctx));
       expect(await bad(agent(ctx, "POST", `${root}/${write}`, { thread: null, basis, ...sent(files) }))).toMatchObject({ status: 409, code: "invalid_action" });
       expect(look.moved).toBe(true);
       expect(kept()).toEqual(before);

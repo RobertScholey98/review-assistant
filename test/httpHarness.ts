@@ -90,11 +90,11 @@ export class TestGit extends Git {
   }
 
   /**
-   * Runs `move` between the two answers of the `nth` look that resolves the comparison and looks the checkout up at the
-   * same time, counted from now: the comparison is resolved, and the checkout is not looked up yet. `moved` says whether
-   * that has happened.
+   * Runs `move` at the end of the `nth` look, counted from now, that resolves the comparison and looks the checkout up at
+   * the same time. Git has answered both by then, as things were before the move, and the second answer is held until the
+   * move is made. `moved` says whether that has happened.
    */
-  moveBetween(nth: number, move: () => void): { readonly moved: boolean } {
+  moveAtEndOf(nth: number, move: () => void): { readonly moved: boolean } {
     const [state, worktrees] = [this.state.bind(this), this.worktrees.bind(this)];
     const seen = { moved: false };
     const resolved = gate();
@@ -107,12 +107,14 @@ export class TestGit extends Git {
       return read;
     };
     this.worktrees = async (...args) => {
-      if (++lookups === nth) {
+      const turn = ++lookups;
+      const read = await worktrees(...args);
+      if (turn === nth) {
         await resolved.wait();
         move();
         seen.moved = true;
       }
-      return worktrees(...args);
+      return read;
     };
     return seen;
   }

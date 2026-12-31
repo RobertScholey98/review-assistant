@@ -5,6 +5,7 @@ import { type Coverage, decisionToken } from "../coverage";
 import { importIndex } from "../history/definitions";
 import type { ImportIndex } from "../history/types";
 import { digest, identityAt, metadataFor } from "../decisions/ranges";
+import type { ItemDecision, Recorded } from "../decisions/history";
 import { fingerprint } from "../git";
 import { scopeOf as approvalScope,scopeChange } from "../decisions/scope";
 import { approvalOf, freshnessOf, touchedItems, isOpen, itemStatus, readingPath, syncWork, threadPhase } from "../machines";
@@ -88,18 +89,25 @@ const samePath = (a: string, b: string): boolean => {
 /** Whether a thread is starting or started: open, and not a start that failed. */
 export const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "starting" || thread.phase.kind === "started";
 /**
- * The revisions of an item that an approval with no decision may have been given for, out of all it has, newest first.
- * That is the one that was current at the approval's time, and for an imported approval the first, which has the same
- * time. The times are those of the host that wrote the rows, and its clock can have gone back. Where they don't rise in
- * the order the rows were written, or no revision is early enough, any may be the one. Where two fit, both may.
+ * The revisions of an item that an approval with no decision may have been given for. `revisions` and `decisions` are all
+ * the item has, newest first.
  *
- * `undone` is the item's latest decision when an undo put this approval back. It names the revision of the later approval
- * that was undone, or of the first of them, so this one was given for that revision or an earlier one.
+ * Every approval has stored a decision since decisions exist. So this one is older than the item's first decision, and was
+ * given for the revision named there or an earlier one. Of those it was given for the one that was current at its time.
+ * An import gives its approval and the first revision one time. Where two fit, both may be the one.
+ *
+ * The times are those of the hosts that wrote the rows, and a clock can have gone back. The order the rows were written in
+ * is known without them: revisions are numbered, decisions have their sequence, and an approval names the revision it was
+ * made on. An undo comes right after the approval it takes back, though it can name an earlier revision. Where the times
+ * don't rise in that order, they don't say which revision was current, and any may be the one.
  */
-function revisionsApproved(at: string, revisions: readonly RevisionMeta[], undone: { readonly revision: number; readonly at: string } | undefined): readonly number[] {
-  const possible = undone ? revisions.filter((r) => r.n <= undone.revision) : revisions;
-  const times = [...(undone ? [undone.at] : []), ...possible.map((r) => r.at)];
-  const inOrder = times.every((time, i) => i === 0 || time <= times[i - 1]!) && (!undone || at <= undone.at);
+function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decisions: readonly { readonly revision: number; readonly at: string }[]): readonly number[] {
+  let n = 0;
+  const decided = decisions.toReversed().map((d) => ({ n: (n = Math.max(n, d.revision)), at: d.at }));
+  const [first] = decided;
+  const written = [...revisions.toReversed(), ...decided].sort((a, b) => a.n - b.n);
+  const inOrder = written.every((row, i) => i === 0 || written[i - 1]!.at <= row.at) && (!first || at <= first.at);
+  const possible = revisions.filter((r) => !first || r.n <= first.n);
   const current = inOrder ? possible.filter((r, i) => r.at <= at && (i === 0 || at <= possible[i - 1]!.at)) : [];
   return (current.length > 0 ? current : possible).map((r) => r.n);
 }
@@ -311,7 +319,8 @@ export class ReviewReadings {
         // from before decisions were stored, has none, also after an undo put it back. It was given for the words the
         // item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
         const given=decision?.approved ? decision : undefined;
-        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,this.#ctx.store.revisions(id,row.id),decision);
+        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,this.#ctx.store.revisions(id,row.id),
+          decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : []);
         const changed=(revision:number)=>{
           const earlier=this.#ctx.store.content(id,row.id,revision);
           return earlier ? scopeChange(approvalScope(earlier),content):"The previously approved explanation is unavailable.";
