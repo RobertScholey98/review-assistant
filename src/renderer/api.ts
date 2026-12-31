@@ -19,15 +19,59 @@ export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
 
-/** The UI token stays in this closure; nothing else in the renderer can read it. */
-export function createApi(token: string) {
-  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+/** What the Electron preload gives the page. Absent in a plain browser. */
+type Desktop = { pickFolder(): Promise<string | null> };
+
+/** The parts of the window the token arrives through. A test stands in for them without a DOM. */
+type Address = {
+  readonly location: { readonly hash: string; readonly pathname: string };
+  readonly history: { replaceState(data: null, unused: string, url: string): void };
+  addEventListener(type: "hashchange", listener: () => void): void;
+};
+export type Asked = { readonly kind: "token"; readonly token: () => string } | { readonly kind: "fixture"; readonly variant: string };
+
+/**
+ * Starts the page with what its address asks for, and answers false when that is nothing yet. The window's own address
+ * carries the UI token as `#ui=`, which is wiped from the address and history and held in this closure only. `#fixture`
+ * asks for the in-memory server instead, for looking at the window without one.
+ *
+ * The token can arrive late: a page that loaded again without it gets it back from the window as a change of hash alone.
+ * It can also arrive again: a server that started again has a new one, and the page carries on with it rather than
+ * load again and lose what is on it. Any other hash is left alone.
+ */
+export function followAddress(page: Address, start: (asked: Asked) => void): boolean {
+  const asks = (name: string) => new URLSearchParams(page.location.hash.slice(1)).get(name);
+  const fixture = asks("fixture");
+  if (fixture !== null) {
+    start({ kind: "fixture", variant: fixture });
+    return true;
+  }
+  let token = "";
+  const take = () => {
+    const next = asks("ui");
+    if (!next) return;
+    page.history.replaceState(null, "", page.location.pathname);
+    const late = token === "";
+    token = next;
+    if (late) start({ kind: "token", token: () => token });
+  };
+  take();
+  page.addEventListener("hashchange", take);
+  return token !== "";
+}
+
+/**
+ * `token` is read for every request, so one that changes under an open page is used from the next request on. Nothing
+ * else in the renderer can read it.
+ */
+export function createApi(token: () => string) {
+  const headers = () => ({ authorization: `Bearer ${token()}`, "content-type": "application/json" });
   const blobs = new Map<BlobHash, Promise<string | null>>();
 
   async function call<T>({ method, path, body }: RequestFor<"ui", T>, keepalive = false): Promise<Result<T>> {
     try {
       const data = body === undefined ? undefined : JSON.stringify(body);
-      const res = await fetch(path, { method, headers, body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
+      const res = await fetch(path, { method, headers: headers(), body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
       return (await res.json()) as Result<T>;
     } catch {
       return { ok: false, error: { code: "unavailable", message: "revdoc's server didn't answer. If it happens again, restart the app." } };
@@ -39,7 +83,7 @@ export function createApi(token: string) {
     const cached = blobs.get(hash);
     if (cached !== undefined) return cached;
     const { path, method } = ui.blob(hash);
-    const loading = fetch(path, { method, headers: { authorization: headers.authorization } })
+    const loading = fetch(path, { method, headers: { authorization: headers().authorization } })
       .then(async (res) => (res.ok ? URL.createObjectURL(await res.blob()) : null))
       .catch(() => null)
       .then((url) => {
@@ -50,12 +94,15 @@ export function createApi(token: string) {
     return loading;
   }
 
-  /** Reconnect after a dropped stream. Each open may need a refresh for events missed in between. */
+  /**
+   * Reconnect after a dropped stream. Each open may need a refresh for events missed in between. Each attempt reads the
+   * token, so the stream comes back by itself once a server that started again has handed over its own.
+   */
   async function events({ onReview, onReviews, onUpdate, onWorktree, onOpen }: EventListeners, signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
         // EventSource can't send the bearer header, so the stream is read with fetch.
-        const res = await fetch(uiEvents.template, { method: uiEvents.method, headers, signal });
+        const res = await fetch(uiEvents.template, { method: uiEvents.method, headers: headers(), signal });
         const reader = res.body?.getReader();
         if (!res.ok || reader === undefined) throw new Error(`events answered ${res.status}`);
         onOpen();
@@ -81,6 +128,17 @@ export function createApi(token: string) {
         if (signal.aborted) return;
       }
       await new Promise((r) => setTimeout(r, RECONNECT_MS));
+    }
+  }
+
+  /** The desktop app opens the dialog itself, because the server runs in a process with no window. Without the app the server is still asked. */
+  async function pickFolder(): Promise<Result<{ readonly path: string | null }>> {
+    const desktop = (globalThis as { reviewDesktop?: Desktop }).reviewDesktop;
+    if (typeof desktop?.pickFolder !== "function") return call(ui.pickFolder());
+    try {
+      return { ok: true, data: { path: await desktop.pickFolder() } };
+    } catch {
+      return { ok: false, error: { code: "unavailable", message: "The folder dialog couldn't be opened. Paste the folder's path instead." } };
     }
   }
 
@@ -145,7 +203,7 @@ export function createApi(token: string) {
     readSetup: bind(ui.readSetup),
     cancelSetup: bind(ui.cancelSetup),
     repo: (path: string) => call(ui.repo({ path })),
-    pickFolder: bind(ui.pickFolder),
+    pickFolder,
     prefs: bind(ui.prefs),
     setPrefs: bind(ui.setPrefs),
     settleV1: (id: ReviewId) => call(ui.settleV1(id, {})),

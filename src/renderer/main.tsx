@@ -1,6 +1,6 @@
 import "./panes/observer";
 import { createRoot } from "react-dom/client";
-import { createApi, type Api } from "./api";
+import { createApi, followAddress, type Api, type Asked } from "./api";
 import { App } from "./App";
 import "./styles.css";
 
@@ -19,23 +19,10 @@ addEventListener("resize", () => {
   settle = requestAnimationFrame(() => (settle = requestAnimationFrame(() => delete document.body.dataset.windowResizing)));
 });
 
-/**
- * What the hash asks for. The window's own URL carries the UI token, which is then wiped from the URL and history and
- * held in memory only. `#fixture` asks for the in-memory server instead, for looking at the window without one.
- */
-function takeHash(): { kind: "token"; token: string } | { kind: "fixture"; variant: string } | null {
-  const hash = new URLSearchParams(location.hash.slice(1));
-  const token = hash.get("ui");
-  const fixture = hash.get("fixture");
-  if (fixture !== null) return { kind: "fixture", variant: fixture };
-  history.replaceState(null, "", location.pathname);
-  return token === null ? null : { kind: "token", token };
-}
-
 const root = createRoot(document.getElementById("root") as HTMLElement);
 const render = (api: Api) => root.render(<App api={api} />);
 
-async function start(asked: NonNullable<ReturnType<typeof takeHash>>): Promise<void> {
+async function start(asked: Asked): Promise<void> {
   if (asked.kind === "token") return render(createApi(asked.token));
   // Loaded only when asked for, so the fixture and its content stay out of the window's own bundle. The fixture is kept
   // out of git, so a copy built without it says so.
@@ -49,19 +36,10 @@ async function start(asked: NonNullable<ReturnType<typeof takeHash>>): Promise<v
   }
 }
 
-const asked = takeHash();
-if (asked !== null) void start(asked);
-else {
+if (!followAddress(window, (asked) => void start(asked))) {
   root.render(
     <div className="grid h-full place-items-center px-8 text-center text-sm text-fg-muted">
       This page needs revdoc's window. Open the app, or run a review command to start it.
     </div>,
   );
-  // A page that loaded again without the token (a reload) gets it back from the window as a change of hash alone.
-  addEventListener("hashchange", function arrived() {
-    const late = takeHash();
-    if (late === null) return;
-    removeEventListener("hashchange", arrived);
-    void start(late);
-  });
 }
