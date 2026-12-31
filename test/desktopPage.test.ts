@@ -9,6 +9,7 @@ const host = (port: number, token: string, build = "b1"): HostAttach => ({ url: 
 const A = host(4100, "first");
 const B = host(4200, "other");
 const HOME = "http://127.0.0.1:4100/";
+const there = () => true;
 const bare = (url: string) => url.replace(/#.*$/, "");
 
 /**
@@ -114,7 +115,7 @@ function setup() {
 /** A window with A's page on it, token in hand. */
 async function shown() {
   const made = setup();
-  await made.main.show(A);
+  await made.main.show(A, there);
   made.page.arrive();
   return made;
 }
@@ -131,7 +132,7 @@ describe("the main window's page and its token", () => {
   it("first loads an address without the token, and the page is then given it", async () => {
     const { page, main } = setup();
     expect(main.origin()).toBe("");
-    await main.show(A);
+    await main.show(A, there);
     expect(main.origin()).toBe("http://127.0.0.1:4100");
     expect(page.log).toEqual(["load " + HOME]);
     page.arrive();
@@ -162,13 +163,13 @@ describe("the main window's page and its token", () => {
 describe("a host shown to a window that has a page", () => {
   it("does nothing when it is the same one", async () => {
     const { page, main } = await shown();
-    await main.show({ ...A });
+    await main.show({ ...A }, there);
     expect(page.log).toEqual(["load " + HOME, "give first"]);
   });
 
   it("hands a new token on the same origin and build to the page as it stands", async () => {
     const { page, main } = await shown();
-    await main.show(host(4100, "second"));
+    await main.show(host(4100, "second"), there);
     expect(page.log.slice(2)).toEqual(["give second"]);
     expect(page.token).toBe("second");
   });
@@ -176,11 +177,11 @@ describe("a host shown to a window that has a page", () => {
   it("saves with the new token and then loads again for another build, once", async () => {
     const { page, main } = await shown();
     const next = host(4100, "second", "b2");
-    await main.show(next);
+    await main.show(next, there);
     expect(page.log.slice(2)).toEqual(["give second", "save", "load " + HOME]);
     page.arrive();
     expect(page.token).toBe("second");
-    await main.show(next);
+    await main.show(next, there);
     expect(page.log.slice(5)).toEqual(["give second"]);
   });
 
@@ -190,7 +191,7 @@ describe("a host shown to a window that has a page", () => {
       const move = page.loadURL;
       let deliver = () => {};
       page.loadURL = url => url.includes("#") ? new Promise(done => { deliver = () => void move(url).then(done); }) : move(url);
-      void main.show(host(4100, "second", "b2"));
+      void main.show(host(4100, "second", "b2"), there);
       await passes(3499);
       expect(page.log.slice(2)).toEqual([]);
       if (!hangs) deliver();
@@ -203,7 +204,7 @@ describe("a host shown to a window that has a page", () => {
     const { page, main } = await shown();
     const during: string[] = [];
     page.writes = [async () => { during.push(main.origin()); }];
-    await main.show(B);
+    await main.show(B, there);
     expect(during).toEqual(["http://127.0.0.1:4100"]);
     expect(page.log.slice(2)).toEqual(["save", "load http://127.0.0.1:4200/"]);
     expect(main.origin()).toBe("http://127.0.0.1:4200");
@@ -214,7 +215,7 @@ describe("a host shown to a window that has a page", () => {
   it("asks when the save is refused, and loads once the user gives the page up", async () => {
     const { page, main, lose } = await shown();
     page.writes = [async () => false];
-    await main.show(B);
+    await main.show(B, there);
     expect(lose).toHaveBeenCalledTimes(1);
     expect(page.log.slice(2)).toEqual(["save", "load http://127.0.0.1:4200/"]);
   });
@@ -224,7 +225,7 @@ describe("a host shown to a window that has a page", () => {
     page.writes = [async () => false];
     lose.mockResolvedValueOnce(false);
     let done = false;
-    void main.show(B).then(() => { done = true; });
+    void main.show(B, there).then(() => { done = true; });
     await passes(59_999);
     expect(lose).toHaveBeenCalledTimes(1);
     expect(page.log.slice(2)).toEqual(["save"]);
@@ -249,7 +250,7 @@ describe("a page that is lost", () => {
 
   it("is tried again a second after a load fails", async () => {
     const { page, main } = setup();
-    await main.show(A);
+    await main.show(A, there);
     page.fail();
     await passes(999);
     expect(page.loads).toHaveLength(1);
@@ -276,7 +277,7 @@ describe("a page that is lost", () => {
 
     const next = host(4100, "second");
     for (const { page, main } of [crashed, failed]) {
-      await main.show(next);
+      await main.show(next, there);
       expect(page.loads.at(-1)).toBe("load " + HOME);
       page.arrive();
       expect(page.token).toBe("second");
@@ -286,7 +287,7 @@ describe("a page that is lost", () => {
   it("loads again when it came without its script, which leaves the token lying in its address", async () => {
     const { page, main } = setup();
     page.script = false;
-    await main.show(A);
+    await main.show(A, there);
     page.arrive();
     expect(page.url).toBe(A.url);
     await passes(1000);
@@ -301,13 +302,13 @@ describe("a page that is lost", () => {
   it("without its script is loaded from the next host when its own has gone, not handed a token it can't take", async () => {
     const { page, main } = setup();
     page.script = false;
-    await main.show(A);
+    await main.show(A, there);
     page.arrive();
     main.hold();
     await passes(1000);
     expect(page.loads).toHaveLength(1);
     page.script = true;
-    await main.show(host(4100, "second"));
+    await main.show(host(4100, "second"), there);
     expect(page.loads).toHaveLength(2);
     page.arrive();
     expect(page.token).toBe("second");
@@ -316,10 +317,10 @@ describe("a page that is lost", () => {
   it("loads again when it can't take a token handed over after it had loaded", async () => {
     const { page, main } = setup();
     page.script = false;
-    await main.show(A);
+    await main.show(A, there);
     main.hold();
     page.arrive();
-    await main.show(host(4100, "second"));
+    await main.show(host(4100, "second"), there);
     await passes(1000);
     expect(page.loads).toHaveLength(2);
   });
@@ -332,27 +333,47 @@ describe("a page that is lost", () => {
     expect([draft, "https://example.com/", "http://127.0.0.1:4200/", "data:text/html,"].map(main.astray)).toEqual([true, false, false, false]);
     // The words are still kept from the old port while the page is asked for them.
     page.writes = [async () => !main.astray(draft)];
-    await main.show(B);
+    await main.show(B, there);
     expect(lose).toHaveBeenCalledTimes(1);
     main.hold();
     expect(main.astray("http://127.0.0.1:4200/v1/ui/home")).toBe(true);
-    await main.show(B);
+    await main.show(B, there);
     expect(main.astray("http://127.0.0.1:4200/v1/ui/home")).toBe(false);
+  });
+
+  it("sends nothing to a host whose process has died, before anyone has noticed", async () => {
+    const { main, page } = setup();
+    let running = true;
+    await main.show(A, () => running);
+    page.arrive();
+    expect(main.astray(HOME + "v1/ui/home")).toBe(false);
+    running = false;
+    expect(main.astray(HOME + "v1/ui/home")).toBe(true);
+  });
+
+  it("sends nothing to an address it has moved from, which the old page saves to as it goes, until a host is there again", async () => {
+    const { main } = await shown();
+    main.hold();
+    await main.show(B, there);
+    expect([HOME, "http://127.0.0.1:4200/"].map(main.astray)).toEqual([true, false]);
+    main.hold();
+    await main.show(host(4100, "third"), there);
+    expect([HOME, "http://127.0.0.1:4200/"].map(main.astray)).toEqual([false, true]);
   });
 
   it("is given no token by a load that lands while the host is gone", async () => {
     const { page, main } = setup();
-    await main.show(A);
+    await main.show(A, there);
     main.hold();
     page.arrive();
     expect(page.token).toBe("");
-    await main.show(A);
+    await main.show(A, there);
     expect(page.log).toEqual(["load " + HOME, "give first"]);
   });
 
   it("is not tried again after a load that was aborted, nor one in a frame", async () => {
     const { page, main } = setup();
-    await main.show(A);
+    await main.show(A, there);
     page.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", "http://127.0.0.1:4100/frame", false);
     page.abort();
     await passes(5000);
@@ -367,8 +388,8 @@ describe("a page that is lost", () => {
     crashed.page.crash();
     failed.page.reload();
     failed.page.fail();
-    await moved.main.show(host(4100, "second", "b2"));
-    await moved.main.show(B);
+    await moved.main.show(host(4100, "second", "b2"), there);
+    await moved.main.show(B, there);
     await passes(5000);
     expect(crashed.page.loads).toEqual(["load " + HOME]);
     expect(failed.page.loads).toEqual(["load " + HOME, "reload"]);
@@ -480,7 +501,7 @@ describe("who a message is taken from", () => {
     const { page, main } = await shown();
     const asked = askedBy(page as unknown as WebContents, main.origin);
     expect(asked(from(page, page.mainFrame))).toBe(true);
-    await main.show(B);
+    await main.show(B, there);
     expect(asked(from(page, page.mainFrame))).toBe(false);
     page.arrive();
     expect(asked(from(page, page.mainFrame))).toBe(true);

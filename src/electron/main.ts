@@ -277,7 +277,7 @@ async function run(): Promise<void> {
         buttons: ["Restart now", "Quit"], defaultId: 1, cancelId: 1, signal,
       }) === 0 ? "restart" : "quit",
     }),
-    show: async (address) => {
+    show: async (address, running) => {
       // Read before the window is made, so it comes up in the user's colours. The stream brings every change after.
       if (settings === null) {
         const saved = await readSettings(address);
@@ -285,7 +285,7 @@ async function run(): Promise<void> {
       }
       await staying();
       open();
-      await page?.show(address);
+      await page?.show(address, running);
     },
     read: address => followSettings(address, apply),
     lost: () => page?.hold(),

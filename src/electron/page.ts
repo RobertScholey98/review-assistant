@@ -39,10 +39,14 @@ export const askedBy = (page: WebContents, origin: () => string) => (event: IpcM
 export type MainPage = {
   /** The origin whose pages are the app's. "" before the first host. */
   origin(): string;
-  show(address: HostAttach): Promise<void>;
+  /** Puts the page on a host. `running` says whether that host's process is still there. */
+  show(address: HostAttach, running: () => boolean): Promise<void>;
   /** The host has gone: load nothing from its address, and let nothing be sent there, until `show`. */
   hold(): void;
-  /** Whether a request is for a host that has gone. Another program can take the port, and would be sent the page's drafts. */
+  /**
+   * Whether a request is for a host that has gone. Another program can take the port, and would be sent the page's
+   * drafts. The process is looked for on each request, because the page can write before anyone has noticed the host go.
+   */
   astray(url: string): boolean;
   /** Asks the page to save what it has not. True when nothing would be lost. */
   save(): Promise<boolean>;
@@ -60,6 +64,9 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
   /** The address every load asks for. */
   let home = "";
   let held = false;
+  let there = (): boolean => true;
+  /** Where the app's page has been and no host is now. A page saves as it is replaced, which is after the app has moved on. */
+  const left = new Set<string>();
   /** Nothing of the app's is on the page: nothing has loaded yet, its process has gone, or its load failed. */
   let down = true;
   /** The address the page on screen was last given, and the build that served it. */
@@ -67,9 +74,11 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
   let built = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const take = (next: HostAttach, at: URL): void => {
+  const take = (next: HostAttach, at: URL, running: () => boolean): void => {
     at.hash = "";
-    [address, origin, home, held] = [next, at.origin, at.href, false];
+    left.add(origin);
+    left.delete(at.origin);
+    [address, origin, home, held, there] = [next, at.origin, at.href, false, running];
   };
   /** Loads the page from the network. A close puts it off rather than drops it, in case the user stays after all. */
   const load = (): void => {
@@ -141,15 +150,15 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
 
   return {
     origin: () => origin,
-    async show(next) {
+    async show(next, running) {
       const at = new URL(next.url);
       if (address === null || down) {
-        take(next, at);
+        take(next, at, running);
         return load();
       }
       if (at.origin === origin) {
         // First, because the page can save to this host only with its token.
-        take(next, at);
+        take(next, at, running);
         const given = feed();
         // On the same build the page keeps everything on it, reopens its own stream and saves its drafts again.
         if (built === next.build) return;
@@ -162,7 +171,7 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
       }
       // Still against the origin the page is on, which stays the app's until its words are safe.
       await settled();
-      take(next, at);
+      take(next, at, running);
       down = true;
       load();
     },
@@ -170,7 +179,10 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
       held = true;
       clearTimeout(timer);
     },
-    astray: url => held && read(url)?.origin === origin,
+    astray(url) {
+      const to = read(url)?.origin;
+      return to !== undefined && (left.has(to) || (to === origin && (held || !there())));
+    },
     save,
   };
 }

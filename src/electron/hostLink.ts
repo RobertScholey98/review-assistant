@@ -126,7 +126,7 @@ function alive(pid: number): boolean {
 /** Keeps the windows on a host for as long as the app runs. Never resolves in the app. */
 export async function keepHost(o: {
   attach: () => Promise<Outcome>;
-  show: (address: HostAttach) => Promise<void>;
+  show: (address: HostAttach, running: () => boolean) => Promise<void>;
   /** Follows the host's events until they end. False when the stream never opened. */
   read: (address: HostAttach) => Promise<boolean>;
   /** The host has gone. Nothing may be loaded from its address until `show`. */
@@ -147,7 +147,7 @@ export async function keepHost(o: {
     }
     const { pid, address } = outcome.host;
     const began = Date.now();
-    await o.show(address);
+    await o.show(address, () => running(pid));
     let closedSince: number | null = null;
     // A dead process is lost at once, and is looked for before each read, so its old token is not offered to whatever
     // takes the port. A live one that does not answer is busy, or still closing and holding host-lock.db, where starting
