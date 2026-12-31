@@ -76,7 +76,7 @@ async function consent(v: Verification, kind: "run_tests" | "start_service", pla
 async function accepted(v: Verification, action: VerificationAction, on = target()): Promise<VerificationView> {
   const result = await v.act(on, action);
   if (!result.ok) throw new Error(result.error.message);
-  return result.data;
+  return v.view(on);
 }
 async function refusal(v: Verification, action: VerificationAction, on = target()): Promise<string> {
   const result = await v.act(on, action);

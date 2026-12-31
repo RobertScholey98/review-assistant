@@ -327,13 +327,16 @@ export class Verification {
 
   // ---- what the user does ----
 
-  /** Answers once the command has started or ended, not once the tests have finished. `changed` tells of the rest. */
-  async act(target: VerificationTarget, action: VerificationAction): Promise<Result<VerificationView>> {
+  /**
+   * Answers once the command has started or ended, not once the tests have finished. `changed` tells of the rest. It
+   * reads nothing afterwards, so a failure it answers is the action's own. The caller reads `view` for how things
+   * stand, and a failure of that reading is no failure of the action.
+   */
+  async act(target: VerificationTarget, action: VerificationAction): Promise<Result<null>> {
     if (this.#closing !== null) return fail("unavailable", CLOSING);
     try {
       const done = await this.#do(target, action);
-      if (this.#closing !== null) return fail("unavailable", CLOSING);
-      return done.ok ? ok(await this.view(target)) : done;
+      return this.#closing === null ? done : fail("unavailable", CLOSING);
     } catch (e) {
       return this.#closing === null ? fail("internal", reason(e)) : fail("unavailable", CLOSING);
     }

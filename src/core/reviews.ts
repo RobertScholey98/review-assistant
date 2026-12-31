@@ -661,8 +661,8 @@ export class Reviews {
     return this.#planning.advice(id, job, (review) => this.#views.view(review));
   }
 
-  verify(id: ReviewId, action?: VerificationAction): Promise<Result<Completion>> {
-    return this.#completion.verify(id, action);
+  verify(id: ReviewId, action?: VerificationAction, origin?: Origin): Promise<Result<Completion>> {
+    return this.#completion.verify(id, action, origin);
   }
 
   suggestDraft(id: ReviewId, token: string): Promise<Result<Completion>> {

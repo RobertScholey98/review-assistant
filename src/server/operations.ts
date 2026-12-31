@@ -109,7 +109,21 @@ async function heldMark(service: Reviews, id: ReviewId, asked: WorkspaceMark): P
   return ok(asked.kind === "note" ? { kind: "note", item: asked.item, value: "" } : { kind: asked.kind, item: asked.item, value: false });
 }
 
-const completion: Classify<AnswerOf<"verify">> = derived(({ service, params }) => inReview(params, (id) => service.verify(id)), "kind");
+/**
+ * The answer again of a write on a review, read from the review as it is now. It is reached only once the write was
+ * made, so a review that can't be read now is said as that, in the same words as the first answer would have said it.
+ */
+async function readAgain<T>(read: () => Promise<Result<T>>): Promise<Result<T>> {
+  try {
+    const answer = await read();
+    return answer.ok ? answer : unread();
+  } catch {
+    return unread();
+  }
+}
+
+/** The review's checks as they are now, which is what these writes answer. */
+const completion: Classify<AnswerOf<"verify">> = derived(({ service, params }) => inReview(params, (id) => readAgain(() => service.verify(id))), "kind");
 
 /**
  * Every POST and DELETE route of the UI listener, and how a request to it is kept from being applied twice. See
@@ -143,11 +157,11 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
       // review's own receipts, and the quick undo is offered by the first answer alone, since only the process that made
       // the approval can do it. What accepting a fix answered is kept by the transaction that stored its decisions.
       keep: () => undefined,
-      // Reached only once the action was made, so the body is an action. A review that can't be read now is said as
-      // that, in the same words as the first answer would have said it.
-      rebuild: (kept, made) => inReview(params, async (id) => {
-        const answer = await service.shown(id, made as ActionMade, kept as ActionKept | undefined);
-        return answer.ok ? answer : unread();
+      // Reached only once the action was made, so the body is an action. Only what accepting a fix answered is taken
+      // from what the row kept. A row an earlier build wrote can hold a quick undo too, and no replay offers one.
+      rebuild: (kept, made) => inReview(params, (id) => {
+        const fixAccepted = (kept as ActionKept | undefined)?.fixAccepted;
+        return readAgain(() => service.shown(id, made as ActionMade, fixAccepted === undefined ? undefined : { fixAccepted }));
       }),
     };
   },
