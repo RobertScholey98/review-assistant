@@ -4,7 +4,7 @@ import type { Api } from "./api";
 import type { Notice } from "./notice";
 import { ReviewMarks } from "./workspace/marks";
 
-export { markAsk, markKey } from "./workspace/marks";
+export { markAsk, markKey, removalUnsettled } from "./workspace/marks";
 
 type FileMark = Extract<WorkspaceMark, { kind: "file" }>;
 type Reading = {

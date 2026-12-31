@@ -1,6 +1,6 @@
 import { samePlace, type ReadingPlace, type ReadingPosition } from "../../core/sync/place";
 import type { ItemId, Result, ReviewView } from "../../core/types";
-import { visit, type Left, type Route } from "../navigation/state";
+import { bounded, visit, type Left, type Route } from "../navigation/state";
 import { sourceLink } from "../sourceLink";
 import type { ViewerState } from "../Viewer";
 import { openTab, tabKey } from "../viewerTabs";
@@ -259,26 +259,6 @@ export function offered(
 export function opensIn(review: ReviewView | null): (place: ReadingPlace) => boolean {
   return (place) => review !== null && (place.item === null || review.items.some((row) => row.id === place.item)) &&
     (place.kind === "item" || review.review.settledAt === null);
-}
-
-/**
- * What the places of all Back stops may take, and what the stops may take with them, in bytes. A save of the review's
- * layout is refused whole beyond 2,000,000, and other parts of the layout can go with the stops.
- */
-const LEFT_MAX = 200_000;
-const BACK_MAX = 1_500_000;
-const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
-
-/** The oldest stops that there is no room for forget where their files stood. Back still goes to their page and tabs. */
-function bounded(back: Route["back"]): Route["back"] {
-  const bare = back.map(({ left: _, ...stop }) => stop);
-  let room = Math.min(LEFT_MAX, BACK_MAX - bytes(bare));
-  return back.map((_, n) => {
-    const i = back.length - 1 - n;
-    const { left } = back[i]!;
-    if (left) room -= bytes(left);
-    return room >= 0 ? back[i]! : bare[i]!;
-  }).reverse();
 }
 
 /**

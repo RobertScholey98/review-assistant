@@ -224,6 +224,18 @@ try {
     same("The second try has one, and a close asks nothing", [await parked(), await closes()], [null, true]);
     await click('[aria-label="Unpark"]');
     await gone("[data-parked-reminder]");
+    answersLost = true;
+    await click('[aria-label="Park for later"]');
+    await wait("[data-reminder-open]");
+    await until("the park to count as unanswered", async () => !(await closes()));
+    answersLost = false;
+    await click("[data-reminder-open]");
+    await wait("[data-reminder-form]");
+    same("A park whose answer was lost offers no removal, since there was no reminder", await find("[data-reminder-remove]").count(), 0);
+    await click('[data-reminder-form] button:text-is("Cancel")');
+    await gone("[data-reminder-form]");
+    await click('[aria-label="Unpark"]');
+    await gone("[data-parked-reminder]");
 
     // A mark whose answer is long in coming holds up nothing else.
     await click('[data-item-row="alpha"]');
@@ -514,6 +526,14 @@ try {
     await wait("[data-working-copy] textarea");
     await close();
     same("So does opening it and closing it at once", [(await mine()).at, await offers(), (await body()).line], [written, 1, line]);
+    await click("[data-edit-source]");
+    await wait("[data-working-copy] textarea");
+    await click("[data-viewer-pin]");
+    await close();
+    same("So does pinning the file from its editor", [(await mine()).at, await offers(), (await body()).line], [written, 1, line]);
+    await click("[data-viewer-pin]");
+    phone({ kind: "item", item: "beta" });
+    await wait("[data-continue-from]");
     await click("[data-continue-dismiss]");
     await gone("[data-continue-from]");
 

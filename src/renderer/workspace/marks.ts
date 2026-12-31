@@ -1,6 +1,6 @@
 import type { ItemId, Result, ReviewId, ReviewView, WorkspaceMark } from "../../core/types";
 import { answered, type Api } from "../api";
-import { confirming, NO_ANSWER } from "../closing";
+import { confirming, NO_ANSWER, noAnswer } from "../closing";
 import type { Notice } from "../notice";
 
 type Marks = ReadonlyMap<string, WorkspaceMark>;
@@ -22,6 +22,19 @@ export function markAsk(id: ReviewId, mark: WorkspaceMark): string {
     : [mark.block, mark.value === "all" || mark.value.includes(mark.block)];
   return JSON.stringify(["mark", id, markKey(mark), ...what]);
 }
+
+/**
+ * The reminders whose removal had no answer, by `markAsk`. Kept for as long as the page is, like the question a close
+ * asks about them, since the user can leave the item or the review before they try again.
+ */
+const removals = new Set<string>();
+
+/** Whether a mark takes away a reminder. A plain Park has none to take away, and says that it saw an item not parked. */
+const removes = (mark: WorkspaceMark): boolean =>
+  mark.kind === "park" && mark.value && !mark.reminder && mark.previous !== undefined && mark.previous !== false;
+
+/** Whether nobody knows if this item's reminder was removed. A later write of the item that succeeds settles it. */
+export const removalUnsettled = (id: ReviewId, item: ItemId): boolean => removals.has(markAsk(id, { kind: "park", item, value: true }));
 
 /** Whether the review itself says what is decided in a file. A mark it calls obsolete is kept for its banner. */
 const tells = ({ coverage, fingerprint }: ReviewView["files"][number]): boolean =>
@@ -120,11 +133,12 @@ export class ReviewMarks {
 
   readonly save = (mark: WorkspaceMark): Promise<boolean> => {
     const key = markKey(mark);
+    const ask = markAsk(this.#id, mark);
     // A mark that threw on its way had no answer, like one the server never got.
     const sent = this.#writes.then(() => this.#api.mark(this.#id, mark)).catch((): Result<WorkspaceMark> => NO_ANSWER);
     // Counted from here and not from its turn, or a close would pass a mark that waits behind another. The app marks an
     // item read by itself when it opens, which is nothing the user would miss.
-    const request = mark.kind === "read" ? sent : confirming(markAsk(this.#id, mark), sent);
+    const request = mark.kind === "read" ? sent : confirming(ask, sent);
     this.#writes = request.then(() => {});
     this.#writing.set(key, (this.#writing.get(key) ?? 0) + 1);
     this.#crossed?.add(key);
@@ -134,6 +148,8 @@ export class ReviewMarks {
       else this.#writing.delete(key);
       const overtaken = left <= 0 && this.#overtaken.delete(key);
       if (left <= 0 && this.#skipped.delete(key)) this.reload();
+      if (r.ok) removals.delete(ask);
+      else if (removes(mark) && noAnswer(r)) removals.add(ask);
       if (!r.ok) {
         this.#notify({ review: this.#id, title: "Couldn't save your review progress", detail: r.error.message });
         return false;

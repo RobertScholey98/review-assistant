@@ -87,16 +87,6 @@ describe("a write the user made", () => {
     expect(await close()).toBe(true);
   });
 
-  it("says which one is still to be confirmed, as long as a close asks about it", async () => {
-    const { confirming, unconfirmed, NO_ANSWER } = await page();
-    await ended(confirming("reminder", Promise.resolve<Result<null>>(NO_ANSWER)));
-    expect([unconfirmed("reminder"), unconfirmed("note")]).toEqual([true, false]);
-    await ended(confirming("reminder", Promise.resolve(refused)));
-    expect(unconfirmed("reminder")).toBe(true);
-    await ended(confirming("reminder", Promise.resolve(done)));
-    expect(unconfirmed("reminder")).toBe(false);
-  });
-
   it("tells no answer by identity, since the server says unavailable for other things", async () => {
     const { confirming, close, NO_ANSWER } = await page();
     await ended(confirming("approve", Promise.resolve<Result<null>>({ ok: false, error: { ...NO_ANSWER.error } })));

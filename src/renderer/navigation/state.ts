@@ -58,10 +58,31 @@ export function readRoute({ page, tabs, back }: Fields): Route {
   };
 }
 
+/**
+ * What the places kept with Back stops may take, and what the stops may take with them, in bytes. A save of the review's
+ * layout is refused whole beyond 2,000,000, and other parts of the layout can go with the stops.
+ */
+const LEFT_BYTES = 200_000;
+const BACK_BYTES = 1_500_000;
+const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** The oldest stops that there is no room for forget where their files stood. Back still goes to their page and tabs. */
+export function bounded(back: Route["back"]): Route["back"] {
+  if (!back.some((stop) => stop.left)) return back;
+  const bare = back.map(({ left: _, ...stop }) => stop);
+  let room = Math.min(LEFT_BYTES, BACK_BYTES - bytes(bare));
+  return back.map((_, n) => {
+    const i = back.length - 1 - n;
+    const { left } = back[i]!;
+    if (left) room -= bytes(left);
+    return room >= 0 ? back[i]! : bare[i]!;
+  }).reverse();
+}
+
 export function visit(at: Route, page: Page, replace = false, top?: number, detour = false): Route {
   if (!detour && JSON.stringify(at.page) === JSON.stringify(page)) return at;
   const stop = { page: at.page, tabs: at.tabs, top };
-  return { page, tabs: at.tabs, back: replace ? at.back : [...at.back, stop].slice(-BACK_MAX) };
+  return { page, tabs: at.tabs, back: replace ? at.back : bounded([...at.back, stop].slice(-BACK_MAX)) };
 }
 
 export function previous(at: Route): Route {

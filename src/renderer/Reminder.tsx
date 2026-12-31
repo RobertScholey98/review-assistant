@@ -7,8 +7,8 @@ import { Truncate } from "@/components/ui/truncate";
 import { Textarea } from "@/components/ui/textarea";
 import type { ChainN, ItemView, Reminder, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
-import { markAsk, useReading } from "./readingState";
-import { unconfirmed, useUnsaved } from "./closing";
+import { removalUnsettled, useReading } from "./readingState";
+import { useUnsaved } from "./closing";
 import { replyText, targetName } from "./feedback/conversation";
 import { reasons, reminderLink, reminderOptions, reminderStatus, type LinkedReminder } from "./feedback/reminders";
 import { privateLabel } from "./navigation/copy";
@@ -63,9 +63,8 @@ export function ReminderBar({ review, item, onConversation }: {
     } finally { setSaving(false); }
   };
   const linked = current && reminderLink(current, review);
-  // A write that had no answer may have been stored or not. A removal is offered until one has, though the reminder may
-  // be gone by now: the user can have left the item or the review since, and a close asks until it is settled.
-  const removable = !!current || failed === "remove" || unconfirmed(markAsk(review.review.id, { kind: "park", item: item.id, value: true }));
+  // A removal that had no answer is offered again, though the reminder may be gone by now. A close asks until it has one.
+  const removable = !!current || failed === "remove" || removalUnsettled(review.review.id, item.id);
   return <>
     {held && <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-parked-reminder>
       <span className="font-medium text-warning">Parked</span>

@@ -17,6 +17,9 @@ function shownFile(pane: HTMLElement): HTMLElement | null {
   return body !== null && !Array.from(body.children).some((part) => part.matches("[data-diff-loading], [data-diff-failed], [data-working-copy]")) ? body : null;
 }
 
+/** Whether the file's editor stands in the place of its lines. */
+const editing = (pane: HTMLElement): boolean => pane.querySelector("[data-viewer-body] > [data-working-copy]") !== null;
+
 /** The line being read. A file that hasn't scrolled is at its start, which is null. Undefined where none of its lines is in view, as inside a long deletion. */
 const lineRead = (body: HTMLElement): number | null | undefined => (body.scrollTop > 0 ? visibleLine(body) : null);
 
@@ -163,10 +166,16 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
       const { viewer } = shown.current;
       return viewer?.kind === "diff" && shownFile(pane) !== null ? tabKey(viewer) : null;
     };
+    // Once the user acts in the editor, a file that was opened behind it, or that Back returned to, is no longer awaited:
+    // its lines come when they close the editor, which is no move. A file they open closes the editor by itself.
+    const away = () => {
+      scrolls.away();
+      if (editing(pane)) forget();
+    };
     // The panel's buttons and keys step through the file from outside its lines.
     const act = (event: Event) => {
       const key = tab();
-      if (key === null) return scrolls.away();
+      if (key === null) return away();
       scrolls.acted(key);
       // The editor takes the place of the lines, so a place that is due is written from them before it opens.
       if (event.type === "click" && isElement(event.target) && event.target.closest("[data-edit-source]")) writer.current?.flush();
@@ -174,7 +183,7 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
     // Only a press on the file itself can be holding its scrollbar.
     const press = (event: Event) => {
       const key = tab();
-      if (key === null) return scrolls.away();
+      if (key === null) return away();
       if (isElement(event.target) && event.target.closest("[data-viewer-body]") !== null) scrolls.pressed(key);
       else scrolls.acted(key);
     };
@@ -199,7 +208,7 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
       pane.removeEventListener("scroll", scroll, quiet);
       stops.forEach((stop) => stop());
     };
-  }, [pane, scrolls, moved]);
+  }, [pane, scrolls, moved, forget]);
 
   // What the page shows, whether the user moved there or it was restored: the open item, and the file in the panel. It
   // is read once the page has drawn it, and only while there is something to compare it with.

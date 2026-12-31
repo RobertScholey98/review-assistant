@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ItemId, Result, ReviewId, ReviewView, WorkspaceMark } from "../../src/core/types";
-import { ReviewMarks } from "../../src/renderer/workspace/marks";
+import { NO_ANSWER } from "../../src/renderer/closing";
+import { removalUnsettled, ReviewMarks } from "../../src/renderer/workspace/marks";
 
 const review = "r_example1" as ReviewId;
 const pencil = "pencil" as ItemId;
@@ -336,4 +337,31 @@ it("lays the review's file coverage over the marks, and keeps it over what a lat
   expect(shown()).toEqual(projected);
   marks.project(files(covered("a.ts", [4]), covered("c.ts", [], true)));
   expect(shown()).toEqual([file("a.ts", [4]), file("c.ts", [3]), read(pencil)]);
+});
+
+it("remembers a reminder's removal that had no answer until a write of that item has one, also after the review is left", async () => {
+  const reminder = { reason: "later", text: "Ask about the timeout." } as const;
+  const removal: WorkspaceMark = { kind: "park", item: pencil, value: true, previous: reminder };
+  const { marks, wrote } = await opened([{ ...park(true), reminder } as WorkspaceMark]);
+  const send = async (mark: WorkspaceMark, result?: Result<WorkspaceMark>) => {
+    void marks.save(mark);
+    await wrote(result);
+    return removalUnsettled(review, pencil);
+  };
+  // None of these had a reminder to take away, whatever became of them.
+  expect(await send({ kind: "park", item: pencil, value: true, previous: false }, NO_ANSWER)).toBe(false);
+  expect(await send({ kind: "park", item: pencil, value: true, reminder, previous: null }, NO_ANSWER)).toBe(false);
+  expect(await send({ kind: "park", item: pencil, value: false, previous: reminder }, NO_ANSWER)).toBe(false);
+  // Refused, so the reminder is still there.
+  expect(await send(removal, refused)).toBe(false);
+  expect(await send(removal, NO_ANSWER)).toBe(true);
+  expect(removalUnsettled(review, pen)).toBe(false);
+  // A second try that is refused says nothing of the first. Another page of the same review knows too.
+  expect(await send(removal, refused)).toBe(true);
+  const later = await opened([park(true)]);
+  void later.marks.save({ kind: "park", item: pencil, value: true, previous: null });
+  await later.wrote();
+  expect(removalUnsettled(review, pencil)).toBe(false);
+  expect(await send(removal, NO_ANSWER)).toBe(true);
+  expect(await send(park(false))).toBe(false);
 });

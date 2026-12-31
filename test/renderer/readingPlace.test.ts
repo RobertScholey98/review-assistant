@@ -5,7 +5,7 @@ import type { ClientId } from "../../src/core/sync/client";
 import type { ReadingPlace, ReadingPosition } from "../../src/core/sync/place";
 import type { ItemId, ItemListing, Result, ReviewView } from "../../src/core/types";
 import { fileMemory, restoreFile, reveal, visibleLine } from "../../src/renderer/inspection/position";
-import { previous, type Left, type Route } from "../../src/renderer/navigation/state";
+import { previous, visit, type Left, type Route } from "../../src/renderer/navigation/state";
 import type { ViewerState } from "../../src/renderer/Viewer";
 import { NO_TABS, openTab, shownTab, tabKey } from "../../src/renderer/viewerTabs";
 import { ContinueFrom } from "../../src/renderer/workspace/ContinueFrom";
@@ -497,6 +497,18 @@ describe("continuing from a place", () => {
     expect(filled(200).some((stop) => stop.left)).toBe(false);
     expect(new TextEncoder().encode(JSON.stringify(filled(200))).length).toBeGreaterThan(1_500_000);
     expect(JSON.stringify(filled(200)).length).toBeLessThan(1_500_000);
+  });
+
+  it("takes places off old stops when ordinary visits fill the layout after them", () => {
+    let next = at;
+    for (let n = 0; n < 16; n++) next = continued(next, item(n % 2 ? first : second), open, left, n);
+    expect(next.back.every((stop) => stop.left === left)).toBe(true);
+    const wide: Route = { ...next, tabs: { active: 0, open: Array.from({ length: 400 }, (_, n) => diff("src/" + "a".repeat(150) + n)) } };
+    next = wide;
+    for (let n = 0; n < 34; n++) next = visit(next, { kind: "item", item: n % 2 ? first : second });
+    expect(next.back).toHaveLength(50);
+    expect(new TextEncoder().encode(JSON.stringify(next.back)).length).toBeGreaterThan(1_500_000);
+    expect(next.back.some((stop) => stop.left)).toBe(false);
   });
 
   it("stays on the page for a file with no item, and opens a file with no line at its start", () => {
