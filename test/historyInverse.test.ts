@@ -87,7 +87,7 @@ describe("revisiting an item", () => {
     const path = "src/hook.ts";
     ctx.db.decisions.record(id, state, "then", {
       kind: "item", item, revision: 1, approved: true, bindings: [{ path, fingerprint: "old", anchors: [] }],
-    });
+    }, { read: { comparison: state, revision: 1, hash: item, token: item }, origin: undefined });
     return { r, ctx, path, sha, decision: ctx.db.decisions.item(id, item)! };
   }
 

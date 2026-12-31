@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { digest, fileIdentity, type Comparison } from "./ranges";
 
-export type Source = { text: string; revision: string; tip?: string };
+/** `fingerprint` and `comparison` say which content `text` is and which commits it was read at, as the `diff` route does. */
+export type Source = { text: string; revision: string; tip?: string; fingerprint: string; comparison: Extract<Comparison["git"], { kind: "ok" }> };
 type Target = {
   folder: string;
   branch: string;
@@ -65,9 +66,11 @@ async function inspect(target: Target) {
 }
 
 export async function openSource(target: Target, expected: string): Promise<Source> {
-  if (reviewFile(target).fingerprint !== expected) throw new Error(CHECK);
-  const { text, revision, head } = await inspect(target);
-  return { text, revision, tip: head };
+  const comparison = target.live.git;
+  // reviewFile refuses a comparison git couldn't read, so the second test only tells the compiler so.
+  if (reviewFile(target).fingerprint !== expected || comparison.kind !== "ok") throw new Error(CHECK);
+  const { text, revision, head, fingerprint } = await inspect(target);
+  return { text, revision, tip: head, fingerprint, comparison };
 }
 
 /** Use an isolated index to build a commit from the exact tip plus one file. No unrelated working

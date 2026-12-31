@@ -1,0 +1,551 @@
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it, onTestFinished } from "vitest";
+import type { FixPreview } from "../src/core/decisions/fixes";
+import { DECISION_SCHEMA, DecisionHistory, type Provenance } from "../src/core/decisions/history";
+import { DESKTOP, type ClientId, type Origin } from "../src/core/sync/client";
+import { OPERATION_HEADER } from "../src/core/sync/operations";
+import { RECORD_SCHEMA } from "../src/core/sync/recordSchema";
+import type { ChainN, CommitResult, ImportResult, ItemId, NewReviewResult, PullResult, ReviewId, ReviewView, UserAction } from "../src/core/types";
+import { dbFile } from "../src/server/appData";
+import { commitFiles } from "./helpers";
+import { act, agent, CONSTANTS, good, itemJson, itemView, manifest, PR, refresh, RENAME, rows, setup, ui, view, type Ctx } from "./httpHarness";
+import { pin, pinned as refs, stored, unpin } from "./pinsHarness";
+
+const ITEM = "app-constants" as ItemId;
+const PATH = "src/app.ts";
+const PHONE = "phone-1" as ClientId;
+const TABLET = "tablet-2" as ClientId;
+const from = (client: ClientId, operation: string | null): Origin => ({ client, operation });
+
+/** The item with the line it is about, so approving it marks that line's change in `PATH`. The file's other change, the new `d`, stays the user's to mark. */
+const SHOWN = { ...CONSTANTS, noEvidence: null, excerpts: [{ file: PATH, caption: "b moves.", before: "export const b = 2;", after: "export const b = 20;" }] };
+
+async function reviewed(ctx: Ctx, items: Record<string, Record<string, unknown>> = { [ITEM]: SHOWN, "rename-helper": RENAME }): Promise<ReviewId> {
+  const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Feature work", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
+  const id = made.review.id;
+  const files = Object.fromEntries(Object.entries(items).map(([name, item]) => [`items/${name}/item.json`, itemJson(item)]));
+  await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, { thread: null, files: { "review.json": manifest(id, undefined, Object.keys(items), { pr: PR }), ...files } }));
+  return id;
+}
+
+/** The three commits the review compares now, read from the repository and named as a decision's columns name them. */
+function commits(ctx: Ctx) {
+  const base = ctx.repo.sha("main");
+  return { base_sha: base, merge_base: base, tip_sha: ctx.repo.sha("feature") };
+}
+type Commits = ReturnType<typeof commits>;
+/** The same commits as a decision's JSON and `provenance` hold them. */
+const comparison = (at: Commits) => ({ kind: "ok", baseSha: at.base_sha, mergeBase: at.merge_base, tipSha: at.tip_sha });
+
+/** An item's current revision and that revision's hash, as the database has them. */
+function revisionOf(ctx: Ctx, id: ReviewId, item: string) {
+  const [row] = rows(ctx, `SELECT i.revision, r.hash FROM item i JOIN item_revision r ON r.review_id = i.review_id AND r.item_id = i.id AND r.n = i.revision WHERE i.review_id = '${id}' AND i.id = '${item}'`);
+  return { item_revision: Number(row!.revision), content_hash: String(row!.hash) };
+}
+
+const fingerprintOf = async (ctx: Ctx, id: ReviewId, path = PATH) => (await view(ctx, id)).files.find((f) => f.path === path)!.fingerprint!;
+
+type Stored = {
+  seq: number; scope: string; subject: string; record: Record<string, unknown>;
+  client: string | null; operation: string | null; token: string | null; item_revision: number | null; content_hash: string | null;
+  base_sha: string | null; merge_base: string | null; tip_sha: string | null; restores: number | null;
+};
+/** Every decision of a review, oldest first. */
+function decisions(ctx: Ctx, id: ReviewId): Stored[] {
+  return rows(ctx, `SELECT * FROM review_decision WHERE review_id = '${id}' ORDER BY seq`).map(({ record_json, review_id: _, ...row }) => ({ ...row, record: JSON.parse(String(record_json)) }) as Stored);
+}
+/** What a row says of the version read and of who sent it: every column but the decision itself. */
+const made = ({ seq: _seq, scope: _scope, subject: _subject, record: _record, ...columns }: Stored) => columns;
+/** A stored decision's JSON without its time, which an undo that puts the decision back sets anew. */
+const said = ({ at: _, ...decision }: Record<string, unknown>) => decision;
+
+function provenance(ctx: Ctx, id: ReviewId, kind: "item" | "file", subject: string): Provenance | undefined {
+  const db = new DatabaseSync(dbFile(ctx.home), { readOnly: true });
+  try {
+    return new DecisionHistory(db).provenance(id, kind, subject);
+  } finally {
+    db.close();
+  }
+}
+
+const pinned = (ctx: Ctx, id: ReviewId) => rows(ctx, `SELECT sha FROM review_pin WHERE review_id = '${id}'`).map((row) => row.sha);
+
+/**
+ * Runs a decision with every ref under refs/revdoc/ deleted before it, and checks that it leaves one for each commit the
+ * review lists. Without that, refs from the publication or an earlier decision would hide a decision that writes none.
+ */
+async function pinning<T>(ctx: Ctx, id: ReviewId, decide: () => Promise<T>): Promise<T> {
+  unpin(ctx.repo.root);
+  expect(refs(ctx.repo.root)).toEqual([]);
+  const answer = await decide();
+  const listed = stored(ctx, id);
+  expect(new Set(Object.values(listed))).toEqual(new Set(["held"]));
+  expect(refs(ctx.repo.root)).toEqual(Object.keys(listed).map((sha) => pin(id, sha)).sort());
+  return answer;
+}
+
+type Press = Extract<UserAction, { kind: "approve" | "unapprove" }>;
+/** An approval or a reopening as the window sends it, with the token the item shows now, sent as `origin`. Answers the view and that token. */
+async function press(ctx: Ctx, id: ReviewId, action: Press, origin?: Origin): Promise<{ shown: ReviewView; token: string }> {
+  const item = (await view(ctx, id)).items.find((i) => i.id === action.item)!;
+  const token = action.expected ?? item.decisionToken!;
+  const result = await ctx.server.service.act(id, { ...action, expected: token, ...(action.kind === "approve" && { confirmed: item.reviewCheck?.token }) }, origin);
+  if (!result.ok) throw new Error(result.error.message);
+  return { shown: result.data, token };
+}
+
+/** A commit on the reviewed branch that touches no file of an item. */
+async function moveTip(ctx: Ctx, id: ReviewId): Promise<void> {
+  ctx.repo.write("docs/notes.md", "# Notes\n\nMore of them.\n");
+  ctx.repo.commit("More notes");
+  await refresh(ctx, id);
+}
+
+/** Empties what every decision says was read, which leaves each row as the upgrade leaves one stored before it. */
+function asBeforeUpgrade(ctx: Ctx): void {
+  const db = new DatabaseSync(dbFile(ctx.home));
+  try {
+    db.exec("UPDATE review_decision SET client = NULL, operation = NULL, token = NULL, item_revision = NULL, content_hash = NULL, base_sha = NULL, merge_base = NULL, tip_sha = NULL, restores = NULL");
+  } finally {
+    db.close();
+  }
+}
+const UNREAD = { token: null, item_revision: null, content_hash: null, base_sha: null, merge_base: null, tip_sha: null };
+
+describe("what a decision's row says the user had read", () => {
+  it("stores the item's revision and hash, the comparison, the token and the sender for an approval", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const { token } = await pinning(ctx, id, () => press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1")));
+
+    const [item, ...others] = decisions(ctx, id).filter((d) => d.scope === "item");
+    expect(others).toEqual([]);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(made(item!)).toEqual({ client: PHONE, operation: "approve-1", token, ...revisionOf(ctx, id, ITEM), ...commits(ctx), restores: null });
+    expect(item!.record).toMatchObject({ item: ITEM, approved: true, revision: 1, comparison: comparison(commits(ctx)) });
+    expect(provenance(ctx, id, "item", ITEM)).toEqual({
+      read: { comparison: comparison(commits(ctx)), revision: 1, hash: revisionOf(ctx, id, ITEM).content_hash, token },
+      origin: from(PHONE, "approve-1"),
+      restores: null,
+    });
+    expect(provenance(ctx, id, "item", "rename-helper")).toBeUndefined();
+  });
+
+  it("stores the item's revision and token with the file's own fingerprint for each file an approval marks", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const fingerprint = await fingerprintOf(ctx, id);
+    const { token } = await press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1"));
+
+    const files = decisions(ctx, id).filter((d) => d.scope === "file");
+    expect(files.map((f) => [f.subject, f.record.via, f.record.value, f.record.fingerprint])).toEqual([[PATH, ITEM, [0], fingerprint]]);
+    expect(made(files[0]!)).toEqual({ client: PHONE, operation: "approve-1", token, item_revision: 1, content_hash: fingerprint, ...commits(ctx), restores: null });
+    expect(fingerprint).not.toBe(revisionOf(ctx, id, ITEM).content_hash);
+    expect(files[0]!.record.comparison).toEqual(comparison(commits(ctx)));
+  });
+
+  it("stores the fingerprint as hash and token and no revision for a mark, on the newer comparison when another file changed since the file was read", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const fingerprint = await fingerprintOf(ctx, id);
+    const read = commits(ctx);
+    ctx.repo.write("docs/notes.md", "# Notes\n\nMore of them.\n");
+    ctx.repo.commit("More notes");
+    const marked = await pinning(ctx, id, () => ctx.server.service.mark(id, { kind: "file", path: PATH, fingerprint, value: "all", previous: [] }, from(PHONE, "mark-1")));
+    expect(marked).toEqual({ ok: true, data: { kind: "file", path: PATH, fingerprint, value: "all" } });
+
+    const [file, ...others] = decisions(ctx, id);
+    expect(others).toEqual([]);
+    expect(commits(ctx).tip_sha).not.toBe(read.tip_sha);
+    expect(made(file!)).toEqual({ client: PHONE, operation: "mark-1", token: fingerprint, item_revision: null, content_hash: fingerprint, ...commits(ctx), restores: null });
+    expect(file!.record).toMatchObject({ kind: "file", path: PATH, via: "file", value: "all", comparison: comparison(commits(ctx)) });
+    expect(provenance(ctx, id, "file", PATH)?.read).toEqual({ comparison: comparison(commits(ctx)), revision: null, hash: fingerprint, token: fingerprint });
+  });
+
+  it("stores what is on screen for a reopening, and keeps what the withdrawn approval was bound to in the JSON", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1"));
+    const approved = { at: commits(ctx), ...revisionOf(ctx, id, ITEM), record: decisions(ctx, id)[0]!.record };
+    // The branch moves and the item is reworded, so the version reopened is not the one approved.
+    const root = `/v1/agent/reviews/${id}`;
+    const { files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=${ITEM}`));
+    await good(agent<CommitResult>(ctx, "POST", `${root}/commit`, { thread: null, files: { ...files, [`items/${ITEM}/item.json`]: itemJson({ ...SHOWN, summary: "Reworded since." }) } }));
+    await moveTip(ctx, id);
+    const now = { at: commits(ctx), ...revisionOf(ctx, id, ITEM) };
+    expect([now.at.tip_sha === approved.at.tip_sha, now.item_revision, now.content_hash === approved.content_hash]).toEqual([false, 2, false]);
+
+    const { shown, token } = await pinning(ctx, id, () => press(ctx, id, { kind: "unapprove", item: ITEM }, from(TABLET, "reopen-1")));
+    expect(shown.items.find((i) => i.id === ITEM)?.approval.state).toBe("none");
+    const reopening = decisions(ctx, id).at(-1)!;
+    expect([reopening.scope, reopening.subject]).toEqual(["item", ITEM]);
+    expect(made(reopening)).toEqual({ client: TABLET, operation: "reopen-1", token, item_revision: 2, content_hash: now.content_hash, ...now.at, restores: null });
+    expect(said(reopening.record)).toEqual({ kind: "item", item: ITEM, revision: 1, bindings: approved.record.bindings, approved: false, comparison: comparison(approved.at) });
+    expect(provenance(ctx, id, "item", ITEM)).toEqual({
+      read: { comparison: comparison(now.at), revision: 2, hash: now.content_hash, token },
+      origin: from(TABLET, "reopen-1"),
+      restores: null,
+    });
+    // Both the version reopened and the one that had been approved are kept.
+    expect(pinned(ctx, id)).toEqual(expect.arrayContaining([approved.at.base_sha, approved.at.tip_sha, now.at.tip_sha]));
+  });
+
+  it("stores the fix token with the item's hash and with each file's fingerprint when an accepted fix restores the approval", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const service = ctx.server.service;
+    const root = `/v1/ui/reviews/${id}`;
+    await press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1"));
+    // The user asks for a change, a writer makes it in one commit and says so, and its turn ends.
+    const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", `${root}/chains`, { about: { kind: "item", item: ITEM }, text: "Make borders lighter" }));
+    await act(ctx, id, { kind: "send_round", operation: crypto.randomUUID(), batchToken: (await view(ctx, id)).batchToken });
+    await service.idle();
+    ctx.bridge.finish(ctx.bridge.started.at(-1)!.thread, false, '{"groups":[["1.1"]],"conflicts":[]}');
+    await service.pollAsks();
+    await service.idle();
+    const writer = ctx.bridge.started.at(-1)!.thread;
+    ctx.repo.write("src/added.ts", 'export const borderColor = "#ccc";\n');
+    ctx.repo.commit(`Lighten borders\n\nReview-Comment: ${id}/${chain}`);
+    await good(agent(ctx, "POST", `/v1/agent/reviews/${id}/reply`, { thread: writer, chain, text: "Lightened borders.", outcome: "changed" }));
+    ctx.bridge.finish(writer);
+    for (let i = 0; i < 4; i++) {
+      await service.pollRounds();
+      await service.pollAsks();
+      await service.idle();
+    }
+    await refresh(ctx, id);
+    const before = decisions(ctx, id).length;
+    const preview = await good(ui<FixPreview>(ctx, "POST", `${root}/fix-preview`, { chain }));
+    expect(preview.restore.kind).toBe("restore");
+    const fingerprint = await fingerprintOf(ctx, id);
+
+    const accepted = await pinning(ctx, id, () => service.act(id, { kind: "approve_chain", chain, fix: preview.token }, from(TABLET, "accept-1")));
+    expect(accepted.ok && accepted.data.items.find((i) => i.id === ITEM)?.approval.state).toBe("approved");
+    const [item, file, ...others] = decisions(ctx, id).slice(before);
+    expect(others).toEqual([]);
+    const sent = { client: TABLET, operation: "accept-1", token: preview.token, ...commits(ctx), restores: null };
+    expect([item!.scope, item!.record.approved, item!.record.comparison]).toEqual(["item", true, comparison(commits(ctx))]);
+    expect(made(item!)).toEqual({ ...sent, ...revisionOf(ctx, id, ITEM) });
+    expect([file!.scope, file!.subject, file!.record.via]).toEqual(["file", PATH, ITEM]);
+    expect(made(file!)).toEqual({ ...sent, item_revision: 1, content_hash: fingerprint });
+  });
+
+  it("stores what is on screen and the dependency's token for each item reopened after a dependency changed", async () => {
+    const ctx = await setup();
+    const consumers = ["one", "two"];
+    for (const name of consumers) ctx.repo.write(`pages/${name}.tsx`, 'import { b } from "../src/app.js";\nexport const value = b * 2;\n');
+    ctx.repo.commit("Two consumers");
+    const id = await reviewed(ctx, Object.fromEntries(consumers.map((name) => [name, { title: name, files: [`pages/${name}.tsx`] }])));
+    for (const name of consumers) await press(ctx, id, { kind: "approve", item: name as ItemId });
+    const approved = commits(ctx);
+    ctx.repo.write(PATH, "export const a = 1;\nexport const b = 47;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.commit("b is 47 now");
+    const changed = await refresh(ctx, id);
+    const impact = changed.impacts![0]!;
+    expect(impact.groups.flatMap((g) => g.items.map((i) => i.id))).toEqual(consumers);
+    const before = decisions(ctx, id);
+
+    expect(await pinning(ctx, id, () => ctx.server.service.reassess(id, impact.token, ["two" as ItemId], from(PHONE, "reassess-1")))).toEqual({ ok: true, data: null });
+    const [reopening, ...others] = decisions(ctx, id).slice(before.length);
+    expect(others).toEqual([]);
+    expect(made(reopening!)).toEqual({ client: PHONE, operation: "reassess-1", token: impact.token, ...revisionOf(ctx, id, "two"), ...commits(ctx), restores: null });
+    const withdrawn = before.find((d) => d.subject === "two")!.record;
+    expect(said(reopening!.record)).toEqual({ kind: "item", item: "two", revision: 1, bindings: withdrawn.bindings, approved: false, comparison: comparison(approved) });
+    expect(commits(ctx).tip_sha).not.toBe(approved.tip_sha);
+    expect((await view(ctx, id)).items.map((i) => [i.id, i.approval.state])).toEqual([["one", "approved"], ["two", "none"]]);
+  });
+
+  it("refuses a dependency's token once an item it names has a new revision or the base moved, so no reopening says the user read what they didn't", async () => {
+    const ctx = await setup();
+    ctx.repo.write("pages/one.tsx", 'import { b } from "../src/app.js";\nexport const value = b * 2;\n');
+    ctx.repo.commit("A consumer");
+    const consumer = { title: "one", files: ["pages/one.tsx"] };
+    const id = await reviewed(ctx, { one: consumer });
+    await press(ctx, id, { kind: "approve", item: "one" as ItemId });
+    ctx.repo.write(PATH, "export const a = 1;\nexport const b = 47;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.commit("b is 47 now");
+    const token = async () => (await refresh(ctx, id)).impacts![0]!.token;
+    const first = await token();
+    expect(await token()).toBe(first);
+    const before = decisions(ctx, id);
+    const refused = async (old: string) => {
+      const answer = await ctx.server.service.reassess(id, old, ["one" as ItemId]);
+      expect(answer).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+      expect(decisions(ctx, id)).toEqual(before);
+    };
+
+    // In another chapter the item is a new revision whose approval stands, so the dependency still lists it, with the same title and files.
+    const root = `/v1/agent/reviews/${id}`;
+    const { files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=one`));
+    await good(agent<CommitResult>(ctx, "POST", `${root}/commit`, { thread: null, files: { ...files, "items/one/item.json": itemJson({ ...consumer, chapter: 2 }) } }));
+    await refused(first);
+    const second = await token();
+    commitFiles(ctx.repo, "main", ctx.repo.sha("main"), { "docs/later.md": "# Later\n" });
+    await refused(second);
+
+    const last = await token();
+    expect(new Set([first, second, last]).size).toBe(3);
+    expect(await ctx.server.service.reassess(id, last, ["one" as ItemId])).toEqual({ ok: true, data: null });
+    const now = { base_sha: ctx.repo.sha("main"), tip_sha: ctx.repo.sha("feature") };
+    expect(made(decisions(ctx, id).at(-1)!)).toMatchObject({ token: last, ...revisionOf(ctx, id, "one"), ...now });
+    expect(revisionOf(ctx, id, "one").item_revision).toBe(2);
+  });
+
+  it("leaves the client and the operation empty when the caller sent no origin, and the operation alone when the origin has none", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const fingerprint = await fingerprintOf(ctx, id);
+    // Straight to the service, as a caller that says nothing of where the write came from. Every listener says it.
+    const { token } = await press(ctx, id, { kind: "approve", item: ITEM });
+    const marked = await ctx.server.service.mark(id, { kind: "file", path: "src/added.ts", fingerprint: await fingerprintOf(ctx, id, "src/added.ts"), value: "all", previous: [] });
+    expect(marked.ok).toBe(true);
+    const [item, file, mark] = decisions(ctx, id);
+    expect(made(item!)).toEqual({ client: null, operation: null, token, ...revisionOf(ctx, id, ITEM), ...commits(ctx), restores: null });
+    expect(made(file!)).toEqual({ client: null, operation: null, token, item_revision: 1, content_hash: fingerprint, ...commits(ctx), restores: null });
+    expect(made(mark!)).toMatchObject({ client: null, operation: null, item_revision: null, ...commits(ctx) });
+    expect(provenance(ctx, id, "item", ITEM)).toMatchObject({ origin: null, read: { token, revision: 1 } });
+
+    await press(ctx, id, { kind: "unapprove", item: ITEM }, from(DESKTOP, null));
+    expect(made(decisions(ctx, id).at(-1)!)).toMatchObject({ client: "desktop", operation: null, item_revision: 1, ...commits(ctx) });
+    expect(provenance(ctx, id, "item", ITEM)?.origin).toEqual({ client: "desktop", operation: null });
+  });
+});
+
+describe("a decision that came over the window's own routes", () => {
+  /** A write to a UI route, with the operation ID the client gave it. */
+  const write = async (ctx: Ctx, path: string, body: unknown, operation?: string): Promise<void> => {
+    const res = await fetch(`${ctx.url}${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ctx.server.uiToken}`, "content-type": "application/json", ...(operation !== undefined && { [OPERATION_HEADER]: operation }) },
+      body: JSON.stringify(body),
+    });
+    const result = (await res.json()) as { ok: boolean; error?: { message: string } };
+    if (!result.ok) throw new Error(result.error?.message);
+  };
+
+  it("names the desktop, and the operation when the request carried an ID", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const token = (await itemView(ctx, id, ITEM)).decisionToken!;
+    await write(ctx, `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: ITEM, expected: token });
+    for (const row of decisions(ctx, id)) expect(made(row)).toMatchObject({ client: "desktop", operation: null });
+    expect(provenance(ctx, id, "item", ITEM)?.origin).toEqual({ client: "desktop", operation: null });
+
+    const operation = "decision-records-0001";
+    await write(ctx, `/v1/ui/reviews/${id}/workspace`, { kind: "file", path: "src/added.ts", fingerprint: await fingerprintOf(ctx, id, "src/added.ts"), value: "all", previous: [] }, operation);
+    expect(made(decisions(ctx, id).at(-1)!)).toMatchObject({ client: "desktop", operation });
+    expect(provenance(ctx, id, "file", "src/added.ts")?.origin).toEqual({ client: "desktop", operation });
+  });
+});
+
+describe("reopening an approval that has no decision", () => {
+  const imported = async (ctx: Ctx) =>
+    (await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
+      path: ctx.repo.root, title: "Feature Review Guide", base: "main", tip: "feature", describedAt: ctx.repo.sha("feature"),
+      files: { "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], [ITEM, "rename-helper"]), [`items/${ITEM}/item.json`]: itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
+      verdicts: [{ item: ITEM, state: "approved", note: "" }],
+    }))).review.id;
+
+  it("stores one for an approval that came with an imported guide, bound to what is on screen, and the item can be approved again", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx);
+    expect((await itemView(ctx, id, ITEM)).approval.state).toBe("approved");
+    expect(decisions(ctx, id)).toEqual([]);
+
+    const { shown, token } = await press(ctx, id, { kind: "unapprove", item: ITEM }, from(PHONE, "reopen-1"));
+    const reopened = shown.items.find((i) => i.id === ITEM)!;
+    expect([reopened.approval.state, reopened.decisionToken === token]).toEqual(["none", false]);
+    const [reopening, ...others] = decisions(ctx, id);
+    expect(others).toEqual([]);
+    expect(said(reopening!.record)).toEqual({ kind: "item", item: ITEM, revision: 1, bindings: [], approved: false, comparison: comparison(commits(ctx)) });
+    expect(made(reopening!)).toEqual({ client: PHONE, operation: "reopen-1", token, ...revisionOf(ctx, id, ITEM), ...commits(ctx), restores: null });
+    expect(pinned(ctx, id)).toEqual(expect.arrayContaining([commits(ctx).base_sha, commits(ctx).tip_sha]));
+
+    const again = await press(ctx, id, { kind: "approve", item: ITEM });
+    expect(again.shown.items.find((i) => i.id === ITEM)?.approval.state).toBe("approved");
+    expect(decisions(ctx, id).map((d) => d.record.approved)).toEqual([false, true]);
+  });
+
+  it("stores none for an item that had no approval to withdraw", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx);
+    const { shown } = await press(ctx, id, { kind: "unapprove", item: "rename-helper" as ItemId }, from(PHONE, "reopen-1"));
+    expect(shown.items.map((i) => [i.id, i.approval.state])).toEqual([[ITEM, "approved"], ["rename-helper", "none"]]);
+    expect(decisions(ctx, id)).toEqual([]);
+  });
+});
+
+describe("the quick undo of an approval", () => {
+  const approveAndGoOn = async (ctx: Ctx, id: ReviewId, origin?: Origin) => (await press(ctx, id, { kind: "approve", item: ITEM, advance: true }, origin)).shown.justApproved!;
+  async function undo(ctx: Ctx, id: ReviewId, approved: NonNullable<ReviewView["justApproved"]>, origin?: Origin): Promise<ReviewView> {
+    const result = await ctx.server.service.act(id, { kind: "unapprove", ...approved, restore: true }, origin);
+    if (!result.ok) throw new Error(result.error.message);
+    return result.data;
+  }
+
+  it("stores a withdrawal of what the first approval was made on, with the undo's token and sender", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const fingerprint = await fingerprintOf(ctx, id);
+    const approved = await approveAndGoOn(ctx, id, from(PHONE, "approve-1"));
+    const [approval] = decisions(ctx, id);
+    expect(approved.expected).not.toBe(approval!.token);
+
+    const after = await pinning(ctx, id, () => undo(ctx, id, approved, from(TABLET, "undo-1")));
+    expect(after.items.find((i) => i.id === ITEM)?.approval.state).toBe("none");
+    const [item, file, ...others] = decisions(ctx, id).slice(2);
+    expect(others).toEqual([]);
+    const sent = { client: TABLET, operation: "undo-1", token: approved.expected, ...commits(ctx), restores: null };
+    expect(said(item!.record)).toEqual({ ...said(approval!.record), approved: false });
+    expect(made(item!)).toEqual({ ...sent, ...revisionOf(ctx, id, ITEM) });
+    expect([file!.subject, file!.record.value, file!.record.anchors]).toEqual([PATH, [], []]);
+    expect(made(file!)).toEqual({ ...sent, item_revision: 1, content_hash: fingerprint });
+  });
+
+  it("puts an earlier approval of an older version back with what was read for it, the place it had and the undo's sender", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1"));
+    const [first, firstFile] = decisions(ctx, id);
+    const older = commits(ctx);
+    // The file grows away from the line the item shows, so the approval marks that line again in a newer version of the file.
+    ctx.repo.write(PATH, "export const a = 1;\nexport const b = 20;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n");
+    ctx.repo.commit("A fifth constant");
+    await refresh(ctx, id);
+    const approved = await approveAndGoOn(ctx, id, from(PHONE, "approve-2"));
+    const [second, secondFile] = decisions(ctx, id).slice(2);
+    expect([second!.tip_sha, secondFile!.content_hash === firstFile!.content_hash]).toEqual([commits(ctx).tip_sha, false]);
+
+    await undo(ctx, id, approved, from(TABLET, "undo-1"));
+    const [item, file, ...others] = decisions(ctx, id).slice(4);
+    expect(others).toEqual([]);
+    expect(said(item!.record)).toEqual(said(first!.record));
+    expect(made(item!)).toEqual({ ...made(first!), client: TABLET, operation: "undo-1", restores: first!.seq });
+    expect([item!.tip_sha, item!.token, item!.record.comparison]).toEqual([older.tip_sha, first!.token, comparison(older)]);
+    expect(said(file!.record)).toEqual(said(firstFile!.record));
+    expect(made(file!)).toEqual({ ...made(firstFile!), client: TABLET, operation: "undo-1", restores: firstFile!.seq });
+    expect(provenance(ctx, id, "item", ITEM)).toEqual({
+      read: { comparison: comparison(older), revision: 1, hash: first!.content_hash, token: first!.token },
+      origin: from(TABLET, "undo-1"),
+      restores: first!.seq,
+    });
+    expect(older.tip_sha).not.toBe(commits(ctx).tip_sha);
+  });
+
+  it("puts a decision from before the upgrade back with nothing said of what was read, the place it had and the undo's sender", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await press(ctx, id, { kind: "approve", item: ITEM }, from(PHONE, "approve-1"));
+    asBeforeUpgrade(ctx);
+    const [first, firstFile] = decisions(ctx, id);
+    const approved = await approveAndGoOn(ctx, id, from(PHONE, "approve-2"));
+
+    const after = await undo(ctx, id, approved, from(TABLET, "undo-1"));
+    expect(after.items.find((i) => i.id === ITEM)?.approval.state).toBe("approved");
+    const [item, file, ...others] = decisions(ctx, id).slice(4);
+    expect(others).toEqual([]);
+    expect(said(item!.record)).toEqual(said(first!.record));
+    expect(made(item!)).toEqual({ ...UNREAD, client: TABLET, operation: "undo-1", restores: first!.seq });
+    expect(said(file!.record)).toEqual(said(firstFile!.record));
+    expect(made(file!)).toEqual({ ...UNREAD, client: TABLET, operation: "undo-1", restores: firstFile!.seq });
+    expect(provenance(ctx, id, "item", ITEM)).toEqual({ read: null, origin: from(TABLET, "undo-1"), restores: first!.seq });
+  });
+
+  it("puts back the mark the user had made on a file the approval changed, as it was read", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const fingerprint = await fingerprintOf(ctx, id);
+    // The user marks the new `d`. The approval then adds the line the item shows, which makes the file whole.
+    const marked = await ctx.server.service.mark(id, { kind: "file", path: PATH, fingerprint, block: 1, previous: [], value: [1] }, from(PHONE, "mark-1"));
+    expect(marked.ok).toBe(true);
+    const [mark] = decisions(ctx, id);
+    const approved = await approveAndGoOn(ctx, id, from(PHONE, "approve-1"));
+    expect(decisions(ctx, id).slice(1).map((d) => [d.scope, d.record.value])).toEqual([["item", undefined], ["file", "all"]]);
+
+    await undo(ctx, id, approved, from(TABLET, "undo-1"));
+    const [item, file, ...others] = decisions(ctx, id).slice(3);
+    expect(others).toEqual([]);
+    expect([item!.record.approved, item!.restores, item!.token]).toEqual([false, null, approved.expected]);
+    expect(said(file!.record)).toEqual(said(mark!.record));
+    expect(file!.record).toMatchObject({ via: "block", value: [1] });
+    expect(made(file!)).toEqual({ client: TABLET, operation: "undo-1", token: fingerprint, item_revision: null, content_hash: fingerprint, ...commits(ctx), restores: mark!.seq });
+    expect((await view(ctx, id)).files.find((f) => f.path === PATH)?.coverage).toMatchObject({ selection: [1], approved: false });
+  });
+});
+
+describe("a decision stored before the upgrade", () => {
+  it("says nothing of what was read or who sent it, and is approved over, undone to and reopened as any other", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    asBeforeUpgrade(ctx);
+    const [old] = decisions(ctx, id);
+    expect(provenance(ctx, id, "item", ITEM)).toEqual({ read: null, origin: null, restores: null });
+    expect(provenance(ctx, id, "file", PATH)).toEqual({ read: null, origin: null, restores: null });
+    expect((await itemView(ctx, id, ITEM)).approval.state).toBe("approved");
+
+    // Approved over: the new decision says what was read.
+    const approved = (await press(ctx, id, { kind: "approve", item: ITEM, advance: true }, from(PHONE, "approve-2"))).shown;
+    expect(approved.items.find((i) => i.id === ITEM)?.approval.state).toBe("approved");
+    expect(provenance(ctx, id, "item", ITEM)?.read?.comparison).toEqual(comparison(commits(ctx)));
+    // Undone to: the old approval holds again.
+    const undone = await ctx.server.service.act(id, { kind: "unapprove", ...approved.justApproved!, restore: true }, from(PHONE, "undo-1"));
+    expect(undone.ok && undone.data.items.find((i) => i.id === ITEM)?.approval.state).toBe("approved");
+    expect(provenance(ctx, id, "item", ITEM)).toEqual({ read: null, origin: from(PHONE, "undo-1"), restores: old!.seq });
+    // Reopened: the row says what is on screen and keeps what the old approval was bound to.
+    const { shown, token } = await press(ctx, id, { kind: "unapprove", item: ITEM }, from(PHONE, "reopen-1"));
+    expect(shown.items.find((i) => i.id === ITEM)?.approval.state).toBe("none");
+    const reopening = decisions(ctx, id).at(-1)!;
+    expect(made(reopening)).toEqual({ client: PHONE, operation: "reopen-1", token, ...revisionOf(ctx, id, ITEM), ...commits(ctx), restores: null });
+    expect(said(reopening.record)).toEqual({ ...said(old!.record), approved: false, scope: undefined, confirmed: undefined });
+  });
+});
+
+describe("the commits a decision needs", () => {
+  it("are listed with it or not at all: a reopening that fails part-way leaves neither its row nor the newer commit, and the approval stands", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    const approved = commits(ctx);
+    await moveTip(ctx, id);
+    const now = commits(ctx);
+    const before = { decisions: decisions(ctx, id), pinned: pinned(ctx, id) };
+    expect(before.pinned).not.toContain(now.tip_sha);
+    // The database refuses the newer tip, which is the last thing the reopening's transaction lists.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    onTestFinished(() => db.close());
+    db.exec(`CREATE TRIGGER refuse_tip BEFORE INSERT ON review_pin WHEN NEW.sha = '${now.tip_sha}' BEGIN SELECT RAISE(ABORT, 'no room for this commit'); END`);
+    const token = (await itemView(ctx, id, ITEM)).decisionToken!;
+    await expect(ctx.server.service.act(id, { kind: "unapprove", item: ITEM, expected: token })).rejects.toThrow("no room for this commit");
+    expect(decisions(ctx, id)).toEqual(before.decisions);
+    expect(pinned(ctx, id)).toEqual(before.pinned);
+    expect((await itemView(ctx, id, ITEM)).approval.state).toBe("approved");
+
+    db.exec("DROP TRIGGER refuse_tip");
+    await press(ctx, id, { kind: "unapprove", item: ITEM });
+    expect(decisions(ctx, id)).toHaveLength(before.decisions.length + 1);
+    expect(pinned(ctx, id)).toEqual(expect.arrayContaining([approved.base_sha, approved.tip_sha, now.tip_sha]));
+  });
+
+  it("are those of what it is bound to and of what was read, listed in the transaction that stores it", () => {
+    const review = "r_8ch32s" as ReviewId;
+    const db = new DatabaseSync(":memory:");
+    onTestFinished(() => db.close());
+    db.exec(`CREATE TABLE review(id TEXT PRIMARY KEY); INSERT INTO review VALUES ('${review}');${DECISION_SCHEMA}`);
+    RECORD_SCHEMA(db);
+    const history = new DecisionHistory(db);
+    const sha = (digit: string) => digit.repeat(40);
+    const bound = { kind: "ok", baseSha: sha("a"), mergeBase: sha("b"), tipSha: sha("c") } as const;
+    const read = { comparison: { kind: "ok", baseSha: sha("d"), mergeBase: sha("b"), tipSha: sha("e") }, revision: 2, hash: "h", token: "t" } as const;
+    const reopen = () => history.record(review, bound, "then", { kind: "item", item: ITEM, revision: 1, bindings: [], approved: false }, { read, origin: undefined });
+    const stored = () => [db.prepare("SELECT count(*) AS n FROM review_decision").get()?.n, db.prepare("SELECT sha, state FROM review_pin ORDER BY sha").all()];
+
+    db.exec("BEGIN");
+    reopen();
+    expect(stored()).toEqual([1, ["a", "b", "c", "d", "e"].map((digit) => ({ sha: sha(digit), state: "wanted" }))]);
+    db.exec("ROLLBACK");
+    expect(stored()).toEqual([0, []]);
+    reopen();
+    expect(stored()).toEqual([1, ["a", "b", "c", "d", "e"].map((digit) => ({ sha: sha(digit), state: "wanted" }))]);
+  });
+});

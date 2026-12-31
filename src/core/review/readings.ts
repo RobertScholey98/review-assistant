@@ -4,7 +4,7 @@ import { resolve, sep } from "node:path";
 import { type Coverage, decisionToken } from "../coverage";
 import { importIndex } from "../history/definitions";
 import type { ImportIndex } from "../history/types";
-import { digest, metadataFor } from "../decisions/ranges";
+import { digest, identityAt, metadataFor } from "../decisions/ranges";
 import { fingerprint } from "../git";
 import { scopeOf as approvalScope,scopeChange } from "../decisions/scope";
 import { approvalOf, freshnessOf, touchedItems, isOpen, itemStatus, readingPath, syncWork, threadPhase } from "../machines";
@@ -437,7 +437,7 @@ export class ReviewReadings {
           if (blob) {
             const text = await this.#ctx.git.text(repo, blob);
             if (text === null) return fail("invalid_action", "This reference is binary, unreadable or larger than 1 MB.");
-            return ok({ path, from: review.base, to: review.tip, text: null, plain: { text, revision: live.git.tipSha } });
+            return ok({ path, from: review.base, to: review.tip, text: null, plain: { text, revision: live.git.tipSha, fingerprint: identityAt(path, live) }, comparison: live.git });
           }
           return fail("not_found", `the review's diff doesn't change ${path}`);
         }
@@ -455,6 +455,7 @@ export class ReviewReadings {
           : null;
         return ok({
           path: change.path, text, from: review.base, to: review.tip, revision: live.git.tipSha, fingerprint: proof.version,
+          comparison: live.git,
           ...(objects && { objects: { before: objects[0], after: objects[1] } }),
           metadata: metadataFor(change),
           annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval])), new Map(listings.map(l => [l.id, l.decisionToken]))),
@@ -470,7 +471,8 @@ export class ReviewReadings {
       const from = await this.#ctx.git.mergeBase(repo, live.git.tipSha, sha);
       if (from === null) return fail("git_unavailable", `${work.branch} and ${review.tip} share no history`);
       const text = change.binary ? null : await this.#ctx.git.diff(repo, from, sha, change.path, change.from, full);
-      return ok({ path: change.path, text, from: review.tip, to: work.branch });
+      // No fingerprint: the window offers approval where it finds one, and no decision is made on a writer's branch.
+      return ok({ path: change.path, text, from: review.tip, to: work.branch, comparison: { kind: "ok", baseSha: live.git.tipSha, mergeBase: from, tipSha: sha } });
     } catch (e) {
       return fail("git_unavailable", reason(e));
     }

@@ -59,7 +59,8 @@ async function approved(files: Files, items: Readonly<Record<string, readonly st
   const approve = async () => {
     const live = await read();
     for (const [item, paths] of Object.entries(items)) {
-      store.decisions.record(review, live.git, "then", { kind: "item", item: item as ItemId, revision: 1, approved: true, bindings: paths.map((path) => ({ path, fingerprint: "x", anchors: [] })) });
+      store.decisions.record(review, live.git, "then", { kind: "item", item: item as ItemId, revision: 1, approved: true, bindings: paths.map((path) => ({ path, fingerprint: "x", anchors: [] })) },
+        { read: { comparison: live.git, revision: 1, hash: item, token: item }, origin: undefined });
     }
   };
   const approval = { state: "approved" } as Approval;

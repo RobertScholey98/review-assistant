@@ -1,6 +1,7 @@
 import type { AgentRuntime } from "../agentRuntime";
 import { Git } from "../git";
 import { unaskedWorktree, UNASKED_CLASS } from "../machines";
+import { ReviewPins } from "./pins";
 import { Store, type ProjectRow } from "../store";
 import { fail, type Result, type ReviewId, type ReviewSummary, type Shown, type ShownThread, type UnaskedClass, type UnaskedThread } from "../types";
 
@@ -59,6 +60,7 @@ export class ReviewContext {
   readonly recovery:NonNullable<ReviewsOptions["recovery"]>;
   readonly store: Store;
   readonly git: Git;
+  readonly pins: ReviewPins;
   readonly now: () => Date;
   readonly log: (line: string) => void;
   #closed = false;
@@ -71,6 +73,7 @@ export class ReviewContext {
     this.recovery=options.recovery??{};
     this.store = new Store(options.dbPath, options.sharedCase);
     this.git = options.git ?? new Git();
+    this.pins = new ReviewPins(this);
     try {
       this.advisory = options.advisory?.(this);
     } catch (e) {

@@ -642,13 +642,15 @@ export type FileDiff = {
   /** Committed tree entries for a non-text comparison. A missing side is an addition or deletion. */
   readonly objects?: { readonly before: FileObject | null; readonly after: FileObject | null };
   readonly metadata?: readonly string[];
-  /** An unchanged source from this revision. There is no approval or editing authority. */
-  readonly plain?: { text: string; revision: string };
+  /** An unchanged source from this revision. There is no approval or editing authority. `fingerprint` names its content, and no decision is made with it. */
+  readonly plain?: { text: string; revision: string; fingerprint: string };
   readonly annotations?: readonly ChangeAnnotation[];
   readonly changedSinceApproval?: boolean;
   readonly focusBlock?: number;
   /** Identity of the complete comparison, for private file and block decisions. */
   readonly fingerprint?: string;
+  /** The commits this answer was made from. A thread's diff runs from the review's tip to the commit of the thread's branch. */
+  readonly comparison?: Extract<GitState, { kind: "ok" }>;
   readonly path: string;
   /** A unified diff, or null when the file is binary or only renamed. */
   readonly text: string | null;

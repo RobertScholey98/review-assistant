@@ -11,6 +11,7 @@ import type { Chains } from "../chains";
 import type { ReplyOutcome } from "../coordination/types";
 import { scopeChange,scopeOf as approvedScope } from "../decisions/scope";
 import { digest } from "../decisions/ranges";
+import { commitsOf } from "../storage/pinRows";
 import { WORDS_MAX } from "../conversation";
 import { fingerprint } from "../git";
 import { callRefusal, commitStamp, contextTurn, readingPath, type AgentCommand } from "../machines";
@@ -488,13 +489,15 @@ export class ReviewPublication {
       if (!await this.#reads.stillCurrent(current.review, current.project, fresh, true)) return fail("invalid_action", staleDraft(id));
       // Bracket the Git read. A queued run can take over without a session poll.
       if (!await this.#host.active(grant)) return fail("invalid_action", denied);
-      return this.#ctx.store.transaction(() => {
+      const comparison = fresh.git;
+      const done = this.#ctx.store.transaction(() => {
         if (!currentBasis(this.#ctx.store, id, fresh, input.basis)) return fail("invalid_action", staleDraft(id));
         const refusal = publicationRefusal(this.#ctx.store, id, input.thread, grant, command, fresh.git);
         if (refusal) return fail("invalid_action", refusal);
         const missing = this.#missingImages(copy);
         if (missing.length) return { ok: false, error: { code: "validation_failed", message: "Upload missing images.", issues: missing } } as const;
         if (!write) return ok(result);
+        this.#ctx.store.pins.want(id, commitsOf(comparison));
         if (chapters) this.#ctx.store.replaceChapters(id, copy.chapters);
         if (path) this.#ctx.store.setPath(id, nextPath);
         if (pr && copy.pr !== null) {
@@ -531,9 +534,14 @@ export class ReviewPublication {
         const selected = [...new Set([...input.basis.selected, ...created])];
         return ok({ ...result, basis: publicationBasis(this.#ctx.store, id, fresh, selected) });
       });
+      if (done.ok && write) {
+        // Before the pins, so that no reading made across the write is shown while git works.
+        this.#ctx.changed(id);
+        await this.#ctx.pins.hold(id);
+      }
+      return done;
     });
     if (!saved.ok || !write) return saved;
-    this.#ctx.changed(id);
     // The author of a sync round learns what is left, so it knows when to stop. The tip's reading from before the write still holds.
     if (owes?.sync !== true) return saved;
     return ok({ ...saved.data, sync: await this.#reads.syncWork(id, project, live, this.#reads.items(id)) });
@@ -620,6 +628,8 @@ export class ReviewPublication {
     // destination branch for an explicitly supplied historical revision.
     const commit = await this.#ctx.git.resolve(repo, input.describedAt ?? input.tip).catch(() => null);
     const blobsAt = commit ? await this.#ctx.git.blobs(repo, commit).catch(() => null) : null;
+    // The commits to pin, read here because nothing may wait once the images are checked below.
+    const compared = await this.#ctx.git.state(repo, input.base, input.tip).catch(() => null);
     const warnings = [...copy.warnings];
     const unverified = new Set<ItemId>();
     const quoted = copy.items.filter(i => i.content.excerpts.length);
@@ -657,6 +667,7 @@ export class ReviewPublication {
     const at = review.createdAt;
     this.#ctx.store.transaction(() => {
       this.#ctx.store.insertReview(review);
+      this.#ctx.store.pins.want(review.id, [...(compared?.kind === "ok" ? commitsOf(compared) : []), ...(commit ? [commit] : [])]);
       this.#ctx.store.replaceChapters(review.id, copy.chapters);
       this.#ctx.store.setPath(review.id, path);
       if (copy.pr !== null) this.#ctx.store.setPr(review.id, copy.pr);
@@ -685,6 +696,7 @@ export class ReviewPublication {
       for (const note of notes) this.#ctx.store.insertChain(review.id, { kind: "item", item: note.item }, { kind: note.kind, text: note.text }, at);
     });
     this.#ctx.changed(review.id);
+    await this.#ctx.inTurn(review.id, () => this.#ctx.pins.hold(review.id));
     return ok({ review, items: copy.items.length, approved, requests: notes.filter((n) => n.kind === "request").length, comments: notes.filter((n) => n.kind === "comment").length, warnings });
   }
 }

@@ -347,6 +347,7 @@ export class Reviews {
       service.#asks.reopen();
       service.#learn.reopen();
       service.#ctx.track(service.#source.sweep().catch((e: unknown) => ctx.log(`old source copies weren't cleared: ${reason(e)}`)), true);
+      service.#ctx.track(service.#ctx.pins.sweep(), true);
       return service;
     } catch (e) {
       // The caller never gets the service, so nothing else could close the store. Its own failure is the one to tell of.
@@ -387,7 +388,7 @@ export class Reviews {
       }
     };
     attempt(() => this.#ctx.close());
-    const parts = [() => this.#verification.close(), () => this.#projects.close(), () => this.#source.close(), () => this.#planning.close()].map((part) => attempt<Promise<unknown>>(part));
+    const parts = [() => this.#verification.close(), () => this.#projects.close(), () => this.#source.close(), () => this.#planning.close(), () => this.#ctx.pins.close()].map((part) => attempt<Promise<unknown>>(part));
     attempt(() => this.#ctx.store.close());
     return Promise.allSettled(parts).then((settled) => {
       for (const part of settled) if (part.status === "rejected") failures.push(part.reason);
@@ -665,8 +666,8 @@ export class Reviews {
     return this.#history.revert(id, input);
   }
 
-  reassess(id: ReviewId, token: string, reopen: readonly ItemId[]): Promise<Result<null>> {
-    return this.#history.reassess(id, token, reopen);
+  reassess(id: ReviewId, token: string, reopen: readonly ItemId[], origin?: Origin): Promise<Result<null>> {
+    return this.#history.reassess(id, token, reopen, origin);
   }
 
   source(id: ReviewId, path: string, expected: string): Promise<Result<Source>> {

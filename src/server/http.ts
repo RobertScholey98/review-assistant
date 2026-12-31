@@ -603,9 +603,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const parsed = parseBody(z.strictObject({ path: sourcePath, commit: historyRevision, token: sourceVersion }), body);
         return parsed.ok ? service.revert(id, parsed.data) : parsed;
       }),
-      reassess: withReview(async (id, { body }) => {
+      reassess: withReview(async (id, { body, origin }) => {
         const parsed = parseBody(z.strictObject({ token: sourceVersion, reopen: z.array(itemId).max(20000) }), body);
-        return parsed.ok ? service.reassess(id, parsed.data.token, parsed.data.reopen) : parsed;
+        return parsed.ok ? service.reassess(id, parsed.data.token, parsed.data.reopen, origin) : parsed;
       }),
       imports: withReview(async (id, { body }) => {
         const parsed = parseBody(z.strictObject({ path: sourcePath, revision: historyRevision }), body);

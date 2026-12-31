@@ -94,13 +94,15 @@ export class WorkspaceMarks {
       const decision = this.#ctx.store.effect(origin, () => {
         const next = this.#coverage.decide(id, proof, mark, () =>
           this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
-        if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next);
+        if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next,
+          { read: { comparison, revision: null, hash: next.fingerprint, token: mark.fingerprint }, origin });
         return next;
       });
       this.#ctx.changed(id);
       // With no `previous` there is nothing to compare, so nothing is known to have moved.
       if (!decision && mark.previous === undefined) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
       if (!decision) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
+      await this.#ctx.pins.hold(id);
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
     });
   }

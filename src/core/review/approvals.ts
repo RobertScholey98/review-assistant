@@ -9,6 +9,7 @@ import type { ReviewContext } from "./context";
 import type { Live, ReviewReadings } from "./readings";
 import type { Origin } from "../sync/client";
 import { stale, whatMoved } from "../sync/stale";
+import type { Read } from "../decisions/history";
 
 type Host = {
   readonly asks: Pick<Asks, "clarification" | "status">;
@@ -42,7 +43,7 @@ export class ReviewApprovals {
     const comparison = live.git;
     const sequence = this.#ctx.store.decisions.sequence(id, "item", row.id);
     const token = decisionToken(live, row, sequence,this.#ctx.store.parts.decisionBasis(id,row.id)) ?? null;
-    if (action.expected !== token) {
+    if (action.expected === undefined || action.expected !== token) {
       this.#ctx.changed(id);
       const reason = action.expected === undefined ? null : whatMoved(action.expected, token);
       if (reason === null) return fail("invalid_action", "The item or its code changed. Review the current version before approving.");
@@ -86,12 +87,13 @@ export class ReviewApprovals {
       }
     }
     const at = this.#ctx.at();
+    const read: Read = { comparison, revision: row.revision, hash: row.hash, token: action.expected };
     const restore = action.advance
-      ? beforeApproval(this.#ctx.store, id, comparison, evidence.decision, evidence.files, questions, at) : null;
+      ? beforeApproval(this.#ctx.store, id, read, evidence.decision, evidence.files, questions, at) : null;
     this.#ctx.store.effect(origin, () => {
       this.#ctx.store.setVerdict(id, action.item, rev, at);
-      this.#ctx.store.decisions.record(id, comparison, at, { ...evidence.decision, ...(action.confirmed && { confirmed: action.confirmed }) });
-      for (const file of evidence.files) this.#ctx.store.decisions.record(id, comparison, at, file);
+      this.#ctx.store.decisions.record(id, comparison, at, { ...evidence.decision, ...(action.confirmed && { confirmed: action.confirmed }) }, { read, origin });
+      for (const file of evidence.files) this.#ctx.store.decisions.record(id, comparison, at, file, { read: { ...read, hash: file.fingerprint }, origin });
       for (const n of questions) this.#ctx.store.setChainApproved(id, n, at);
       // Approving says the user is done with the item, so its threads are done with too.
       for (const t of this.#ctx.store.threads(id)) {
@@ -102,6 +104,7 @@ export class ReviewApprovals {
     for (const [reviewId, previous] of this.#recentApprovals) if (previous.expires < Date.now()) this.#recentApprovals.delete(reviewId);
     if (undo) this.#recentApprovals.set(id, undo);
     this.#ctx.changed(id);
+    await this.#ctx.pins.hold(id);
     return ok(undo);
   }
 
@@ -111,7 +114,7 @@ export class ReviewApprovals {
     const row = this.#ctx.store.item(id, action.item);
     const sequence = this.#ctx.store.decisions.sequence(id, "item", action.item);
     const token = row && decisionToken(live, row, sequence,this.#ctx.store.parts.decisionBasis(id,row.id));
-    if (!row || !action.expected || action.expected !== token) {
+    if (!row || live.git.kind !== "ok" || !action.expected || action.expected !== token) {
       this.#ctx.changed(id);
       const reason = row && action.expected ? whatMoved(action.expected, token) : null;
       if (row && reason && token) return stale(reason, { revision: row.revision, token }, "changed");
@@ -119,20 +122,25 @@ export class ReviewApprovals {
     }
     if (action.restore) {
       const undo = this.#recentApprovals.get(id);
-      if (!undo || undo.item !== action.item || undo.expected !== action.expected || !this.#ctx.store.effect(origin, () => undo.restore(this.#ctx.at())))
+      if (!undo || undo.item !== action.item || undo.expected !== action.expected || !this.#ctx.store.effect(origin, () => undo.restore(this.#ctx.at(), origin)))
         return fail("invalid_action", "The quick undo is no longer available. Open the item to check the latest decisions. Nothing was changed.");
       this.#recentApprovals.delete(id);
       this.#ctx.changed(id);
+      await this.#ctx.pins.hold(id);
       return ok(null);
     }
-    const previous = this.#ctx.store.decisions.item(id, action.item);
+    const read: Read = { comparison: live.git, revision: row.revision, hash: row.hash, token: action.expected };
+    // An approval that came with an imported guide has no decision. Reopening it stores one, bound to what is on screen.
+    const withdrawn = this.#ctx.store.decisions.item(id, action.item) ??
+      (this.#ctx.store.verdicts(id).has(action.item) ? { comparison: live.git, revision: row.revision, bindings: [] } : null);
     this.#ctx.store.effect(origin, () => {
       this.#ctx.store.clearVerdict(id, action.item);
-      if (previous) this.#ctx.store.decisions.record(id, previous.comparison, this.#ctx.at(), {
-        kind: "item", item: action.item, revision: previous.revision, bindings: previous.bindings, approved: false,
-      });
+      if (withdrawn) this.#ctx.store.decisions.record(id, withdrawn.comparison, this.#ctx.at(), {
+        kind: "item", item: action.item, revision: withdrawn.revision, bindings: withdrawn.bindings, approved: false,
+      }, { read, origin });
     });
     this.#ctx.changed(id);
+    await this.#ctx.pins.hold(id);
     return ok(null);
   }
 
