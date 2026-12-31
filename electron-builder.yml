@@ -19,6 +19,7 @@ files:
   - dist/electron/**
   - dist/renderer/**
   - dist/server/**
+  - dist/build-id
   - skills/**
 # The update feed, which electron-updater reads as resources/app-update.yml. The build still runs with --publish never:
 # this only makes electron-builder write latest.yml and latest-mac.yml beside the installers, and the release workflow
