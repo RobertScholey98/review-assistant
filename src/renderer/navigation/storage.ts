@@ -10,6 +10,22 @@ export type NavigationApi = {
 // A short burst (a drag, scroll or typing) shares a write, but continuous typing also gets saved.
 const SAVE_MS = 160;
 
+/**
+ * The fields that say where the user was and how the window was laid out: a page, a scroll place, a tab, a fold, a
+ * width, a plain choice, a filter over a list. Losing one costs a click, so no close asks about it. Every other field
+ * can hold the user's words, and so does one this list has never heard of.
+ */
+const PLACES = new Set([
+  "page", "back", "tabs", "tab", "guide", "passages", "files", "chapter", "chapterItem", "chapterPlaces", "chapterLayouts",
+  "treeFilter", "parkedViewer", "viewerWidth", "sourceOnly", "chatOpen", "browserOpen", "browserTabs", "paneWindows",
+  "notificationReads", "commentAccess", "explainer", "explainerOffsets", "indexFiles", "indexOpen",
+  "panes", "diff", "folds", "inOrder",
+]);
+const PLACE_GROUPS = /^(?:chatScroll\/|chatModel\/|chatSeen\/|panels\/|evidence:|fileIndex:|references:|story:|learn-\d+-position$)/;
+
+/** Whether a field can hold words the user wrote, which a close must not lose without asking. */
+export const holdsWords = (name: string) => !PLACES.has(name) && !PLACE_GROUPS.test(name);
+
 /** One buffer for the life of a review in this window, including while its workspace is unmounted. */
 export class ReviewMemory {
   readonly id: ReviewId;
@@ -20,7 +36,8 @@ export class ReviewMemory {
   #retry = new Map<number, Fields>();
   #edited = new Map<string, number>();
   #timer?: ReturnType<typeof setTimeout>;
-  readonly #inFlight = new Set<Promise<void>>();
+  /** Each write on its way, with the fields it carries. */
+  readonly #inFlight = new Map<Promise<void>, Fields>();
   #lastEdit = 0;
   #closed = false;
   #cleanups: (() => void)[] = [];
@@ -78,19 +95,21 @@ export class ReviewMemory {
         if (!this.#timer && Object.keys(this.#pending).length) this.flush();
       };
       const write = this.#api.saveNavigation(this.id, { ...patch, _writtenAt: stamp }).then((r) => done(r.ok), () => done(false));
-      this.#inFlight.add(write);
+      this.#inFlight.set(write, patch);
     }
   }
 
   /** On desktop quit the local HTTP server is still available. Wait for both the last
-   * keystroke and earlier writes, retrying only fields that still need a receipt. */
+   * keystroke and earlier writes, retrying only fields that still need a receipt. Everything is tried, and the answer
+   * is no only when a field that can hold the user's words is still unsent: nobody is asked about a scroll place. */
   async drain(): Promise<boolean> {
     for (let attempt = 0; attempt < 2; ++attempt) {
       this.flush(true);
-      await Promise.all(this.#inFlight);
+      await Promise.all(this.#inFlight.keys());
       if (this.#closed || (!this.#inFlight.size && !this.#retry.size && !Object.keys(this.#pending).length)) return true;
     }
-    return false;
+    const unsent = [this.#pending, ...this.#retry.values(), ...this.#inFlight.values()];
+    return !unsent.some((fields) => Object.keys(fields).some(holdsWords));
   }
 }
 
