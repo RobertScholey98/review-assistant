@@ -78,8 +78,8 @@ export function followAddress(page: Address, start: (asked: Asked) => void): boo
   return token !== "";
 }
 
-/** What a request made again carries anew: what the user was looking at when they made it. */
-const ANEW = new Set(["expected", "token", "batchToken", "comparison", "seen"]);
+/** What a request made again carries anew: what the user was looking at when they made it, and whether the page moves on after it. */
+const ANEW = new Set(["expected", "token", "batchToken", "comparison", "seen", "advance"]);
 
 /**
  * What a write asked for, by which a close tells the write that succeeded from the one that had no answer. It leaves out
@@ -222,7 +222,8 @@ export function createApi(token: () => string) {
     dismissAdaptation: own((id: ReviewId, item: ItemId) => ui.dismissAdaptation(id, { item })),
     fixPreview: (id: ReviewId, chain: ChainN) => call(ui.fixPreview(id, { chain })),
     advisory: own(ui.advisory, (_id, action) => action.kind === "start" || action.kind === "stop" || action.kind === "disagree"),
-    advice: bind(ui.advice),
+    // A second opinion is asked for with a click. The app asks for the rest itself, and for the answer by its key.
+    advice: own(ui.advice, (_id, input) => "kind" in input && input.kind === "opinion"),
     suggestDraft: (id: ReviewId, token: string) => call(ui.suggestDraft(id, { token })),
     finish: own((id: ReviewId, token: string) => ui.finish(id, { token })),
     inspectPlan: bind(ui.inspectPlan),

@@ -202,6 +202,8 @@ it("gives the same key to a write made again, and its own to each thing written"
   const same = (a: Parameters<typeof writeKey>[0], b: Parameters<typeof writeKey>[0]) => expect(writeKey(a)).toBe(writeKey(b));
   const apart = (a: Parameters<typeof writeKey>[0], b: Parameters<typeof writeKey>[0]) => expect(writeKey(a)).not.toBe(writeKey(b));
   same(ui.act(id, { kind: "approve", item, expected: "a" }), ui.act(id, { kind: "approve", item, expected: "b" }));
+  // The key asks for the next page as well, and the button doesn't. Both approve the item.
+  same(ui.act(id, { kind: "approve", item, expected: "a", advance: true }), ui.act(id, { kind: "approve", item, expected: "a" }));
   apart(ui.act(id, { kind: "approve", item, expected: "a" }), ui.act(id, { kind: "unapprove", item, expected: "a" }));
   apart(ui.act(id, { kind: "approve", item }), ui.act("r_example2" as ReviewId, { kind: "approve", item }));
   same(ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "b", operation: "two" }));
@@ -296,7 +298,10 @@ it("counts neither what the app sends by itself nor a read, on the routes that a
   await api.setPrefs({ inOrder: true });
   await api.suggestDraft(id, "t");
   await api.adaptWriting(id, 1, null);
-  expect(send).toHaveBeenCalledTimes(14);
+  // A plan the app drafts by itself, and a look at whether an opinion is ready.
+  await api.advice(id, { kind: "plan", batch: "b" });
+  await api.advice(id, { key: "opinion-1" });
+  expect(send).toHaveBeenCalledTimes(16);
   expect(await close()).toBe(true);
 });
 
@@ -314,6 +319,7 @@ it("counts each of the user's writes on those routes", async () => {
     (api) => api.saveSource(id, "src/a.ts", "a".repeat(64), "one"),
     (api) => api.settleV1(id),
     (api) => api.dismissAdaptation(id, item),
+    (api) => api.advice(id, { kind: "opinion", text: "Is a lock needed?", provider: "codex", model: "gpt-6.3-astra", effort: "low" }),
     (api) => api.deleteReview(id),
   ];
   for (const write of writes) {

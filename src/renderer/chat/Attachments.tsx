@@ -115,7 +115,7 @@ export function useChatFiles(api: Api, memory: ReviewMemory, item: ItemId | null
   function remove(file: ChatFile) {
     if (!enabled || reading.current) return;
     update(files.filter(f => f.id !== file.id));
-    void api.chat(memory.id, { kind: "detach", item, id: file.id }).then(result => {
+    void finishing(api.chat(memory.id, { kind: "detach", item, id: file.id }), result => result.ok).then(result => {
       if (!result.ok) error(result.error.message);
     }).catch(() => error("Removed from the draft. Couldn’t delete the local copy."));
   }
