@@ -14,8 +14,8 @@ const working = new Set<Promise<void>>();
 const unanswered = new Set<string>();
 /** One entry for each field whose words are nowhere but on the page. */
 const unsaved = new Set<symbol>();
-/** How many fields have stopped counting. Their words may have gone to a store, which then has them still to save. */
-let cleared = 0;
+/** How often a store has been given words, or a field has stopped counting and may have given it some. They are still to save then. */
+let handed = 0;
 /** How many pieces of work have ended without being done. A close compares it with what it was when it began. */
 let undone = 0;
 
@@ -33,7 +33,7 @@ export const NO_ANSWER: Extract<Result<never>, { ok: false }> = {
 async function safe(): Promise<boolean> {
   const before = undone;
   let drained: boolean;
-  let clearedThen: number;
+  let handedThen: number;
   // Every listener of the event runs first, so that a draft captured by one of them is part of what is drained.
   await turn();
   do {
@@ -44,14 +44,14 @@ async function safe(): Promise<boolean> {
     }
     const until = performance.now() + CLEAR_MS;
     while (unsaved.size > 0 && working.size === 0 && performance.now() < until) await turn(20);
-    // A field can clear by giving its words to a store, so the stores are drained after it, and once more when one clears
-    // while they are.
-    clearedThen = cleared;
+    // A field can clear by giving its words to a store, so the stores are drained after it. They are drained again when
+    // one is given words meanwhile: a review drained a moment ago can be typed in while another is still saving.
+    handedThen = handed;
     await turn();
     // A drain that throws before it has a promise to give has saved nothing either.
     const saved = await Promise.all([...drains].map((drain) => new Promise<boolean>((answer) => answer(drain())).catch(() => false)));
     drained = saved.every((all) => all === true);
-  } while (working.size > 0 || cleared !== clearedThen);
+  } while (working.size > 0 || handed !== handedThen);
   return drained && undone === before && unanswered.size === 0 && unsaved.size === 0;
 }
 
@@ -65,11 +65,16 @@ function listen() {
   });
 }
 
-/** Words that are kept by a store of their own. `drain` saves what is left and answers whether all of it was saved. */
+/** Words that are kept by a store of their own. `drain` saves what is left and answers whether all of it was saved. A store says `wordsHanded` whenever they change. */
 export function onDesktopClose(drain: () => Promise<boolean>): () => void {
   listen();
   drains.add(drain);
   return () => { drains.delete(drain); };
+}
+
+/** Tells a close that is draining the stores that one has new words, so it drains them again. */
+export function wordsHanded(): void {
+  handed++;
 }
 
 /**
@@ -114,7 +119,7 @@ export function useUnsaved(dirty: boolean) {
     unsaved.add(field);
     return () => {
       unsaved.delete(field);
-      cleared++;
+      wordsHanded();
     };
   }, [dirty]);
 }
