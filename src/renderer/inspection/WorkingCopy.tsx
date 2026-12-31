@@ -4,6 +4,8 @@ import { Hint } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import type { ReviewId } from "../../core/types";
+import { notMade } from "../closing";
+import { madeNotice, type Notice } from "../notice";
 import { DIFF_CAP } from "../diff";
 import { Unified } from "../DiffView";
 import { SourceTokens } from "../SourceTokens";
@@ -22,7 +24,7 @@ const Preview = memo(Unified);
 
 type Mode = "edit" | "preview" | "compare" | "committed" | "recover";
 
-export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapControl, onClose, onSaved, onConflict }: {
+export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapControl, onClose, onSaved, onConflict, showNotice }: {
   id: ReviewId;
   path: string;
   api: SourceApi;
@@ -31,8 +33,10 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
   wrap: boolean;
   wrapControl?: ReactNode;
   onClose: () => void;
-  onSaved: (sha: string) => void;
+  /** The commit, or null for one the server made and could not answer with. `showNotice` has said so by then. */
+  onSaved: (sha: string | null) => void;
   onConflict?: () => void;
+  showNotice?: (notice: Notice) => void;
 }) {
   const drafts = draftsOf(id);
   const [buffer, setBuffer] = useState(() => drafts.get(path));
@@ -97,14 +101,16 @@ export function WorkingCopy({ id, path, api, fingerprint, line, wrap, wrapContro
         setError("Couldn’t confirm the commit. Check the latest source before trying again.");
         return;
       }
-      if (!result.ok) {
-        setError(result.error.message);
-        if (result.error.code === "invalid_action") onConflict?.();
+      const refused = notMade(result);
+      if (refused) {
+        setError(refused.message);
+        if (refused.code === "invalid_action") onConflict?.();
         return;
       }
       if (drafts.get(path) === buffer) drafts.delete(path);
       root.current?.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
-      onSaved(result.data.sha);
+      if (!result.ok) showNotice?.(madeNotice(result.error, id));
+      onSaved(result.ok ? result.data.sha : null);
     });
   };
 

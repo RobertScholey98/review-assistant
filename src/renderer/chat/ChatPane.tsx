@@ -20,7 +20,8 @@ import { useDictation } from "./useDictation";
 import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import type { Act } from "../api";
-import type { Notice } from "../notice";
+import { madeNotice, type Notice } from "../notice";
+import { notMade } from "../closing";
 import { useRefusal } from "../workspace/outcomes";
 import type { ReviewMemory } from "../navigation/storage";
 import type { PaneLimits } from "../hooks/use-pane-width";
@@ -233,7 +234,10 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
     atEnd.current = true;
     try {
       const result = await api.chat(id, action);
-      if (!result.ok) return refuse(result.error.message);
+      const refused = notMade(result);
+      if (refused) return refuse(refused.message);
+      // Taken all the same, so the box is cleared as after any message. The refresh below reads the review again.
+      if (!result.ok) showNotice(madeNotice(result.error, id));
       if (action.kind === "send" || action.kind === "comment") {
         if (action.kind === "send") uploads.clear();
         if (action.kind === "send" || !draft || draft.fromCommand) replace([], 0);

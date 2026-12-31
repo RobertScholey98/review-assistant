@@ -109,10 +109,17 @@ export const MADE_TITLE = "Done, but the review couldn't be read again";
  * heading or tone, and the page reads the review again where it raises this.
  */
 export function answerNotice(action: UserAction | Step, error: Failure, review?: ReviewId): Notice {
-  const scope = review === undefined ? {} : { review };
-  if (error.code === "applied") return { ...scope, title: MADE_TITLE, detail: error.message, tone: "info" };
-  return { ...scope, title: failedTitle(action), detail: error.message };
+  if (error.code === "applied") return madeNotice(error, review);
+  return { ...(review !== undefined && { review }), title: failedTitle(action), detail: error.message };
 }
+
+/** The notice for an `applied` answer, for a caller that has told it from a refusal already. */
+export function madeNotice(error: Failure, review?: ReviewId): Notice {
+  return { ...(review !== undefined && { review }), title: MADE_TITLE, detail: error.message, tone: "info" };
+}
+
+/** The same in one line, for a part of the page that says it in its own box and not in a notice. */
+export const madeLine = (error: Failure): string => `${MADE_TITLE}. ${error.message}`;
 
 /** The step that failed, named as the user took it, so a notice that came while they looked elsewhere still says what was lost. */
 export function failedTitle(action: UserAction | Step): string {

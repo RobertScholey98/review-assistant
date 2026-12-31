@@ -23,7 +23,7 @@ import { excerptSources } from "./document/excerpt";
 import { rationale } from "./document/content";
 import { evidenceFiles } from "./document/coverage";
 import { useReading } from "./readingState";
-import type { Notice } from "./notice";
+import { madeNotice, type Notice } from "./notice";
 import type { ReviewMemory } from "./navigation/storage";
 import { Explainers, Revision } from "./planning/Guide";
 import { HistoryButton, HistoryDialog } from "./history/History";
@@ -35,6 +35,7 @@ import { Points, Prose } from "./page";
 import { pageOf, sectionAttr, type Fold, type OutlineEntry } from "./sections";
 import { DiveMark, Tag, type Tone } from "./status";
 import type { Act } from "./api";
+import { notMade } from "./closing";
 import { ago } from "./time";
 import { VsCodeIcon } from "./VsCodeIcon";
 import { sourceLink } from "./sourceLink";
@@ -571,7 +572,10 @@ export function ItemPage({
                 </Button>
                 <Button size="xs" variant="ghost" aria-label="Dismiss suggested wording" onClick={async () => {
                   const result = await api.dismissAdaptation?.(review.review.id, item.id);
-                  if (result?.ok) { showWording(null); refresh(); }
+                  if (!result || notMade(result)) return;
+                  if (!result.ok) showNotice(madeNotice(result.error, review.review.id));
+                  showWording(null);
+                  refresh();
                 }}>Dismiss</Button>
               </div>}
               <p className="text-what wrap-anywhere" data-item-summary>

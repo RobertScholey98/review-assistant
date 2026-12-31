@@ -1201,6 +1201,7 @@ export function ReviewWorkspace({
             <Viewer
               api={api}
               review={view}
+              showNotice={showNotice}
               zones={workspace}
               orderedItems={items}
               item={shown}
@@ -1260,7 +1261,7 @@ export function ReviewWorkspace({
         }
       }} />
       {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
-        close={() => setWriterSettings(false)} refresh={refreshView} />}
+        close={() => setWriterSettings(false)} refresh={refreshView} showNotice={showNotice} />}
       {view && verifying && <Verify api={api} review={view} checkoutCheck={checkoutCheck} initial={verifying} route={shown?.content.route} showNotice={showNotice}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onFinished={clearReceipt} onVisit={(b, fromTests = false) => {
           const inspect = (destination: ActivityTarget | "activity") => {

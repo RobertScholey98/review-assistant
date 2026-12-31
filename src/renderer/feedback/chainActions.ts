@@ -5,7 +5,8 @@ import { converse, type CommentIntent } from "./conversation";
 import type { Api } from "../api";
 import { deliveryFor, type Refusal } from "./commentDelivery";
 import { addedLine, pressWords, startedLine, chainSection, roundBlocked, type ChainLayout, type Press } from "../chainPage";
-import { failedTitle, MADE_TITLE, type Notice } from "../notice";
+import { failedTitle, madeNotice, type Notice } from "../notice";
+import { notMade } from "../closing";
 import { plainHeading } from "../sections";
 import type { Act } from "../api";
 
@@ -72,15 +73,21 @@ export type ChainHost = {
   readonly story?: ItemView["content"]["story"];
 };
 
-/** Starts a chain with a comment or an Ask, and answers why the server refused it, or the chain's number. */
-export async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Submission): Promise<{ readonly refused: Refusal } | { readonly chain: ChainN }> {
+/**
+ * Starts a chain with a comment or an Ask, and answers why the server refused it, or the chain's number. The number is
+ * null for a chain the server started and could not answer with.
+ */
+export async function beginChain(host: ChainHost, about: ChainAnchor, text: string, as: Submission): Promise<{ readonly refused: Refusal } | { readonly chain: ChainN | null }> {
   if (typeof as !== "string") return converse(host, about, text, as);
   const result = await host.api[pressWords(as).starts](host.review.review.id, { about, text });
+  const refused = notMade(result);
+  if (refused) return { refused: { title: failedTitle(pressWords(as).start), why: refused.message } };
   if (!result.ok) {
-    if (result.error.code !== "applied") return { refused: { title: failedTitle(pressWords(as).start), why: result.error.message } };
-    // The chain was started, and the answer names no chain to go to. The box says so, and the review is read for it.
+    // The chain was started, and the answer names no chain to go to. Its words leave the box as after any comment, or
+    // the same words would start a second chain. The notice says so, and the review is read for the chain.
+    host.showNotice(madeNotice(result.error, host.review.review.id));
     host.refresh();
-    return { refused: { title: MADE_TITLE, why: result.error.message } };
+    return { chain: null };
   }
   host.say(startedLine(as, about.kind === "section" || about.kind === "diff" ? plainHeading(chainSection(about), host.sections, host.story) : null, host.layout()));
   host.refresh();

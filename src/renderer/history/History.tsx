@@ -6,6 +6,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { Hint } from "@/components/ui/tooltip";
 import type { ChangeHistory, HistoryCommit, HistoryQuery, ItemChanges } from "../../core/history/types";
 import type { ChainN, ReviewId } from "../../core/types";
+import { notMade } from "../closing";
+import { madeLine } from "../notice";
 import type { Api } from "../api";
 import { FullFile } from "../FullFile";
 import { LearnContext } from "../learning/Learning";
@@ -32,7 +34,8 @@ type Props = {
   /** Return to the item's explicit decision dialog, never approve in a historical view. */
   onReview?: () => void;
   layout?: Layout;
-  onSaved?: (sha: string) => void;
+  /** The new commit, or null for a revert the server made and could not answer with. */
+  onSaved?: (sha: string | null) => void;
   onChain?: (n: ChainN) => void;
   onFollowUp?: (n: ChainN, sha: string) => void;
 };
@@ -146,6 +149,8 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
   const path = query.path;
   const [loaded, setLoaded] = useState<{ query: HistoryQuery; data: ChangeHistory }>();
   const [error, setError] = useState("");
+  // What is no failure: a revert the server made and could not answer with.
+  const [made, setMade] = useState("");
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
   const positions = useRef(new Map<string, [number, number]>());
@@ -182,6 +187,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
     // Preserve a keyboard user's place when the preview or file picker that had focus disappears.
     if (panel.current?.contains(document.activeElement)) panel.current.focus();
     if (!next.commit) setSince(next.since);
+    setMade("");
     choose({ ...next, full: layout === "file" });
   };
   const apply = async () => {
@@ -190,7 +196,16 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
     setSaving(true);
     try {
       const response = await api.revert(review, view.confirmation);
-      if (!response.ok) return setError(response.error.message);
+      const refused = notMade(response);
+      if (refused) return setError(refused.message);
+      if (!response.ok) {
+        // Reverted all the same, with no commit to name. The dialog stays to say so, over the file's history read
+        // again, which lists the revert. The preview goes with that, so nothing offers the same revert twice.
+        setMade(madeLine(response.error));
+        onSaved?.(null);
+        choose({ path, since, full: layout === "file" });
+        return;
+      }
       onSaved?.(response.data.sha);
       onClose();
     } catch {
@@ -265,6 +280,7 @@ function HistoryView({ api, review, path: first, commit, onClose, onSaved, onCha
           </div>
           <div ref={panel} tabIndex={-1} role="region" aria-label="Comparison" className="flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             aria-busy={(!error && !result) || saving}>
+            {made && <p role="status" className="shrink-0 px-3 pt-2 text-sm text-fg-muted wrap-anywhere" data-history-made>{made}</p>}
             {error ? (
               <div className="grid justify-items-start gap-3 overflow-auto p-4 text-sm"><p role="alert" className="wrap-anywhere text-danger">{error}</p>
                 <Button variant="outline" onClick={() => select({ path, since })}>Reload comparison</Button>

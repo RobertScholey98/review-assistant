@@ -10,6 +10,8 @@ import { lastResult, liveControls, receiptText, recentEvent, sessionProblem } fr
 import type { SessionControl, SessionState } from "../core/bridge/session";
 import type { AgentChoice, ReviewId, ReviewSession, SessionActivity, ThreadN, ThreadView } from "../core/types";
 import type { Api } from "./api";
+import { notMade } from "./closing";
+import { madeLine } from "./notice";
 import { RunApprovals } from "./planning/RunApprovals";
 import { Request } from "./progress/Requests";
 import { progressLabel, providerName } from "./progress/labels";
@@ -208,7 +210,14 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
       const expected=action.action!=="interrupt" ? requests.find(r=>r.id===action.request)?.expected:undefined;
       if(action.action!=="interrupt" && !expected) return setError("Refresh the current prompt before responding.");
       const response = await api.control(review, target, action.action==="interrupt"?action:{...action,expected:expected!});
-      if (!response.ok) return setError(response.error.message);
+      const refused = notMade(response);
+      if (refused) return setError(refused.message);
+      if (!response.ok) {
+        // Done all the same. The action says what the answer would have, and the refresh below reads the session again.
+        if (action.action === "interrupt") stopped.current = action.run;
+        else recorded.current.add(action.request);
+        return setNotice(madeLine(response.error));
+      }
       const ack = response.data;
       if (ack.action === "interrupt") {
         stopped.current = ack.run;

@@ -7,6 +7,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { threadsToSettle, type SettleCounts } from "../core/machines";
 import type { ReviewId, ReviewSummary } from "../core/types";
 import type { Api } from "./api";
+import { notMade } from "./closing";
+import { madeNotice, type Notice } from "./notice";
 
 /** The review a dialog last asked about, kept while the dialog closes so its words don't vanish under it. */
 function useLast(review: ReviewSummary | null): ReviewSummary | null {
@@ -24,9 +26,12 @@ const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
  * The question before a review is settled, from its card or from the review itself. It says what settling closes, and
  * warns first when an open thread's branch has commits the tip lacks, since settling leaves git as it is. When git gave
  * no reading of a branch it says that instead, so a count of none never reads as every branch merged. `review` is
- * null while the dialog is shut.
+ * null while the dialog is shut. `showNotice` takes the news of a review the server settled and could not answer with,
+ * since the dialog closes over it as over any other.
  */
-export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; review: ReviewSummary | null; onClose: () => void; onSettled: (id: ReviewId) => void }) {
+export function SettleDialog({ api, review, onClose, onSettled, showNotice }: {
+  api: Api; review: ReviewSummary | null; onClose: () => void; onSettled: (id: ReviewId) => void; showNotice: (notice: Notice) => void;
+}) {
   const shown = useLast(review);
   const [counts, setCounts] = useState<Threads>({ kind: "reading" });
   const [settling, setSettling] = useState(false);
@@ -51,7 +56,9 @@ export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; re
     setError(null);
     const result = await api.act(review.id, { kind: "settle", settled: true });
     setSettling(false);
-    if (!result.ok) return setError(result.error.message);
+    const refused = notMade(result);
+    if (refused) return setError(refused.message);
+    if (!result.ok) showNotice(madeNotice(result.error));
     onSettled(review.id);
     onClose();
   };
@@ -115,9 +122,11 @@ export function SettleDialog({ api, review, onClose, onSettled }: { api: Api; re
 
 /**
  * The question before a settled review is deleted. It names the review and says what goes, since nothing brings it
- * back. `review` is null while the dialog is shut.
+ * back. `review` is null while the dialog is shut. `showNotice` is as for settling.
  */
-export function DeleteDialog({ api, review, onClose, onDeleted }: { api: Api; review: ReviewSummary | null; onClose: () => void; onDeleted: (id: ReviewId) => void }) {
+export function DeleteDialog({ api, review, onClose, onDeleted, showNotice }: {
+  api: Api; review: ReviewSummary | null; onClose: () => void; onDeleted: (id: ReviewId) => void; showNotice: (notice: Notice) => void;
+}) {
   const shown = useLast(review);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +140,9 @@ export function DeleteDialog({ api, review, onClose, onDeleted }: { api: Api; re
     setError(null);
     const result = await api.deleteReview(review.id);
     setDeleting(false);
-    if (!result.ok) return setError(result.error.message);
+    const refused = notMade(result);
+    if (refused) return setError(refused.message);
+    if (!result.ok) showNotice(madeNotice(result.error));
     onDeleted(review.id);
     onClose();
   };

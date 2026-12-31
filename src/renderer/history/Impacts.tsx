@@ -4,6 +4,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import type { Impact } from "../../core/history/types";
 import type { ItemId, ReviewId } from "../../core/types";
+import { notMade } from "../closing";
+import { madeNotice, type Notice } from "../notice";
 import type { Api } from "../api";
 import { plainLabel } from "../navigation/copy";
 
@@ -19,8 +21,10 @@ export function ScanLimits({ notes }: { notes?: readonly string[] }) {
   );
 }
 
-export function ImpactButton({ api, impact, review, onSaved, onItem }: {
+export function ImpactButton({ api, impact, review, onSaved, onItem, showNotice }: {
   api: Pick<Api, "reassess">; impact: Impact; review: ReviewId; onSaved: () => void; onItem?: (id: ItemId) => void;
+  /** The review's notices, for a decision the server took and could not answer with. The dialog closes over it as over any other. */
+  showNotice?: (notice: Notice) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [selected, select] = useState<Set<ItemId>>(new Set());
@@ -34,7 +38,9 @@ export function ImpactButton({ api, impact, review, onSaved, onItem }: {
     setBusy(true);
     try {
       const r = await api.reassess(review, impact.token, [...selected]);
-      if (!r.ok) return setError(r.error.message);
+      const refused = notMade(r);
+      if (refused) return setError(refused.message);
+      if (!r.ok) showNotice?.(madeNotice(r.error, review));
       setOpen(false);
       onSaved();
     } catch {

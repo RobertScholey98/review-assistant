@@ -4,7 +4,8 @@ import type { ChainAnchor, ChainEntry, ChainN, ChainView, ListedChain, ReviewId,
 import { sectionHeading } from "../../core/types";
 import { privateLabel } from "../navigation/copy";
 import type { Api } from "../api";
-import type { Notice } from "../notice";
+import { madeNotice, type Notice } from "../notice";
+import type { Refusal } from "./commentDelivery";
 import { foldsInMargin } from "../chainPage";
 
 export type CommentIntent = { shared?:number[]; surface?:"item"|"review"|"activity";revision?:number;operation?:string; access: Access; now: boolean; seen?: Seen };
@@ -132,7 +133,10 @@ export function leadDiscussion(chains: readonly ChainView[], selected: ChainN | 
 
 // Each submission owns an operation ID. A lost acknowledgement can be
 // retried without searching refreshed messages or issuing a second Send.
-export async function converse(host: Context, target: ChainAnchor | ChainN, text: string, intent: CommentIntent) {
+// The chain is null for words the server took and could not answer with: nothing says which chain they went to.
+export async function converse(
+  host: Context, target: ChainAnchor | ChainN, text: string, intent: CommentIntent,
+): Promise<{ readonly refused: Refusal } | { readonly chain: ChainN | null }> {
   const { review, api, showNotice, refresh } = host;
   const id = review.review.id;
   const peer = review.ownership === "peer";
@@ -143,9 +147,16 @@ export async function converse(host: Context, target: ChainAnchor | ChainN, text
   const result = await api.converse(id, { ...from, access, text, shared:intent.shared, surface:intent.surface,revision:intent.revision,
     ...(access==="change" ? {now,operation} : intent.operation ? {operation} : {}) });
   if (!result.ok) {
+    if (result.error.code === "applied") {
+      // The words were taken, so they leave their box as after any comment. The notice says the review could not be
+      // read, and it is read again.
+      refresh();
+      showNotice(madeNotice(result.error, id));
+      return { chain: null };
+    }
     const rejected = result.error.code === "invalid_action";
     if (rejected) refresh();
-    return { refused: { title: "Couldn't add your comment", why: privateProblem(result.error.message), ...(rejected && { rejected }) } } as const;
+    return { refused: { title: "Couldn't add your comment", why: privateProblem(result.error.message), ...(rejected && { rejected }) } };
   }
   const { chain, route } = result.data;
   const report = (title: string, detail: string, warning = false) => {

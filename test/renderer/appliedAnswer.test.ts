@@ -90,16 +90,20 @@ it("tells an approval the host made and could not answer with the same way", asy
   expect(present).toHaveBeenCalledExactlyOnceWith(MADE);
 });
 
-it("heads the box of a comment the host started and could not name with the same words, and reads again for it", async () => {
+it("counts a comment the host started and could not name as started, with no chain to go to, and reads again for it", async () => {
   const start = (answer: Result<{ chain: never }>) => {
     const refresh = vi.fn();
-    const host = { api: { startChain: async () => answer }, review: shown, refresh } as unknown as ChainHost;
-    return { refresh, done: beginChain(host, { kind: "review" }, "Rename it.", "request") };
+    const showNotice = vi.fn();
+    const host = { api: { startChain: async () => answer }, review: shown, refresh, showNotice } as unknown as ChainHost;
+    return { refresh, showNotice, done: beginChain(host, { kind: "review" }, "Rename it.", "request") };
   };
   const made = start(applied);
-  expect(await made.done).toEqual({ refused: { title: "Done, but the review couldn't be read again", why: applied.error.message } });
+  // No refusal, so the box lets the words go. Left there, the same words would start a second comment.
+  expect(await made.done).toEqual({ chain: null });
+  expect(made.showNotice).toHaveBeenCalledExactlyOnceWith(MADE);
   expect(made.refresh).toHaveBeenCalledTimes(1);
   const not = start(refused);
   expect(await not.done).toEqual({ refused: { title: "Couldn't add your comment", why: refused.error.message } });
+  expect(not.showNotice).not.toHaveBeenCalled();
   expect(not.refresh).not.toHaveBeenCalled();
 });

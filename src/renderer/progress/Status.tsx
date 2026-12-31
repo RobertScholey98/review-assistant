@@ -109,7 +109,7 @@ export function FileStatus({ progress: p }: { progress: Progress }) {
       <FileList rows={impacts} name="possible impacts">{(impact) => <div key={impact.token} className="flex min-w-0 flex-wrap items-center gap-2">
         <code className="min-w-0 grow basis-picker wrap-anywhere">{impact.path}</code>
         <FileHistory progress={p} path={impact.path} />
-        {api && <ImpactButton api={api} review={review.review.id} impact={impact} onSaved={p.refresh} onItem={p.item} />}
+        {api && <ImpactButton api={api} review={review.review.id} impact={impact} onSaved={p.refresh} onItem={p.item} showNotice={p.showNotice} />}
       </div>}</FileList>
     </section>}
     {(p.journal.effects.length > 0 || p.journal.error) && <section className="grid min-w-0 gap-2 border-t border-border pt-3">

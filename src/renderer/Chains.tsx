@@ -237,9 +237,11 @@ export function ChainLayer({
     if (still) {
       paint("comment", null);
       setBox(null);
-      selectDiscussion(done.chain);
+      if (done.chain !== null) selectDiscussion(done.chain);
       if (open.surface !== null) open.surface.closest<HTMLElement>("[data-viewer-body]")?.focus({ preventScroll: true });
-      else focusNext.current = `${markerOf(done.chain)}, ${marginCardOf(done.chain)}`;
+      else if (done.chain !== null) focusNext.current = `${markerOf(done.chain)}, ${marginCardOf(done.chain)}`;
+      // A chain that was started with no number to go to: the focus goes back where the box came from.
+      else open.back?.focus({ preventScroll: true });
     }
     return null;
   };

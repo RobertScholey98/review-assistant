@@ -12,6 +12,8 @@ import { pendingEntries, retryPlanning } from "./model";
 import { commentLabel } from "./work";
 import { checkBatch, useBatch } from "./useBatch";
 import { useRefusal } from "../workspace/outcomes";
+import { notMade } from "../closing";
+import { MADE_TITLE, madeLine } from "../notice";
 
 export function Pending({ progress: p, compact }: { progress: Progress; compact: boolean }) {
   const { review, api } = p;
@@ -37,8 +39,11 @@ export function Pending({ progress: p, compact }: { progress: Progress; compact:
       const blocked = await checkBatch(api, review.review.id, key);
       if (blocked) return refuse(progressLabel(blocked));
       const r = await api.act(review.review.id, { kind: "send_round", operation:crypto.randomUUID(),batchToken: review.batchToken });
-      if (!r.ok) return refuse(progressLabel(r.error.message));
-      setNotice("Requests sent. Updates appear in Activity.");
+      const refused = notMade(r);
+      if (refused) return refuse(progressLabel(refused.message));
+      if (r.ok) setNotice("Requests sent. Updates appear in Activity.");
+      // Sent all the same, so the batch is not offered again. The review is read again below.
+      else refusal(MADE_TITLE, r.error.message, () => setNotice(madeLine(r.error)), "info");
       return true;
     } catch {
       return refuse("Couldn’t confirm the send. Check Writer details before trying again.");

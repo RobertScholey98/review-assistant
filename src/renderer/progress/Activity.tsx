@@ -14,6 +14,8 @@ import { activityGroups, activityWaiting, mayRelease, needsInput, sessionsOf, ty
 import { agentLabel, progressLabel, roles, matchesSession, sessionHeading, sessionTitle, sessionWork } from "./labels";
 import { pendingNow, sessionSummary } from "./session";
 import { matchesWork, requestTargets, workFocus, workSummary, workTitle } from "./work";
+import { notMade } from "../closing";
+import { madeLine } from "../notice";
 
 function firstTarget(review: ReviewView): Target {
   const first = sessionsOf(review)[0];
@@ -194,8 +196,10 @@ export function Activity({ progress: p, selected, turn, refreshView, children }:
     try {
       const r = await api.coordinate(review.review.id, action);
       if (key !== activeKey.current) return;
-      if (r.ok) setNotice(action.kind === "check" ? "Checked the writer and checkout." : "Work updated.");
-      else setError(progressLabel(r.error.message));
+      const refused = notMade(r);
+      if (refused) setError(progressLabel(refused.message));
+      // Made all the same when there is no answer to show. The refresh below reads the review again.
+      else setNotice(!r.ok ? madeLine(r.error) : action.kind === "check" ? "Checked the writer and checkout." : "Work updated.");
     } catch {
       if (key === activeKey.current) setError("Couldn’t confirm the change. Refresh before trying again.");
     } finally {
