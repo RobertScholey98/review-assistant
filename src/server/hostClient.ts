@@ -11,6 +11,7 @@ import { packageRoot } from "../core/packageRoot";
 import { fail, ok, reason, type Failure, type Result } from "../core/types";
 import { checkReviewHome, logFile, readApi, reviewHome, type ApiInfo } from "./appData";
 import { localSignature } from "./authoring";
+import { HOST_CLOSE_MS } from "./hostTimes";
 import { reviewRuntime } from "./launchRuntime";
 
 /**
@@ -46,20 +47,26 @@ export type LaunchFrom = {
 export type StartedHost = { readonly exited: () => boolean };
 
 /** How long `connectWith` waits. A test shortens them. */
-export type ConnectWaits = { readonly startMs: number; readonly exitGraceMs: number; readonly pollMs: number };
+export type ConnectWaits = {
+  /** How long a host is given to answer. A wait for a closing host comes before it and does not count against it. */
+  readonly startMs: number;
+  readonly exitGraceMs: number;
+  readonly pollMs: number;
+  /** How long a closing host's process is waited for before a new host is started. */
+  readonly closeMs: number;
+};
 
 const HEALTH_TIMEOUT_MS = 1500;
 const LOCAL_TIMEOUT_MS = 10_000;
 /**
- * How long `stopHost` waits for a host to go unless the caller names a time. A host may take `CLOSE_LIMIT_MS`
- * (14 s, in ./index) to close, after up to `STOP_ANSWER_MS` (1 s, in ./http) for its answer to leave, and it exits
- * cleanly at the end of that. This must stay above their sum, or a stop is reported as failed for a host that then
- * goes. The two figures are named and not imported, because importing ./index would pull the whole server into the
- * CLI and the desktop.
+ * How long `stopHost` waits for a host to go unless the caller names a time. A host may take `HOST_CLOSE_MS` from
+ * being told to stop until its close has ended. The two seconds on top cover the answer leaving and the process
+ * ending. A shorter wait would report a stop as failed for a host that then goes.
  */
-export const STOP_TIMEOUT_MS = 20_000;
+export const STOP_TIMEOUT_MS = HOST_CLOSE_MS + 2000;
 const STOP_POLL_MS = 100;
-const WAITS: ConnectWaits = { startMs: 20_000, exitGraceMs: 3000, pollMs: 150 };
+// A caller that finds a host closing waits for its process as long as a caller that stopped it would.
+const WAITS: ConnectWaits = { startMs: 20_000, exitGraceMs: 3000, pollMs: 150, closeMs: STOP_TIMEOUT_MS };
 
 const OLDER_APP: Failure = { code: "unavailable", message: "An older revdoc app is serving this home from its own window. Quit that app, then try again." };
 
@@ -106,17 +113,57 @@ function rmQuietly(path: string): void {
 
 // ---- finding a server ----
 
-/** What the server `api.json` names answers on `/health`. Null when nothing answers there, or another process does. */
-export async function hostHealth(api: ApiInfo): Promise<HostHealth | null> {
-  try {
-    const { method, path } = health();
-    const res = await fetch(`http://127.0.0.1:${api.port}${path}`, { method, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
-    const body = (await res.json()) as { ok?: boolean; data?: HostHealth } | null;
+/**
+ * One look at the port `api.json` names: what a healthy server answers there, "closing" for a host that has accepted
+ * a stop, and null when nothing answers or what answers is neither.
+ *
+ * A closing host refuses every request, `/health` included, with status 503 and an `unavailable` failure. It keeps
+ * its port, its process and the home's lock until its close has ended. That refusal names no pid, so by itself it
+ * does not show that it is this home's host closing and not another program on the port a dead host left. Callers
+ * also go by whether the pid `api.json` names is alive.
+ */
+async function look(api: ApiInfo): Promise<HostHealth | "closing" | null> {
+  const { method, path } = health();
+  for (let again = false; ; again = true) {
+    const signal = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
+    let status: number;
+    let text: string;
+    try {
+      const res = await fetch(`http://127.0.0.1:${api.port}${path}`, { method, signal });
+      status = res.status;
+      text = await res.text();
+    } catch {
+      // A host drops the connections it holds as its close begins, and a request sent on a kept one in that moment
+      // fails though the host is still there. So a failure is looked at once more, on what will be a fresh
+      // connection. A timeout is not: a port that takes requests and never answers would then cost twice the wait.
+      if (again || signal.aborted) return null;
+      continue;
+    }
+    let body: { ok?: unknown; data?: HostHealth; error?: { code?: unknown } | null } | null;
+    try {
+      body = JSON.parse(text) as typeof body;
+    } catch {
+      return null;
+    }
     // A host that died leaves its api.json behind, and its port can pass to another program. Only the same pid is this home's server.
-    return body?.ok === true && body.data?.pid === api.pid ? body.data : null;
-  } catch {
-    return null;
+    if (body?.ok === true) return body.data?.pid === api.pid ? body.data : null;
+    return status === 503 && body?.ok === false && body.error?.code === "unavailable" ? "closing" : null;
   }
+}
+
+/** What the server `api.json` names answers on `/health`. Null when nothing answers there, another process does, or the host is closing. */
+export async function hostHealth(api: ApiInfo): Promise<HostHealth | null> {
+  const found = await look(api);
+  return found === "closing" ? null : found;
+}
+
+/**
+ * Whether the host `api.json` names is closing: its port answers the closing refusal and its process is alive. A
+ * closing host is no server to use, but it holds the home until its process goes, so a host started beside it only
+ * waits.
+ */
+export async function hostClosing(api: ApiInfo): Promise<boolean> {
+  return (await look(api)) === "closing" && alive(api.pid);
 }
 
 // ---- what to run ----
@@ -257,7 +304,8 @@ function takeLock(lock: string, startMs: number): boolean {
 }
 
 /**
- * Finds the home's healthy server, or starts a host and waits for it to answer. It does not call `configureLaunch`:
+ * Finds the home's healthy server, or starts a host and waits for it to answer. A host that is closing is waited
+ * for first, since the home is not free until its process has gone. It does not call `configureLaunch`:
  * the CLI and the desktop each apply that to their environment before they call.
  */
 export async function connectHost(options: ConnectOptions = {}): Promise<ApiInfo | Failure> {
@@ -273,6 +321,7 @@ export async function connectWith(
   const startMs = waits.startMs ?? WAITS.startMs;
   const exitGraceMs = waits.exitGraceMs ?? WAITS.exitGraceMs;
   const pollMs = waits.pollMs ?? WAITS.pollMs;
+  const closeMs = waits.closeMs ?? WAITS.closeMs;
   const env = options.env ?? process.env;
   let home: string;
   try {
@@ -283,8 +332,21 @@ export async function connectWith(
     return { code: "unavailable", message: reason(e) };
   }
   const current = readApi(home);
-  if (current !== null && (await hostHealth(current)) !== null) return current;
+  const found = current === null ? null : await look(current);
+  if (current !== null && found !== null && found !== "closing") return current;
+  // A closing host is no server to use either, and a caller that only looks is answered at once, not after its close.
   if (options.start === false) return { code: "not_found", message: "revdoc's host isn't running." };
+  if (current !== null && found === "closing" && alive(current.pid)) {
+    // The closing host holds the home's lock until its process has gone, and a host started now would spend its
+    // start limit waiting on that lock. So the process is waited for here, before the start lock is taken and before
+    // the start limit begins, which the deadline further down counts from after this wait. A process that outstays
+    // the wait is left to the new host, whose own wait for the home says what is wrong.
+    const until = Date.now() + closeMs;
+    while (alive(current.pid) && Date.now() < until) await sleep(pollMs);
+    // Another caller that waited beside this one may have brought a server up already.
+    const up = readApi(home);
+    if (up !== null && (await hostHealth(up)) !== null) return up;
+  }
 
   try {
     mkdirSync(home, { recursive: true });
@@ -420,8 +482,9 @@ function replaced(home: string, given: ApiInfo): boolean {
 
 /**
  * Asks the host it was given to stop and waits until its process has gone. A refusal while work is active comes back
- * as `invalid_action`. A host that has taken the home since `api` was read is never stopped and never waited for:
- * the given one has gone, which is what was asked, so the answer is success.
+ * as `invalid_action`. A host that is already closing, because another stop got in first, is not asked again and is
+ * waited for in the same way. A host that has taken the home since `api` was read is never stopped and never waited
+ * for: the given one has gone, which is what was asked, so the answer is success.
  */
 export async function stopHost(home: string, api: ApiInfo, options: { readonly force?: boolean; readonly timeoutMs?: number } = {}): Promise<Result<null>> {
   const timeoutMs = options.timeoutMs ?? STOP_TIMEOUT_MS;
@@ -433,7 +496,11 @@ export async function stopHost(home: string, api: ApiInfo, options: { readonly f
   // altogether, which checks no names.
   if (replaced(home, api)) return ok(null);
   let unheard: { readonly ok: false; readonly error: Failure } | null = null;
-  if ((await hostHealth(api)) === null) {
+  const found = await look(api);
+  if (found === "closing") {
+    // Another stop was accepted first, so the host is already doing what was asked. Nothing is sent, since it would
+    // only be refused, and the process is waited for below as after a stop of this caller's own.
+  } else if (found === null) {
     // Nothing at the port answers as this pid, so the port may be another program's or another host's, and no shutdown
     // goes there. A host that has already gone ends the wait below at once, and one on its way out ends it shortly.
     unheard = fail("unavailable", `revdoc's host (pid ${api.pid}) isn't answering.`);
@@ -444,8 +511,16 @@ export async function stopHost(home: string, api: ApiInfo, options: { readonly f
     // port since. The given host has stopped, which is what was asked. The process is not waited for, because the pid
     // may by now be the answering host's, and api.json may not name that host yet.
     if (!result.ok && reached && result.error.code === "not_found") return ok(null);
-    if (!result.ok && reached) return result;
-    if (!result.ok) unheard = result;
+    if (!result.ok && reached) {
+      if (result.error.code !== "unavailable") return result;
+      // `unavailable` is also what a host says once another caller's stop got in ahead of this one, and then the host
+      // is stopping, which is what was asked. The port tells the two apart. A host that now refuses as closing, or
+      // that no longer answers, is on its way out and is waited for below. A server that still answers health
+      // refused for a reason of its own, as one does that stops only with the app that runs it, and its refusal
+      // goes back as it is.
+      const after = await look(api);
+      if (after !== null && after !== "closing") return result;
+    } else if (!result.ok) unheard = result;
   }
   // The process is waited for, not only the port. The caller may start a new host next, and the old one holds the
   // home's lock until it exits. No reply at all leaves it unknown whether the host heard: one that did can drop the

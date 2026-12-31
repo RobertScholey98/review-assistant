@@ -3,12 +3,12 @@ import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "nod
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Failure } from "../src/core/types";
 import { logFile, writeApi, type ApiInfo } from "../src/server/appData";
-import { attachHost, connectHost, connectWith, hostHealth, STOP_TIMEOUT_MS, stopHost, type ConnectOptions, type ConnectWaits, type StartedHost } from "../src/server/hostClient";
-import { CLOSE_LIMIT_MS } from "../src/server/index";
-import { BUSY_MESSAGE, closeFakes, fakeHome, GONE_MESSAGE, startFakeHost, type FakeHost, type FakeHostOptions, type FakeRequest } from "./hostClientFake";
+import { attachHost, connectHost, connectWith, hostClosing, hostHealth, STOP_TIMEOUT_MS, stopHost, type ConnectOptions, type ConnectWaits, type StartedHost } from "../src/server/hostClient";
+import { HOST_CLOSE_MS } from "../src/server/hostTimes";
+import { BUSY_MESSAGE, closeFakes, CLOSING_MESSAGE, EMBEDDED_MESSAGE, fakeHome, GONE_MESSAGE, startFakeHost, type FakeHost, type FakeHostOptions, type FakeRequest } from "./hostClientFake";
 
 /**
  * The host client against a fake host. No test here may start a real host or open the real desktop app, so the start
@@ -16,12 +16,16 @@ import { BUSY_MESSAGE, closeFakes, fakeHome, GONE_MESSAGE, startFakeHost, type F
  */
 
 /** Long enough that a host which does come up is found on a slow machine. A test that waits a limit out passes a shorter one. */
-const WAITS: ConnectWaits = { startMs: 5000, exitGraceMs: 200, pollMs: 10 };
+const WAITS: ConnectWaits = { startMs: 5000, exitGraceMs: 200, pollMs: 10, closeMs: 5000 };
 
 const NOT_RUNNING: Failure = { code: "not_found", message: "revdoc's host isn't running." };
 const OLDER_APP: Failure = { code: "unavailable", message: "An older revdoc app is serving this home from its own window. Quit that app, then try again." };
 
 const lockOf = (home: string): string => join(home, "start.lock");
+
+const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+const SHUTDOWN = "POST /v1/local/shutdown";
 
 /**
  * What a start lock held by a starter that is still running says. The test's own pid stands for that starter's: all
@@ -89,6 +93,8 @@ async function plainServer(listener: RequestListener): Promise<number> {
 }
 
 afterEach(async () => {
+  // A test that stopped the clock gets it going again here, so that one which fails part way leaves no later test without it.
+  vi.restoreAllMocks();
   for (const timer of timers) clearTimeout(timer);
   timers.clear();
   for (const server of plain.splice(0)) {
@@ -106,21 +112,31 @@ type Starter = {
   readonly calls: { readonly home: string; readonly env: NodeJS.ProcessEnv }[];
   /** The hosts it brought up. */
   readonly up: FakeHost[];
+  /** For each call, whether the process of the host named in `behind` was still alive. */
+  readonly held: boolean[];
 };
 
 /**
  * Stands in for the step that spawns the host. It brings a fake host up on the home after `afterMs`, as a real host
  * takes a moment to answer. `silent` brings none up, and `exits` reports the started process as already gone.
+ * `behind` names the host that holds the home. A fake host takes no lock on its home, so the wait a real host makes
+ * for that lock is made here: the new host comes up only once the process of the old one has gone.
  */
-function starter(how: { readonly afterMs?: number; readonly silent?: boolean; readonly exits?: boolean; readonly host?: FakeHostOptions } = {}): Starter {
+function starter(how: { readonly afterMs?: number; readonly silent?: boolean; readonly exits?: boolean; readonly host?: FakeHostOptions; readonly behind?: FakeHost } = {}): Starter {
   const calls: Starter["calls"] = [];
   const up: FakeHost[] = [];
+  const held: boolean[] = [];
+  const bringUp = (home: string): void => {
+    if (how.behind !== undefined && alive(how.behind.pid)) return later(10, () => bringUp(home));
+    later(how.afterMs ?? 0, () => void startFakeHost({ ...how.host, home }).then((host) => up.push(host)));
+  };
   const start = (home: string, env: NodeJS.ProcessEnv): StartedHost => {
     calls.push({ home, env });
-    if (how.silent !== true) later(how.afterMs ?? 0, () => void startFakeHost({ ...how.host, home }).then((host) => up.push(host)));
+    if (how.behind !== undefined) held.push(alive(how.behind.pid));
+    if (how.silent !== true) bringUp(home);
     return { exited: () => how.exits === true };
   };
-  return { start, calls, up };
+  return { start, calls, up, held };
 }
 
 const connect = (home: string, start: Starter["start"], options: Pick<ConnectOptions, "start"> = {}, waits: Partial<ConnectWaits> = {}): Promise<ApiInfo | Failure> =>
@@ -138,6 +154,19 @@ async function mismatchedHome(): Promise<{ readonly home: string; readonly other
   const other = await startFakeHost();
   writeApi(other.home, { ...other.api, pid: process.pid });
   return { home: other.home, other };
+}
+
+/** A host that has accepted a stop and is closing. Its process goes after `goesAfterMs`, or stays until the test ends. */
+async function closingHost(goesAfterMs?: number, options: FakeHostOptions = {}): Promise<FakeHost> {
+  const host = await startFakeHost(options);
+  host.beginClose(goesAfterMs);
+  return host;
+}
+
+/** Resolves once the caller that looked at `host` has had its answer and is waiting on what it found. */
+async function lookedAt(host: FakeHost): Promise<void> {
+  while (host.requests.length === 0) await sleep(5);
+  await sleep(100);
 }
 
 /** Every request the fake received, as "METHOD path", in order. */
@@ -198,6 +227,29 @@ describe("finding the home's host", () => {
     expect(calls).toEqual([]);
     // It was asked, and its answer was not taken for the home's server.
     expect(other.requests.map((r) => r.path)).toContain("/health");
+  });
+
+  it("says the host isn't running for a host that is closing, at once, when told not to start one", async () => {
+    const host = await closingHost();
+    const { start, calls } = starter();
+
+    const began = Date.now();
+    const result = await connect(host.home, start, { start: false });
+    const took = Date.now() - began;
+    expect(result).toEqual(NOT_RUNNING);
+    expect(calls).toEqual([]);
+    // The close was not waited for, which would have taken the whole of `closeMs`.
+    expect(took).toBeLessThan(WAITS.closeMs / 4);
+    expect(existsSync(lockOf(host.home))).toBe(false);
+  });
+
+  it("finds the running server when its first connection is reset, and starts nothing", async () => {
+    const host = await startFakeHost({ resetsHealth: 1 });
+    const { start, calls } = starter();
+
+    expect(await connect(host.home, start)).toEqual(host.api);
+    expect(calls).toEqual([]);
+    expect(existsSync(lockOf(host.home))).toBe(false);
   });
 
   it("looks afresh on every call, so a host that was lost and then replaced is never answered from memory", async () => {
@@ -463,6 +515,83 @@ describe("starting the home's host", () => {
     expect(existsSync(lockOf(home))).toBe(false);
   });
 
+  it("starts a host only once a closing host's process has gone, and counts the start limit from then", async () => {
+    // The fault as it was found: the close takes longer than the start limit. A host started while the old one
+    // closes waits on the home for the old process, so a limit counted from the caller's arrival ran out first.
+    const old = await closingHost(2000);
+    const { start, calls, up, held } = starter({ behind: old });
+
+    const api = await connect(old.home, start, {}, { startMs: 1500 });
+    expect(held).toEqual([false]);
+    expect(calls).toHaveLength(1);
+    expect(up).toHaveLength(1);
+    expect(api).toEqual(up[0]?.api);
+    expect(api).not.toEqual(old.api);
+    expect(existsSync(lockOf(old.home))).toBe(false);
+  });
+
+  it("starts one host for two callers that arrive while a host is closing, after its process has gone, and gives both the same server", async () => {
+    const old = await closingHost(400);
+    const { start, calls, up, held } = starter({ behind: old, afterMs: 100 });
+
+    const [first, second] = await Promise.all([connect(old.home, start), connect(old.home, start)]);
+    expect(calls).toHaveLength(1);
+    expect(held).toEqual([false]);
+    expect(up).toHaveLength(1);
+    expect(first).toEqual(up[0]?.api);
+    expect(second).toEqual(up[0]?.api);
+    expect(existsSync(lockOf(old.home))).toBe(false);
+  });
+
+  it("starts a host anyway once a closing host has outstayed the wait for it", async () => {
+    const old = await closingHost();
+    const { start, calls, up } = starter();
+
+    const began = Date.now();
+    const api = await connect(old.home, start, {}, { closeMs: 300 });
+    const took = Date.now() - began;
+    expect(calls).toHaveLength(1);
+    expect(api).toEqual(up[0]?.api);
+    expect(took).toBeGreaterThanOrEqual(250);
+    // It was the wait running out that let the start go ahead, not the old process going.
+    expect(alive(old.pid)).toBe(true);
+    expect(existsSync(lockOf(old.home))).toBe(false);
+  });
+
+  it("starts nothing when a server is already up by the time the closing host it waited for has gone", async () => {
+    const old = await closingHost();
+    const { start, calls } = starter();
+
+    const connecting = connect(old.home, start);
+    await lookedAt(old);
+    // Another caller's host. A fake takes no lock on the home, so it can be up before the old process goes, which
+    // puts it there in the moment between this caller's wait ending and its taking the start lock.
+    const theirs = await startFakeHost({ home: old.home });
+    await old.close();
+
+    expect(await connecting).toEqual(theirs.api);
+    expect(calls).toEqual([]);
+    expect(existsSync(lockOf(old.home))).toBe(false);
+  });
+
+  it("waits for a closing host, unless told how long, exactly as long as stopHost waits for one it stopped", async () => {
+    const old = await closingHost();
+    const { start, calls, up } = starter();
+    // The clock the client reads stands still until the test moves it, so the wait is measured to the millisecond
+    // without being sat through. Timers run as ever.
+    const began = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(began);
+    const connecting = connectWith(start, { home: old.home, env: envFor(old.home) }, { startMs: WAITS.startMs, exitGraceMs: WAITS.exitGraceMs, pollMs: WAITS.pollMs });
+    await lookedAt(old);
+    clock.mockReturnValue(began + STOP_TIMEOUT_MS - 1);
+    await sleep(200);
+    expect(calls).toEqual([]);
+
+    clock.mockReturnValue(began + STOP_TIMEOUT_MS);
+    expect(await connecting).toEqual(up[0]?.api);
+    expect(calls).toHaveLength(1);
+  });
+
   it("says the host stopped, well before the start limit, when the host it started exits and none answers", async () => {
     const home = fakeHome();
     const { start, calls } = starter({ silent: true, exits: true });
@@ -546,7 +675,10 @@ describe("what a server answers on /health", () => {
   });
 
   it("is null after a second and a half when the port takes the request and never answers", async () => {
-    const port = await plainServer(() => {});
+    let requests = 0;
+    const port = await plainServer(() => {
+      requests += 1;
+    });
 
     const began = Date.now();
     const health = await hostHealth({ port, agentToken: "none", pid: process.pid, version: "0.0.0", startedAt: new Date().toISOString() });
@@ -554,6 +686,75 @@ describe("what a server answers on /health", () => {
     expect(health).toBeNull();
     expect(took).toBeGreaterThanOrEqual(1400);
     expect(took).toBeLessThan(4000);
+    // A timeout is not looked at again, which would cost the wait twice.
+    expect(requests).toBe(1);
+  });
+
+  it("is null for a host that is closing", async () => {
+    const host = await closingHost();
+
+    expect(await hostHealth(host.api)).toBeNull();
+    // It was the host itself that answered, with the refusal a closing host gives.
+    expect(asked(host)).toEqual(["GET /health"]);
+    expect(alive(host.pid)).toBe(true);
+  });
+
+  it("answers the server when the first connection is reset, by looking once more", async () => {
+    const host = await startFakeHost({ resetsHealth: 1 });
+
+    expect(await hostHealth(host.api)).toEqual({ pid: host.pid, version: host.api.version, build: host.build, clients: 0 });
+    expect(asked(host)).toEqual(["GET /health", "GET /health"]);
+  });
+
+  it("is null when the connection is reset a second time, and looks no further", async () => {
+    const host = await startFakeHost({ resetsHealth: 2 });
+
+    expect(await hostHealth(host.api)).toBeNull();
+    expect(asked(host)).toEqual(["GET /health", "GET /health"]);
+  });
+});
+
+describe("whether a host is closing", () => {
+  const refusal = (status: number, code: string): RequestListener => (_req, res) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: false, error: { code, message: CLOSING_MESSAGE } }));
+  };
+  const named = (port: number): ApiInfo => ({ port, agentToken: "none", pid: process.pid, version: "0.0.0", startedAt: new Date().toISOString() });
+
+  it("is true for a host that refuses health as closing while its process is alive", async () => {
+    const host = await closingHost();
+    expect(await hostClosing(host.api)).toBe(true);
+  });
+
+  it("is true when the closing host's first connection is reset", async () => {
+    const host = await closingHost(undefined, { resetsHealth: 1 });
+    expect(await hostClosing(host.api)).toBe(true);
+  });
+
+  it("is false for a healthy host", async () => {
+    const host = await startFakeHost();
+    expect(await hostClosing(host.api)).toBe(false);
+  });
+
+  it("is false for a port nothing listens on", async () => {
+    const { gone } = await staleHome();
+    expect(await hostClosing(gone)).toBe(false);
+  });
+
+  it("is false when the port answers the closing refusal and the process api.json names has gone", async () => {
+    // The refusal names no pid, so it may come from another program on the port a dead host left.
+    const host = await closingHost();
+    expect(await hostClosing({ ...host.api, pid: await deadPid() })).toBe(false);
+  });
+
+  it("is false for a 503 that carries another failure than unavailable", async () => {
+    const port = await plainServer(refusal(503, "internal"));
+    expect(await hostClosing(named(port))).toBe(false);
+  });
+
+  it("is false for an unavailable failure that comes with another status than 503", async () => {
+    const port = await plainServer(refusal(400, "unavailable"));
+    expect(await hostClosing(named(port))).toBe(false);
   });
 });
 
@@ -777,10 +978,89 @@ describe("stopping a host", () => {
     expect(took).toBeLessThan(3000);
   });
 
-  it("waits longer by default than a host is allowed to take to close and exit", () => {
-    // 1000 is STOP_ANSWER_MS in src/server/http.ts, which is not exported: how long a host lets its answer to the
-    // shutdown leave before it begins the close that CLOSE_LIMIT_MS bounds.
-    expect(STOP_TIMEOUT_MS).toBeGreaterThan(CLOSE_LIMIT_MS + 1000);
+  it("waits by default two seconds longer than a host may take to close", () => {
+    // The two seconds cover the answer leaving and the process ending.
+    expect(STOP_TIMEOUT_MS).toBe(HOST_CLOSE_MS + 2000);
+  });
+
+  it("sends no shutdown to a host that is already closing, and answers once its process has gone", async () => {
+    const host = await closingHost(300);
+
+    const began = Date.now();
+    const result = await stopHost(host.home, host.api);
+    const took = Date.now() - began;
+    expect(result).toEqual({ ok: true, data: null });
+    expect(alive(host.pid)).toBe(false);
+    expect(took).toBeGreaterThanOrEqual(250);
+    expect(asked(host)).toEqual(["GET /health"]);
+  });
+
+  it("says the host didn't stop when a host that was already closing is still there at the time limit", async () => {
+    const host = await closingHost();
+
+    expect(await stopHost(host.home, host.api, { timeoutMs: 300 })).toEqual({
+      ok: false,
+      error: { code: "unavailable", message: `revdoc's host (pid ${host.pid}) didn't stop within 0.3 s.` },
+    });
+    expect(asked(host)).not.toContain(SHUTDOWN);
+    expect(alive(host.pid)).toBe(true);
+  });
+
+  it("counts a stop that another stop got in ahead of as under way, and answers once the process has gone", async () => {
+    const host = await startFakeHost({ stopsAhead: true, stopDelayMs: 300 });
+
+    const began = Date.now();
+    const result = await stopHost(host.home, host.api);
+    const took = Date.now() - began;
+    expect(result).toEqual({ ok: true, data: null });
+    expect(alive(host.pid)).toBe(false);
+    expect(took).toBeGreaterThanOrEqual(250);
+    // The shutdown was sent, and what came back was the closing refusal.
+    expect(asked(host)).toContain(SHUTDOWN);
+  });
+
+  it("says the host didn't stop when the stop that got in ahead has not ended at the time limit", async () => {
+    const host = await startFakeHost({ stopsAhead: true, lingers: true });
+
+    expect(await stopHost(host.home, host.api, { timeoutMs: 300 })).toEqual({
+      ok: false,
+      error: { code: "unavailable", message: `revdoc's host (pid ${host.pid}) didn't stop within 0.3 s.` },
+    });
+    expect(alive(host.pid)).toBe(true);
+  });
+
+  it("answers ok to both of two stops made at once, and to neither before the process has gone", async () => {
+    // The host keeps its port while it closes, as a real one does, so the stop that arrives second is refused as
+    // closing. A fake that stopped listening would drop it, and that reads as a lost reply.
+    const host = await startFakeHost({ keepsPort: true, stopDelayMs: 300 });
+    const stop = async (): Promise<{ readonly result: Awaited<ReturnType<typeof stopHost>>; readonly gone: boolean }> => {
+      const result = await stopHost(host.home, host.api);
+      return { result, gone: !alive(host.pid) };
+    };
+
+    const began = Date.now();
+    const both = await Promise.all([stop(), stop()]);
+    const took = Date.now() - began;
+    expect(both).toEqual([
+      { result: { ok: true, data: null }, gone: true },
+      { result: { ok: true, data: null }, gone: true },
+    ]);
+    expect(took).toBeGreaterThanOrEqual(250);
+    // One stop was accepted. The other was either refused as closing or, having seen the close begin, never sent.
+    expect(asked(host).filter((request) => request === SHUTDOWN).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("hands back the refusal of a server that stops only with the app that runs it, and leaves it running", async () => {
+    const host = await startFakeHost({ embedded: true });
+    // What tells such a server from a host in api.json.
+    expect(host.api).not.toHaveProperty("host");
+
+    expect(await stopHost(host.home, host.api, { force: true })).toEqual({ ok: false, error: { code: "unavailable", message: EMBEDDED_MESSAGE } });
+    expect(asked(host)).toContain(SHUTDOWN);
+    expect(host.stopped).toBe(false);
+    expect(alive(host.pid)).toBe(true);
+    expect(await hostHealth(host.api)).not.toBeNull();
+    expect(await attachHost(host.home, host.api)).toMatchObject({ ok: true, data: { uiToken: host.uiToken } });
   });
 
   it("stops waiting once another host takes the home", async () => {
