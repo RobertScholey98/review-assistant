@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostAttach } from "../src/core/http/local";
 import { DEFAULT_SETTINGS } from "../src/core/prefs";
-import { ok } from "../src/core/types";
+import { fail, ok } from "../src/core/types";
 
 /** The desktop's main process with Electron and the host client stood in for, so that the order it does things in shows. */
 const fakes = vi.hoisted(() => ({ connect: vi.fn(), attach: vi.fn(), stop: vi.fn(), ask: vi.fn(), log: [] as string[], windows: [] as { contents: { url: string } }[] }));
@@ -115,5 +115,78 @@ describe("the desktop's own requests to a host", () => {
     expect(sentTo(1)).toEqual(["/v1/ui/prefs Bearer token-1"]);
     expect(fakes.log).not.toContain("load http://127.0.0.1:4001/");
     expect(fakes.log).toContain("load http://127.0.0.1:4002/");
+  });
+});
+
+describe("a host of another build that is busy when the desktop opens", () => {
+  const busy = fail("invalid_action", "A writer is still working.");
+  const words = "say revdoc is restarting its server. Your reviews open when it is ready.";
+  /** The old host takes 14 seconds to stop once it must, and the new one 18 to start. */
+  const slow = () => {
+    fakes.connect.mockImplementationOnce(async () => {
+      await after(18_000);
+      return on(2);
+    });
+    return async () => {
+      await after(14_000);
+      return ok(null);
+    };
+  };
+
+  it("leaves words in the window until the page comes, not an empty window, when the user restarts it", async () => {
+    fakes.connect.mockResolvedValueOnce(on(1, "old")).mockResolvedValueOnce(on(1, "old"));
+    fakes.stop.mockResolvedValueOnce(busy).mockImplementationOnce(slow());
+    fakes.ask.mockResolvedValueOnce({ response: 0 });
+    await launch();
+    await passes(0);
+    expect(fakes.log).toEqual(["window", words]);
+    await passes(31_999);
+    expect(fakes.log).toEqual(["window", words]);
+    await passes(1000);
+    expect(fakes.log).toContain("load http://127.0.0.1:4002/");
+    expect(fakes.log.filter(line => line === words)).toHaveLength(1);
+  });
+
+  it("does the same when its work ends by itself, which closes the question", async () => {
+    fakes.connect.mockResolvedValueOnce(on(1, "old")).mockResolvedValueOnce(on(1, "old"));
+    fakes.stop.mockResolvedValueOnce(busy).mockResolvedValueOnce(ok(null));
+    fakes.ask.mockImplementationOnce((_window, { signal }: { signal: AbortSignal }) => new Promise(done => { signal.addEventListener("abort", () => done({ response: 1 })); }));
+    slow();
+    await launch();
+    await passes(1999);
+    expect(fakes.log).toEqual(["window"]);
+    await passes(1);
+    expect(fakes.log).toEqual(["window", words]);
+    await passes(19_000);
+    expect(fakes.log).toContain("load http://127.0.0.1:4002/");
+  });
+
+  it("says nothing of a restart when the user quits", async () => {
+    fakes.connect.mockResolvedValueOnce(on(1, "old"));
+    fakes.stop.mockResolvedValueOnce(busy);
+    fakes.ask.mockResolvedValueOnce({ response: 1 });
+    await launch();
+    await passes(5000);
+    expect(fakes.log).toEqual(["window", "exit 0"]);
+  });
+
+  it("leaves a review page that is open where it is", async () => {
+    fakes.connect.mockResolvedValueOnce(on(1));
+    await launch();
+    await passes(1000);
+    const { contents } = fakes.windows[0]!;
+    expect(contents.url).toBe("http://127.0.0.1:4001/#ui=token-1");
+    // The host goes, and one of another build that is busy has taken the home by the time this one looks.
+    alive.add(3);
+    fakes.connect.mockResolvedValueOnce(on(3, "old")).mockResolvedValueOnce(on(3, "old"));
+    fakes.stop.mockResolvedValueOnce(busy).mockImplementationOnce(slow());
+    fakes.ask.mockResolvedValueOnce({ response: 0 });
+    alive.delete(1);
+    await passes(31_000);
+    expect(fakes.ask).toHaveBeenCalledTimes(1);
+    expect(contents.url).toBe("http://127.0.0.1:4001/#ui=token-1");
+    expect(fakes.log.filter(line => /^say|^window/.test(line))).toEqual(["window"]);
+    await passes(3000);
+    expect(contents.url).toBe("http://127.0.0.1:4002/#ui=token-2");
   });
 });

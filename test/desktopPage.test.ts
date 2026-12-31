@@ -164,6 +164,29 @@ describe("the main window's page and its token", () => {
   });
 });
 
+describe("words of the desktop's own", () => {
+  it("stand in the window until the first host, and hold up neither its page nor a quit", async () => {
+    for (const landed of [true, false]) {
+      const { page, main } = setup();
+      main.say("<p>50% of it</p>");
+      expect(page.log).toEqual(["load data:text/html;charset=utf-8,%3Cp%3E50%25%20of%20it%3C%2Fp%3E"]);
+      if (landed) page.arrive();
+      expect(await main.save()).toBe(true);
+      await main.show(A, there);
+      page.arrive();
+      await passes(5000);
+      expect(page.log.slice(1)).toEqual(["load " + HOME, "give first"]);
+    }
+  });
+
+  it("never take the place of a page of the app's", async () => {
+    const { page, main } = await shown();
+    main.hold();
+    main.say("words");
+    expect(page.loads).toEqual(["load " + HOME]);
+  });
+});
+
 describe("a host shown to a window that has a page", () => {
   it("does nothing when it is the same one", async () => {
     const { page, main } = await shown();

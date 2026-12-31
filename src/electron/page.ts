@@ -44,6 +44,8 @@ export type MainPage = {
   origin(): string;
   /** Puts the page on a host. `running` says whether that host's process is still there. */
   show(address: HostAttach, running: () => boolean): Promise<void>;
+  /** Shows a page of the desktop's own while there has been no host to load the app's from. It gives way to the first. */
+  say(html: string): void;
   /** The host has gone, or may have: load nothing from its address, and let nothing be sent there, until `show`. */
   hold(): void;
   /**
@@ -219,6 +221,9 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
         down = true;
         load();
       });
+    },
+    say(html) {
+      if (address === null && !contents.isDestroyed()) void contents.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)).catch(() => {});
     },
     hold() {
       held = true;
