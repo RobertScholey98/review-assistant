@@ -167,6 +167,8 @@ export function ReviewWorkspace({
   reviewId,
   title,
   revision,
+  marksTurn,
+  positionsTurn,
   memory,
   route,
   onRoute,
@@ -191,6 +193,10 @@ export function ReviewWorkspace({
   title: string;
   /** Bumped each time the server says this review changed. */
   revision: number;
+  /** Bumped when only the user's marks or notes may have changed. A new `revision` asks for them too. */
+  marksTurn: number;
+  /** Bumped each time a client's reading position may have changed. */
+  positionsTurn: number;
   memory: ReviewMemory;
   route: Route;
   onRoute: (change: (route: Route) => Route, reveal?: boolean) => void;
@@ -298,7 +304,7 @@ export function ReviewWorkspace({
   const running = view?.service?.state.kind === "ready" ? view.service.state : null;
   const [copyOrigin, usualPort] = [running?.origin, running?.moved?.from];
   const runningCopy = useMemo(() => copyOrigin && usualPort ? { usual: usualPort, origin: copyOrigin } : null, [copyOrigin, usualPort]);
-  const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view);
+  const reading = useReviewReading(api, reviewId, shown?.id, showNotice, view, `${revision} ${marksTurn}`);
   const settled = view !== null && view.review.settledAt !== null;
   const scroller = useRef<HTMLDivElement>(null);
   const visitPage = useCallback((page: Page, replace = false, top = scroller.current?.scrollTop) => {

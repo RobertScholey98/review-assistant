@@ -16,7 +16,7 @@ type EventListeners = {
 };
 
 type Client = ReturnType<typeof createApi>;
-type Optional = "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory";
+type Optional = "positions" | "savePosition" | "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory";
 export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
@@ -246,6 +246,9 @@ export function createApi(token: () => string) {
     saveNavigation: bind(ui.saveNavigation, true),
     // A mark is counted where it is queued, in readingState, which is before its turn to be sent.
     mark: bind(ui.mark),
+    positions: bind(ui.positions),
+    // Where the user is reading is kept for their other devices. It is nothing they wrote, so a close never waits for it.
+    savePosition: bind(ui.savePosition, true),
     imports: (id: ReviewId, path: string, revision: string) => call(ui.imports(id, { path, revision })),
     diff: (id: ReviewId, path: string, thread?: ThreadN, full?: boolean) =>
       call(ui.diff(id, { path, thread, context: full ? "file" : undefined })),

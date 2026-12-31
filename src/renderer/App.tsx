@@ -151,6 +151,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const [listError, setListError] = useState<string | null>(null);
   const [nav, setNav] = useState<Nav>({ kind: "home" });
   const [revision, setRevision] = useState(0);
+  const [marksTurn, setMarksTurn] = useState(0);
+  const [positionsTurn, setPositionsTurn] = useState(0);
   const [rawNotice, setNotice] = useState<Notice | null>(null);
   /** The notices that stand until they are closed, apart from `notice`, so neither a success nor a later notice takes them. */
   const [standing, setStanding] = useState<readonly Notice[]>([]);
@@ -608,6 +610,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
               reviewId={nav.id}
               title={listing?.title ?? ""}
               revision={revision}
+              marksTurn={marksTurn}
+              positionsTurn={positionsTurn}
               memory={nav.memory}
               route={nav.route}
               onRoute={updateRoute}

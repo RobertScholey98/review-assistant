@@ -39,7 +39,7 @@ export function markAsk(id: ReviewId, mark: WorkspaceMark): string {
   return JSON.stringify(["mark", id, markKey(mark), ...what]);
 }
 
-export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void, view?: ReviewView | null): Reading {
+export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void, view?: ReviewView | null, turn = ""): Reading {
   const [marks, setMarks] = useState<Map<string, WorkspaceMark> | null>(null);
   const writes = useRef(Promise.resolve());
   useEffect(() => {
