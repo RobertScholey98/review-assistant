@@ -130,6 +130,32 @@ describe("navigation writes", () => {
     }
   });
 
+  it("waits a moment for a hanging save that carries only places, and all the way for one that carries words", async () => {
+    vi.useFakeTimers();
+    try {
+      const saveNavigation = vi.fn().mockReturnValue(new Promise(() => {}));
+      const places = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+      places.patch({ tab: "files" });
+      const answered = vi.fn();
+      void places.drain().then(answered);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(answered).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(answered).toHaveBeenCalledWith(true);
+      places.close();
+
+      const words = new ReviewMemory({ saveNavigation }, id, {}, vi.fn());
+      words.patch({ tab: "files", comments: [["pencil", "Why a lock?"]] });
+      const saved = vi.fn();
+      void words.drain().then(saved);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(saved).not.toHaveBeenCalled();
+      words.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hydrates once before editing, reads other reviews independently, retries failed reads", async () => {
     const slow = deferred<Result<Fields>>();
     const navigation = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValueOnce(fail).mockResolvedValueOnce({ ok: true, data: { tab: "files" } });

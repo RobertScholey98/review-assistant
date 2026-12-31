@@ -9,6 +9,8 @@ export type NavigationApi = {
 
 // A short burst (a drag, scroll or typing) shares a write, but continuous typing also gets saved.
 const SAVE_MS = 160;
+/** How long a close waits for saves that carry only places, which it asks nobody about. */
+const PLACE_MS = 500;
 
 /**
  * The fields that say where the user was and how the window was laid out: a page, a scroll place, a tab, a fold, a
@@ -101,11 +103,14 @@ export class ReviewMemory {
 
   /** On desktop quit the local HTTP server is still available. Wait for both the last
    * keystroke and earlier writes, retrying only fields that still need a receipt. Everything is tried, and the answer
-   * is no only when a field that can hold the user's words is still unsent: nobody is asked about a scroll place. */
+   * is no only when a field that can hold the user's words is still unsent: nobody is asked about a scroll place, so
+   * one that hangs doesn't hold the close either. */
   async drain(): Promise<boolean> {
+    const late = new Promise<void>((done) => setTimeout(done, PLACE_MS));
     for (let attempt = 0; attempt < 2; ++attempt) {
       this.flush(true);
-      await Promise.all(this.#inFlight.keys());
+      const writes = [...this.#inFlight].map(([write, fields]) => (Object.keys(fields).some(holdsWords) ? write : Promise.race([write, late])));
+      await Promise.all(writes);
       if (this.#closed || (!this.#inFlight.size && !this.#retry.size && !Object.keys(this.#pending).length)) return true;
     }
     const unsent = [this.#pending, ...this.#retry.values(), ...this.#inFlight.values()];
