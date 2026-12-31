@@ -1,10 +1,12 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { devNull } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ChangeHistory } from "../src/core/history/types";
 import type { CommitResult, ImportResult, NewReviewResult, ReviewId } from "../src/core/types";
-import { commitFiles, git, sha256, tempDir, type TestRepo } from "./helpers";
-import { type Ctx, CONSTANTS, RENAME, act, agent, bad, good, itemJson, itemView, manifest, refresh, restarted, seeded, setup, ui } from "./httpHarness";
+import { commitFiles, git, sha256, tempDir, until, type TestRepo } from "./helpers";
+import { type Ctx, CONSTANTS, RENAME, act, agent, bad, good, itemJson, itemView, manifest, refresh, restarted, seeded, setup, stopServer, ui } from "./httpHarness";
 import { approve, decisions, owed, pin, pinCalls, pinName, pinned, published, reopen, said, stored, unpin } from "./pinsHarness";
 
 const APP = "src/app.ts";
@@ -249,7 +251,25 @@ describe("what the user's repository sees of its pins", () => {
     git(root, "push", "-q", "origin", "feature");
     git(root, "push", "-q", "--all", "origin");
     git(root, "push", "-q", "--tags", "origin");
+    // A push that names nothing, with no setting but the repository's: by the remote's push setting, and then
+    // without one, by the branch's upstream.
+    const push = () => execFileSync("git", ["push", "-q"], { cwd: root, env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
+    ctx.repo.write("docs/notes.md", "# Notes\n\nMore.\n");
+    const second = ctx.repo.commit("more notes");
+    push();
+    expect(git(remote, "rev-parse", "feature")).toBe(second);
+    git(root, "config", "--unset", "remote.origin.push");
+    git(root, "branch", "-q", "--set-upstream-to=origin/feature", "feature");
+    ctx.repo.write("docs/notes.md", "# Notes\n\nStill more.\n");
+    const third = ctx.repo.commit("still more notes");
+    push();
+    expect(git(remote, "rev-parse", "feature")).toBe(third);
     expect(pinned(remote)).toEqual([]);
+    // The control: a mirror push does send them, which is why a repository with a mirror remote gets none.
+    const mirror = tempDir("review-mirror-");
+    git(mirror, "init", "-q", "--bare");
+    git(root, "push", "-q", "--mirror", mirror);
+    expect(pinned(mirror)).toEqual(pins);
     git(root, "fetch", "-q", "--prune", "origin");
     expect(pinned(root)).toEqual(pins);
     const clone = join(tempDir("review-clone-"), "clone");
@@ -266,5 +286,105 @@ describe("what the user's repository sees of its pins", () => {
     git(root, "update-ref", "refs/heads/control", "HEAD");
     expect(readFileSync(ran, "utf8")).toContain("folder");
     expect(readFileSync(ran, "utf8")).toContain("configuration");
+  });
+});
+
+describe("what the environment of the host can't change", () => {
+  it("writes to the review's repository when the environment names another, as it does for a host that a git hook started", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const id = await seeded(ctx);
+    const pins = pinned(root);
+    await stopServer(ctx);
+    unpin(root);
+    const other = tempDir("review-other-");
+    git(other, "init", "-q");
+    process.env.GIT_COMMON_DIR = join(other, ".git");
+    try {
+      await (await restarted(ctx)).server.service.idle();
+    } finally {
+      delete process.env.GIT_COMMON_DIR;
+    }
+    expect(pinned(root)).toEqual(pins);
+    expect(pinned(other)).toEqual([]);
+    expect(Object.values(stored(ctx, id))).toEqual(["held", "held"]);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["names one file for git config to read", { GIT_CONFIG: devNull }],
+    ["passes a git command line's setting on", { GIT_CONFIG_PARAMETERS: "'hook.audit.enabled'='true'" }],
+    ["sets it in numbered variables", { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "hook.audit.enabled", GIT_CONFIG_VALUE_0: "true" }],
+  ])("runs no configured hook when the environment %s", async (_, environment) => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const ran = join(tempDir("review-hook-"), "ran");
+    git(root, "config", "hook.audit.event", "reference-transaction");
+    git(root, "config", "hook.audit.command", `echo ran >> '${ran}'`);
+    Object.assign(process.env, environment);
+    try {
+      const id = await seeded(ctx);
+      expect(pinned(root)).toHaveLength(2);
+      await act(ctx, id, { kind: "settle", settled: true });
+      await good(ui(ctx, "DELETE", `/v1/ui/reviews/${id}`));
+      await ctx.server.service.idle();
+      expect(pinned(root)).toEqual([]);
+    } finally {
+      for (const name of Object.keys(environment)) delete process.env[name];
+    }
+    expect(existsSync(ran)).toBe(false);
+    git(root, "update-ref", "refs/heads/control", "HEAD");
+    expect(readFileSync(ran, "utf8")).toContain("ran");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a git call that takes long", () => {
+  it("is stopped when the service closes, which waits until it has gone, and no other starts", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const id = await seeded(ctx);
+    unpin(root);
+    const dir = tempDir("review-held-");
+    const [held, go] = [join(dir, "held"), join(dir, "go")];
+    // Before git checks the commits, the script writes its process down and waits to be let go, for 20 seconds at most.
+    // Told to stop, it takes a second to go, so a close that didn't wait for it would be over while it is still there.
+    const wait = `echo $$ > '${held}'; trap 'sleep 1; exit' TERM; n=0; while [ ! -e '${go}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done`;
+
+    const calls = await pinCalls(async () => {
+      const approving = approve(ctx, id).catch(() => undefined);
+      await until(() => existsSync(held) && readFileSync(held, "utf8").trim() !== "", "git to be asked to check the commits");
+      // A close that waited for git to end by itself would wait for this test, so git is let go after a while either way.
+      const letGo = setTimeout(() => writeFileSync(go, ""), 3000);
+      try {
+        await stopServer(ctx);
+        expect(() => process.kill(Number(readFileSync(held, "utf8")), 0)).toThrow();
+      } finally {
+        clearTimeout(letGo);
+        writeFileSync(go, "");
+      }
+      await approving;
+      await new Promise((done) => setTimeout(done, 300));
+    }, { "rev-list": wait });
+    expect(calls).toEqual(["for-each-ref", "config", "cat-file", "rev-list"]);
+    expect(pinned(root)).toEqual([]);
+  });
+
+  it("shares ten seconds with the other calls of its attempt", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const id = await seeded(ctx);
+    const base = ctx.repo.sha("main");
+    const tip = ctx.repo.sha("feature");
+    unpin(root);
+
+    // Each listing takes six seconds, and an attempt that writes makes one before and one after.
+    await pinCalls(() => approve(ctx, id), { "for-each-ref": "sleep 6" });
+    expect(stored(ctx, id)).toEqual({ [base]: "failed", [tip]: "failed" });
+    expect(said(ctx)).toHaveLength(1);
+    expect(said(ctx)[0]).toContain(`2 commits of review ${id} couldn't be pinned: `);
+    expect(said(ctx)[0]).toContain("git took longer than 10 seconds");
+
+    await reopen(ctx, id);
+    expect(stored(ctx, id)).toEqual({ [base]: "held", [tip]: "held" });
+    expect(pinned(root)).toEqual([pin(id, base), pin(id, tip)].sort());
   });
 });

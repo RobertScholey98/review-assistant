@@ -384,7 +384,7 @@ export class Reviews {
       }
     };
     attempt(() => this.#ctx.close());
-    const parts = [() => this.#verification.close(), () => this.#projects.close(), () => this.#source.close(), () => this.#planning.close()].map((part) => attempt<Promise<unknown>>(part));
+    const parts = [() => this.#verification.close(), () => this.#projects.close(), () => this.#source.close(), () => this.#planning.close(), () => this.#ctx.pins.close()].map((part) => attempt<Promise<unknown>>(part));
     attempt(() => this.#ctx.store.close());
     return Promise.allSettled(parts).then((settled) => {
       for (const part of settled) if (part.status === "rejected") failures.push(part.reason);

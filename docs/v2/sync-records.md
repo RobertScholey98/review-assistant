@@ -35,7 +35,7 @@ The decision and the publication stand. Refusing them would stop a review in a r
 | --- | --- | --- |
 | `wanted` | Not tried yet, or the app stopped first | At the next decision, publication or start |
 | `held` | The ref is there and points to the commit | The same, if the ref has gone since |
-| `failed` | Git couldn't write the ref: the repository is gone, read-only or locked, git took longer than 10 seconds in all, the repository gets no pins, or the commit is damaged or can't be read | The same |
+| `failed` | Git couldn't write the ref: the repository is gone, read-only or locked, git took longer than 10 seconds for the review's pins, the repository gets no pins, or the commit is damaged or can't be read | The same |
 | `gone` | The repository no longer has the commit, or another tool has pointed the ref at something else | Only when a decision or publication is made on the commit again |
 
 A problem is written to `server.log` when a commit's state changes to `failed` or `gone`, and not again at each start. The app shows nothing.
@@ -46,12 +46,12 @@ A branch or another ref that points to a missing commit makes every walk in the 
 
 **Repositories that get no pins.** revdoc writes none where a pin would leave the machine or could do harm:
 
-- One with a mirror remote (`remote.<name>.mirror`, which `git clone --mirror` sets) or a push setting whose pattern takes in the pins, such as `refs/*:refs/*`. A plain `git push` would publish the pinned commits. The settings of each linked worktree count, and one is enough.
+- One with a mirror remote (`remote.<name>.mirror`, which `git clone --mirror` sets) or a push setting that takes in the pins, such as `refs/*:refs/*`. A plain `git push` would publish the pinned commits. The settings of each linked worktree count, and one is enough.
 - One that borrows objects from another repository (`git clone --shared` or `--reference`). The other repository can delete a borrowed object, and `git gc` then fails here on the pin.
 
 ### When pins are removed
 
-- **Deleted review.** All its pins are removed. The delete moves their names to `review_pin_release`, and the rows go once Git has removed the refs. A repository that is gone or read-only at that moment is tried again at each start, with a line in the log each time.
+- **Deleted review.** All its pins are removed. The delete moves their names to `review_pin_release`, and the rows go once Git has removed the refs. A repository that is gone or read-only at that moment is tried again at each start, with a line in the log each time. A locked ref holds back only its own review's pins.
 - **Settled review.** Its pins stay. The user can bring a settled review back, and its approvals must still show what was approved.
 - **Changed base or tip.** The older pins stay, because decisions refer to them.
 

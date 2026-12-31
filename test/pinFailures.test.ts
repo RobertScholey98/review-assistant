@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { NewReviewResult, ReviewId } from "../src/core/types";
@@ -136,7 +136,7 @@ describe("a pin that can't be written", () => {
     const tip = ctx.repo.sha("feature");
     unpin(root);
 
-    const calls = await pinCalls(() => approve(ctx, id), "rev-list");
+    const calls = await pinCalls(() => approve(ctx, id), { "rev-list": "kill -9 $$" });
     expect(calls).toEqual(["for-each-ref", "config", "cat-file", "rev-list"]);
     expect(stored(ctx, id)).toEqual({ [base]: "failed", [tip]: "failed" });
     expect(pinned(root)).toEqual([]);
@@ -144,6 +144,75 @@ describe("a pin that can't be written", () => {
 
     expect(await pinCalls(() => reopen(ctx, id))).toEqual(["for-each-ref", "config", "cat-file", "rev-list", "update-ref", "for-each-ref"]);
     expect(stored(ctx, id)).toEqual({ [base]: "held", [tip]: "held" });
+  });
+
+  it.skipIf(process.platform === "win32")("asks about no commit alone when the check fails with no commit to check, and blames the repository", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const id = await seeded(ctx);
+    const base = ctx.repo.sha("main");
+    const tip = ctx.repo.sha("feature");
+    unpin(root);
+    // A ref to an object the repository doesn't have fails every walk, whichever commit it starts from.
+    mkdirSync(join(root, ".git", "refs", "elsewhere"));
+    writeFileSync(join(root, ".git", "refs", "elsewhere", "broken"), `${"1".repeat(40)}\n`);
+
+    expect(await pinCalls(() => approve(ctx, id))).toEqual(["for-each-ref", "config", "cat-file", "rev-list", "rev-list"]);
+    expect(stored(ctx, id)).toEqual({ [base]: "failed", [tip]: "failed" });
+    expect(said(ctx)).toEqual([`pins in ${join(root, ".git")}: 2 commits of review ${id} couldn't be pinned: git couldn't check the commit: fatal: bad object refs/elsewhere/broken`]);
+  });
+
+  it.each<[string, (root: string, tree: string) => void]>([
+    ["a settings file of its own", (root, tree) => {
+      git(root, "config", "extensions.worktreeConfig", "true");
+      git(tree, "config", "--worktree", "remote.origin.mirror", "true");
+    }],
+    ["an include that holds for its branch", (root) => {
+      const extra = join(tempDir("review-settings-"), "extra");
+      writeFileSync(extra, '[remote "origin"]\n\tmirror = true\n');
+      git(root, "config", "includeIf.onbranch:topic.path", extra);
+    }],
+  ])("writes no pin when a linked worktree has a mirror remote by %s, which the shared folder doesn't show", async (_, set) => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    git(root, "branch", "topic", "main");
+    set(root, ctx.repo.worktree("topic"));
+
+    const id = await seeded(ctx);
+    expect(stored(ctx, id)).toEqual({ [ctx.repo.sha("main")]: "failed", [ctx.repo.sha("feature")]: "failed" });
+    expect(pinned(root)).toEqual([]);
+    expect(said(ctx)).toEqual([`pins in ${join(root, ".git")}: 2 commits of review ${id} couldn't be pinned: the repository has a mirror remote, and a push to it would publish the pins`]);
+  });
+
+  it("pins beside a linked worktree whose settings git can't read, since nothing can be pushed from it", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    git(root, "branch", "topic", "main");
+    const tree = ctx.repo.worktree("topic");
+    git(root, "config", "extensions.worktreeConfig", "true");
+    writeFileSync(join(git(tree, "rev-parse", "--absolute-git-dir"), "config.worktree"), "[broken\n");
+    expect(() => git(tree, "push", root, "topic:refs/heads/elsewhere")).toThrow("bad config line");
+
+    const id = await seeded(ctx);
+    expect(stored(ctx, id)).toEqual({ [ctx.repo.sha("main")]: "held", [ctx.repo.sha("feature")]: "held" });
+    expect(said(ctx)).toEqual([]);
+  });
+
+  it("writes no pin that a push setting names in full", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const id = await seeded(ctx);
+    const base = ctx.repo.sha("main");
+    const tip = ctx.repo.sha("feature");
+    unpin(root);
+    git(root, "remote", "add", "origin", join(tempDir("review-remote-"), "origin.git"));
+    const setting = `${pinName(id, tip)}:refs/heads/kept`;
+    git(root, "config", "remote.origin.push", setting);
+
+    await approve(ctx, id);
+    expect(stored(ctx, id)).toEqual({ [base]: "held", [tip]: "failed" });
+    expect(pinned(root)).toEqual([pin(id, base)]);
+    expect(said(ctx)).toEqual([`pins in ${join(root, ".git")}: 1 commit of review ${id} couldn't be pinned: the push setting "${setting}" takes in the pin, and a push would publish it`]);
   });
 
   it("marks every review of a repository that is gone at start, says so in one line, and pins them at the start that finds it back", async () => {
@@ -184,9 +253,15 @@ describe("a pin that can't be written", () => {
     { name: "a file of its parent, which a graft file cuts off", lost: (old) => `${old}~1:scratch.txt`, hide: (root, old) => writeFileSync(join(root, ".git", "info", "grafts"), `${old}\n`) },
     { name: "a file of its parent, which a replacement cuts off", lost: (old) => `${old}~1:scratch.txt`, hide: (root, old) => git(root, "replace", "--graft", old) },
   ];
-  it.each(damages)("writes no ref to a commit that has lost $name, so the user's own gc still works", async ({ lost, before, hide }) => {
-    const ctx = await setup();
+  /**
+   * A review whose approved tip is on no branch and has no pin, with the service stopped: the branch became one other
+   * commit, and the pins were deleted by hand. The next start decides whether `old` gets its pin again.
+   */
+  async function orphaned(ctx: Ctx, before?: (root: string) => void): Promise<{ readonly id: ReviewId; readonly base: string; readonly old: string }> {
     const { root } = ctx.repo;
+    // A commit starts git's maintenance in the background. It packs every loose object once enough of their IDs
+    // start with 17, which the second of a commit decides, and these tests take single object files away.
+    git(root, "config", "maintenance.auto", "false");
     ctx.repo.write("scratch.txt", "one\n");
     ctx.repo.commit("first try");
     ctx.repo.write("scratch.txt", "two\n");
@@ -197,16 +272,31 @@ describe("a pin that can't be written", () => {
     await approve(ctx, id);
     expect(stored(ctx, id)).toEqual({ [base]: "held", [old]: "held" });
     await stopServer(ctx);
-
-    // The branch becomes one other commit, so only the pin keeps the old tip. Then the pins go, and one object with them.
     git(root, "reset", "-q", "--soft", "main");
     ctx.repo.write("src/added.ts", "export const added = false;\n");
     ctx.repo.commit("squashed");
     git(root, "reflog", "expire", "--expire=now", "--all");
     unpin(root);
-    const object = git(root, "rev-parse", lost(old));
+    return { id, base, old };
+  }
+
+  /** The file of an object. Maintenance that a commit of the fixture started may have packed it, so the packs are opened up first. */
+  function looseFile(root: string, revision: string): string {
+    const object = git(root, "rev-parse", revision);
+    const packs = join(root, ".git", "objects", "pack");
+    const aside = tempDir("review-packs-");
+    for (const name of readdirSync(packs)) renameSync(join(packs, name), join(aside, name));
+    for (const name of readdirSync(aside)) if (name.endsWith(".pack")) execFileSync("git", ["unpack-objects", "-q"], { cwd: root, input: readFileSync(join(aside, name)) });
+    return join(root, ".git", "objects", object.slice(0, 2), object.slice(2));
+  }
+
+  it.each(damages)("writes no ref to a commit that has lost $name, so the user's own gc still works", async ({ lost, before, hide }) => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const { id, base, old } = await orphaned(ctx, before);
+    const file = looseFile(root, lost(old));
     hide?.(root, old);
-    rmSync(join(root, ".git", "objects", object.slice(0, 2), object.slice(2)));
+    rmSync(file);
     expect(git(root, "cat-file", "-t", old)).toBe("commit");
 
     const again = await started(ctx);
@@ -217,6 +307,43 @@ describe("a pin that can't be written", () => {
     expect(decisions(again, id)).toBeGreaterThan(0);
     git(root, "gc", "-q", "--prune=now");
     expect((await view(again, id)).review.id).toBe(id);
+  });
+
+  it("keeps looking for a commit that git can't read, which git reports as it does one that is missing", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const { id, base, old } = await orphaned(ctx);
+    const file = looseFile(root, old);
+    const whole = readFileSync(file);
+    chmodSync(file, 0o644);
+    writeFileSync(file, "");
+
+    let again = await started(ctx);
+    expect(stored(again, id)).toEqual({ [base]: "held", [old]: "failed" });
+    expect(said(again)).toEqual([`pins in ${join(root, ".git")}: 1 commit of review ${id} couldn't be pinned: git couldn't read the commit: error: object file ${file} is empty`]);
+
+    writeFileSync(file, whole);
+    again = await started(again);
+    expect(stored(again, id)).toEqual({ [base]: "held", [old]: "held" });
+    expect(pinned(root)).toEqual([pin(id, base), pin(id, old)].sort());
+  });
+
+  it("writes no ref for a row that names an annotated tag and not the commit under it", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const id = await seeded(ctx);
+    const base = ctx.repo.sha("main");
+    const tip = ctx.repo.sha("feature");
+    git(root, "tag", "-a", "-m", "a release", "v1", "feature");
+    const tag = ctx.repo.sha("v1");
+    await stopServer(ctx);
+    // No decision lists a tag. The row is written here as a database from elsewhere could hold it.
+    writeRows(ctx, `INSERT INTO review_pin(review_id, sha, state) VALUES ('${id}', '${tag}', 'wanted')`);
+
+    const again = await started(ctx);
+    expect(stored(again, id)).toEqual({ [base]: "held", [tip]: "held", [tag]: "failed" });
+    expect(pinned(root)).toEqual([pin(id, base), pin(id, tip)].sort());
+    expect(said(again)).toEqual([`pins in ${join(root, ".git")}: 1 commit of review ${id} couldn't be pinned: the repository has no commit under this full ID`]);
   });
 });
 
@@ -250,6 +377,35 @@ describe("removing pins", () => {
     expect(pinned(root)).toEqual(others.sort());
     expect(owed(ctx)).toEqual([]);
     expect(said(ctx)).toEqual([]);
+  });
+
+  it("removes the other deleted reviews' pins when a ref of one is locked", async () => {
+    const ctx = await setup();
+    const { root } = ctx.repo;
+    const stuck = await seeded(ctx);
+    const free = await published(ctx);
+    const base = ctx.repo.sha("main");
+    const tip = ctx.repo.sha("feature");
+    await settle(ctx, stuck);
+    await settle(ctx, free);
+    // The lock of a git that is writing the ref, or of one that died while it was.
+    const lock = `${join(root, ".git", ...pinName(stuck, tip).split("/"))}.lock`;
+    writeFileSync(lock, "");
+
+    // The second delete finds the first review's pins still owed, and git refuses the two together.
+    await remove(ctx, stuck);
+    await ctx.server.service.idle();
+    await remove(ctx, free);
+    await ctx.server.service.idle();
+    expect(pinned(root)).toEqual([pin(stuck, base), pin(stuck, tip)].sort());
+    expect(owed(ctx)).toEqual([`${stuck} ${base}`, `${stuck} ${tip}`].sort());
+    expect(said(ctx)).toHaveLength(2);
+    expect(said(ctx)[1]).toContain(`pins in ${join(root, ".git")}: the pins of 1 deleted review weren't removed, and the next start tries again: fatal: cannot lock ref '${pinName(stuck, tip)}'`);
+
+    rmSync(lock);
+    await started(ctx);
+    expect(pinned(root)).toEqual([]);
+    expect(owed(ctx)).toEqual([]);
   });
 
   it("clears at the next start the pins of a review that was deleted while its repository was away", async () => {
@@ -332,43 +488,6 @@ describe("the pins at start", () => {
     expect(stored(again, id)).toEqual({ [base]: "held", [tip]: "held", [next]: "held" });
     expect(pinned(root)).toEqual([pin(id, base), pin(id, tip), pin(id, next)].sort());
     expect(said(again)).toEqual([line]);
-  });
-
-  it("writes to the review's repository when the environment names another, as it does for a host that a git hook started", async () => {
-    const ctx = await setup();
-    const { root } = ctx.repo;
-    const id = await seeded(ctx);
-    const pins = pinned(root);
-    await stopServer(ctx);
-    unpin(root);
-    const other = tempDir("review-other-");
-    git(other, "init", "-q");
-    process.env.GIT_COMMON_DIR = join(other, ".git");
-    try {
-      await started(ctx);
-    } finally {
-      delete process.env.GIT_COMMON_DIR;
-    }
-    expect(pinned(root)).toEqual(pins);
-    expect(pinned(other)).toEqual([]);
-    expect(Object.values(stored(ctx, id))).toEqual(["held", "held"]);
-  });
-
-  it.skipIf(process.platform === "win32")("switches a configured hook off after the settings the environment already carries", async () => {
-    const ctx = await setup();
-    const { root } = ctx.repo;
-    const ran = join(tempDir("review-hook-"), "ran");
-    git(root, "config", "hook.audit.event", "reference-transaction");
-    git(root, "config", "hook.audit.command", `echo ran >> '${ran}'`);
-    // With this setting git makes what it writes writable by the group, which shows whether the write still had it.
-    Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.sharedRepository", GIT_CONFIG_VALUE_0: "group" });
-    try {
-      const id = await seeded(ctx);
-      expect(statSync(join(root, ".git", ...pinName(id, ctx.repo.sha("feature")).split("/"))).mode & 0o020).toBe(0o020);
-    } finally {
-      for (const name of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) delete process.env[name];
-    }
-    expect(() => statSync(ran)).toThrow();
   });
 
   it.skipIf(process.platform === "win32")("starts no git process with no pins, one for a repository whose pins are in order, and one for a repository that is gone", async () => {

@@ -58,17 +58,17 @@ export function writeRows(ctx: Ctx, sql: string): void {
 
 /**
  * The git commands the pins ran while `run` did, in order. A script ahead of git on the PATH writes each call down and
- * then runs the real git, and a pin's call is known by a setting that only pins pass. It needs a POSIX shell. With
- * `killed`, a pin's call of that command is killed before git starts, as one that ran too long is.
+ * then runs the real git, and a pin's call is known by a setting that only pins pass. It needs a POSIX shell. `first`
+ * gives shell commands by git command, which the script runs before a pin's call of it: to kill it, hold it or slow it.
  */
-export async function pinCalls(run: () => Promise<unknown>, killed?: string): Promise<string[]> {
+export async function pinCalls(run: () => Promise<unknown>, first: Readonly<Record<string, string>> = {}): Promise<string[]> {
   const path = process.env.PATH ?? "";
   const real = path.split(delimiter).map((dir) => join(dir, "git")).find((file) => existsSync(file));
   if (real === undefined) throw new Error("git isn't on the PATH");
   const dir = tempDir("review-git-");
   const calls = join(dir, "calls");
-  const kill = killed === undefined ? "" : `case "$*" in *core.logAllRefUpdates=false*" ${killed} "*) kill -9 $$ ;; esac\n`;
-  writeFileSync(join(dir, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n${kill}exec '${real}' "$@"\n`);
+  const cases = Object.entries(first).map(([command, shell]) => `case "$*" in *core.logAllRefUpdates=false*" ${command} "*) ${shell} ;; esac\n`).join("");
+  writeFileSync(join(dir, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n${cases}exec '${real}' "$@"\n`);
   chmodSync(join(dir, "git"), 0o755);
   process.env.PATH = `${dir}${delimiter}${path}`;
   try {
@@ -77,5 +77,5 @@ export async function pinCalls(run: () => Promise<unknown>, killed?: string): Pr
     process.env.PATH = path;
   }
   if (!existsSync(calls)) return [];
-  return readFileSync(calls, "utf8").split("\n").filter((line) => line.includes("core.logAllRefUpdates=false")).map((line) => /=false (?:-c \S+ )*(\S+)/.exec(line)?.[1] ?? line);
+  return readFileSync(calls, "utf8").split("\n").filter((line) => line.includes("core.logAllRefUpdates=false")).map((line) => /=false (?:(?:-c \S+|--config-env=\S+) )*(\S+)/.exec(line)?.[1] ?? line);
 }
