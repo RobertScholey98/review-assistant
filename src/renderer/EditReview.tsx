@@ -6,6 +6,7 @@ import { FieldLabel } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverFooter, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { parseRef, type ReviewView } from "../core/types";
 import type { Act } from "./api";
+import { useUnsaved } from "./closing";
 
 /**
  * The review's title and its two branches. Pointing it at other branches is the way back when git can no longer read
@@ -19,19 +20,22 @@ export function EditReview({ review, act, open, onOpenChange }: { review: Review
   const [tip, setTip] = useState(r.tip);
   const [saving, setSaving] = useState(false);
   const settled = r.settledAt !== null;
-  // Each opening starts from the review as it is now.
+  // Each opening starts from the review as it is now. Only an opening does: the review changes under an open form
+  // when the title is saved, and the branches typed next to it are still waiting for their own answer then.
   useEffect(() => {
     if (!open) return;
     setTitle(r.title);
     setBase(r.base);
     setTip(r.tip);
-  }, [open, r.title, r.base, r.tip]);
+  }, [open]);
 
   const [b, t] = [base.trim(), tip.trim()];
   const bad = parseRef(b) === null ? "Base" : parseRef(t) === null ? "Tip" : null;
   const why = title.trim() === "" ? "The review needs a title." : bad !== null ? `${bad} isn't a branch, tag or commit name git would take.` : b === t ? "The two branches are the same, so there is nothing between them." : null;
   const renamed = title.trim() !== r.title;
   const moved = b !== r.base || t !== r.tip;
+  // Closing drops the edits, so only an open form has any.
+  useUnsaved(open && (renamed || moved));
   const save = async () => {
     if (why !== null || saving) return;
     setSaving(true);
