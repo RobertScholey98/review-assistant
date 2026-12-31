@@ -23,6 +23,7 @@ export function rcProfile(env: NodeJS.ProcessEnv = process.env) {
     "review.db-shm",
     "review.db-wal",
     "api.json",
+    "host-lock.db",
     "runtime-mode",
     "server.log",
     "case.json",
