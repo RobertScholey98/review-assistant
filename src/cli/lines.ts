@@ -1,5 +1,5 @@
 import { messageLabel } from "../core/handoff";
-/** What the `review` command prints for each answer. The commands live in main.ts, and these are the words. */
+/** What the `review` command prints for each answer. The commands live in commands.ts, and these are the words. */
 import { discussRules, diveSpotText, MODE_LABEL, readInText, syncLeft, tighteningNeeded, behindTurn, replyCommand } from "../core/machines";
 import {
   type AgentChain,

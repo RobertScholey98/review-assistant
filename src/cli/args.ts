@@ -1,4 +1,4 @@
-/** How the `review` command reads the arguments after a command's name. The commands live in main.ts. */
+/** How the `review` command reads the arguments after a command's name. The commands live in commands.ts. */
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
 export type Flags = { readonly [name: string]: string | boolean | readonly string[] | undefined };
