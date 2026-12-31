@@ -6,6 +6,7 @@ import { Hint } from "@/components/ui/tooltip";
 import type { Dictation } from "../../core/dictation";
 import { dictationShortcut } from "../navigation/keys";
 import { listen, viewOf } from "../panes/windows";
+import { useUnsaved } from "../closing";
 
 declare global {
   interface Window { reviewVoice?: Dictation }
@@ -37,6 +38,8 @@ export function useDictation(enabled: boolean, insert: (words: string) => void) 
   const [volume, setVolume] = useState(0);
   const active = !!status;
   const listening = current.current?.phase === "listening";
+  // What was heard so far is only in the recognizer and the preview. Nothing was heard while it is still starting, which can be a long download.
+  useUnsaved(active && current.current?.phase !== "starting");
 
   function cancel(take = current.current) {
     if (!take || take !== current.current) return;

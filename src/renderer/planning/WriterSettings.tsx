@@ -8,6 +8,7 @@ import { privateLabel } from "../navigation/copy";
 import { RunApprovals } from "./RunApprovals";
 import { WriterFields } from "./WriterFields";
 import { MODEL } from "../../core/bridge/models";
+import { useUnsaved } from "../closing";
 import { writer } from "./choices";
 
 type Props = { api: Api; view: ReviewView; setup: AgentSetup; close: () => void; refresh: () => void };
@@ -15,7 +16,10 @@ type Props = { api: Api; view: ReviewView; setup: AgentSetup; close: () => void;
 export function WriterSettings({ api, view, setup, close, refresh }: Props) {
   const policy = view.sessions?.find(session => session.approvals)?.approvals;
   const [opened] = useState(() => ({ token: setup.token, agent: view.agent, policy }));
-  const [agent, choose] = useState(() => opened.agent ?? writer("codex"));
+  const [first] = useState(() => opened.agent ?? writer("codex"));
+  const [agent, choose] = useState(first);
+  // The model can be an ID the user typed, and the picker that took it has closed by now.
+  useUnsaved(!opened.policy && (agent.provider !== first.provider || agent.model !== first.model || agent.effort !== first.effort || agent.access !== first.access));
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   const pending = useRef(false);

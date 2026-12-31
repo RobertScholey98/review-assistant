@@ -308,7 +308,7 @@ export function SessionPanel({ api, review, target, title, requested, stamp, onR
       {live && live.thread.pendingRequestCount > requests.length &&
         <p role="status" className="text-warning">Some reported requests can’t receive a response here. Refresh to check again.</p>}
       {session?.requests.map((request) => <Request key={JSON.stringify([request.id, request.run ?? session.activeRun, request.at, request.questions])} actor={actor} request={request}
-        visible={requests.includes(request)} control={control} disabled={disabled} />)}
+        visible={requests.includes(request)} recorded={recorded.current.has(request.id)} control={control} disabled={disabled} />)}
       {notice && <p role="status" className="text-xs text-fg-muted">{requests.length > 0 && "Previous request · "}<span>{notice}</span></p>}
       {showSaved && live && <SavedRun last={last} controls={controls} earlier={!!latest && latest.id !== last.run?.id} />}
       {origin}

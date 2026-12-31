@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { ReviewId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
+import { finishing } from "../closing";
 import { batchBlocked, batchKey, batchProblem } from "./model";
 
 // The checkpoint can close while the request is in flight. The header and Status
@@ -28,16 +29,23 @@ export function useBatch(review: ReviewView) {
   const underway = () => sending.has(id) || sent.has(review);
   const busy = useSyncExternalStore(subscribe, underway, underway);
   const blocked = batchBlocked(review);
-  async function send(action: (key: string) => Promise<boolean>) {
-    if (blocked || sending.has(id) || sent.has(review)) return;
+  /** Resolves to whether the batch was accepted. */
+  function send(action: (key: string) => Promise<boolean>): Promise<boolean> {
+    if (blocked || sending.has(id) || sent.has(review)) return Promise.resolve(false);
     sending.add(id);
     notify();
-    try {
-      if (await action(batchKey(review))) sent.add(review);
-    } finally {
-      sending.delete(id);
-      notify();
-    }
+    const run = async () => {
+      try {
+        const accepted = await action(batchKey(review));
+        if (accepted) sent.add(review);
+        return accepted;
+      } finally {
+        sending.delete(id);
+        notify();
+      }
+    };
+    // Held from the click: the batch is checked over the network first, and a close in between would find nothing sent yet.
+    return finishing(run(), Boolean);
   }
   return { busy, blocked, send };
 }

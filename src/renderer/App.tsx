@@ -6,13 +6,13 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AppAbout } from "../core/about";
 import type { HomeReviews, V1Review } from "../core/home";
 import type { AppUpdateState } from "../core/appUpdate";
-import { applyPrefs, NO_PREFS, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
+import { applyPrefs, NO_PREFS, type AppSettings, type UiPrefs, type UiPrefsPatch } from "../core/prefs";
 import type { Result, ReviewId, ReviewListing, ReviewSummary } from "../core/types";
 import { answered, type Api } from "./api";
 import { paintAppearance } from "./appearance/applyReviewTheme";
 import { chosenTheme, nativeThemeSource, selectedPair } from "../core/appearance/themeChoice";
 import { SETTLED_TITLE, takeCommentDrafts } from "./chainDrafts";
-import { onDesktopClose } from "./closing";
+import { confirming, NO_ANSWER, onDesktopClose, useUnsaved } from "./closing";
 import { ENDED_TITLE, takeDrafts } from "./diveDrafts";
 import { Projects } from "./Projects";
 import { HomeOverview } from "./Home";
@@ -72,6 +72,23 @@ function resume(memory: ReviewMemory): Open {
   };
 }
 
+/** The settings that hold what the user wrote: guidance for the models, what they said about their reading, and their themes. */
+const WRITTEN: readonly (keyof AppSettings)[] = ["modelGuidance", "insights", "savedThemes", "customTheme"];
+
+/**
+ * Has a close wait for a save of what the user wrote in Settings, and ask about one that failed. A width, a fold or a
+ * plain choice is not counted: nobody is asked about one. A setting is stored whole, so a later save of the same one
+ * answers for this, and each is counted by itself, since a later save may carry only one of two written together.
+ */
+export function countWritten(patch: UiPrefsPatch, sent: Promise<Result<UiPrefs>>) {
+  const written = WRITTEN.filter((name) => patch.settings?.[name] !== undefined);
+  if (written.length === 0) return;
+  // Most settings show nothing when their save is refused, and the editor that held the words has closed by then.
+  // So the user has seen a refusal no more than a missing answer, and it counts like one.
+  const counted = sent.then((result): Result<UiPrefs> => (result.ok ? result : NO_ANSWER));
+  for (const name of written) void confirming("prefs " + name, counted);
+}
+
 /** The window waits for the stored layout before its first paint, so a remembered width never jumps into place. */
 export function App({ api }: { api: Api }) {
   useWindowShortcuts();
@@ -98,7 +115,10 @@ export function App({ api }: { api: Api }) {
         apply();
       }
       const submitted = remember ? { ...patch, previousInsights: prefs?.settings.insights ?? [] } : patch;
-      const saved = saving.current.then(() => api.setPrefs(submitted)).then(async result => {
+      const sent = saving.current.then(() => api.setPrefs(submitted));
+      // Counted from here and not from its turn behind the save before it.
+      countWritten(patch, sent);
+      const saved = sent.then(async result => {
         if (remember && !result.ok) {
           const latest = await api.prefs();
           if (latest.ok) setPrefs(p => applyPrefs(p ?? NO_PREFS, { settings: { insights: latest.data.settings.insights ?? [] } }));
@@ -161,6 +181,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const clearAfterSuccess = useCallback(() => setNotice(at => at === rawNotice ? null : at), [rawNotice]);
   const clearReceipt = useCallback((id: ReviewId) => setNotice(n => n?.review === id ? null : n), []);
   const showNotice = useCallback((next: Notice) => setNotice(next), []);
+  useUnsaved(standing.some((n) => n.unsaved === true));
   useEffect(() => {
     const ms = rawNotice?.ms ?? (rawNotice?.tone === "success" ? 5000 : null);
     if (ms === null) return;
@@ -172,6 +193,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // Completion messages outlive a keyed workspace. Keep one per absent review,
   // without keeping any callbacks bound to a retired page.
   const pendingOutcomes = useRef(new Map<ReviewId, Notice>());
+  // A failure that waits there is one the user hasn't seen, and it goes with the page.
+  useEffect(() => onDesktopClose(async () => [...pendingOutcomes.current.values()].every((n) => n.tone === "success" || n.tone === "info")), []);
   const activeReview = useRef<ReviewId | null>(null);
   useLayoutEffect(() => {
     activeReview.current = reviewId;
@@ -228,7 +251,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       if (ticket.current !== asked) return;
       const pending = resumeDrafts(memory);
       if (pending) {
-        showNotice({ title: "Learn closed before the conversation started", detail: pending });
+        setStanding((all) => [...all, { title: "Learn closed before the conversation started", detail: pending, unsaved: true }]);
         memory.patch({ startingDive: null });
       }
       const top = find("[data-page-scroll]")?.scrollTop;
@@ -358,6 +381,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         const remaining = new Set(reviews.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
+          pendingOutcomes.current.delete(row.id);
           store.forget(row.id);
           if (row.id === current.current) home();
         }
@@ -469,7 +493,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
       const words = takeDrafts(id);
       const comments = takeCommentDrafts(id);
       const left = [...words, ...comments];
-      if (left.length > 0) setNotice({ title: comments.length > 0 ? SETTLED_TITLE : ENDED_TITLE, detail: left.join("\n") });
+      // Standing, since the next notice would take the only copy with it.
+      if (left.length > 0) setStanding((all) => [...all, { title: comments.length > 0 ? SETTLED_TITLE : ENDED_TITLE, detail: left.join("\n"), unsaved: true }]);
       void refreshList();
       if (id === current.current) setRevision((r) => r + 1);
     },
@@ -530,7 +555,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     >
       {standing.map((n) => {
         const copy = privateNotice(n);
-        return <Toast key={n.title} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
+        return <Toast key={n.title + "\n" + n.detail} heading={copy.title} message={copy.detail} tone={copy.tone} onClose={() => setStanding((all) => all.filter((at) => at !== n))} />;
       })}
     </ToastStack>
   );

@@ -19,6 +19,8 @@ export type Notice = {
   readonly action?: { readonly label: string; readonly run: () => void };
   /** How long it shows before it goes by itself. */
   readonly ms?: number;
+  /** `detail` quotes words of the user's that are kept nowhere else, so the app asks before it closes over them. */
+  readonly unsaved?: true;
 };
 
 export function approvalDetail(view: ReviewView, item: ItemId): string {

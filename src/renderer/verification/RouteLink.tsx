@@ -8,22 +8,30 @@ import type { ServiceView, VerificationAction } from "../../core/verification/ty
 import { routeLabel } from "./status";
 import { localTimestamp } from "../time";
 import { PageLink, SystemBrowserLink, usePageLinks } from "../browser/links";
+import { useUnsaved } from "../closing";
 
 type CheckProps = { service: ServiceView; route: string; busy: boolean; execute: (action: VerificationAction) => void };
 
-/** Only a reported loopback listener can supply an origin. Changing a field never makes a request. */
-function PageTarget({ service, route, busy, execute, onRun }: Pick<CheckProps, "service" | "route"> & Partial<Pick<CheckProps, "execute" | "busy">> & { onRun?: () => void }) {
+/**
+ * Only a reported loopback listener can supply an origin. Changing a field never makes a request. `typed` says that the
+ * route itself is the user's words, which the form above this one holds.
+ */
+function PageTarget({ service, route, busy, execute, onRun, typed = false }: Pick<CheckProps, "service" | "route"> & Partial<Pick<CheckProps, "execute" | "busy">> & { onRun?: () => void; typed?: boolean }) {
   const [params, set] = useState<Record<string, string>>({});
   const pane = usePageLinks();
-  if (service.state.kind !== "ready" || service.stale.length) return null;
-  const { origin } = service.state;
+  const ready = service.state.kind === "ready" ? service.state : null;
+  const resolved = ready && resolveRoute(ready.origin, route, params);
+  const result = resolved?.kind === "ok" ? service.checks.find((c) => c.url === resolved.url) : undefined;
+  // The fields stay filled in after a check. A page that was checked is in the list of checks with its values, so only
+  // words no check has used yet would be lost. On an item's page they only complete a link, and nothing ever takes them.
+  useUnsaved(!!execute && !result && (typed || Object.values(params).some((value) => value !== "")));
+  if (!ready || !resolved || service.stale.length) return null;
+  const { origin } = ready;
   const pattern = resolveRoute(origin, route);
-  const resolved = resolveRoute(origin, route, params);
   if (resolved.kind === "refused") return <div className="flex flex-wrap items-center gap-2 text-xs text-warning" role="status">
     {resolved.reason}
     {onRun && <Button onClick={onRun} variant="ghost" size="xs" data-item-run>Check another path</Button>}
   </div>;
-  const result = resolved.kind === "ok" ? service.checks.find((c) => c.url === resolved.url) : undefined;
   const stale = !!result?.stale.length;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-no-dive data-route>
@@ -93,6 +101,8 @@ export function RouteChecks({ service, route, busy, execute, items }: CheckProps
   const pages = items?.flatMap(item => item.route ? [{ id: item.id, title: item.title, route: item.route }] : []) ?? [];
   const origin = service.state.kind === "ready" ? service.state.origin : null;
   const [path, edit] = useState(route);
+  // The route it opened with and the routes of the review's pages are not the user's words. An emptied box has none.
+  const typed = path.trim() !== "" && path !== route && !pages.some((page) => page.route === path);
   const input = useRef<HTMLInputElement>(null);
   const stale = service.stale.length > 0;
   const pane = usePageLinks();
@@ -123,8 +133,9 @@ export function RouteChecks({ service, route, busy, execute, items }: CheckProps
           <Input ref={input} data-route-path className="font-mono" value={path} maxLength={4096} disabled={busy}
             placeholder="/vehicles/:id" onChange={(e) => edit(e.currentTarget.value)} />
         </label>
-        <PageTarget key={path} service={service} route={path} execute={execute} busy={busy} />
       </>}
+      {/* Shows nothing while the application is out of date, and stays mounted then, since the route above is still held. */}
+      <PageTarget key={path} service={service} route={path} execute={execute} busy={busy} typed={typed} />
       {!!service.checks.length && <div className="grid min-w-0 gap-1">
         <h4 className="text-xs text-fg-muted">{stale ? "Previous page checks" : "Recent checks"}</h4>
         <ul className="max-h-meter overflow-y-auto">

@@ -20,9 +20,19 @@ import { WriterFields } from "./planning/WriterFields";
 import { Comparison, PlanIdentity } from "./planning/Comparison";
 import { PlanEditor, Questions } from "./planning/PlanEditor";
 import { useInspection, useWriter } from "./planning/useInspection";
+import { useUnsaved } from "./closing";
 
 /** How long the folder box rests before the folder is read, so each keystroke of a typed path isn't a git call. */
 const READ_MS = 400;
+
+/**
+ * What a plan draft says, to tell an edited one from the plan it began as. Starting sends answers and notes trimmed and
+ * leaves blank ones out, so an answer typed and deleted again says nothing.
+ */
+export const planWords = (draft: Draft): string => JSON.stringify([
+  draft.chapters.map(({ key, title, files, note }) => [key, title.trim(), files, note.trim()]),
+  Object.entries(draft.answers).flatMap(([id, answer]) => answer.trim() ? [[id, answer.trim()]] : []).sort(),
+]);
 
 type Repo = { readonly kind: "none" } | { readonly kind: "reading" } | { readonly kind: "ok"; readonly info: RepoInfo } | { readonly kind: "failed"; readonly message: string };
 
@@ -73,6 +83,16 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
+  // The plan the draft began as. Kept next to it because a closed dialog has no plan to compare with, and still has the draft.
+  const [proposed, setProposed] = useState("");
+  // What the form holds that the user didn't put there: the folder it opened with, the branches read from it, and what
+  // a review that was created left behind.
+  const [given, setGiven] = useState({ path: initialPath, base: "", tip: "" });
+  const fill = (base: string, tip: string) => {
+    setBase(base);
+    setTip(tip);
+    setGiven((old) => ({ ...old, base, tip }));
+  };
   const { agent: selected, choose, loading } = useWriter(api, open);
   const [accessChoice, setAccessChoice] = useState<"write" | "auto" | "ask">();
   const folder = path.trim();
@@ -96,6 +116,12 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
   const valid = !planned || draft.chapters.every((c) => c.title.trim());
   const ready = !starting && !!info && (!legacy || confirmed === plan?.token) && ((!!plan && !loading && !!agent.model.trim()));
   const fallbackTitle = plan?.title;
+  // The dialog stays mounted when it is closed and keeps its words for the next opening, so they count then too. A
+  // folder or a branch left in a closed one is a click to choose again. A title that was emptied has no words, and
+  // nothing is left to count once a review was created from them.
+  useUnsaved(instructions.trim() !== "" || url.trim() !== "" || (title.trim() !== "" && title.trim() !== (legacy?.title ?? "").trim())
+    || (draft !== null && planWords(draft) !== proposed)
+    || (open && (folder !== given.path.trim() || base !== given.base || tip !== given.tip)));
 
   useEffect(() => {
     if (!open || !folder) return;
@@ -106,14 +132,9 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
       if (!result.ok) return setRepo({ kind: "failed", message: result.error.message });
       const info = result.data;
       setRepo({ kind: "ok", info });
-      if (legacy) {
-        setBase(legacy.base);
-        setTip(legacy.tip);
-        return;
-      }
+      if (legacy) return fill(legacy.base, legacy.tip);
       const nextTip = info.current ?? ("");
-      setTip(nextTip);
-      setBase(info.defaultBase && info.defaultBase !== nextTip ? info.defaultBase : info.branches.find((b) => b !== nextTip) ?? "");
+      fill(info.defaultBase && info.defaultBase !== nextTip ? info.defaultBase : info.branches.find((b) => b !== nextTip) ?? "", nextTip);
     }, pickedPath.current === folder ? 0 : READ_MS);
     return () => {
       active = false;
@@ -127,8 +148,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     if (folder !== value.trim()) {
       setAccessChoice(undefined);
       setRepo({ kind: value.trim() ? "reading" : "none" });
-      setBase("");
-      setTip("");
+      fill("", "");
       setError(null);
     }
     setPath(value);
@@ -143,6 +163,8 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
     setEditing(false);
     setRepo({ kind: folder ? "reading" : "none" });
     setError(null);
+    // The next opening reads the branches again, so a closed form keeps none of the user's.
+    setGiven((old) => ({ ...old, base, tip }));
     onOpenChange(false);
   };
   const start = async (skip = false) => {
@@ -162,6 +184,8 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
       setTitle("");
       setInstructions("");
       setUrl("");
+      // The folder stays for the next review. It went into this one, so it is no longer something to lose.
+      setGiven({ path, base, tip });
       onStarted(result.data.review);
     } catch (error) {
       setError(error instanceof Error ? error.message : "The review could not be started.");
@@ -321,6 +345,7 @@ export function NewReviewDialog({ api, open, onOpenChange, onStarted, finalFocus
                     </p>}
                   </div>
                   <Button autoFocus={planned} disabled={starting} onClick={() => {
+                    if (!planned) setProposed(planWords(proposal(plan)));
                     setDraft(planned ? draft : proposal(plan));
                     setEditing(true);
                   }} data-plan-edit>{planned ? "Edit plan" : "Plan with me"}</Button>

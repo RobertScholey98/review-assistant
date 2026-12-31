@@ -1,12 +1,120 @@
-import { PREPARE_CLOSE } from "../core/types";
+import { useLayoutEffect } from "react";
+import { PREPARE_CLOSE, type Result } from "../core/types";
 
-/** The desktop app waits for these local saves before it quits or loads the page again. The server runs on in its own
- * process either way. Ordinary browser reloads still use pagehide. No server token or document content crosses here. */
-export function onDesktopClose(save: () => Promise<void | boolean>) {
-  const wait = (event: Event) => {
-    const writes = (event as CustomEvent<unknown>).detail;
-    if (Array.isArray(writes)) writes.push(save());
-  };
-  window.addEventListener(PREPARE_CLOSE, wait);
-  return () => window.removeEventListener(PREPARE_CLOSE, wait);
+/**
+ * What the desktop app would lose if it quit now, or loaded the page again on a new address. It asks the page first, and
+ * asks the user when the page answers no. Ordinary browser reloads still use pagehide. No token or document content
+ * leaves the page: the answer is yes or no.
+ *
+ * Nothing here is ever sent again. A write with no answer may have been applied, so only the user can repeat it.
+ */
+const drains = new Set<() => Promise<boolean>>();
+const working = new Set<Promise<void>>();
+/** The writes the server never answered, by what they asked for. */
+const unanswered = new Set<string>();
+/** One entry for each field whose words are nowhere but on the page. */
+const unsaved = new Set<symbol>();
+/** How many fields have stopped counting. Their words may have gone to a store, which then has them still to save. */
+let cleared = 0;
+/** How many pieces of work have ended without being done. A close compares it with what it was when it began. */
+let undone = 0;
+
+/** How long a field gets to clear once the send that took its words has succeeded. */
+const CLEAR_MS = 300;
+
+const turn = (ms = 0) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** What a request gives back when the server didn't answer it. Told apart by identity, since the server uses the same code for other things. */
+export const NO_ANSWER: Extract<Result<never>, { ok: false }> = {
+  ok: false,
+  error: { code: "unavailable", message: "revdoc's server didn't answer. If it happens again, restart the app." },
+};
+
+async function safe(): Promise<boolean> {
+  const before = undone;
+  let drained: boolean;
+  let clearedThen: number;
+  // Every listener of the event runs first, so that a draft captured by one of them is part of what is drained.
+  await turn();
+  do {
+    // The answer to one write can start the next, so look again after each.
+    while (working.size > 0) {
+      await Promise.all(working);
+      await turn();
+    }
+    const until = performance.now() + CLEAR_MS;
+    while (unsaved.size > 0 && working.size === 0 && performance.now() < until) await turn(20);
+    // A field can clear by giving its words to a store, so the stores are drained after it, and once more when one clears
+    // while they are.
+    clearedThen = cleared;
+    await turn();
+    // A drain that throws before it has a promise to give has saved nothing either.
+    const saved = await Promise.all([...drains].map((drain) => new Promise<boolean>((answer) => answer(drain())).catch(() => false)));
+    drained = saved.every((all) => all === true);
+  } while (working.size > 0 || cleared !== clearedThen);
+  return drained && undone === before && unanswered.size === 0 && unsaved.size === 0;
+}
+
+let heard: unknown;
+function listen() {
+  if (typeof window === "undefined" || heard === window) return;
+  heard = window;
+  window.addEventListener(PREPARE_CLOSE, (event) => {
+    const answers = (event as CustomEvent<unknown>).detail;
+    if (Array.isArray(answers)) answers.push(safe());
+  });
+}
+
+/** Words that are kept by a store of their own. `drain` saves what is left and answers whether all of it was saved. */
+export function onDesktopClose(drain: () => Promise<boolean>): () => void {
+  listen();
+  drains.add(drain);
+  return () => { drains.delete(drain); };
+}
+
+/**
+ * Holds a close back until `work` ends. Work that ends undone while the close waits makes it ask, since the user hasn't
+ * seen that yet. For a step of several requests, from the click to the last answer. Gives `work` back.
+ */
+export function finishing<T>(work: Promise<T>, done: (result: T) => boolean): Promise<T> {
+  listen();
+  // A `done` that throws counts as undone too. Otherwise its work would hold every later close for good.
+  const ended = work.then(done).catch(() => false).then((ok) => {
+    if (!ok) undone++;
+    working.delete(ended);
+  });
+  working.add(ended);
+  return work;
+}
+
+/**
+ * The same for one write the user made. One the server never answered goes on counting until the same request succeeds:
+ * nobody knows whether it was applied, and the notice that says so goes with the page. `key` is what it asked for.
+ */
+export function confirming<R extends Result<unknown>>(key: string, write: Promise<R>): Promise<R> {
+  // A write that threw had no answer either.
+  void finishing(write.catch((): Result<unknown> => NO_ANSWER), (result) => {
+    if (result.ok) unanswered.delete(key);
+    else if (result === NO_ANSWER || result.error.code === "unauthorized") unanswered.add(key);
+    return result.ok;
+  });
+  return write;
+}
+
+/**
+ * Asks before the app closes over words that are nowhere but on the page. `dirty` says that they differ from what is
+ * saved or sent, not that the field was touched. Belongs where the words are held, so it covers a dialog that is closed
+ * but keeps them.
+ */
+export function useUnsaved(dirty: boolean) {
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    listen();
+    const field = Symbol();
+    unsaved.add(field);
+    return () => {
+      unsaved.delete(field);
+      cleared++;
+    };
+  }, [dirty]);
 }

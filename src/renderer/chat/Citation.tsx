@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ChatCitation } from "../../core/learning/chat";
 import { confirmShortcut } from "../navigation/keys";
 import { focused, isHTMLElement, paintWords, useAppWindows, windowOfNode } from "../panes/windows";
+import { useUnsaved } from "../closing";
 
 export type Editing = { citation: ChatCitation; anchor: Range | HTMLElement; selection?: readonly Range[]; offset?: number };
 
@@ -19,6 +20,8 @@ export function Citation({ editing, close, save, busy }: {
   const { citation, anchor, selection, offset } = editing;
   const [note, change] = useState(citation.note);
   const [discard, confirm] = useState(false);
+  // Until it is saved into the message, which is a kept draft, the comment is only here. A new citation has no saved comment, so any words count.
+  useUnsaved(note.trim() !== citation.note);
   const ref = useRef<HTMLDivElement>(null);
   // It opens over the words it cites, which can be in another window than Chat, and stays in that one: the words leave a window that closes.
   const [home] = useState(() => windowOfNode(isHTMLElement(anchor) ? anchor : anchor.startContainer));

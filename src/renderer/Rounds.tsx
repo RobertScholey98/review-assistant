@@ -104,6 +104,8 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   const menu = useRef<HTMLButtonElement>(null);
   const [planning, plan] = useState<string>();
   const operation=useRef<{key:string;id:string}|null>(null);
+  /** The plan dialog closed over a send that was accepted, and not over Cancel. */
+  const planned = useRef(false);
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState("");
   const { busy: sending, blocked, send: run } = useBatch(review);
@@ -165,7 +167,8 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
         const message = await checkBatch(api, review.review.id, key);
         if (message) {
           setProblem(message);
-          setOpen(true);
+          // The plan dialog says it itself, and stays open with the words.
+          if (!planning) setOpen(true);
           onRefresh?.();
           return false;
         }
@@ -215,8 +218,16 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
   );
   return (
     <div className="flex shrink-0 items-center gap-1" data-rounds>
-      {api && planning && <BatchPlan api={api} review={review} batch={planning} returnTo={menu} close={()=>plan(undefined)} busy={sending}
-        send={async words => {plan(undefined); await send(words);}} />}
+      {api && planning && <BatchPlan api={api} review={review} batch={planning} busy={sending} problem={problem || blocked || undefined}
+        // A private batch loses its Send menu once accepted, as it does its Send button.
+        returnTo={() => (planned.current && activity ? activityButton : menu).current}
+        close={() => { plan(undefined); setProblem(""); }}
+        // Closed once the send is accepted and not before: a refused one would have dropped the words with the dialog.
+        send={async words => {
+          if (!await send(words)) return;
+          planned.current = true;
+          plan(undefined);
+        }} />}
       {showBatch && <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(""); }}>
         <div role="group" aria-label={menuName} data-request-controls
           className={activity && !requests ? "flex items-center" : "flex items-center rounded-md bg-card ring-1 ring-border-strong"}>
@@ -251,7 +262,7 @@ export function RoundsControls({ review, act, onChain, api, onRefresh, onActivit
               <RotateCw aria-hidden />{retry.only ? "Retry only comment " + retry.only.chain : "Retry with your plan"}
             </Button>
           )}
-          {planToken && <Button size="choice" data-plan-first disabled={sending} onClick={() => {setOpen(false);plan(planToken);}}>
+          {planToken && <Button size="choice" data-plan-first disabled={sending} onClick={() => {setOpen(false);planned.current=false;plan(planToken);}}>
             <ListChecks aria-hidden />Add guidance<span className="ml-auto text-xs text-fg-muted">Draft a plan first</span>
           </Button>}
           {problem && <p role="alert" className="text-warning wrap-anywhere">{progressLabel(problem)}</p>}

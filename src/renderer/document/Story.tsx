@@ -14,6 +14,7 @@ import type { ReviewMemory } from "../navigation/storage";
 import { LearnContext } from "../learning/Learning";
 import { learnHint } from "../learning/model";
 import { sendOnChord } from "../sendOnChord";
+import { useUnsaved } from "../closing";
 import { PendingComment, composerField, composerSurface } from "../feedback/Composer";
 import { converse, seenIn, type CommentIntent, type Context } from "../feedback/conversation";
 import { sectionAttr } from "../sections";
@@ -41,9 +42,11 @@ function editable({review}:Host) {
 function Proposal({ host, label, words, about }: {host: Host; label:string; words:string; about?:ChainAnchor}) {
   const editor = useRef<HTMLTextAreaElement>(null);
   const hint = useId();
-  const [draft, set] = useState<{text:string; seen:ReturnType<typeof seenIn>; revision:number}>();
+  const [draft, set] = useState<{text:string; from:string; seen:ReturnType<typeof seenIn>; revision:number}>();
   const [error, fail] = useState("");
   const [busy, pending] = useState(false);
+  // Against the words it opened with: the suggestion can change under an open draft.
+  useUnsaved(editable(host) && draft !== undefined && draft.text !== draft.from);
   if (!editable(host)) return null;
   const submit = async (intent: CommentIntent) => {
     if (!draft || busy || !draft.text.trim()) return;
@@ -59,7 +62,7 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
   return <>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-no-dive>
       <Button variant="outline" size="xs" data-propose={label} aria-haspopup="dialog" aria-describedby={hint} onClick={() => {
-        fail(""); set({text:words,seen:seenIn(host.review),revision:host.item.revision.n});
+        fail(""); set({text:words,from:words,seen:seenIn(host.review),revision:host.item.revision.n});
       }}>{label}</Button>
       <span id={hint} className={label === "Apply fix" ? "text-sm text-fg-muted" : "sr-only"}>Opens an editable draft comment</span>
     </div>
