@@ -98,6 +98,7 @@ export class WorkspaceMarks {
       });
       this.#ctx.changed(id);
       if (!decision) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
+      await this.#ctx.pins.hold(id);
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
     });
   }

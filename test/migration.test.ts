@@ -541,6 +541,8 @@ describe("a database from v0.1", () => {
       "review",
       "review_decision",
       "review_navigation",
+      "review_pin",
+      "review_pin_release",
       "review_private",
       "round",
       "selected_entry",

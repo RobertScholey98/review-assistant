@@ -83,6 +83,7 @@ export class ReviewHistory {
         }
       });
       this.#ctx.changed(id);
+      await this.#ctx.pins.hold(id);
       return ok(null);
     });
   }

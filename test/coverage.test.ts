@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Coverage, decisionToken } from "../src/core/coverage";
 import { locateEvidence } from "../src/core/evidence";
 import { DECISION_SCHEMA, DecisionHistory } from "../src/core/decisions/history";
+import { RECORD_SCHEMA } from "../src/core/sync/recordSchema";
 import { openSource, commitSource } from "../src/core/decisions/editor";
 import { fileIdentity, mapChanges, verifiedBlocks, type Comparison } from "../src/core/decisions/ranges";
 import { Git } from "../src/core/git";
@@ -44,6 +45,7 @@ function fixture() {
   const db = new DatabaseSync(":memory:");
   onTestFinished(() => db.close());
   db.exec("CREATE TABLE review(id TEXT PRIMARY KEY); INSERT INTO review VALUES ('" + review + "');" + DECISION_SCHEMA);
+  RECORD_SCHEMA(db);
   const history = new DecisionHistory(db);
   const coverage = new Coverage(reader, history);
   return { repo, history, coverage, text };

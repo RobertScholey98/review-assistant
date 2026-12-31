@@ -181,6 +181,7 @@ export class ReviewFixes {
     });
     if (!saved) return fail("invalid_action", "The review changed. Inspect the fix again.");
     this.#ctx.changed(id);
+    await this.#ctx.pins.hold(id);
     return ok({ chain: n, item: row.id, restored: reason === null, ...(reason !== null && { reason }) });
   }
 }

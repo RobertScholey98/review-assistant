@@ -9,6 +9,7 @@ import { ReviewRecords } from "./storage/records";
 import { migrate } from "./storage/migrate";
 import { DatabaseSync } from "node:sqlite";
 import { DecisionHistory } from "./decisions/history";
+import { PinRows } from "./storage/pinRows";
 import { Coordinator } from "./coordination/coordinator";
 import { RunHistory } from "./verification/history";
 import type {
@@ -352,6 +353,7 @@ export class Store {
   readonly #db: DatabaseSync;
   readonly records: ReviewRecords;
   readonly decisions: DecisionHistory;
+  readonly pins: PinRows;
   readonly runHistory: RunHistory;
   readonly coordination: Coordinator;
 
@@ -372,6 +374,7 @@ export class Store {
       this.readers = new ReaderJournal(this.#db);
       this.records = new ReviewRecords(this.#db);
       this.decisions = new DecisionHistory(this.#db);
+      this.pins = new PinRows(this.#db);
       this.coordination = new Coordinator(this.#db);
       this.runHistory = new RunHistory(this.#db);
       // A v18 disposition covers a specific delivery journal. Reuse the
@@ -501,9 +504,10 @@ export class Store {
   setPr(id: ReviewId, pr: PrDescription): void {
     this.#run("UPDATE review SET pr_json = ? WHERE id = ?", JSON.stringify(pr), id);
   }
-  /** Every row the review has, in each table that holds any. Its project stays, and so do the images. */
+  /** Every row the review has, in each table that holds any. Its project stays, and so do the images. Its pins are left to remove. */
   deleteReview(id: ReviewId): void {
     this.coordination.forgetReview(id);
+    this.pins.release(id);
     // A log's rows go before what they belong to, and those before the review, as their foreign keys ask.
     for (const table of ["round", "chain_entry", "disposable", "chain", "dive_turn", "dive", "thread", "verdict", "item_revision", "item", "chapter"]) this.#run(`DELETE FROM ${table} WHERE review_id = ?`, id);
     this.#run("DELETE FROM ui_pref WHERE instr(key, ?) = 1", `workspace:${id}:`);

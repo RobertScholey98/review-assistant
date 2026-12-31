@@ -100,6 +100,7 @@ export class ReviewApprovals {
     for (const [reviewId, previous] of this.#recentApprovals) if (previous.expires < Date.now()) this.#recentApprovals.delete(reviewId);
     if (undo) this.#recentApprovals.set(id, undo);
     this.#ctx.changed(id);
+    await this.#ctx.pins.hold(id);
     return ok(undo);
   }
 
@@ -118,6 +119,7 @@ export class ReviewApprovals {
         return fail("invalid_action", "The quick undo is no longer available. Open the item to check the latest decisions. Nothing was changed.");
       this.#recentApprovals.delete(id);
       this.#ctx.changed(id);
+      await this.#ctx.pins.hold(id);
       return ok(null);
     }
     const previous = this.#ctx.store.decisions.item(id, action.item);
@@ -128,6 +130,7 @@ export class ReviewApprovals {
       });
     });
     this.#ctx.changed(id);
+    await this.#ctx.pins.hold(id);
     return ok(null);
   }
 }
