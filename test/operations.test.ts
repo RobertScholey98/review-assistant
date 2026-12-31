@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { Store } from "../src/core/store";
 import { DESKTOP, type ClientId } from "../src/core/sync/client";
-import { OPERATION_KEEP_MS, OUTCOME_MAX_BYTES, Operations, readOperation, requestDigest, type Write } from "../src/core/sync/operations";
+import { OPERATION_KEEP_MS, OUTCOME_MAX_BYTES, Operations, readOperation, requestDigest, runningNames, RUNNING_MAX, type Write } from "../src/core/sync/operations";
 import { fail, ok, type ProjectId, type Result, type ReviewId } from "../src/core/types";
 import { disposeTemps, tempDir } from "./helpers";
 
@@ -311,6 +311,21 @@ describe("an effect that is committed before the answer fails", () => {
     expect(calls.run).toBe(1);
   });
 
+  it("keeps what the effect's transaction kept, whatever the answer was", async () => {
+    for (const answer of [() => fail("unavailable", "This review is still changing."), () => ok({ n: 7 })]) {
+      const b = bench();
+      const { write, calls } = counted({ kind: "atomic" }, () => {
+        b.store.effect({ client: DESKTOP, operation: "operation-1" }, () => true, () => ({ n: 5 }));
+        return answer();
+      });
+      const runner = b.host();
+      await runner.run(write);
+      expect(rowOf(b, write)).toMatchObject({ state: "done", outcome: { ok: true, kept: { n: 5 } } });
+      expect(await runner.run(write)).toEqual({ ok: true, data: { n: 5 } });
+      expect(calls).toEqual({ run: 1, rebuilt: [{ n: 5 }] });
+    }
+  });
+
   it("leaves a write with a receipt running, so a retry runs the handler and the receipt answers", async () => {
     const b = bench();
     const review = "r_example1" as ReviewId;
@@ -414,6 +429,75 @@ describe("retention", () => {
   });
 });
 
+describe("a write that was made, whose answer cannot be read again", () => {
+  it.each([
+    ["answers a failure", () => fail("unavailable", "This review is still changing. Refresh to see the latest version.")],
+    ["throws", () => { throw new Error("the store is busy"); }],
+  ] as const)("is answered as done when the reading %s, and read again the next time", async (_, broken) => {
+    const b = bench();
+    let reading: () => Result<Answer> = broken;
+    const { write, calls } = counted({ keep: () => undefined, rebuild: () => reading() });
+    const runner = b.host();
+    expect(await runner.run(write)).toEqual({ ok: true, data: { n: 1 } });
+    const done = { ok: false, error: { code: "applied", message: expect.stringMatching(/^This was done, but what it changed couldn't be read afterwards/) } };
+    expect(await runner.run(write)).toMatchObject(done);
+    expect(await b.host().run(write)).toMatchObject(done);
+    expect(rowOf(b, write)).toMatchObject({ state: "done", outcome: { ok: true } });
+    reading = () => ok({ n: 42 });
+    expect(await runner.run(write)).toEqual({ ok: true, data: { n: 42 } });
+    expect(calls.run).toBe(1);
+  });
+
+  it("is answered the same by the host that finds its row applied", async () => {
+    const b = bench();
+    const { write, calls } = counted({ kind: "atomic", rebuild: () => fail("not_found", "there is no review r_example1") });
+    leftRunning(b, write);
+    b.store.effect({ client: write.client, operation: write.operation }, () => true);
+    expect(await b.host().run(write)).toMatchObject({ ok: false, error: { code: "applied" } });
+    expect(rowOf(b, write)).toMatchObject({ state: "done", outcome: { ok: true } });
+    expect(calls.run).toBe(0);
+  });
+
+  it("gives a refusal that was recorded as it was, whatever a reading would say", async () => {
+    const b = bench();
+    const { write, calls } = counted({ rebuild: () => fail("unavailable", "never read") }, () => fail("invalid_action", "The title is too long."));
+    const runner = b.host();
+    const first = await runner.run(write);
+    expect(first).toMatchObject({ ok: false, error: { code: "invalid_action" } });
+    expect(await runner.run(write)).toEqual(first);
+    expect(calls).toEqual({ run: 1, rebuilt: [] });
+  });
+});
+
+describe("the writes a process is running", () => {
+  it("are named by client while they run, and no longer once they have ended", async () => {
+    const b = bench();
+    const runner = b.host();
+    const held = gate();
+    const slow = (operation: string, client: ClientId = DESKTOP) => runner.run(counted({ operation, client }, async () => {
+      await held.wait;
+      return ok({ n: 1 });
+    }).write);
+    expect(runner.running(DESKTOP)).toEqual([]);
+    const answers = [slow("operation-1"), slow("operation-2"), slow("operation-3", PHONE)];
+    expect(runner.running(DESKTOP)).toEqual(["operation-1", "operation-2"]);
+    expect(runner.running(PHONE)).toEqual(["operation-3"]);
+    // Another host's runner runs none of them.
+    expect(b.host().running(DESKTOP)).toEqual([]);
+    held.open();
+    await Promise.all(answers);
+    expect([runner.running(DESKTOP), runner.running(PHONE)]).toEqual([[], []]);
+  });
+
+  it("are written as a list of IDs, as a star when they are too many, and not at all when there are none", () => {
+    const ids = Array.from({ length: RUNNING_MAX + 1 }, (_, n) => `operation-${n}`);
+    expect(runningNames([])).toBeNull();
+    expect(runningNames(ids.slice(0, 2))).toBe("operation-0,operation-1");
+    expect(runningNames(ids.slice(0, RUNNING_MAX))).toBe(ids.slice(0, RUNNING_MAX).join(","));
+    expect(runningNames(ids)).toBe("*");
+  });
+});
+
 describe("an answer too large to keep", () => {
   it("is recorded as answered without it, and a replay says to read the current state", async () => {
     const b = bench();
@@ -429,7 +513,7 @@ describe("an answer too large to keep", () => {
     const runner = b.host();
     expect(await runner.run(write)).toEqual({ ok: true, data: { text: big } });
     expect(rowOf(b, write)).toMatchObject({ state: "done", outcome: { ok: true, dropped: true } });
-    expect(await runner.run(write)).toMatchObject({ ok: false, error: { code: "invalid_action", message: expect.stringMatching(/done before.*too large to keep.*current state/) } });
+    expect(await runner.run(write)).toMatchObject({ ok: false, error: { code: "applied", message: expect.stringMatching(/done before.*too large to keep.*current state/) } });
     expect(calls.run).toBe(1);
   });
 
@@ -470,6 +554,18 @@ describe("Store.effect", () => {
     const b = taken();
     expect(b.store.effect(origin, () => out)).toEqual(out);
     expect(rowOf(b, origin)?.state).toBe("running");
+  });
+
+  it("stores what it is told to keep with the mark, and nothing when the write was not made", () => {
+    const b = taken();
+    expect(b.store.effect(origin, () => false as boolean, () => ({ n: 1 }))).toBe(false);
+    expect(rowOf(b, origin)).toMatchObject({ state: "running", outcome: null });
+    expect(b.store.effect(origin, () => true as boolean, (made) => ({ made }))).toBe(true);
+    expect(rowOf(b, origin)).toMatchObject({ state: "applied", outcome: { ok: true, kept: { made: true } } });
+    // A row that is applied already keeps what it holds.
+    b.store.operations.applied(origin);
+    b.store.effect(origin, () => true, () => ({ made: "again" }));
+    expect(rowOf(b, origin)).toMatchObject({ state: "applied", outcome: { ok: true, kept: { made: true } } });
   });
 
   it("is a plain transaction when no operation is named or the ID has no row", () => {

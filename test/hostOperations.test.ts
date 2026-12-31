@@ -298,10 +298,10 @@ it.skipIf(!unix)("approves once when the host is killed before the approval took
   expect(approvals(w, ITEM)).toEqual([{ approved: 1 }]);
   expect(rowOf(w, write.operation)).toMatchObject({ state: "done" });
 
-  // The same ID a third time is answered from the row.
+  // The same ID a third time is answered from the row, without the quick undo, which only the first answer offers.
   const third = await send<ReviewView>(at, write);
   expect(third.status).toBe(200);
-  expect(data(third).justApproved).toEqual(data(retried).justApproved);
+  expect(data(third).justApproved).toBeUndefined();
   expect(data(third).items.find((row) => row.id === ITEM)?.approval.state).toBe("approved");
   expect(approvals(w, ITEM)).toEqual([{ approved: 1 }]);
 }, 60_000);
@@ -386,7 +386,7 @@ it.skipIf(!unix)("refuses a plain write for good when the host is killed in the 
   expect(rowOf(w, write.operation)).toMatchObject({ state: "interrupted" });
 }, 60_000);
 
-it.skipIf(!unix)("refuses a plain write for good when the host is killed after the write was made, and leaves what it wrote", async () => {
+it.skipIf(!unix)("answers a plain action from the review as it is when the host is killed after the action was made", async () => {
   const w = world();
   git(w.repo.root, "branch", "trunk", "main");
   let at = await up(w);
@@ -396,18 +396,19 @@ it.skipIf(!unix)("refuses a plain write for good when the host is killed after t
 
   // New refs are read from git afresh for the answer, so git is asked after the write.
   await killedAfterEffect(w, at, write, "SELECT 1 FROM review WHERE base = 'trunk'", "made again");
-  // The row is as it was in the test before this one. Nothing in it says the refs were set.
-  expect(rowOf(w, write.operation)).toEqual({ kind: "set_refs", state: "running", outcome_json: null, ended_at: null });
+  // An action marks its row as soon as it is made, before the view that answers it is read. So the row says the refs
+  // were set. Only a host killed between the write and that mark leaves the row running, as in the test before this one.
+  expect(rowOf(w, write.operation)).toEqual({ kind: "set_refs", state: "applied", outcome_json: null, ended_at: null });
   expect(refs()).toEqual([{ base: "trunk", tip: "feature" }]);
 
+  // Nothing runs. The answer is the review as it is.
   at = await up(w);
-  const refused = await send<ReviewView>(at, write);
-  expect(refused).toMatchObject({ status: 409, result: { ok: false, error: { code: "invalid_action", message: expect.stringMatching(STOPPED) } } });
-  expect(await send<ReviewView>(at, write)).toEqual(refused);
-  expect(rowOf(w, write.operation)).toMatchObject({ kind: "set_refs", state: "interrupted" });
+  const retried = await send<ReviewView>(at, write);
+  expect(retried.status, JSON.stringify(retried.result)).toBe(200);
+  expect(data(retried).review.base).toBe("trunk");
+  expect(rowOf(w, write.operation)).toMatchObject({ kind: "set_refs", state: "done", outcome_json: '{"ok":true}' });
+  expect((await send<ReviewView>(at, write)).status).toBe(200);
   expect(refs()).toEqual([{ base: "trunk", tip: "feature" }]);
-  // The user looks at the review, as the refusal says, and finds it done.
-  expect((await view(at, id)).review.base).toBe("trunk");
 }, 60_000);
 
 /** A request on an item that waits to be sent, and the withdrawal of its one part. Neither starts a session. */
@@ -458,11 +459,12 @@ it.skipIf(!unix)("withdraws a request's part once when the host is killed after 
 
   at = await replaced(w, at);
   await killedAfterEffect(w, at, write, `SELECT 1 FROM request_operation WHERE operation = '${write.operation}'`, "kept");
-  // The receipt and the withdrawal landed together. The row still says running, since a receipt write is never marked applied.
-  expect(rowOf(w, write.operation)).toEqual({ kind: "part", state: "running", outcome_json: null, ended_at: null });
+  // The receipt and the withdrawal landed together, and the action then marked its row, before the view was read.
+  expect(rowOf(w, write.operation)).toEqual({ kind: "part", state: "applied", outcome_json: null, ended_at: null });
   expect(standing(w, part)).toEqual(withdrawnOnce(write, part));
 
-  // The next host runs the handler again, and the receipt answers.
+  // The next host runs nothing and answers the review as it is. Had the host died before the mark, the row would say
+  // running, the action would run again, and the receipt would answer.
   at = await up(w);
   const retried = await send<ReviewView>(at, write);
   expect(retried.status, JSON.stringify(retried.result)).toBe(200);

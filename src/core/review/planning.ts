@@ -103,9 +103,6 @@ export class ChangePlanning {
     const {id}=review, {store}=this.#ctx;
     const operation=action.operation;
     if(!operation || !action.batchToken) return fail("invalid_action","The pending requests changed or their selection is missing. Refresh the pending list before sending.");
-    const repeat=store.parts.replay<Receipt>(id,operation,action);
-    if(repeat===false) return fail("invalid_action","This submission ID was already used for a different action.");
-    if(repeat) return ok(null);
     if((action.plan?.trim().length??0)>PLAN_LIMIT) return fail("invalid_action","Shorten the plan before sending.");
     const policy=await this.prepare(review,project);
     if(!policy.ok) return policy;

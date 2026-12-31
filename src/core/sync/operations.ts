@@ -1,10 +1,20 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { fail, ok, reason, type Failure, type Result, type ReviewId } from "../types";
+import type { FixAccepted } from "../decisions/fixTypes";
 import type { ClientId, Origin } from "./client";
 
 /** The request header a client gives a write's ID in. */
 export const OPERATION_HEADER = "x-review-operation";
+/**
+ * The response header that names the caller's writes this host is running now, by their IDs with commas between, or
+ * `*` when they are too many to name. An answer without it says none is running.
+ */
+export const RUNNING_HEADER = "x-review-running";
+/** The most IDs `RUNNING_HEADER` names. */
+export const RUNNING_MAX = 64;
+/** What `RUNNING_HEADER` says of these IDs, or null when there are none and the header is left out. */
+export const runningNames = (ids: readonly string[]): string | null => (ids.length === 0 ? null : ids.length > RUNNING_MAX ? "*" : ids.join(","));
 /** The form of an ID. A UUID fits. */
 export const OPERATION_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 
@@ -25,6 +35,13 @@ export type OperationState = "running" | "applied" | "done" | "interrupted";
  * refusal keeps its failure. `dropped` marks an answer that was too large to keep.
  */
 export type Outcome = { readonly ok: boolean; readonly kept?: unknown; readonly error?: Failure; readonly dropped?: true };
+
+/**
+ * What the row of a review action keeps of its answer. The view is read again, an approval's quick undo is offered by
+ * its first answer alone, and a send's receipt is in the review's own receipts. So only what accepting a fix answered is
+ * kept, by the transaction that stored its decisions.
+ */
+export type ActionKept = { readonly fixAccepted?: FixAccepted };
 
 /** One client's write, as its row holds it. The body is never stored. */
 export type OperationRow = {
@@ -82,11 +99,15 @@ export class OperationBook {
 
   /**
    * Says a write's effect is committed. `Store.effect` calls it inside the transaction that makes the effect, so the
-   * two land together or not at all. It changes nothing when the client gave no ID or the ID has no running row.
+   * two land together or not at all. `kept` is what a replay needs of the answer and cannot read again, and it lands
+   * with them. It changes nothing when the client gave no ID or the ID has no running row, so a row that is applied
+   * already keeps what it holds.
    */
-  applied(origin: Origin): void {
+  applied(origin: Origin, kept?: unknown): void {
     if (origin.operation === null) return;
-    this.#sql("UPDATE client_operation SET state='applied' WHERE client=? AND operation=? AND state='running'").run(origin.client, origin.operation);
+    const outcome: Outcome | null = kept === undefined ? null : { ok: true, kept };
+    this.#sql("UPDATE client_operation SET state='applied',outcome_json=? WHERE client=? AND operation=? AND state='running'")
+      .run(outcome === null ? null : JSON.stringify(outcome), origin.client, origin.operation);
   }
 
   /** Records the answer. */
@@ -106,6 +127,15 @@ export class OperationBook {
     return this.#sql("SELECT 1 FROM request_operation WHERE review_id=? AND operation=?").get(review, operation) !== undefined;
   }
 
+  /**
+   * The receipt the review keeps under this ID, or null. It is found by the ID alone, so it is for the answer to a
+   * request that is known to be the one the receipt was kept for.
+   */
+  receipt<T>(review: ReviewId, operation: string): T | null {
+    const row = this.#sql("SELECT receipt_json FROM request_operation WHERE review_id=? AND operation=?").get(review, operation);
+    return row === undefined ? null : (JSON.parse(String(row.receipt_json)) as T);
+  }
+
   /** Deletes the rows of writes that began before `before`. */
   prune(before: string): void {
     this.#sql("DELETE FROM client_operation WHERE started_at < ?").run(before);
@@ -118,7 +148,7 @@ export class OperationBook {
  *   and the receipt answers.
  * - `atomic`: the service marks the row `applied` in the transaction that makes the effect (`Store.effect`). A row
  *   left `running` never took effect, so the handler runs again.
- * - `plain`: the answer is recorded after the handler ends, so nobody can say whether a row left `running` was
+ * - `plain`: nothing is recorded until the write has been made, so nobody can say whether a row left `running` was
  *   applied. It is never run again.
  */
 export type WriteKind = "receipt" | "atomic" | "plain";
@@ -145,9 +175,20 @@ export type Write<T, K = unknown> = {
 
 const different = () => fail("invalid_action", "That operation ID was already used for a different request, so this one was not run.");
 const interrupted = () => fail("invalid_action", "revdoc stopped while it was doing this. It may or may not have been done. Look at the review before asking again.");
-/** The answer where a success is on record and nothing of it can be given again. */
+/**
+ * The answer where the first answer was too large to keep. A write that was done is answered as `applied`, since
+ * nothing is wrong with it.
+ */
 export const notKept = (done = true) =>
-  fail("invalid_action", `This was ${done ? "done" : "refused"} before, and the first answer was too large to keep. Read the current state to see where things stand.`);
+  fail(done ? "applied" : "invalid_action", `This was ${done ? "done" : "refused"} before, and the first answer was too large to keep. Read the current state to see where things stand.`);
+/**
+ * The answer where a write was made and what it changed could not be read afterwards. An action on a review says so of
+ * the review. Any other write says it of the current state, since not every write is about a review.
+ */
+export const unread = (what: "review" | "state" = "review") =>
+  fail("applied", what === "review"
+    ? "This was done, but the review couldn't be read afterwards. Read the review again to see how it stands."
+    : "This was done, but what it changed couldn't be read afterwards. Read the current state to see how it stands.");
 
 /**
  * The ID a request's header carries, or null when it carries none. A header of another form is refused before anything
@@ -235,10 +276,13 @@ export class Operations {
         return this.#replay(write, row.outcome ?? { ok: true });
       case "interrupted":
         return Promise.resolve(row.outcome?.error ? { ok: false, error: row.outcome.error } : interrupted());
-      case "applied":
-        // The effect is committed and no answer was recorded. The answer is how things stand now, and nothing runs.
-        this.#book.finish(client, operation, { ok: true }, this.#at());
-        return this.#replay(write, { ok: true });
+      case "applied": {
+        // The effect is committed and no answer was recorded. The answer is how things stand now, with what the effect's
+        // transaction kept, and nothing runs.
+        const outcome = row.outcome ?? { ok: true };
+        this.#book.finish(client, operation, outcome, this.#at());
+        return this.#replay(write, outcome);
+      }
       case "running": {
         if (write.kind !== "plain") return this.#track(key, digest, this.#perform(write));
         const refusal = interrupted();
@@ -246,6 +290,16 @@ export class Operations {
         return Promise.resolve(refusal);
       }
     }
+  }
+
+  /** The IDs of this client's writes that this process is running now. */
+  running(client: ClientId): readonly string[] {
+    const ids: string[] = [];
+    for (const key of this.#running.keys()) {
+      const [by, operation] = JSON.parse(key) as [ClientId, string];
+      if (by === client) ids.push(operation);
+    }
+    return ids;
   }
 
   #track<T>(key: string, digest: string, answer: Promise<Result<T>>): Promise<Result<T>> {
@@ -260,7 +314,14 @@ export class Operations {
   async #replay<T, K>(write: Write<T, K>, outcome: Outcome): Promise<Result<T>> {
     if (outcome.dropped) return notKept(outcome.ok);
     if (!outcome.ok) return outcome.error ? { ok: false, error: outcome.error } : notKept(false);
-    return write.rebuild(outcome.kept as K | undefined);
+    // The write was made. When its answer can't be read now, that is what is said, never the reading's own failure, which
+    // would read as the write's. The row stays a success, so the same request sent again tries the reading again.
+    try {
+      const again = await write.rebuild(outcome.kept as K | undefined);
+      return again.ok || again.error.code === "applied" ? again : unread("state");
+    } catch {
+      return unread("state");
+    }
   }
 
   async #perform<T, K>(write: Write<T, K>): Promise<Result<T>> {
@@ -284,13 +345,16 @@ export class Operations {
     // A handler cut off by a stop cannot be believed. Its row stays as it is, and the next host decides.
     if (this.#closed()) return;
     const { client, operation } = write;
+    const row = this.#book.find(client, operation);
+    // What the effect's transaction kept is what a host that died after it would answer from, so it stands.
+    const held = row?.state === "applied" && row.outcome?.kept !== undefined ? row.outcome : null;
     let outcome: Outcome;
     if (result.ok) {
       const kept = write.keep(result.data);
-      outcome = kept === undefined ? { ok: true } : { ok: true, kept };
-    } else if (this.#book.find(client, operation)?.state === "applied") {
+      outcome = held ?? (kept === undefined ? { ok: true } : { ok: true, kept });
+    } else if (row?.state === "applied") {
       // The effect is committed, and only the answer failed. A replay reads the answer from current state.
-      outcome = { ok: true };
+      outcome = held ?? { ok: true };
     } else if (write.kind === "receipt" && write.review && this.#book.receipted(write.review, operation)) {
       // The same for a write with a receipt. Its row stays `running`, so a retry runs the handler and the receipt answers.
       return;

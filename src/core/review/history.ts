@@ -71,7 +71,8 @@ export class ReviewHistory {
       if (reopen.some((item) => !consumers.has(item))) return fail("invalid_action", "Choose an item in this group.");
       const approved = this.#ctx.store.decisions.latest(id, "item");
       const at = this.#ctx.at();
-      this.#ctx.store.transaction(() => {
+      // The reopenings land with the mark on the operation's row, so a host that dies after them never makes them twice.
+      this.#ctx.store.effect(origin, () => {
         this.#ctx.store.advanceDecision(id);
         if(impact.property) this.#ctx.store.records.set(id,"impact",impact.key+"/checked",{at,reopen:false});
         for (const item of consumers) {

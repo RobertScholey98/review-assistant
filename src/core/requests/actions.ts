@@ -2,18 +2,16 @@ import { digest } from "../decisions/ranges";
 import type { Store } from "../store";
 import { fail, ok, type GitState, type Result, type ReviewId } from "../types";
 import { requestState } from "../review/requests";
-import { partition, type PartAction, type Receipt } from "./types";
+import { partition, type PartAction } from "./types";
 
 const stale = () => fail("invalid_action", "This request or the comparison changed. Check the current conversation.");
 const stopped = new Set(["done", "cancelled", "legacy", "failed", "attention", "unsent"]);
 
 /** No dispatch side effects. Follow up records a new message. Reopening a
- * decision never tells a writer to run. */
+ * decision never tells a writer to run. The caller has looked for the action's
+ * receipt and found none, so this is a new action. */
 export function actOnPart(store: Store, id: ReviewId, action: PartAction, git: GitState, at: string): Result<null> {
   const book = store.parts;
-  const repeat = book.replay<Receipt>(id, action.operation, action);
-  if (repeat === false) return fail("invalid_action", "That operation already belongs to another action.");
-  if (repeat) return ok(null);
   if (action.comparison !== digest(git)) return stale();
   const p = book.get(id, action.key);
   if (!p || p.expected !== action.expected || p.state === "superseded") return stale();

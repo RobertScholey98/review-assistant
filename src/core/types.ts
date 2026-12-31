@@ -149,6 +149,12 @@ export type FailureCode =
   | "git_unavailable"
   /** A decision was refused because what the user read has moved since. Nothing was decided. */
   | "stale"
+  /**
+   * The write was made, and the answer that would show it could not be given: what it changed could not be read
+   * afterwards, or the first answer was not kept. Nothing is wrong with the write. The client reads the current state.
+   * The same request sent again with its operation ID is answered from current state and writes nothing.
+   */
+  | "applied"
   | "unavailable"
   | "internal";
 

@@ -78,14 +78,14 @@ import { SessionActions } from "./review/sessions";
 import { ReviewWriters } from "./review/writers";
 import { ChangePlanning } from "./review/planning";
 import { ReviewHistory } from "./review/history";
-import { Operations } from "./sync/operations";
+import { Operations, type ActionKept } from "./sync/operations";
 import { WorkspaceMarks } from "./review/workspace";
 import { ReviewPositions } from "./review/positions";
 import { ReviewFixes } from "./review/fixes";
 import { ReviewFeedback } from "./review/feedback";
 import { permits, type MutationGrant } from "./review/authority";
 import { ReviewPublication } from "./review/publication";
-import { ReviewActions } from "./review/actions";
+import { ReviewActions, type ActionMade } from "./review/actions";
 import { ReviewViews } from "./review/views";
 import { ReviewIndex } from "./review/listings";
 import { ReviewApprovals } from "./review/approvals";
@@ -428,6 +428,11 @@ export class Reviews {
 
   act(id: ReviewId, action: UserAction, origin?: Origin): Promise<Result<ReviewView>> {
     return this.#actions.act(id, action, origin);
+  }
+
+  /** The answer of an action that was made, from the review as it is now. See `ReviewActions.shown`. */
+  shown(id: ReviewId, action: ActionMade, kept?: ActionKept): Promise<Result<ReviewView>> {
+    return this.#actions.shown(id, action, kept);
   }
 
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>> {

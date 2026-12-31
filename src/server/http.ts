@@ -4,7 +4,7 @@ import { matcher, type Auth, type Captures, type RequestFor, type Route } from "
 import { ui, uiEvents } from "../core/http/ui";
 import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
 import { DESKTOP, type Origin } from "../core/sync/client";
-import { OPERATION_HEADER, OPERATION_ID } from "../core/sync/operations";
+import { OPERATION_HEADER, OPERATION_ID, RUNNING_HEADER, runningNames } from "../core/sync/operations";
 import { missingExpected } from "../core/sync/stale";
 import { CHAT_BYTES, CHAT_FILES } from "../core/learning/chat";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -85,6 +85,8 @@ const STATUS: Record<FailureCode, number> = {
   invalid_action: 409,
   git_unavailable: 409,
   stale: 409,
+  // The write was made. Only its answer is missing, and the same request sent again reads it.
+  applied: 503,
   validation_failed: 422,
   unavailable: 503,
   internal: 500,
@@ -931,6 +933,14 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
           if (!authorized(req, route.auth)) return refuse(res, `${route.auth === "agent" ? "an agent" : "a UI"} token is required`);
           // Health counts too. A client that has just found this host is about to attach to it, so it mustn't idle out in between.
           settled = track(res);
+          if (route.auth === "ui") {
+            // The page gives up the ID of a write that was never answered once it has read the review afresh, unless that
+            // write is still running here. The list is taken now, before the handler runs. A write that ends while this
+            // request is read is then still named, and the page only keeps its ID a little longer. Taken afterwards, the
+            // list could leave out a write whose effect this answer does not show, and the page would drop that ID.
+            const names = runningNames(service.operations.running(DESKTOP));
+            if (names !== null) res.setHeader(RUNNING_HEADER, names);
+          }
           body = route.method !== "POST" ? undefined : route.format === "upload" ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req, MAX_BODY_BYTES);
           if (closing) return refuseClosing(res);
           if (body instanceof BodyError) return send(res, usage(body.message));
