@@ -79,7 +79,8 @@ describe("update routes", () => {
     expect((await call("POST", "/v1/ui/update/install")).status).toBe(409);
   });
 
-  test("automatic downloads are on until the user turns them off, and the main process hears of it", async () => {
+  // The desktop hears of a save from the `settings` event on the UI stream, which test/hostRoutes.test.ts covers.
+  test("automatic downloads are on until the user turns them off, and the start is told what was stored", async () => {
     const heard: boolean[] = [];
     const app = await startServer({
       home: mkdtempSync(join(tmpdir(), "ra-update-")),
@@ -94,7 +95,7 @@ describe("update routes", () => {
         body: JSON.stringify({ settings: { autoUpdate: false } }),
       });
       expect(((await post.json()) as { data: { settings: { autoUpdate: boolean } } }).data.settings.autoUpdate).toBe(false);
-      expect(heard).toEqual([true, false]);
+      expect(heard).toEqual([true]);
     } finally {
       await app.close();
     }
