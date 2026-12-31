@@ -144,6 +144,7 @@ describe("application import boundaries", () => {
 
 /** A field whose words are held by another file. That file asks for them. */
 const heldBy: Record<string, string> = {
+  "inspection/GapDecision.tsx": "inspection/gapDrafts.ts",
   "learning/FollowUp.tsx": "learning/Document.tsx",
   "planning/PlanEditor.tsx": "NewReview.tsx",
 };

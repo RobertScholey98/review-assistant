@@ -11,11 +11,14 @@ import type { ViewerState } from "../Viewer";
 import { tabKey } from "../viewerTabs";
 import { arrival, backTo, FileScrolls, inTab, offered, offerKey, opensIn, PAGE, placeAt, PlaceWriter, PositionList, type Awaited, type Move, type Offer } from "./readingPlace";
 
-/** The file's lines in the panel, once it shows them: not while its diff is loading, and not when that failed. */
+/** The file's lines in the panel, once it shows them: not while its diff is loading, when that failed, or while its editor stands in their place. */
 function shownFile(pane: HTMLElement): HTMLElement | null {
   const body = pane.querySelector<HTMLElement>("[data-viewer-body]");
-  return body !== null && body.querySelector("[data-diff-loading], [data-diff-failed]") === null ? body : null;
+  return body !== null && !Array.from(body.children).some((part) => part.matches("[data-diff-loading], [data-diff-failed], [data-working-copy]")) ? body : null;
 }
+
+/** The line being read. A file that hasn't scrolled is at its start, which is null. Undefined where none of its lines is in view, as inside a long deletion. */
+const lineRead = (body: HTMLElement): number | null | undefined => (body.scrollTop > 0 ? visibleLine(body) : null);
 
 /**
  * Keeps where the desktop is reading for the user's other devices, and offers the newest place of another one.
@@ -52,8 +55,7 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
 
   const after = useCallback((move: Move | null) => {
     const body = shownFile(pane);
-    // A file that hasn't scrolled is at its start.
-    return placeAt(move, shown.current.itemId, body ? shown.current.viewer : null, () => (body && body.scrollTop > 0 ? visibleLine(body) ?? null : null));
+    return placeAt(move, shown.current.itemId, body ? shown.current.viewer : null, () => (body && lineRead(body)) ?? null);
   }, [pane]);
   const here = useCallback(() => after(move.current), [after]);
 
@@ -159,17 +161,20 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
   useEffect(() => {
     const tab = () => {
       const { viewer } = shown.current;
-      return viewer?.kind === "diff" ? tabKey(viewer) : null;
+      return viewer?.kind === "diff" && shownFile(pane) !== null ? tabKey(viewer) : null;
     };
     // The panel's buttons and keys step through the file from outside its lines.
-    const act = () => {
+    const act = (event: Event) => {
       const key = tab();
-      if (key !== null) scrolls.acted(key);
+      if (key === null) return scrolls.away();
+      scrolls.acted(key);
+      // The editor takes the place of the lines, so a place that is due is written from them before it opens.
+      if (event.type === "click" && isElement(event.target) && event.target.closest("[data-edit-source]")) writer.current?.flush();
     };
     // Only a press on the file itself can be holding its scrollbar.
     const press = (event: Event) => {
       const key = tab();
-      if (key === null) return;
+      if (key === null) return scrolls.away();
       if (isElement(event.target) && event.target.closest("[data-viewer-body]") !== null) scrolls.pressed(key);
       else scrolls.acted(key);
     };
@@ -203,7 +208,9 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
   useLayoutEffect(() => {
     if (!others) return;
     const look = () => {
-      const places = [after(PAGE), viewer && after({ kind: "file", tab: tabKey(viewer) })].filter((place) => place !== null);
+      const body = shownFile(pane);
+      const read = viewer !== null && body !== null && lineRead(body) !== undefined;
+      const places = [after(PAGE), read ? after({ kind: "file", tab: tabKey(viewer) }) : null].filter((place) => place !== null);
       setAt((old) => (old.length === places.length && old.every((place, n) => samePlace(place, places[n]!)) ? old : places));
     };
     look();

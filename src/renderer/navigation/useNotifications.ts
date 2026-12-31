@@ -26,14 +26,8 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
   // read only one inactive review at a time.
   const read = useRef<(id: ReviewId) => Promise<() => void>>(undefined);
   read.current = async (id) => {
-    const [memory, result] = await Promise.all([store.load(id).catch(() => null), api.view(id)]);
-    if (memory && result.ok && result.data.review.id === id) {
-      const facts = activityFacts(result.data);
-      return () => receive(memory, facts);
-    }
-    // One deleted meanwhile has nothing to notify of.
-    if (!result.ok && result.error.code === "not_found") return () => {};
-    throw new Error("The review couldn't be read.");
+    const row = await readRow(api, store, id);
+    return () => { if (row) receive(row.memory, row.facts); };
   };
   const [reads] = useState(() => new BackgroundReads((id) => read.current!(id), () => setFailed(true), setPending));
   useLayoutEffect(() => reads.opened(current), [reads, current]);
@@ -65,6 +59,16 @@ export function useNotifications(api: Api, store: NavigationStore, reviews: read
   };
   const inbox = useMemo(() => notificationFeed(reviews ?? [], rows), [reviews, rows]);
   return { open, show, inbox, pending, failed, read: markOne, changed, receive };
+}
+
+/** What a review has to notify of. Null for one that is archived or deleted, which has nothing. Throws when it can't be read. */
+export async function readRow(api: Pick<Api, "view">, store: Pick<NavigationStore, "load">, id: ReviewId): Promise<Row | null> {
+  const [memory, result] = await Promise.all([store.load(id).catch(() => null), api.view(id)]);
+  if (memory && result.ok && result.data.review.id === id) return { memory, facts: activityFacts(result.data) };
+  const over = (view: typeof result) => (view.ok ? view.data.review.settledAt !== null : view.error.code === "not_found");
+  // The review can be deleted after its view was answered and before the rest was.
+  if (over(result) || (memory === null && over(await api.view(id)))) return null;
+  throw new Error("The review couldn't be read.");
 }
 
 /** Unread belongs to a specific event in a specific review. Reading it never

@@ -7,8 +7,8 @@ import { Truncate } from "@/components/ui/truncate";
 import { Textarea } from "@/components/ui/textarea";
 import type { ChainN, ItemView, Reminder, ReviewView } from "../core/types";
 import { plainProse } from "../core/voice";
-import { useReading } from "./readingState";
-import { useUnsaved } from "./closing";
+import { markAsk, useReading } from "./readingState";
+import { unconfirmed, useUnsaved } from "./closing";
 import { replyText, targetName } from "./feedback/conversation";
 import { reasons, reminderLink, reminderOptions, reminderStatus, type LinkedReminder } from "./feedback/reminders";
 import { privateLabel } from "./navigation/copy";
@@ -35,8 +35,6 @@ export function ReminderBar({ review, item, onConversation }: {
   const [draft, setDraft] = useState<LinkedReminder | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState<"save" | "remove" | null>(null);
-  /** A removal had no answer, or was refused. It is offered until a save works, though the reminder may be gone by now. */
-  const [removing, setRemoving] = useState(false);
   /** What was stored when the form opened, or when the user was last told that it had changed. */
   const [seen, setSeen] = useState<{ held: boolean; reminder?: LinkedReminder }>({ held });
   const [elsewhere, setElsewhere] = useState("");
@@ -60,15 +58,14 @@ export function ReminderBar({ review, item, onConversation }: {
     setSaving(true);
     try {
       if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }), previous: seen.held && (seen.reminder ?? null) })) {
-        setRemoving(false);
         setDraft(null);
-      } else {
-        if (!reminder) setRemoving(true);
-        setFailed(reminder ? "save" : "remove");
-      }
+      } else setFailed(reminder ? "save" : "remove");
     } finally { setSaving(false); }
   };
   const linked = current && reminderLink(current, review);
+  // A write that had no answer may have been stored or not. A removal is offered until one has, though the reminder may
+  // be gone by now: the user can have left the item or the review since, and a close asks until it is settled.
+  const removable = !!current || failed === "remove" || unconfirmed(markAsk(review.review.id, { kind: "park", item: item.id, value: true }));
   return <>
     {held && <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-parked-reminder>
       <span className="font-medium text-warning">Parked</span>
@@ -145,7 +142,7 @@ export function ReminderBar({ review, item, onConversation }: {
         </DialogBody>}
         <DialogFooter>
           <div className="flex w-full min-w-0 flex-wrap justify-end gap-1.5">
-            {(current || removing) && <Button variant="ghost" className="mr-auto" disabled={saving} onClick={() => void update()} data-reminder-remove>Remove reminder</Button>}
+            {removable && <Button variant="ghost" className="mr-auto" disabled={saving} onClick={() => void update()} data-reminder-remove>Remove reminder</Button>}
             <Button variant="ghost" disabled={saving} onClick={() => setDraft(null)}>Cancel</Button>
             <Button variant="accent" data-reminder-save disabled={saving || !draft}
               onClick={() => draft && void update({ ...draft, text: draft.text.trim() })}>Save reminder</Button>

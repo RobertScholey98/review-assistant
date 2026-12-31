@@ -18,6 +18,7 @@ import { ImpactButton } from "./history/Impacts";
 import type { ItemActions } from "./inspection/Block";
 import { CommitDetails } from "./inspection/CommitDetails";
 import { FileName } from "./inspection/FileName";
+import type { GapDrafts } from "./inspection/gapDrafts";
 import { filename, tabPath } from "./inspection/identity";
 import { importShortcut } from "./navigation/keys";
 import { sourceLink } from "./sourceLink";
@@ -231,6 +232,7 @@ export function Viewer({
   stacked,
   positions,
   restores,
+  gapDrafts,
   onTabs,
   width,
   limits,
@@ -263,6 +265,7 @@ export function Viewer({
   positions: Positions;
   /** Changes when places in `positions` were put back, which a file that is already shown has to go to. */
   restores?: number;
+  gapDrafts: GapDrafts;
   tabs: ViewerTabs;
   onTabs: (tabs: ViewerTabs) => void;
   width: number;
@@ -634,7 +637,7 @@ export function Viewer({
           <FullFile
             footer={fileFooter}
             direct={state.thread===null && !review.review.settledAt && file?.gap && file.fingerprint===fingerprint ? {
-              gap:file.gap,inspected:!!file.coverage?.approved,save:async action=>{
+              gap:file.gap,inspected:!!file.coverage?.approved,drafts:gapDrafts,save:async action=>{
                 const saved=await api.act(id,action);
                 if(!saved.ok) throw Error(saved.error.message);
                 onSaved?.();

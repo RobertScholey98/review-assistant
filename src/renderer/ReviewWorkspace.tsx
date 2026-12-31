@@ -36,6 +36,7 @@ import { PaneWindow, WaitingRow } from "./panes/PaneWindow";
 import { adrift, boundsOf, find, focused, isElement, isHTMLElement, listen, mainWindow, viewOf, windowOfNode } from "./panes/windows";
 import type { SelectionHandle } from "./Selection";
 import { OwnerWindow } from "./hooks/use-owner-window";
+import { GapDrafts, UnsavedGaps } from "./inspection/gapDrafts";
 import { ItemPage } from "./ItemPage";
 import type { NeedsHandle } from "./NeedsYou";
 import { ReturnToReading } from "./navigation/ReturnToReading";
@@ -260,6 +261,7 @@ export function ReviewWorkspace({
   }, [memory]);
   const { selection, mount, origin } = useWritingOrigin();
   const filePositions = useFilePositions(memory, !!origin);
+  const [gapDrafts] = useState(() => new GapDrafts());
   const setTabs = useCallback((change: SetStateAction<ViewerTabs>) => onRoute((at) => {
     const tabs = typeof change === "function" ? change(at.tabs) : change;
     return tabs === at.tabs ? at : { ...at, tabs };
@@ -1194,6 +1196,7 @@ export function ReviewWorkspace({
             {!scrolls && toast}
           </section>
         </OwnerWindow>, slots.review)}
+        {view && <UnsavedGaps drafts={gapDrafts} review={view} />}
         {createPortal(<OwnerWindow value={drawn("diff")}>{viewer !== null && view !== null && (
             <Viewer
               api={api}
@@ -1203,6 +1206,7 @@ export function ReviewWorkspace({
               item={shown}
               positions={filePositions}
               restores={restores}
+              gapDrafts={gapDrafts}
               maximised={maximised}
               onMaximise={deskOf("diff") === reviewDesk ? () => maximise(!maximised) : undefined}
               stacked={stacked}

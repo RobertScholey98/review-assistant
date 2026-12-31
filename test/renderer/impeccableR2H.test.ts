@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { ReviewView } from "../../src/core/types";
 import type { Api } from "../../src/renderer/api";
+import { GapDrafts } from "../../src/renderer/inspection/gapDrafts";
 import { Viewer } from "../../src/renderer/Viewer";
 import { closeTab, codeHistory, NO_TABS, openTab, type ViewerTabs } from "../../src/renderer/viewerTabs";
 
@@ -11,7 +12,7 @@ function picker(tabs: ViewerTabs) {
   const html = renderToStaticMarkup(createElement(Viewer, {
     api: {} as Api, review: review as unknown as ReviewView, item: null, tabs, onTabs: vi.fn(),
     stacked: true, width: 540, limits: { min: 360, max: 1600, fallback: 640 }, onWidth: vi.fn(),
-    positions: { current: new Map() }, diff: { layout: "file", wrap: false }, onDiffPrefs: vi.fn(),
+    positions: { current: new Map() }, gapDrafts: new GapDrafts(), diff: { layout: "file", wrap: false }, onDiffPrefs: vi.fn(),
   }));
   return html.match(/<button[^>]*data-tab-picker[^>]*>.*?<\/button>/)?.[0];
 }

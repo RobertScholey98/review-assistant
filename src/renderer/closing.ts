@@ -106,6 +106,9 @@ export function confirming<R extends Result<unknown>>(key: string, write: Promis
   return write;
 }
 
+/** Whether a write that asked for this had no answer, and none has succeeded since. A close asks about it until then. */
+export const unconfirmed = (key: string): boolean => unanswered.has(key);
+
 /**
  * Asks before the app closes over words that are nowhere but on the page. `dirty` says that they differ from what is
  * saved or sent, not that the field was touched. Belongs where the words are held, so it covers a dialog that is closed

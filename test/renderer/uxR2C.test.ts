@@ -5,6 +5,7 @@ import type { ItemChanges } from "../../src/core/history/types";
 import type { ItemId, ItemView, ReviewView } from "../../src/core/types";
 import type { Api } from "../../src/renderer/api";
 import { RevisitFiles } from "../../src/renderer/history/Revisions";
+import { GapDrafts } from "../../src/renderer/inspection/gapDrafts";
 import { Viewer } from "../../src/renderer/Viewer";
 import { codeHistory, NO_TABS, openTab, type ViewerTabs } from "../../src/renderer/viewerTabs";
 
@@ -23,7 +24,7 @@ function toolbar(tabs: ViewerTabs, layout: "file" | "split") {
   return renderToStaticMarkup(createElement(Viewer, {
     api: {} as Api, review: review as unknown as ReviewView, item, tabs, zones: true, onTabs: vi.fn(),
     stacked: true, width: 680, limits: { min: 360, max: 1600, fallback: 640 }, onWidth: vi.fn(),
-    positions: { current: new Map() }, diff: { layout, wrap: false }, onDiffPrefs: vi.fn(),
+    positions: { current: new Map() }, gapDrafts: new GapDrafts(), diff: { layout, wrap: false }, onDiffPrefs: vi.fn(),
   }));
 }
 

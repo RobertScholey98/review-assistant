@@ -202,6 +202,16 @@ describe("a scroll of a file", () => {
     scrolls.pressed(tab);
     expect(scrolls.scrolled(other)).toBe(false);
   });
+
+  it("is no move once the user acted where the file's lines aren't, as when they close its editor and the lines come back", () => {
+    const scrolls = new FileScrolls();
+    scrolls.pressed(tab);
+    scrolls.away();
+    expect(scrolls.scrolled(tab)).toBe(false);
+    // The pointer that was down is let go.
+    scrolls.released();
+    expect(scrolls.scrolled(tab)).toBe(false);
+  });
 });
 
 describe("the place that is written", () => {
@@ -471,9 +481,22 @@ describe("continuing from a place", () => {
     let next = at;
     for (let n = 0; n < 60; n++) next = continued(next, item(n % 2 ? first : second), open, large, n);
     expect(next.back).toHaveLength(50);
-    expect(next.back.map((stop) => stop.left!.files.length)).toEqual([...Array(44).fill(0), ...Array(6).fill(1)]);
-    expect(next.back.every((stop) => stop.left!.tab === large.tab)).toBe(true);
+    expect(next.back.map((stop) => stop.left)).toEqual([...Array(44).fill(undefined), ...Array(6).fill(large)]);
     expect(JSON.stringify(next).length).toBeLessThan(250_000);
+  });
+
+  it("adds nothing to stops whose open tabs fill the layout by themselves, and counts what is written and not its characters", () => {
+    // In UTF-8 each of these is three bytes.
+    const wide = (tabs: number): Route => ({ ...at, tabs: { active: 0, open: Array.from({ length: tabs }, (_, n) => diff("字".repeat(50) + n)) } });
+    const filled = (tabs: number) => {
+      let next = wide(tabs);
+      for (let n = 0; n < 50; n++) next = continued(next, item(n % 2 ? first : second), open, left, n);
+      return next.back;
+    };
+    expect(filled(20).every((stop) => stop.left === left)).toBe(true);
+    expect(filled(200).some((stop) => stop.left)).toBe(false);
+    expect(new TextEncoder().encode(JSON.stringify(filled(200))).length).toBeGreaterThan(1_500_000);
+    expect(JSON.stringify(filled(200)).length).toBeLessThan(1_500_000);
   });
 
   it("stays on the page for a file with no item, and opens a file with no line at its start", () => {

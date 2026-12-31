@@ -149,6 +149,12 @@ export class FileScrolls {
     this.#held = true;
   }
 
+  /** They acted where the panel shows no lines of the file, as in its editor. No scroll that follows is theirs. */
+  away(): void {
+    this.#tab = null;
+    this.#held = false;
+  }
+
   released(): void {
     if (!this.#held) return;
     this.#held = false;
@@ -255,16 +261,23 @@ export function opensIn(review: ReviewView | null): (place: ReadingPlace) => boo
     (place.kind === "item" || review.review.settledAt === null);
 }
 
-/** What the files of all Back stops may take, in characters. A review's saved layout has a limit, and is refused whole beyond it. */
+/**
+ * What the places of all Back stops may take, and what the stops may take with them, in bytes. A save of the review's
+ * layout is refused whole beyond 2,000,000, and other parts of the layout can go with the stops.
+ */
 const LEFT_MAX = 200_000;
+const BACK_MAX = 1_500_000;
+const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
-/** The oldest stops beyond the limit forget where their files stood. Back still goes to their page and tabs. */
+/** The oldest stops that there is no room for forget where their files stood. Back still goes to their page and tabs. */
 function bounded(back: Route["back"]): Route["back"] {
-  let room = LEFT_MAX;
-  return back.toReversed().map((stop) => {
-    if (!stop.left) return stop;
-    room -= JSON.stringify(stop.left.files).length;
-    return room >= 0 ? stop : { ...stop, left: { ...stop.left, files: [] } };
+  const bare = back.map(({ left: _, ...stop }) => stop);
+  let room = Math.min(LEFT_MAX, BACK_MAX - bytes(bare));
+  return back.map((_, n) => {
+    const i = back.length - 1 - n;
+    const { left } = back[i]!;
+    if (left) room -= bytes(left);
+    return room >= 0 ? back[i]! : bare[i]!;
   }).reverse();
 }
 
