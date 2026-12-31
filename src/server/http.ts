@@ -77,6 +77,7 @@ const STATUS: Record<FailureCode, number> = {
   not_found: 404,
   invalid_action: 409,
   git_unavailable: 409,
+  stale: 409,
   validation_failed: 422,
   unavailable: 503,
   internal: 500,

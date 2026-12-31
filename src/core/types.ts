@@ -147,17 +147,42 @@ export type FailureCode =
   | "invalid_action"
   /** Git couldn't answer: the repo is gone, or a ref no longer exists. */
   | "git_unavailable"
+  /** A decision was refused because what the user read has moved since. Nothing was decided. */
+  | "stale"
   | "unavailable"
   | "internal";
 
+/**
+ * What moved under a decision. When more than one did, the refusal names the first of them in this order: the item's
+ * words were rewritten, the code changed, the same thing was decided from another window or device, or the item's
+ * questions and code have to be checked again first.
+ */
+export type StaleReason = "item_rewritten" | "code_changed" | "decided_elsewhere" | "check_needed";
+
+/**
+ * A refused decision, with where things stand now, so a client can show what changed and ask again.
+ * `revision` is the item's current revision, or null when the decision is not about one item.
+ * `token` is what `expected` would have to be now, or null when nothing can be decided at all, such as a file that left
+ * the comparison. `check` is what `confirmed` would have to be now, where the item has something to check.
+ */
+export type Stale = {
+  readonly code: "stale";
+  readonly message: string;
+  readonly reason: StaleReason;
+  readonly revision: number | null;
+  readonly token: string | null;
+  readonly check?: string;
+};
+
 export type Failure =
-  | { readonly code: Exclude<FailureCode, "validation_failed">; readonly message: string }
-  | { readonly code: "validation_failed"; readonly message: string; readonly issues: readonly Issue[] };
+  | { readonly code: Exclude<FailureCode, "validation_failed" | "stale">; readonly message: string }
+  | { readonly code: "validation_failed"; readonly message: string; readonly issues: readonly Issue[] }
+  | Stale;
 
 export type Result<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: Failure };
 
 export const ok = <T>(data: T): Result<T> => ({ ok: true, data });
-export const fail = (code: Exclude<FailureCode, "validation_failed">, message: string): { readonly ok: false; readonly error: Failure } => ({
+export const fail = (code: Exclude<FailureCode, "validation_failed" | "stale">, message: string): { readonly ok: false; readonly error: Failure } => ({
   ok: false,
   error: { code, message },
 });

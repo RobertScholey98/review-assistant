@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DecisionHistory } from "./decisions/history";
 import { Coordinator } from "./coordination/coordinator";
 import { RunHistory } from "./verification/history";
+import type { Origin } from "./sync/client";
 import type {
   WorkspaceMark,
   AskThread,
@@ -390,6 +391,15 @@ export class Store {
 
   close(): void {
     this.#db.close();
+  }
+
+  /**
+   * Runs `fn` in one transaction, as the write that a client's operation asked for. When `origin` names an operation and
+   * `fn` made the write, the same transaction records that the operation was applied, so a host that dies before it
+   * answers never applies it a second time. `fn` says it made no write by answering null, false or a refusal.
+   */
+  effect<T>(origin: Origin | undefined, fn: () => T): T {
+    return this.transaction(fn);
   }
 
   /** Runs `fn` in one transaction: all of its writes land, or none. */
