@@ -1040,6 +1040,16 @@ export class Coordinator {
     return this.#leases("l.checkout = ?", checkout)[0] ?? null;
   }
 
+  /**
+   * Whether closing the app would cut off the holder of any checkout, or may: an agent, a test run, or a write this
+   * process is making. A write an earlier process left behind doesn't count, whoever has its pid now. The app runs once
+   * for each home, so that process is gone.
+   */
+  inUse(): boolean {
+    return this.#all("SELECT l.assignment_id, o.session_state, o.token FROM coordination_lease l LEFT JOIN coordination_operation o ON o.id = l.operation_id")
+      .some((r) => r.assignment_id !== null || r.session_state !== null || running.has(str(r.token)));
+  }
+
   holds(review: ReviewId): Hold[] {
     return this.#holds("resolved_at IS NULL AND assignment_id IN (SELECT id FROM coordination_assignment WHERE review_id = ?) ORDER BY id", review);
   }

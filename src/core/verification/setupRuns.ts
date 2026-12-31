@@ -6,7 +6,8 @@
 import type { AgentRuntime } from "../agentRuntime";
 import { randomBytes } from "node:crypto";
 import { safeText } from "../bridge/session";
-import { fail, ok, reason, type AgentChoice, type Result, type ThreadId } from "../types";
+import { neverSent } from "../coordination/types";
+import { fail, ok, reason, type AgentChoice, type Result, type StartResult, type ThreadId } from "../types";
 import { parseSetup, plainReason, suggestMessage, type SetupFacts, type SetupRun } from "./suggest";
 
 /** How long a run may take. A runtime that stopped answering reads as a run still under way, which must end some time. */
@@ -35,6 +36,11 @@ export class SetupRuns {
   readonly #host: SetupRunsHost;
   /** The last run of each checkout, by its folder. */
   readonly #jobs = new Map<string, Job>();
+  /**
+   * When the last run began that failed here while it may be at work in the runtime, with nothing here to stop it: its
+   * start didn't say whether the runtime took it or named no run, or the runtime may start its failed run again.
+   */
+  #unsure: number | null = null;
 
   constructor(host: SetupRunsHost) {
     this.#host = host;
@@ -70,6 +76,19 @@ export class SetupRuns {
     if (job.state.kind === "working" && job.session) this.#host.track(this.#stop(job.session));
   }
 
+  /**
+   * Whether a run is still at work, or may be. One that failed here while the runtime may still run it counts until its
+   * limit as well: its start didn't say whether it got through or named no run, or its run failed and the runtime may
+   * start that again. One past its limit is over, though nothing has asked for its answer since to say so. One the app
+   * has asked to stop doesn't count, whatever the runtime said to that: nobody waits for its answer, so closing the app
+   * only ends what was to end.
+   */
+  active(): boolean {
+    const now = this.#host.now();
+    if (this.#unsure !== null && now - this.#unsure <= LIMIT_MS) return true;
+    return [...this.#jobs.values()].some(job => job.state.kind === "working" && now - job.began <= LIMIT_MS);
+  }
+
   async close(): Promise<void> {
     const working = [...this.#jobs.values()].flatMap(job => job.state.kind === "working" && job.session ? [job.session] : []);
     this.#jobs.clear();
@@ -93,12 +112,25 @@ export class SetupRuns {
   }
 
   async #launch(job: Job, facts: () => SetupFacts): Promise<void> {
-    const started = await this.#host.bridge.start({ agent: job.agent, cwd: job.folder, worktree: null, title: "Suggest project setup", message: suggestMessage(facts()) });
-    if (started.kind === "failed") return this.#failed(job, started.error);
+    const message = suggestMessage(facts());
+    // A start that breaks off may have got through as well as one that answers with a failure.
+    const started = await this.#host.bridge.start({ agent: job.agent, cwd: job.folder, worktree: null, title: "Suggest project setup", message })
+      .catch((e: unknown): StartResult => ({ kind: "failed", error: reason(e) }));
+    if (started.kind === "failed") {
+      if (!neverSent(started.error)) this.#mayGoOn(job);
+      return this.#failed(job, started.error);
+    }
     const session = started.run ? { thread: started.thread, run: started.run } : null;
+    // A run with no name can't be asked for its answer, and can't be stopped either.
+    if (!session) this.#mayGoOn(job);
     if (!this.#awaited(job)) return session ? this.#stop(session) : undefined;
     if (!session) return this.#failed(job, "the runtime didn't name its run.");
     job.session = session;
+  }
+
+  /** The job fails here while its run may be at work in the runtime. Kept apart from the job, which the next run in its folder replaces. */
+  #mayGoOn(job: Job): void {
+    this.#unsure = Math.max(this.#unsure ?? 0, job.began);
   }
 
   async #collect(job: Job, { thread, run }: NonNullable<Job["session"]>): Promise<void> {
@@ -107,7 +139,10 @@ export class SetupRuns {
     if (!this.#awaited(job)) return;
     if (answer?.ok === false && answer.error.code !== "unavailable") return this.#failed(job, answer.error.message);
     if (answer?.ok && answer.data) {
-      if (answer.data.kind === "failed") return this.#failed(job, answer.data.error);
+      if (answer.data.kind === "failed") {
+        if (answer.data.mayResume) this.#mayGoOn(job);
+        return this.#failed(job, answer.data.error);
+      }
       const parsed = parseSetup(answer.data.text);
       job.state = parsed.ok ? { kind: "ready", suggestion: parsed.data } : { kind: "failed", error: parsed.error.message };
       return;

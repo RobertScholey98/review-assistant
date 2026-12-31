@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { agent, health } from "../src/core/http/agent";
+import { local } from "../src/core/http/local";
 import { matcher, type Route, type SegmentName } from "../src/core/http/route";
 import { ui, uiEvents } from "../src/core/http/ui";
 import type { BlobHash, ReviewId, ThreadN } from "../src/core/types";
@@ -13,7 +14,7 @@ const samples = {
   thread: "7", session: hash, control: "7", setup: "b".repeat(32),
 } satisfies Record<SegmentName, string>;
 
-const all = [...Object.values(agent), ...Object.values(ui), health, uiEvents];
+const all = [...Object.values(agent), ...Object.values(ui), ...Object.values(local), health, uiEvents];
 
 describe("the shared HTTP routes", () => {
   it("keeps the wire surface used by existing clients", () => {
@@ -38,6 +39,13 @@ describe("the shared HTTP routes", () => {
       expect(path, endpoint.template).toMatch(/^\//);
       if (endpoint === health) {
         expect(await call(ctx, "", method, path)).toMatchObject({ status: 200, result: { ok: true } });
+        continue;
+      }
+      if (Object.values(local).some(route => route === endpoint)) {
+        expect(endpoint.auth, endpoint.template).toBe("local");
+        // A local route takes a signature made with the home's key, so neither client's token opens it.
+        for (const token of [ctx.server.uiToken, ctx.agentToken])
+          expect(await bad(call(ctx, token, method, path)), path).toMatchObject({ status: 401, code: "unauthorized" });
         continue;
       }
       const auth = Object.values(agent).some(route => route === endpoint) ? "agent" : "ui";

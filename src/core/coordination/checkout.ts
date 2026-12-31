@@ -52,7 +52,8 @@ async function versionOnDisk(root: string, path: string): Promise<string | null>
   if (stat.isSymbolicLink()) return `link:${await readlink(file)}`;
   if (stat.isDirectory()) return "folder";
   if (stat.size > HASH_MAX_BYTES) return `${stat.size}:${stat.mtimeMs}`;
-  return createHash("sha256").update(await readFile(file)).digest("hex");
+  // An empty file isn't opened, because it may be the lock of a review home in this checkout: see HOST_LOCK_FILE.
+  return createHash("sha256").update(stat.size > 0 ? await readFile(file) : "").digest("hex");
 }
 
 export type CheckoutState = {

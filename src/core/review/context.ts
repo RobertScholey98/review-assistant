@@ -45,6 +45,8 @@ export class ReviewContext {
   readonly #pending = new Map<string, ReviewsEvent>();
   readonly #readers = new Map<ReviewId, { active: number; version: number }>();
   readonly #launches = new Set<Promise<void>>();
+  /** How many of the launches are work, which closing the app would cut off. */
+  #work = 0;
   /** The last of the user's actions, or a delete, still running or waiting on each review, which the next one waits for. A `check` is never among them. */
   readonly #acting = new Map<ReviewId, Promise<unknown>>();
   /**
@@ -69,7 +71,13 @@ export class ReviewContext {
     this.recovery=options.recovery??{};
     this.store = new Store(options.dbPath, options.sharedCase);
     this.git = options.git ?? new Git();
-    this.advisory = options.advisory?.(this);
+    try {
+      this.advisory = options.advisory?.(this);
+    } catch (e) {
+      // Nobody gets this context, so nobody else could close the store it has just opened.
+      this.store.close();
+      throw e;
+    }
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? ((line) => console.error(line));
   }
@@ -79,10 +87,22 @@ export class ReviewContext {
     while (this.#launches.size > 0) await Promise.allSettled([...this.#launches]);
   }
 
-  /** Keeps background work where `idle` can wait for it. `work` never rejects. */
-  track(work: Promise<void>): void {
+  /**
+   * Keeps background work where `idle` can wait for it. `work` never rejects. `upkeep` is tidying that loses nothing
+   * when it is cut off, so `working` leaves it out.
+   */
+  track(work: Promise<void>, upkeep = false): void {
     this.#launches.add(work);
-    void work.finally(() => this.#launches.delete(work));
+    if (!upkeep) this.#work += 1;
+    void work.finally(() => {
+      this.#launches.delete(work);
+      if (!upkeep) this.#work -= 1;
+    });
+  }
+
+  /** Whether tracked work is under way. It covers work from the moment it is accepted, before any session or lease shows it. */
+  get working(): boolean {
+    return this.#work > 0;
   }
 
   subscribe(listener: (event: ReviewsEvent) => void): () => void {
@@ -174,9 +194,13 @@ export class ReviewContext {
     return turn;
   }
 
+  /** The advisory service closes first, since it writes to the store. The rest happens even when that throws. */
   close(): void {
-    this.advisory?.close();
-    this.#closed = true;
-    this.#listeners.clear();
+    try {
+      this.advisory?.close();
+    } finally {
+      this.#closed = true;
+      this.#listeners.clear();
+    }
   }
 }

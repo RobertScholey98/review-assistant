@@ -9,12 +9,19 @@ import type { Git } from "../core/git";
 import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
-import { checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, reviewHome, writeApi } from "./appData";
+import { buildId, checkReviewHome, blobsDir, cliPath, dbFile, logFile, packageVersion, readApi, reviewHome, writeApi } from "./appData";
 import { openInVsCode, type OpenEditor } from "./editor";
 import { authoring } from "./authoring";
+import { watchIdle } from "./hostIdle";
+import { takeHostLock } from "./hostLock";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
+/**
+ * The longest a close may take. The host ends its process when its close takes longer, and `takeHostLock` waits a
+ * little longer than this for a closing host to let go.
+ */
+export const CLOSE_LIMIT_MS = 14_000;
 
 export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
@@ -36,6 +43,11 @@ export type ServerOptions = {
   readonly openEditor?: OpenEditor;
   /** Takes each line the service logs, for tests that read one. Without it each line is kept in the home's `server.log`. */
   readonly log?: (line: string) => void;
+  /**
+   * Set by the host process alone. It marks `api.json`, tries the last port again and can be asked to stop. `signal`
+   * aborts when the stop comes during the start, which then throws the signal's reason and leaves the home free.
+   */
+  readonly host?: { readonly idleMs: number; readonly stop: () => void; readonly signal: AbortSignal };
 };
 
 export type RunningServer = {
@@ -69,73 +81,138 @@ function logTo(home: string): (line: string) => void {
   };
 }
 
+/**
+ * Runs what was opened, last first. Every stage is tried, so one that fails can't leave the home locked or the port
+ * taken, and the first failure is thrown once they have all run.
+ */
+async function closeAll(stages: readonly (() => unknown)[]): Promise<void> {
+  let failed: { readonly error: unknown } | null = null;
+  for (const stage of stages.toReversed()) {
+    try {
+      await stage();
+    } catch (error) {
+      failed ??= { error };
+    }
+  }
+  if (failed !== null) throw failed.error;
+}
+
 export async function startServer(options: ServerOptions = {}): Promise<RunningServer> {
   const home = options.home ?? reviewHome();
   reviewRuntime();
   checkReviewHome(home, true);
-  mkdirSync(blobsDir(home), { recursive: true });
-  const cli = cliPath();
-  const runtime = options.bridge ? { bridge: options.bridge, close: undefined } : createRuntime({ home });
-  const service = Reviews.open({
-    recovery:{
-      pauseRequests:process.env.REVIEW_PAUSE_REQUESTS==="1",
-      disableHeadings:process.env.REVIEW_DISABLE_HEADINGS==="1",
-      classicActivity:process.env.REVIEW_CLASSIC_ACTIVITY==="1",
-    },
-    advisory: options.advisory,
-    dbPath: dbFile(home),
-    sharedCase: options.sharedCase,
-    blobsDir: blobsDir(home),
-    bridge: runtime.bridge,
-    git: options.git,
-    cli,
-    agentHome: resolve(home),
-    log: options.log ?? logTo(home),
-  });
-  const agentToken = token();
-  const uiToken = token();
-  const version = packageVersion();
+  // Read once, because a rebuild replaces the file under a server that is still running the old code. It is read
+  // before the wait for the lock, which a build can finish in, so the ID is the one of the code that is loaded.
+  const build = buildId();
+  // The lock comes before the database is opened, so two servers never write one home.
+  const lock = await takeHostLock(home, undefined, options.host?.signal);
+  let server: Server | null = null;
+  /**
+   * How to close each thing opened so far, last first. The port comes just before the lock, whenever it was opened: a
+   * window sends what the user wrote to this address, so no other program may get it while this one is still closing.
+   */
+  const opened: (() => unknown)[] = [
+    () => lock.release(),
+    () => new Promise<void>((done) => {
+      if (server === null) return done();
+      server.close(() => done());
+      server.closeAllConnections();
+    }),
+  ];
+  try {
+    mkdirSync(blobsDir(home), { recursive: true });
+    const cli = cliPath();
+    const runtime = options.bridge ? { bridge: options.bridge, close: undefined } : createRuntime({ home });
+    opened.push(() => runtime.close?.());
+    const service = Reviews.open({
+      recovery:{
+        pauseRequests:process.env.REVIEW_PAUSE_REQUESTS==="1",
+        disableHeadings:process.env.REVIEW_DISABLE_HEADINGS==="1",
+        classicActivity:process.env.REVIEW_CLASSIC_ACTIVITY==="1",
+      },
+      advisory: options.advisory,
+      dbPath: dbFile(home),
+      sharedCase: options.sharedCase,
+      blobsDir: blobsDir(home),
+      bridge: runtime.bridge,
+      git: options.git,
+      cli,
+      agentHome: resolve(home),
+      log: options.log ?? logTo(home),
+    });
+    opened.push(() => service.close());
+    const agentToken = token();
+    const uiToken = token();
+    const version = packageVersion();
 
-  let port = 0;
-  const stored = service.prefs();
-  options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
-  const http = createHttpHandler(
-    { service, agentToken, uiToken, version, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli, onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode, updates: options.updates ?? updatesOff("The headless server has no app to update.") },
-    () => port,
-  );
-  const server: Server = createServer(http.listener);
-  // The app speaks plain HTTP only. A WebSocket handshake, whoever sent it, is dropped at the door.
-  server.on("upgrade", (_req, socket) => socket.destroy());
-  await new Promise<void>((done, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => done());
-  });
-  port = (server.address() as AddressInfo).port;
-  writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString() });
-
-  const trackerMs = options.trackerMs ?? TRACKER_MS;
-  // Independent pollers keep a slow Git or session read from blocking other updates.
-  const beat = (): void => {
-    void service.tick().catch(() => {});
-    void service.pollRounds().catch(() => {});
-    void service.pollAsks().catch(() => {});
-  };
-  const tracker = trackerMs > 0 ? setInterval(beat, trackerMs) : null;
-  return {
-    url: `http://127.0.0.1:${port}/#ui=${uiToken}`,
-    port,
-    uiToken,
-    service,
-    async close() {
+    let port = 0;
+    let idle: ReturnType<typeof watchIdle> | null = null;
+    let tracker: NodeJS.Timeout | null = null;
+    const stored = service.prefs();
+    options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
+    const http = createHttpHandler(
+      {
+        service, agentToken, uiToken, version, build, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli,
+        onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode,
+        updates: options.updates ?? updatesOff("The headless server has no app to update."),
+        stop: options.host?.stop ?? null, onUse: () => idle?.touch(),
+      },
+      () => port,
+    );
+    const listening: Server = createServer(http.listener);
+    server = listening;
+    // The app speaks plain HTTP only. A WebSocket handshake, whoever sent it, is dropped at the door.
+    listening.on("upgrade", (_req, socket) => socket.destroy());
+    const listen = (on: number) => new Promise<void>((done, reject) => {
+      listening.once("error", reject);
+      listening.listen(on, "127.0.0.1", () => done());
+    });
+    // A host keeps its address from one run to the next where it can. `api.json` already holds the port, so the last
+    // one is read from there.
+    const last = options.host ? readApi(home)?.port : undefined;
+    if (last === undefined) await listen(0);
+    else await listen(last).catch(() => listen(0));
+    // The first thing a close does, all in the tick that asks for it, so that nothing starts between the decision to stop
+    // and the close, where it would be cut off.
+    opened.push(() => {
+      idle?.close();
       if (tracker !== null) clearInterval(tracker);
+      // From here on every request is told that the app is closing. The ones still open, such as a thread start waiting
+      // on T3, are cut off before the store closes under them.
       http.closeStreams();
-      await new Promise<void>((done) => {
-        server.close(() => done());
-        // A request still open, such as a thread start waiting on T3, would otherwise hold the server up.
-        server.closeAllConnections();
-      });
-      await service.close();
-      await runtime.close?.();
-    },
-  };
+      listening.closeAllConnections();
+      // It has a stage of its own, which waits for it and reports it if it fails.
+      void service.close().catch(() => {});
+    });
+    port = (listening.address() as AddressInfo).port;
+    // A client takes the file as a server to wait for, so a start that was stopped on the way here writes none.
+    options.host?.signal.throwIfAborted();
+    writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString(), build, ...(options.host && { host: true }) });
+
+    const trackerMs = options.trackerMs ?? TRACKER_MS;
+    // Independent pollers keep a slow Git or session read from blocking other updates.
+    const beat = (): void => {
+      void service.tick().catch(() => {});
+      void service.pollRounds().catch(() => {});
+      void service.pollAsks().catch(() => {});
+    };
+    if (trackerMs > 0) tracker = setInterval(beat, trackerMs);
+    if (options.host && options.host.idleMs > 0) idle = watchIdle({ idleMs: options.host.idleMs, busy: () => http.busy() || service.active(), stop: options.host.stop });
+    // A signal, the shutdown route and idle exit can each ask for the close, and it must run once.
+    let closed: Promise<void> | null = null;
+    return {
+      url: `http://127.0.0.1:${port}/#ui=${uiToken}`,
+      port,
+      uiToken,
+      service,
+      close: () => (closed ??= closeAll(opened)),
+    };
+  } catch (error) {
+    // The start's own failure is the one to report, whatever closing after it does. A close that hangs would keep it
+    // from whoever waits for the start, so the close gets as long as a host's does and no longer.
+    let limit: NodeJS.Timeout | undefined;
+    await Promise.race([closeAll(opened).catch(() => {}), new Promise<void>((done) => (limit = setTimeout(done, CLOSE_LIMIT_MS)))]);
+    clearTimeout(limit);
+    throw error;
+  }
 }

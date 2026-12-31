@@ -45,7 +45,8 @@ async function contentOf(path: string, depth: number): Promise<string> {
   if (info.isSymbolicLink()) return `link ${await readlink(path)}`;
   if (info.isFile()) {
     const hash = createHash("sha256");
-    await pipeline(createReadStream(path), hash);
+    // An empty file isn't opened, because it may be the lock of a review home in this checkout: see HOST_LOCK_FILE.
+    if (info.size > 0) await pipeline(createReadStream(path), hash);
     return `${info.mode & 0o111 ? "executable" : "file"} ${hash.digest("hex")}`;
   }
   // Git names a folder only for a submodule, or for a repo of its own that nothing tracks.

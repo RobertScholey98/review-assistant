@@ -38,6 +38,8 @@ POST agent json /v1/agent/reviews/([^/]+)/remove
 POST agent json /v1/agent/reviews/([^/]+)/reply
 POST agent json /v1/agent/reviews/([^/]+)/validate
 POST agent upload /v1/agent/blobs/([0-9a-f]{64})
+POST local json /v1/local/attach
+POST local json /v1/local/shutdown
 POST ui json /v1/ui/legacy/([^/]+)/settle
 POST ui json /v1/ui/models
 POST ui json /v1/ui/pick-folder

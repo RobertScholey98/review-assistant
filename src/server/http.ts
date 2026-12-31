@@ -1,4 +1,5 @@
 import { agent, health } from "../core/http/agent";
+import { local, type HostAttach, type HostShutdown } from "../core/http/local";
 import { matcher, type Auth, type Captures, type RequestFor, type Route } from "../core/http/route";
 import { ui, uiEvents } from "../core/http/ui";
 import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
@@ -49,6 +50,10 @@ import {
 const MAX_BODY_BYTES = 48 * 1024 * 1024;
 /** One image, sent as its bytes. */
 const MAX_BLOB_BYTES = 33 * 1024 * 1024;
+/** A local route's body is a flag at most, and it is read before its signature can be checked. */
+const MAX_LOCAL_BYTES = 4 * 1024;
+/** How long a stop waits for its own answer to leave before it goes ahead without that. */
+const STOP_ANSWER_MS = 1000;
 
 /** The window shows images as object URLs made from fetched bytes, hence `blob:`. */
 const RENDERER_CSP =
@@ -347,6 +352,12 @@ export type HttpOptions = {
   readonly cli: string;
   /** Told the settings each time a save changes any, so the main process can act on its own. */
   readonly onSettings?: (settings: AppSettings) => void;
+  /** The build that is running, which a desktop compares with its own. */
+  readonly build: string;
+  /** Stops the process this server runs in, or null where the server isn't the one that decides that. */
+  readonly stop: (() => void) | null;
+  /** Called each time an accepted request finishes or an event stream closes. */
+  readonly onUse?: () => void;
   /** Opens an item's files in VS Code. */
   readonly openEditor: OpenEditor;
   /** The installed app's updater, or one that says why there's none. */
@@ -360,6 +371,12 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   const missingSource = { ok: false, error: { code: "invalid_action", message: "That v1 review is unavailable." } } as const;
   const streams = new Set<ServerResponse>();
   let closing = false;
+  /** Accepted requests whose handler hasn't settled or whose response hasn't closed. */
+  let unfinished = 0;
+  /** Handlers that can start work and haven't settled. */
+  let working = 0;
+  /** Local requests whose body is still arriving, which is before anything can say whether they are accepted. */
+  let reading = 0;
 
   const withReview =
     <P extends { review: string }, T>(fn: (id: ReviewId, input: Input<P>) => Promise<Result<T>>) =>
@@ -695,7 +712,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const patch = parseBody(uiPrefsPatch, body);
         if (!patch.ok) return patch;
         const saved = service.setPrefs(patch.data);
-        if (saved.ok && patch.data.settings !== undefined) options.onSettings?.(saved.data.settings);
+        if (saved.ok && patch.data.settings !== undefined) {
+          options.onSettings?.(saved.data.settings);
+          // The desktop's main process follows the stream too, and takes the theme from here.
+          for (const stream of streams) stream.write(`event: settings\ndata: ${JSON.stringify(saved.data.settings)}\n\n`);
+        }
         return saved;
       },
       about: async () => {
@@ -724,8 +745,30 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
           ? { ok: true, data: updates.state() }
           : { ok: false, error: { code: "invalid_action", message: "There's no update waiting to download." } },
     }),
+    ...register(local, {
+      attach: async ({ body }) => {
+        const b = parseBody(z.strictObject({}), body);
+        if (!b.ok) return b;
+        const attach: HostAttach = { url: `http://127.0.0.1:${port()}/#ui=${options.uiToken}`, uiToken: options.uiToken, port: port(), build: options.build };
+        return { ok: true, data: attach };
+      },
+      // Nothing here waits, so no other handler can start between the checks and the mark. The service closes in the
+      // same tick, though the stop itself waits for this answer to leave. Work that was read to its end in between
+      // would otherwise start the next piece of work just before it was cut off.
+      shutdown: async ({ body }): Promise<Result<HostShutdown>> => {
+        const b = parseBody(z.strictObject({ force: z.boolean().optional() }), body);
+        if (!b.ok) return b;
+        if (options.stop === null) return { ok: false, error: { code: "unavailable", message: "This server stops with the app that runs it." } };
+        if (b.data.force !== true && (service.active() || working > 0))
+          return { ok: false, error: { code: "invalid_action", message: "An agent or a test run is still working. Wait for it to finish, or force the stop." } };
+        closing = true;
+        // The stop waits for this same close, and reports it if it fails.
+        void service.close().catch(() => {});
+        return { ok: true, data: { stopping: true } };
+      },
+    }),
     ...register({ health }, {
-      health: async () => ({ ok: true, data: { pid: process.pid, version: options.version } }),
+      health: async () => ({ ok: true, data: { pid: process.pid, version: options.version, build: options.build, clients: streams.size } }),
     }),
   ];
 
@@ -748,9 +791,49 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
 
   const refuse = (res: ServerResponse, message: string) => send(res, { ok: false, error: { code: "unauthorized", message } });
 
+  /** The answer to everything once a stop has begun. It ends the connection too, so a window that asks again at once starts a new one. */
+  const refuseClosing = (res: ServerResponse) => {
+    res.setHeader("connection", "close");
+    send(res, { ok: false, error: { code: "unavailable", message: "revdoc is closing." } });
+  };
+
+  /**
+   * Counts an accepted request as in use until its handler has settled and its response has closed. The listener
+   * calls what this returns when the handler settles. A refused request is never counted, because an old window that
+   * retries with a stale token would keep an idle host alive for ever.
+   */
+  const track = (res: ServerResponse): (() => void) => {
+    unfinished += 1;
+    let left = 2;
+    const part = () => {
+      left -= 1;
+      if (left > 0) return;
+      unfinished -= 1;
+      options.onUse?.();
+    };
+    whenGone(res, part);
+    return part;
+  };
+
+  /**
+   * Stops the process once the answer that says so has left. An answer queued behind an open event stream on the
+   * same connection never leaves, so the stop doesn't wait for it for long.
+   */
+  const stopAfter = (res: ServerResponse, stop: () => void) => {
+    let asked = false;
+    const ask = () => {
+      if (asked) return;
+      asked = true;
+      clearTimeout(timer);
+      stop();
+    };
+    const timer = setTimeout(ask, STOP_ANSWER_MS);
+    whenGone(res, ask);
+  };
+
   const allowedHosts = () => [`127.0.0.1:${port()}`, `localhost:${port()}`];
 
-  const authorized = (req: IncomingMessage, auth: Auth): boolean => {
+  const authorized = (req: IncomingMessage, auth: Exclude<Auth, "local">): boolean => {
     if (auth === "none") return true;
     const header = req.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
@@ -770,29 +853,30 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     }
   };
 
-  const openEvents = (req: IncomingMessage, res: ServerResponse) => {
-    // The window reopens its stream as soon as one ends, and one that opens during shutdown would hold the server open.
-    if (closing) {
-      res.writeHead(503, { connection: "close" });
-      res.end();
-      return;
-    }
+  const openEvents = (res: ServerResponse) => {
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
     res.write(": connected\n\n");
     streams.add(res);
     const unsubscribe = service.subscribe((event) => res.write(`event: ${event.kind}\ndata: ${JSON.stringify(eventData(event))}\n\n`));
     const unsubscribeUpdates = updates.subscribe((state) => res.write(`event: update\ndata: ${JSON.stringify(state)}\n\n`));
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), HEARTBEAT_MS);
-    req.on("close", () => {
+    // The request's own close can come as soon as its headers are read, long before the stream ends.
+    whenGone(res, () => {
       clearInterval(heartbeat);
       unsubscribe();
       unsubscribeUpdates();
       streams.delete(res);
+      options.onUse?.();
     });
   };
 
   async function listener(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // Set once the request is accepted, and called when its handler has settled.
+    let settled: (() => void) | undefined;
     try {
+      // Nothing new is taken on once a stop has begun. The window reopens its stream as soon as one ends, and a stream
+      // that opened now would hold the server open.
+      if (closing) return refuseClosing(res);
       if (req.headers.upgrade !== undefined) return refuse(res, "upgrades are refused");
       if (!allowedHosts().includes(req.headers.host ?? "")) return refuse(res, "unexpected Host header");
       const origin = req.headers.origin;
@@ -800,18 +884,49 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
 
       const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
       if (req.method === uiEvents.method && url.pathname === uiEvents.template) {
-        return authorized(req, uiEvents.auth) ? openEvents(req, res) : refuse(res, "a UI token is required");
+        return authorized(req, uiEvents.auth) ? openEvents(res) : refuse(res, "a UI token is required");
       }
-      if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) return serveRenderer(res, url.pathname);
-      if (req.method === "GET" && url.pathname === PANE_PAGE) return sendPage(res, "text/html; charset=utf-8", Buffer.from(PANE_DOCUMENT), "no-store");
+      // A window loading its page is use of the server, though the page itself needs no token.
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
+        settled = track(res);
+        return serveRenderer(res, url.pathname);
+      }
+      if (req.method === "GET" && url.pathname === PANE_PAGE) {
+        settled = track(res);
+        return sendPage(res, "text/html; charset=utf-8", Buffer.from(PANE_DOCUMENT), "no-store");
+      }
 
       for (const { route, path, handle } of routes) {
         if (route.method !== req.method) continue;
         const match = path.exec(url.pathname);
         if (match === null) continue;
-        if (!authorized(req, route.auth)) return refuse(res, `${route.auth === "agent" ? "an agent" : "a UI"} token is required`);
-        const body = route.method !== "POST" ? undefined : route.format === "upload" ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req);
-        if (body instanceof BodyError) return send(res, usage(body.message));
+        let body: unknown;
+        if (route.auth === "local") {
+          // A bearer token opens no local route, and nothing is read from a caller that sends no signature.
+          const proof = req.headers["x-review-grant"];
+          if (typeof proof !== "string" || proof === "") return refuse(res, "a local signature is required");
+          // The body can be slow to come, and the host mustn't idle out under a caller it would go on to accept. The
+          // request counts as use only once it is accepted, so one with a stale signature still keeps nothing.
+          reading += 1;
+          try {
+            body = await readJson(req, MAX_LOCAL_BYTES);
+          } finally {
+            reading -= 1;
+          }
+          // A stop accepted while the body came is the answer, whatever the body turned out to be.
+          if (closing) return refuseClosing(res);
+          if (body instanceof BodyError) return send(res, usage(body.message));
+          // The signature covers the body, so a call with none can't have a good one.
+          if (body === undefined || !options.local(proof, url.pathname, body)) return refuse(res, "a local signature is required");
+          settled = track(res);
+        } else {
+          if (!authorized(req, route.auth)) return refuse(res, `${route.auth === "agent" ? "an agent" : "a UI"} token is required`);
+          // Health counts too. A client that has just found this host is about to attach to it, so it mustn't idle out in between.
+          settled = track(res);
+          body = route.method !== "POST" ? undefined : route.format === "upload" ? await readBytes(req, MAX_BLOB_BYTES) : await readJson(req, MAX_BODY_BYTES);
+          if (closing) return refuseClosing(res);
+          if (body instanceof BodyError) return send(res, usage(body.message));
+        }
         const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
         let grant: MutationGrant | undefined;
         if (route.auth === "agent" && route.method === "POST" && route !== agent.missing) {
@@ -822,6 +937,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
             if (!writer || route === agent.newReview || route === agent.importReview || route === agent.handoff)
               return refuse(res, "Use the updated bundled review CLI. This operation needs a local grant or an active writer.");
             const status = await options.bridge.status(writer.thread).catch(() => null);
+            if (closing) return refuseClosing(res);
             if (status?.kind !== "ok" || status.status.activeRunId !== writer.run) return refuse(res, "The writer run is no longer active.");
             // Runtime status can lag a credential rotation. Check the live
             // binding again synchronously where the operation takes effect.
@@ -838,12 +954,28 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
               (!body || typeof body !== "object" || !("basis" in body)))
             return send(res, usage("Update the bundled review CLI and pull a fresh copy into a new folder before writing."));
         }
-        const result = await handle({ grant, params: match.groups ?? {}, query: url.searchParams, body, contentType });
-        return isBytes(result) ? sendBytes(res, result) : send(res, result);
+        // A stop may have been accepted while the body or the writer's run was read. Nothing has run for this request
+        // yet, so it is turned away here. From the next line on, a stop that isn't forced sees it and waits.
+        if (closing) return refuseClosing(res);
+        const startsWork = (route.method === "POST" || route.method === "DELETE") && route !== local.shutdown;
+        if (startsWork) working += 1;
+        let result: Result<unknown> | Bytes;
+        try {
+          result = await handle({ grant, params: match.groups ?? {}, query: url.searchParams, body, contentType });
+        } finally {
+          if (startsWork) working -= 1;
+        }
+        if (isBytes(result)) return sendBytes(res, result);
+        if (route === local.shutdown && result.ok && options.stop !== null) stopAfter(res, options.stop);
+        return send(res, result);
       }
       send(res, usage(`no route ${req.method} ${url.pathname}`));
     } catch (e) {
+      // A handler that was at work when a stop was forced finds the store closed, which says nothing to anyone.
+      if (closing) return refuseClosing(res);
       send(res, { ok: false, error: { code: "internal", message: e instanceof Error ? e.message : String(e) } });
+    } finally {
+      settled?.();
     }
   }
 
@@ -854,6 +986,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       for (const res of streams) res.end();
       streams.clear();
     },
+    /** True while an accepted request is unfinished, a local request's body is still arriving or an event stream is open. */
+    busy: () => unfinished > 0 || reading > 0 || streams.size > 0,
   };
 }
 
@@ -886,19 +1020,43 @@ function sendPage(res: ServerResponse, type: string, body: Buffer, cache: string
 
 class BodyError extends Error {}
 
+/**
+ * Calls `gone` once, when the response has closed or its connection has. A response queued behind an event stream on
+ * the same connection hasn't been given that connection, and on an older Node, 24.11 among them, it never says `close`
+ * when the connection drops.
+ */
+function whenGone(res: ServerResponse, gone: () => void): void {
+  const { socket } = res.req;
+  // One that has already gone will never say so again.
+  if (res.destroyed || socket.destroyed) return gone();
+  let over = false;
+  const once = (): void => {
+    // The connection's close can bring on the response's own while both are being told, so taking a listener off isn't
+    // enough to hear of it once.
+    if (over) return;
+    over = true;
+    // A connection outlives many responses, so nothing of this one is left on it.
+    res.off("close", once);
+    socket.off("close", once);
+    gone();
+  };
+  res.once("close", once);
+  socket.once("close", once);
+}
+
 async function readBytes(req: IncomingMessage, max: number): Promise<Buffer | BodyError> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > max) return new BodyError(`the request body is over ${Math.floor(max / 1024 / 1024)} MB`);
+    if (size > max) return new BodyError(`the request body is over ${max < 1024 * 1024 ? `${Math.floor(max / 1024)} KB` : `${Math.floor(max / 1024 / 1024)} MB`}`);
     chunks.push(chunk as Buffer);
   }
   return Buffer.concat(chunks);
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const bytes = await readBytes(req, MAX_BODY_BYTES);
+async function readJson(req: IncomingMessage, max: number): Promise<unknown> {
+  const bytes = await readBytes(req, max);
   if (bytes instanceof BodyError) return bytes;
   const text = bytes.toString("utf8");
   if (text.trim() === "") return undefined;

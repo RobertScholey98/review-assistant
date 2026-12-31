@@ -31,6 +31,11 @@ export class FakeRuntime implements AgentRuntime {
     return null;
   }
 
+  /** Every thread a writer is at work in, by the credential it has, whatever the start that made it reported. */
+  writerThreads(): ThreadId[] {
+    return this.started.flatMap(({ thread, agent }) => (agent?.access !== "read-only" && this.grant(thread) ? [thread] : []));
+  }
+
   readonly writers: WriterSessions = {
     start: (_review, input) => this.start(input),
     send: (_review, thread, message) => this.send(thread, message),
@@ -231,6 +236,11 @@ export class FakeRuntime implements AgentRuntime {
       }));
       return { ...status, status: next ? "running" : word, activeRunId: next?.id ?? null };
     });
+  }
+
+  /** The runtime decides against carrying a thread's stopped run on. */
+  abandon(thread: ThreadId): void {
+    this.#history.set(thread, (this.#history.get(thread) ?? []).map(r => ({ ...r, restartPending: false })));
   }
 
   /** How many requests of the agent's own wait on the user in T3. */

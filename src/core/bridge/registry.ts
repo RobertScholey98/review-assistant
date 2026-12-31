@@ -55,6 +55,19 @@ const WORKING = new Set(["starting", "preparing", "running"]);
 const CONFIRM_MS = 15_000;
 /** What the runtime says of a run whose session has stopped: it came out, it is still under way, or nothing can be told. */
 type Outcome = "over" | "open" | "lost";
+/**
+ * How long a start or a message whose reply was lost counts as a session at work while there is nothing to ask the
+ * runtime about yet: a start until its writer has a credential, a message until its run shows. A start gives up after
+ * two minutes, so ten leave room for a slow worktree. Past that most of them never began, and nothing could ever say so.
+ * A session the runtime can be asked about is asked about, and counts for as long as it runs.
+ */
+const DOUBT_MS = 10 * 60_000;
+/**
+ * A session that may be at work with no watched row and no lease to say so, and the run to ask after when it is known.
+ * `sent` is there while a message may still be on its way to it: the row it was sent from, and until when on
+ * `performance.now()` its run may yet show.
+ */
+type Unaccounted = { readonly run: string | null; readonly sent?: { readonly before: Saved; readonly until: number } };
 const LOST = "The session stopped, but the runtime can't say how its last run ended.";
 const CHECK = "Check that nothing is still writing in its checkout, then release it in Work.";
 
@@ -76,6 +89,12 @@ export class ReviewSessions {
   readonly #answering = new Set<string>();
   /** How this process last fared with the runtime when it asked about a session. */
   readonly #connection = new Map<ThreadId, "connected" | "offline">();
+  /** How many starts and sends are on their way to the runtime. Each may begin a run before any row here says so. */
+  #inFlight = 0;
+  /** The sessions that may be at work and that nothing else here stands for, by thread. Each poll asks the runtime after them. */
+  readonly #unaccounted = new Map<ThreadId, Unaccounted>();
+  /** Until when, on `performance.now()`, a start whose reply was lost may yet show as a writer. Zero once a poll has looked after that, and when no start is in doubt. */
+  #startDoubtUntil = 0;
   #polling = false;
 
   constructor(host: Host) {
@@ -195,6 +214,8 @@ export class ReviewSessions {
 
   /** `fix` is the assignment this is sent for. Any other session that may write is refused while its checkout has a writer. */
   async start(id: ReviewId, input: StartInput & { threadEpoch?: number; roundKind?: RoundKind; autoApprove?: boolean }, fix?: Covered): Promise<StartResult> {
+    // Closing stops the runtime. A session started now would be cut off before anything here had written that it began.
+    if (this.#host.closed()) return { kind: "failed", error: CLOSING };
     if (input.agent?.access === "write" && this.#host.writerAccess?.(id) === false)
       return { kind: "failed", error: "This agent cannot be started. Check project write access or choose Ask first." };
     const chosen = !fix && input.agent ? { ok: true as const, data: input.agent } : this.#writer(id, fix);
@@ -224,6 +245,8 @@ export class ReviewSessions {
       if (result.kind === "failed") {
         if (lease !== null && neverSent(result.error)) this.#book.endSession(lease.id, result.error);
         else if (lease !== null) this.#book.moveSession(lease.id, { state: "unknown" }, `${safeText(result.error)}. A session may have started that the app doesn't know of.`);
+        // With no lease to say so, and no thread to ask after, the time counts for it until a poll finds its writer.
+        else if (!neverSent(result.error)) this.#startDoubtUntil = performance.now() + DOUBT_MS;
         return result;
       }
       const run = result.run ?? null;
@@ -243,6 +266,8 @@ export class ReviewSessions {
 
   /** `fix` is the assignment this is sent for. A session may be sent more while it still works, since it takes its messages in turn. */
   async send(id: ReviewId, thread: ThreadId, message: string, fix?: Covered, roundKind?: RoundKind): Promise<SendResult> {
+    // As for a start. It is asked first, since a closed service reads no row, which would read as a session that is gone.
+    if (this.#host.closed()) return { kind: "failed", error: CLOSING };
     const before = this.#read(id, sessionKey(id, thread));
     // A thread attached by an earlier version or a handoff has no proven owner, model or access.
     // The caller starts a fresh session with the same contextual request in this case.
@@ -265,7 +290,7 @@ export class ReviewSessions {
       view: { ...before.view, status: "starting", pending: 0, at: this.#host.at(), error: undefined },
     });
     if (fix !== undefined || !this.#writes(before.view.agent)) {
-      const result = await this.#host.bridge.send(thread, message);
+      const result = await this.#during(null, () => this.#host.bridge.send(thread, message));
       if (this.#host.closed()) return result;
       if (result.kind === "sent") {
         sent(result.run ?? null);
@@ -286,6 +311,8 @@ export class ReviewSessions {
       }
       const latest = this.#read(id, before.view.key);
       if (latest) this.#save(id, { ...latest, unsure: true });
+      // The run that took the message, if one did, has no name to watch it by, and this session holds no lease.
+      this.#unaccounted.set(thread, { run: this.#unaccounted.get(thread)?.run ?? null, sent: { before, until: performance.now() + DOUBT_MS } });
       return { kind: "failed", error: `${safeText(result.error)}. The session may still have the message, so check it before you send it again.` };
     }
     const { checkout } = before;
@@ -393,13 +420,28 @@ export class ReviewSessions {
   }
 
   async #during<T>(lease: SessionLease | null, work: () => Promise<T>): Promise<T> {
-    if (lease === null) return work();
-    this.#busy.add(lease.id);
+    this.#inFlight += 1;
+    if (lease !== null) this.#busy.add(lease.id);
     try {
       return await work();
     } finally {
-      this.#busy.delete(lease.id);
+      if (lease !== null) this.#busy.delete(lease.id);
+      this.#inFlight -= 1;
     }
+  }
+
+  /**
+   * Whether closing the app would cut off a session, or may: one a start or a send is on its way to, or one whose run
+   * has not been read to its end, so it may be at work, waiting on the user or out of reach. A read-only session holds
+   * no checkout, so nothing else knows that it runs. A session that may be at work with nothing to show it counts as
+   * well, when no lease stands for it: a stopped one the readings gave up on, one a message may have reached, and a
+   * writer the runtime has that a start whose reply was lost may have made. Each poll asks the runtime after these, and
+   * one counts until the runtime says that nothing runs in it and nothing will. Only what can't be asked about yet
+   * counts by the time, for ten minutes: such a start until its writer shows, and such a message until its run does.
+   * It is the poll after the ten minutes that ends either, once it has looked a last time.
+   */
+  active(): boolean {
+    return this.#inFlight > 0 || this.#watching.size > 0 || this.#unaccounted.size > 0 || this.#startDoubtUntil !== 0;
   }
 
   async #status(thread: ThreadId): Promise<StatusResult> {
@@ -801,7 +843,11 @@ export class ReviewSessions {
               watching = false;
               status = "unknown";
               // The lease speaks for a session that holds a checkout, until the user releases it.
-              if (!held) error = LOST;
+              if (!held) {
+                error = LOST;
+                // The runtime may still carry the run on by itself minutes from now, and no reading of the row will see it.
+                this.#unaccounted.set(thread, { ...this.#unaccounted.get(thread), run: row.run });
+              }
             } else if (row.run && !result.status.latestRunId) status = "starting";
             else if (held || outcome !== "over") status = "running";
             else {
@@ -825,6 +871,7 @@ export class ReviewSessions {
         if (!watching) await this.activity(id, key).catch(() => undefined);
       }));
       await this.#pollLeases();
+      await this.#pollUnaccounted();
     } finally {
       this.#polling = false;
     }
@@ -842,6 +889,66 @@ export class ReviewSessions {
       } else this.#unknownPolls.delete(lease.id);
       await this.#settle(lease, await this.#status(lease.thread!));
     }));
+  }
+
+  /** Asks after the sessions nothing else stands for, a few at a time, and lets go of each one that is over for good. */
+  async #pollUnaccounted() {
+    if (this.#host.closed()) return;
+    this.#findWriters();
+    await Promise.all(Array.from(this.#unaccounted).slice(0, 4).map(async ([thread, session]) => {
+      // The ones asked after go to the back, so each gets its turn.
+      this.#unaccounted.delete(thread);
+      this.#unaccounted.set(thread, session);
+      const left = await this.#askAfter(thread, session);
+      // A message or a reading that came meanwhile knows more of it.
+      if (this.#unaccounted.get(thread) !== session) return;
+      if (left === null) this.#unaccounted.delete(thread);
+      else this.#unaccounted.set(thread, left);
+    }));
+  }
+
+  /**
+   * While a start may have begun a session the app wasn't told of, takes in every writer the runtime has given a
+   * credential that no session's row and no lease names. Whichever of them the start made, each may be at work.
+   */
+  #findWriters() {
+    if (this.#startDoubtUntil === 0) return;
+    // The poll that finds the time over still looks this once, so no start is given up on without a look.
+    if (performance.now() >= this.#startDoubtUntil) this.#startDoubtUntil = 0;
+    const writers = (this.#host.bridge.writerThreads?.() ?? []).filter((thread) => !this.#unaccounted.has(thread));
+    if (writers.length === 0) return;
+    const { store } = this.#host;
+    const named = new Set(this.#book.sessions().map((s) => s.thread));
+    for (const review of store.reviews()) for (const row of store.records.all(review.id, space).values()) named.add(row.thread);
+    for (const thread of writers) if (!named.has(thread)) this.#unaccounted.set(thread, { run: null });
+  }
+
+  /**
+   * What is left to ask of a session nothing else stands for, or null once nothing runs in it and nothing will: its
+   * thread is gone, or it has stopped and the runtime shows no restart to come. One that is out of reach, at work or
+   * waiting on the user stays as it is.
+   */
+  async #askAfter(thread: ThreadId, session: Unaccounted): Promise<Unaccounted | null> {
+    const read = await this.#status(thread);
+    if (read.kind === "gone") return null;
+    if (read.kind === "unreachable" || !ended(read.status)) return session;
+    let { run } = session;
+    if (session.sent) {
+      // A message that is still on its way starts its run later, so a session that reads stopped says nothing yet.
+      const landed = await this.#landed(session.sent.before);
+      if (landed === null && performance.now() < session.sent.until) return session;
+      run = landed ?? run;
+    }
+    // The runtime lists a session's newest ten runs. One it no longer lists is behind newer ones, so the newest is
+    // asked after in its place, as it is for a session whose run was never known.
+    for (const asked of new Set([run, read.status.latestRunId])) {
+      if (asked === null) continue;
+      const said = await this.#host.bridge.answer(thread, asked).catch(() => null);
+      if (said?.ok) return runEnded(said.data) ? null : { run };
+      if (said?.error.code !== "not_found") return { run };
+    }
+    // The runtime has no run of it to carry on, so that the session has stopped is all there is to go by.
+    return null;
   }
 }
 
