@@ -168,7 +168,7 @@ S is about one pull request, M is two to four, L is five or more.
 
 Milestones 1 and 2 do not depend on each other. The spike needs the phone in hand. The host split was built on its own branch in a separate worktree.
 
-Development happens on this Mac, which iOS builds need. The Windows PC is on the tailnet and linked to T3 as "Rob-desktop", so the Windows checks in milestones 2, 7 and 10 can be run there.
+Development happens on this Mac, which iOS builds need. The Windows PC is on the tailnet and linked to T3 as its own environment, so the Windows checks in milestones 2, 7 and 10 can be run there.
 
 ## Risks
 
