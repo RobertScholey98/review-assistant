@@ -418,9 +418,15 @@ async function openApp() {
  * kills it after eight seconds, so without this check such a question would cost the time and never be seen.
  */
 async function closeApp() {
-  const app = desktop.process();
+  let app = null;
+  try {
+    app = desktop.process();
+  } catch {
+    // Playwright has let go of an app that has gone, and then it cannot say which process the app was.
+  }
   // An app that has already gone, as after its own Quit, has nothing left to ask, and Playwright cannot be asked about it.
-  const before = app.exitCode !== null || app.signalCode !== null ? null : await recorded().then(({ questions, errors }) => questions.length + errors.length, () => null);
+  const gone = app === null || app.exitCode !== null || app.signalCode !== null;
+  const before = gone ? null : await recorded().then(({ questions, errors }) => questions.length + errors.length, () => null);
   await run.closeApp();
   desktop = null;
   if (before !== null) assert.deepEqual(askedBy(app.pid).slice(before), [], "the app asked a question as it was quit");
