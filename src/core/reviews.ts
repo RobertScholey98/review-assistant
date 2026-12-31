@@ -336,7 +336,7 @@ export class Reviews {
     service.#rounds.reopen();
     service.#asks.reopen();
     service.#learn.reopen();
-    service.#ctx.track(service.#source.sweep().catch((e: unknown) => service.#ctx.log(`old source copies weren't cleared: ${reason(e)}`)));
+    service.#ctx.track(service.#source.sweep().catch((e: unknown) => service.#ctx.log(`old source copies weren't cleared: ${reason(e)}`)), true);
     return service;
   }
 
@@ -477,6 +477,18 @@ export class Reviews {
 
   idle(): Promise<void> {
     return this.#ctx.idle();
+  }
+
+  /**
+   * Whether stopping now would cut off an agent or a test run, or may. The host asks before it stops, and before it
+   * exits for want of anything to do. Work counts from the moment it is accepted until its run has ended and been read.
+   * An assignment that waits in the queue or on the user doesn't count, since it is stored and goes on at the next
+   * start. A running application doesn't either.
+   */
+  active(): boolean {
+    // The database is closed with the service, and the coordinator reads it.
+    if (this.#ctx.closed) return false;
+    return this.#ctx.working || this.#ctx.store.coordination.inUse() || this.#sessions.active() || this.#projects.suggesting();
   }
 
   subscribe(listener: (event: ReviewsEvent) => void): () => void {

@@ -109,6 +109,11 @@ export class ReviewProjects {
     return ok(null);
   }
 
+  /** Whether a setup suggestion is still at work. Its run goes to the runtime directly, so no session shows it. */
+  suggesting(): boolean {
+    return this.#setups.active();
+  }
+
   async repo(path: string): Promise<Result<RepoInfo>> {
     const info = existsSync(path) ? await this.#ctx.git.info(path) : null;
     if (!info) return fail("not_found", `${path} is not inside a git repository`);

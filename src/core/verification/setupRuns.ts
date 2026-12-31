@@ -70,6 +70,12 @@ export class SetupRuns {
     if (job.state.kind === "working" && job.session) this.#host.track(this.#stop(job.session));
   }
 
+  /** Whether a run is still at work. One past its limit is over, though nothing has asked for its answer since to say so. */
+  active(): boolean {
+    const now = this.#host.now();
+    return [...this.#jobs.values()].some(job => job.state.kind === "working" && now - job.began <= LIMIT_MS);
+  }
+
   async close(): Promise<void> {
     const working = [...this.#jobs.values()].flatMap(job => job.state.kind === "working" && job.session ? [job.session] : []);
     this.#jobs.clear();

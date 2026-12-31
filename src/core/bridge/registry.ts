@@ -76,6 +76,8 @@ export class ReviewSessions {
   readonly #answering = new Set<string>();
   /** How this process last fared with the runtime when it asked about a session. */
   readonly #connection = new Map<ThreadId, "connected" | "offline">();
+  /** How many starts and sends are on their way to the runtime. Each may begin a run before any row here says so. */
+  #inFlight = 0;
   #polling = false;
 
   constructor(host: Host) {
@@ -265,7 +267,7 @@ export class ReviewSessions {
       view: { ...before.view, status: "starting", pending: 0, at: this.#host.at(), error: undefined },
     });
     if (fix !== undefined || !this.#writes(before.view.agent)) {
-      const result = await this.#host.bridge.send(thread, message);
+      const result = await this.#during(null, () => this.#host.bridge.send(thread, message));
       if (this.#host.closed()) return result;
       if (result.kind === "sent") {
         sent(result.run ?? null);
@@ -393,13 +395,23 @@ export class ReviewSessions {
   }
 
   async #during<T>(lease: SessionLease | null, work: () => Promise<T>): Promise<T> {
-    if (lease === null) return work();
-    this.#busy.add(lease.id);
+    this.#inFlight += 1;
+    if (lease !== null) this.#busy.add(lease.id);
     try {
       return await work();
     } finally {
-      this.#busy.delete(lease.id);
+      if (lease !== null) this.#busy.delete(lease.id);
+      this.#inFlight -= 1;
     }
+  }
+
+  /**
+   * Whether closing the app would cut off a session, or may: one a start or a send is on its way to, or one whose run
+   * has not been read to its end, so it may be at work, waiting on the user or out of reach. A read-only session holds
+   * no checkout, so nothing else knows that it runs.
+   */
+  active(): boolean {
+    return this.#inFlight > 0 || this.#watching.size > 0;
   }
 
   async #status(thread: ThreadId): Promise<StatusResult> {
