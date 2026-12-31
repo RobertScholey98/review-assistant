@@ -1,9 +1,9 @@
 import { fetch } from "expo/fetch";
-import { Link } from "expo-router";
-import { useState } from "react";
+import { Link, useLocalSearchParams } from "expo-router";
+import { useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { report } from "../../spike/report";
-import { authHeaders, setSettings, useSettings } from "../../spike/settings";
+import { authHeaders, getSettings, setSettings, useSettings } from "../../spike/settings";
 import { Button, ms, Note, Section, Stat, useTheme } from "../../spike/ui";
 
 type Check =
@@ -28,6 +28,8 @@ export default function SpikeHome() {
 
   async function checkServer() {
     setCheck({ state: "checking" });
+    // Read at the moment of the check, so a link that set the server a moment ago is the one that is checked.
+    const settings = getSettings();
     try {
       const sent = Date.now();
       const health = await fetch(`${settings.baseUrl}/health`);
@@ -45,6 +47,16 @@ export default function SpikeHome() {
       setCheck({ state: "failed", why: error instanceof Error ? error.message : String(error) });
     }
   }
+
+  // Nothing can tap the Simulator, so revdoc:///?auto=check presses the button. A new `n` presses it again.
+  const { auto, n } = useLocalSearchParams<{ auto?: string; n?: string }>();
+  useEffect(() => {
+    if (auto !== "check") return;
+    // The layout stores the link's server and token in an effect that runs after this one, so wait a turn.
+    const timer = setTimeout(() => void checkServer(), 0);
+    return () => clearTimeout(timer);
+    // The check reads the settings when it runs, so it is not repeated when they change.
+  }, [auto, n]);
 
   const input = [styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background }];
   return (

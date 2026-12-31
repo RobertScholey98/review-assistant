@@ -149,8 +149,13 @@ export default function EventStream() {
             <Figure label="Headers after" value={ms(view.headersMs)} theme={theme} />
             <Figure label="First bytes after" value={ms(view.firstByteMs)} theme={theme} />
           </View>
-          <Figure label="Events" value={`${summary.events}: ${summary.live} live, ${summary.replayed} replayed, ${summary.inBackground} in background`} theme={theme} />
-          <Figure label="Lag" value={`median ${whole(summary.lagMedian)}, 95th ${whole(summary.lagP95)}, worst ${whole(summary.lagWorst)} ms`} theme={theme} />
+          {/* A figure takes a share of a row's width. Alone in the card's column that share would be of the height, and it would have none. */}
+          <View style={styles.pair}>
+            <Figure label="Events" value={`${summary.events}: ${summary.live} live, ${summary.replayed} replayed, ${summary.inBackground} in background`} theme={theme} />
+          </View>
+          <View style={styles.pair}>
+            <Figure label="Lag" value={`median ${whole(summary.lagMedian)}, 95th ${whole(summary.lagP95)}, worst ${whole(summary.lagWorst)} ms`} theme={theme} />
+          </View>
           <View style={styles.pair}>
             <Figure
               label="In a burst"
