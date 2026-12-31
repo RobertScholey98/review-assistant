@@ -1,19 +1,11 @@
-import { ui, uiEvents } from "../core/http/ui";
+import { ui } from "../core/http/ui";
 import type { RequestFor } from "../core/http/route";
-import type { AppUpdateState } from "../core/appUpdate";
 import type { LearnAction, LearnN } from "../core/learning/types";
 import type { VerificationAction } from "../core/verification/types";
-import type { BlobHash, ChainN, ItemId, Result, ReviewId, ThreadN, UnaskedThread, UserAction } from "../core/types";
+import type { BlobHash, ChainN, ItemId, Result, ReviewId, ThreadN, UserAction } from "../core/types";
 import type { TopicQuery } from "../core/requests/topics";
 import { confirming, NO_ANSWER } from "./closing";
-
-type EventListeners = {
-  onReview: (id: ReviewId) => void;
-  onReviews: () => void;
-  onUpdate: (state: AppUpdateState) => void;
-  onWorktree: (thread: UnaskedThread) => void;
-  onOpen: () => void;
-};
+import { eventReader } from "./eventReader";
 
 type Client = ReturnType<typeof createApi>;
 type Optional = "positions" | "savePosition" | "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory";
@@ -111,6 +103,7 @@ export function writeKey({ method, path, body }: Pick<RequestFor<"ui", unknown>,
 export function createApi(token: () => string) {
   const headers = () => ({ authorization: `Bearer ${token()}`, "content-type": "application/json" });
   const blobs = new Map<BlobHash, Promise<string | null>>();
+  const { events, watched } = eventReader(headers);
 
   async function call<T>({ method, path, body }: RequestFor<"ui", T>, keepalive = false): Promise<Result<T>> {
     try {
@@ -136,43 +129,6 @@ export function createApi(token: () => string) {
       });
     blobs.set(hash, loading);
     return loading;
-  }
-
-  /**
-   * Reconnect after a dropped stream. Each open may need a refresh for events missed in between. Each attempt reads the
-   * token, so the stream comes back by itself once a server that started again has handed over its own.
-   */
-  async function events({ onReview, onReviews, onUpdate, onWorktree, onOpen }: EventListeners, signal: AbortSignal): Promise<void> {
-    while (!signal.aborted) {
-      try {
-        // EventSource can't send the bearer header, so the stream is read with fetch.
-        const res = await fetch(uiEvents.template, { method: uiEvents.method, headers: headers(), signal });
-        const reader = res.body?.getReader();
-        if (!res.ok || reader === undefined) throw new Error(`events answered ${res.status}`);
-        onOpen();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let end: number;
-          while ((end = buffer.indexOf("\n\n")) >= 0) {
-            const event = buffer.slice(0, end);
-            buffer = buffer.slice(end + 2);
-            const data = /^data: (.*)$/m.exec(event)?.[1];
-            if (data === undefined) continue;
-            if (/^event: review$/m.test(event)) onReview((JSON.parse(data) as { review: ReviewId }).review);
-            else if (/^event: reviews$/m.test(event)) onReviews();
-            else if (/^event: update$/m.test(event)) onUpdate(JSON.parse(data) as AppUpdateState);
-            else if (/^event: worktree$/m.test(event)) onWorktree((JSON.parse(data) as { thread: UnaskedThread }).thread);
-          }
-        }
-      } catch {
-        if (signal.aborted) return;
-      }
-      await new Promise((r) => setTimeout(r, RECONNECT_MS));
-    }
   }
 
   /** The desktop app opens the dialog itself, because the server runs in a process with no window. Without the app the server is still asked. */
@@ -203,7 +159,7 @@ export function createApi(token: () => string) {
   }
 
   return {
-    home: bind(ui.home),
+    home: watched(bind(ui.home)),
     session: bind(ui.session),
     control: own(ui.control),
     topics: own((id: ReviewId, input: TopicQuery) => ui.topics(id, input), (_id, input) => input.kind === "rename"),
@@ -235,18 +191,18 @@ export function createApi(token: () => string) {
     revert: own(ui.revert),
     reassess: own((id: ReviewId, token: string, reopen: readonly ItemId[]) => ui.reassess(id, { token, reopen })),
     newReview: own(ui.newReview),
-    view: bind(ui.view),
-    item: bind(ui.item),
-    workspace: bind(ui.workspace),
+    view: watched(bind(ui.view)),
+    item: watched(bind(ui.item)),
+    workspace: watched(bind(ui.workspace)),
     coordinate: own(ui.coordinate),
     source: (id: ReviewId, path: string, fingerprint: string) => call(ui.source(id, { path, fingerprint })),
     saveSource: own((id: ReviewId, path: string, revision: string, text: string, subject?: string) =>
       ui.saveSource(id, { path, revision, text, subject })),
     navigation: bind(ui.navigation),
     saveNavigation: bind(ui.saveNavigation, true),
-    // A mark is counted where it is queued, in readingState, which is before its turn to be sent.
+    // A mark is counted where it is queued, in workspace/marks, which is before its turn to be sent.
     mark: bind(ui.mark),
-    positions: bind(ui.positions),
+    positions: watched(bind(ui.positions)),
     // Where the user is reading is kept for their other devices. It is nothing they wrote, so a close never waits for it.
     savePosition: bind(ui.savePosition, true),
     imports: (id: ReviewId, path: string, revision: string) => call(ui.imports(id, { path, revision })),

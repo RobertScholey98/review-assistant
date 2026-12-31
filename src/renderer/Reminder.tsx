@@ -21,15 +21,23 @@ const prompts = {
   feedback: "What should you verify once the change lands?",
 } as const;
 
+const same = (a: LinkedReminder | undefined, b: LinkedReminder | undefined) =>
+  a?.reason === b?.reason && a?.text === b?.text && a?.chain === b?.chain && a?.seq === b?.seq;
+
+/** The row of a parked item, and the form for its reminder. The form stays when the item is unparked elsewhere, since it may hold words. */
 export function ReminderBar({ review, item, onConversation }: {
   review: ReviewView; item: ItemView; onConversation?: (chain: ChainN) => void;
 }) {
-  const { reminders, save } = useReading();
+  const { parked, reminders, save } = useReading();
+  const held = parked.has(item.id);
   const current = reminders.get(item.id);
   const field = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState<LinkedReminder | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  /** What was stored when the form opened, or when the user was last told that it had changed. */
+  const [seen, setSeen] = useState<{ held: boolean; reminder?: LinkedReminder }>({ held });
+  const [elsewhere, setElsewhere] = useState("");
   // What the form opens with. Saving trims the words, so spaces around them are no change.
   const kept: LinkedReminder = current ?? { reason: "later", text: "" };
   useUnsaved(draft !== null && (draft.text.trim() !== kept.text.trim() || draft.reason !== kept.reason || draft.chain !== kept.chain || draft.seq !== kept.seq));
@@ -39,6 +47,12 @@ export function ReminderBar({ review, item, onConversation }: {
   const key = selected ? selected.chain.n + "/" + selected.question.seq : draft?.chain ? "missing" : "none";
   const update = async (reminder?: Reminder) => {
     setFailed(false);
+    if (seen.held !== held || !same(seen.reminder, current)) {
+      setSeen({ held, reminder: current });
+      return setElsewhere(!held ? "This item was unparked elsewhere. Save again to park it with this reminder."
+        : "This reminder changed elsewhere. Press again to " + (reminder ? "replace it." : "remove it."));
+    }
+    setElsewhere("");
     setSaving(true);
     try {
       if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }) })) setDraft(null);
@@ -47,17 +61,17 @@ export function ReminderBar({ review, item, onConversation }: {
   };
   const linked = current && reminderLink(current, review);
   return <>
-    <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-parked-reminder>
+    {held && <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-parked-reminder>
       <span className="font-medium text-warning">Parked</span>
       {current && <Truncate className="min-w-menu flex-1 text-fg-muted">{reminderStatus(current, review) + (current.text && " · " + current.text)}</Truncate>}
       {linked && onConversation && <Button size="xs" variant="ghost" onClick={() => onConversation(linked.chain.n)} data-reminder-link>
         {linked.chain.ask?.clarification?.question === linked.question.seq ? "Reply" : linked.reply ? "Open reply" : "Open message"} <ArrowUpRight aria-hidden />
       </Button>}
       <Button size="xs" variant="ghost" data-reminder-open
-        onClick={() => { setFailed(false); setDraft(kept); }}>
+        onClick={() => { setFailed(false); setElsewhere(""); setSeen({ held, reminder: current }); setDraft(kept); }}>
         {current ? <><Pencil aria-hidden />Edit reminder</> : "Add a reminder"}
       </Button>
-    </div>
+    </div>}
     <Dialog open={draft !== null} onOpenChange={(open) => { if (!open && !saving) setDraft(null); }}>
       <DialogContent size="form" data-reminder-form>
         <DialogHeader heading="Private reminder" />
@@ -117,6 +131,7 @@ export function ReminderBar({ review, item, onConversation }: {
             field.current?.focus();
           }}>Start with a question</Button>}
           {failed && <p role="alert" className="text-danger">Couldn’t save. Your reminder is still here. Try again.</p>}
+          {elsewhere && <p role="alert" className="text-danger">{elsewhere}</p>}
           <p className="text-xs text-fg-muted">This reminder stays private. Saving sends nothing.</p>
         </DialogBody>}
         <DialogFooter>

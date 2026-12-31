@@ -38,6 +38,7 @@ import { AppSidebar } from "./Sidebar";
 import { Mark } from "./Mark";
 import { WindowBar } from "./TopBar";
 import { find, listen } from "./panes/windows";
+import { OpenReviewEvents } from "./workspace/openReviewEvents";
 import { reviewOutcomes } from "./workspace/outcomes";
 
 /** Below 1280 px the sidebar starts narrower, so an item keeps room beside the panel. */
@@ -195,6 +196,8 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const reviewId = nav.kind === "review" ? nav.id : null;
   // A failure that waits there is one the user hasn't seen, and it goes with the page.
   const [outcomes] = useState(reviewOutcomes);
+  const [openEvents] = useState(() => new OpenReviewEvents((what) => (what === "review" ? setRevision : setMarksTurn)((n) => n + 1)));
+  useEffect(() => () => openEvents.stop(), [openEvents]);
   useEffect(() => onDesktopClose(async () => outcomes.seen()), [outcomes]);
   const activeReview = useRef<ReviewId | null>(null);
   useLayoutEffect(() => {
@@ -375,6 +378,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
           outcomes.forget(row.id);
+          openEvents.forget(row.id);
           store.forget(row.id);
           if (row.id === current.current) home();
         }
@@ -392,38 +396,54 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   const { changed } = news;
   const [update, setUpdate] = useState<AppUpdateState | null>(null);
-  // The stream carries only what changed. Each connection reads everything again, since changes may have passed before it.
+  // A change heard while its review was open may never have been read there, since leaving cuts off both the wait and
+  // the read. The notifications read the review then.
+  useEffect(() => {
+    for (const id of openEvents.left(reviewId)) changed(id);
+  }, [reviewId, changed, openEvents]);
+  // After events were missed: the list, the open review with its marks, where it is being read, and what the other
+  // live reviews have to notify of.
+  const readAll = useCallback(() => {
+    void refreshList();
+    setRevision((r) => r + 1);
+    setPositionsTurn((t) => t + 1);
+    for (const row of lastList.current ?? []) if (row.settledAt === null) changed(row.id);
+  }, [refreshList, changed]);
+  // The stream carries only what changed, and sends again what a dropped connection missed.
   useEffect(() => {
     const controller = new AbortController();
-    let refresh: ReturnType<typeof setTimeout> | undefined;
     void api.events(
       {
-        onReview: (id) => {
+        onReview: (id, only) => {
+          if (only === "marks") {
+            // The list shows nothing of the marks, and neither do the notifications.
+            if (id === current.current) openEvents.heard(id, only);
+            return;
+          }
           // A review that changed may have changed its row in the list too: its tally, or how many threads it has open.
           void refreshList();
           if (id !== current.current) changed(id);
-          else refresh ??= setTimeout(() => {
-            refresh = undefined;
-            setRevision((r) => r + 1);
-          }, 80);
+          else openEvents.heard(id, only);
+        },
+        onPosition: (id) => {
+          if (id === current.current) setPositionsTurn((t) => t + 1);
         },
         onReviews: () => void refreshList(),
         onUpdate: setUpdate,
         onWorktree: (thread) => setStanding((all) => [...all, worktreeNotice(thread)]),
-        onOpen: () => {
+        onOpen: (resumed) => {
           store.flush();
-          void refreshList();
-          setRevision((r) => r + 1);
           void api.update().then((r) => r.ok && setUpdate(r.data));
+          // The list is read each time: what it shows of git is not announced for a review that nobody has open.
+          if (resumed) void refreshList();
+          else readAll();
         },
+        onReset: readAll,
       },
       controller.signal,
     );
-    return () => {
-      clearTimeout(refresh);
-      controller.abort();
-    };
-  }, [api, refreshList, changed, store]);
+    return () => controller.abort();
+  }, [api, refreshList, changed, store, openEvents, readAll]);
   const updateCall = useCallback(async (call: () => Promise<Result<AppUpdateState>>, failed: "update" | "check" | "download") => {
     const result = await call();
     if (result.ok) setUpdate(result.data);
@@ -497,6 +517,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   const deleted = useCallback(
     (id: ReviewId) => {
       outcomes.forget(id);
+      openEvents.forget(id);
       store.forget(id);
       setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
       void refreshList();

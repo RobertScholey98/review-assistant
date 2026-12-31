@@ -7,7 +7,7 @@ import { answered, createApi, followAddress, writeKey, type Asked } from "../../
 const id = "r_example1" as ReviewId;
 const base = "/v1/ui/reviews/" + id;
 
-const listeners = () => ({ onReview: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn(), onOpen: vi.fn() });
+const listeners = () => ({ onReview: vi.fn(), onPosition: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn(), onOpen: vi.fn(), onReset: vi.fn() });
 const sent = (calls: [string, RequestInit][]) => calls.map(([path, init]) => [path, (init.headers as Record<string, string>).authorization]);
 
 /** The window's address as the page sees it. `go` is the window changing the hash, which is how a token is handed over. */
@@ -115,6 +115,225 @@ it("uses a token that changed for the next request, blob and event stream attemp
     [blob, "Bearer second"],
     ["/v1/ui/events", "Bearer second"],
   ]);
+});
+
+const failure = (code: string) => ({ ok: false, error: { code, message: "" } });
+
+/**
+ * A page on a server whose event stream the test writes by hand. `streams` holds each connection in turn, with the id it
+ * offered. `end` closes one, and by itself waits for the next. Every other request is answered by `answer`, and not at
+ * all when that throws. `stop` ends the page.
+ */
+function streaming(answer: (path: string) => unknown = () => ({ ok: true, data: null })) {
+  vi.useFakeTimers();
+  const streams: { offered: string | null; send(text: string): Promise<unknown>; end(ms?: number): Promise<unknown> }[] = [];
+  const encoder = new TextEncoder();
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (path !== "/v1/ui/events") return Response.json(answer(path));
+    let writer!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: (controller) => void (writer = controller) });
+    init.signal?.addEventListener("abort", () => writer.error(new DOMException("The page went away.", "AbortError")));
+    streams.push({
+      offered: (init.headers as Record<string, string>)["last-event-id"] ?? null,
+      send: (text) => (writer.enqueue(encoder.encode(text)), vi.advanceTimersByTimeAsync(0)),
+      end: (ms = 1000) => (writer.close(), vi.advanceTimersByTimeAsync(ms)),
+    });
+    return new Response(body);
+  });
+  const api = createApi(() => "window");
+  const heard = listeners();
+  const controller = new AbortController();
+  const reading = api.events(heard, controller.signal);
+  const stop = async () => {
+    controller.abort();
+    await reading;
+  };
+  return { api, heard, streams, stop };
+}
+
+const review = (seq: number, only?: string) => `id: run.${seq}\nevent: review\ndata: ${JSON.stringify({ review: id, only })}\n\n`;
+
+it("offers the id of the last event it heard when the stream comes back, and none before it has one", async () => {
+  const { heard, streams, stop } = streaming();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(streams.map((stream) => stream.offered)).toEqual([null]);
+  expect(heard.onOpen.mock.calls).toEqual([[false]]);
+  // A greeting carries where the stream stands and tells of nothing.
+  await streams[0]!.send(": connected\nid: run.4\n\n");
+  await streams[0]!.end();
+  expect(streams.map((stream) => stream.offered)).toEqual([null, "run.4"]);
+  expect(heard.onOpen.mock.calls).toEqual([[false], [true]]);
+
+  await streams[1]!.send(": connected\n\n" + review(5));
+  // An update is told to whoever listens and is never sent again, so it has no id.
+  await streams[1]!.send('event: update\ndata: {"kind":"idle"}\n\n');
+  await streams[1]!.end();
+  expect(streams[2]!.offered).toBe("run.5");
+  expect(heard.onReview.mock.calls).toEqual([[id, null]]);
+  expect(heard.onUpdate.mock.calls).toEqual([[{ kind: "idle" }]]);
+  expect(Object.values(heard).filter((listener) => listener !== heard.onOpen).flatMap((listener) => listener.mock.calls)).toHaveLength(2);
+  await stop();
+});
+
+it("hears a frame that came in pieces once it is whole, and asks again for one that was cut off", async () => {
+  const { heard, streams, stop } = streaming();
+  await vi.advanceTimersByTimeAsync(0);
+  const frame = review(6, "marks");
+  await streams[0]!.send(review(5) + frame.slice(0, 20));
+  await streams[0]!.send(frame.slice(20, -1));
+  expect(heard.onReview.mock.calls).toEqual([[id, null]]);
+  await streams[0]!.send(frame.slice(-1));
+  expect(heard.onReview.mock.calls).toEqual([[id, null], [id, "marks"]]);
+
+  // All of the frame but its last line end, and then the connection is gone.
+  await streams[0]!.send(review(7).slice(0, -1));
+  await streams[0]!.end();
+  expect(streams[1]!.offered).toBe("run.6");
+  expect(heard.onReview).toHaveBeenCalledTimes(2);
+  await stop();
+});
+
+it("asks again for an event whose listener failed", async () => {
+  const { heard, streams, stop } = streaming();
+  heard.onReview.mockImplementationOnce(() => { throw new Error("The page couldn't take it."); });
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n" + review(5) + review(6));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(streams[1]!.offered).toBe("run.4");
+  await streams[1]!.send(": connected\n\n" + review(5) + review(6));
+  expect(heard.onReview).toHaveBeenCalledTimes(3);
+  await stop();
+});
+
+it("tells apart what an event is about, and takes a part of a review it doesn't know for the whole of it", async () => {
+  const { heard, streams, stop } = streaming();
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(review(5, "marks") + review(6, "layout") + `id: run.7\nevent: position\ndata: {"review":"${id}"}\n\n` + "id: run.8\nevent: reviews\ndata: {}\n\n");
+  expect(heard.onReview.mock.calls).toEqual([[id, "marks"], [id, null]]);
+  expect(heard.onPosition.mock.calls).toEqual([[id]]);
+  expect(heard.onReviews).toHaveBeenCalledTimes(1);
+  expect(heard.onReset).not.toHaveBeenCalled();
+
+  // The server can't say what was missed, and says where the stream stands instead.
+  await streams[0]!.send("id: next.2\nevent: reset\ndata: {}\n\n");
+  expect(heard.onReset).toHaveBeenCalledTimes(1);
+  await streams[0]!.end();
+  expect(streams[1]!.offered).toBe("next.2");
+  await stop();
+});
+
+it("has everything read again after a read that an event asks for failed, later each time while such reads go on failing", async () => {
+  let home: unknown = failure("internal");
+  const { api, heard, streams, stop } = streaming((path) => (path === "/v1/ui/home" ? home : failure("unavailable")));
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n");
+
+  // Neither a write nor a read that no event asks for says anything about what the page shows.
+  await api.act(id, { kind: "check" });
+  await api.journal(id);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(heard.onReset).not.toHaveBeenCalled();
+
+  const waits: number[] = [];
+  for (let n = 0; n < 7; n++) {
+    await api.home();
+    const from = Date.now();
+    while (heard.onReset.mock.calls.length === n) await vi.advanceTimersByTimeAsync(1000);
+    waits.push(Date.now() - from);
+  }
+  expect(waits).toEqual([2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]);
+
+  // A refusal of what was asked is an answer.
+  home = failure("not_found");
+  await api.home();
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(heard.onReset).toHaveBeenCalledTimes(7);
+  // Over a minute without such a failure, and the next one is a new trouble.
+  home = failure("internal");
+  await api.home();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(heard.onReset).toHaveBeenCalledTimes(8);
+  await stop();
+});
+
+it("reads everything once a minute at most for a read that fails every time", async () => {
+  const { api, heard, streams, stop } = streaming((path) => (path === "/v1/ui/home" ? { ok: true, data: null } : failure("internal")));
+  const at: number[] = [];
+  // The page reads again, and the same read fails a moment later.
+  heard.onReset.mockImplementation(() => {
+    at.push(Date.now());
+    void api.home();
+    setTimeout(() => void api.view(id), 50);
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n");
+  const from = Date.now();
+  await api.view(id);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  const waits = at.map((time, n) => time - (at[n - 1] ?? from));
+  expect(waits.slice(0, 5)).toEqual([2000, 4050, 8050, 16_050, 32_050]);
+  expect(waits).toHaveLength(13);
+  expect(waits.slice(5).every((wait) => wait === 60_050)).toBe(true);
+  await stop();
+});
+
+it("starts over at two seconds on a new connection, and reads everything at the next one when a read failed with no stream open", async () => {
+  let up = true;
+  const { api, heard, streams, stop } = streaming(() => {
+    if (!up) throw new TypeError("fetch failed");
+    return failure("unavailable");
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n");
+  await api.positions!(id);
+  await vi.advanceTimersByTimeAsync(2000);
+  await api.workspace(id);
+  // The stream drops while the page still waits to read everything again, so the next connection does it.
+  await streams[0]!.end();
+  expect(heard.onReset).toHaveBeenCalledTimes(1);
+  expect(streams[1]!.offered).toBe("run.4");
+  expect(heard.onOpen.mock.calls).toEqual([[false], [false]]);
+
+  await api.item(id, item);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(heard.onReset).toHaveBeenCalledTimes(2);
+  // The wait that the dropped stream left behind never ends.
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(heard.onReset).toHaveBeenCalledTimes(2);
+
+  // Nothing wrong since, so the id is enough for the next connection.
+  await streams[1]!.end();
+  expect(heard.onOpen.mock.calls.at(-1)).toEqual([true]);
+  // No answer at all, while the stream is away.
+  up = false;
+  await streams[2]!.end(0);
+  await api.view(id);
+  up = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(streams.at(-1)!.offered).toBe("run.4");
+  expect(heard.onOpen.mock.calls.at(-1)).toEqual([false]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(heard.onReset).toHaveBeenCalledTimes(2);
+  await stop();
+});
+
+it("leaves no timer behind when the page goes away", async () => {
+  const { api, heard, streams, stop } = streaming(() => failure("internal"));
+  await vi.advanceTimersByTimeAsync(0);
+  await api.home();
+  await stop();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(heard.onReset).not.toHaveBeenCalled();
+  expect(streams).toHaveLength(1);
+
+  // Nor when it goes while it waits to connect again.
+  const waiting = streaming();
+  await vi.advanceTimersByTimeAsync(0);
+  await waiting.streams[0]!.end(0);
+  expect(vi.getTimerCount()).toBe(1);
+  await waiting.stop();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("carries on with a token handed over by a later change of hash, and wipes it from the address", async () => {

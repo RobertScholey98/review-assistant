@@ -74,7 +74,7 @@ export function VerdictBar({ review, noteHost, item, itemError, onRetry, act, on
     <div className="shrink-0 px-3 pt-1 pb-3" data-verdict-bar>
       <div className={cn("mx-auto max-w-sheet min-w-0", column.className)} style={column.style} data-verdict-column>
         <ActionBar label="Item actions">
-          {held && <ReminderBar item={item} review={review} onConversation={onConversation} />}
+          <ReminderBar item={item} review={review} onConversation={onConversation} />
           {itemError && <div className="mb-2 flex items-center gap-2 text-xs text-danger" role="alert">
             <span className="min-w-0 flex-1 wrap-anywhere">Couldn’t refresh this item. {itemError}</span>
             <Button size="xs" onClick={onRetry}>Try again</Button>

@@ -142,6 +142,13 @@ function Preview({ about, review, host, seen, close, draft, share }: {
   );
 }
 
+/** Whether two readings of an item's notes hold the same words about the same places. The order of a note's fields says nothing. */
+export function sameNotes(a: readonly Note[], b: readonly Note[]): boolean {
+  const flat = (notes: readonly Note[]) => JSON.stringify(notes, (_name, value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1))) : value);
+  return flat(a) === flat(b);
+}
+
 export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: Note }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const reading = useContext(ReadingContext);
@@ -170,7 +177,9 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   useUnsaved(dirty || unsent(preview));
   const save = async () => {
     if (!canSave) return;
-    if ((reading.notes.get(item) ?? "") !== previous) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
+    // The same words can come to be split between other notes, or to be about another place.
+    const stored = reading.notes.get(item) ?? "";
+    if (stored !== previous || !sameNotes(savedNotes(item, stored, reading.noteSources?.get(item)), notes)) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
     const mark = noteMark(item, previous, notes, index, { ...note, text: value });
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
