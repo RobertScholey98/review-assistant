@@ -9,7 +9,7 @@ You made the change, so you don't write its review. Run `review handoff` from yo
 
 1. Check that the intended work is committed. The review excludes uncommitted changes. Leave unrelated changes alone. revdoc fetches nothing, so both branches must be local and up to date.
 2. Pick the two branches by name: the **base** the work merges into and the **tip** that holds it. `HEAD` is refused, since it names a different commit in each worktree.
-3. Use the current local CLI. It authorises this handoff separately and the new writer gets its own run. Leave credentials out of the context. If the handoff reports an error, check the app before starting another writer. Run the command from the repo or worktree, or pass `--project <path>`. revdoc starts its own writer.
+3. Use the current local CLI. It authorises this handoff separately and the new writer gets its own run. Leave credentials out of the context. If the handoff reports an error, revdoc may still have taken the request, so follow **When it fails** before starting another writer. Run the command from the repo or worktree, or pass `--project <path>`. revdoc starts its own writer.
 
    ```sh
    review handoff --title "Retry failed uploads" --base main --tip upload-retry --context-file - <<'CONTEXT'
@@ -35,5 +35,5 @@ Context is optional, plain text, and at most 16 KB. The author gets it as your c
 ## When it fails
 
 - Exit 2 or 1 means no thread started because of the arguments, the folder or git. Fix what the message names and run it again.
-- `unavailable` may come after the app took the request. Run `review list` and look for the title before you run it again.
+- `unavailable` may come after the host took the request. The host is revdoc's background process. It runs whether or not a window is open, and `review` starts it when none is running. Run `review list` and look for the title before you run it again.
 - If `review` isn't on your PATH, tell the user. Don't write the review in its place.
