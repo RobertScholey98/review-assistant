@@ -457,5 +457,14 @@ The crash test for an approval between its effect and its answer depends on how 
 
 **Older faults found on the way, and left**
 
+The review of the approval fixes reproduced these. All but the last were there before this work, and none is fixed.
+
+- **An imported approval outlasts some changes to its code.** It stays approved when only the base side of the code it quotes changes, and when a file it lists under its old name changes after a rename.
+- **An old verdict with no fingerprint of its code.** When only a new title is published for its item, changed code reads as approved. This was shown on a row made by hand, not on a real old database.
+- **A writer's publication can miss a commit** that lands during its last check of the session.
+- **A question can still close if git comes back during the second read** of a repository that could not be read.
+- **Approving an item that is already approved drops its confirmed question.**
+- **The app's text about tightening an item** still says unchanged files are enough to keep an approval. `docs/design.md` has the same sentence in two places.
+- **A refusal can be a commit behind.** If another commit lands while a stale refusal is being built, its token or reason can already be out of date. Nothing wrong is stored, and the next try is refused again.
 - **`Viewer` caches a thread's diff by how many commits it is ahead**, not by its head commit.
 - **`progress/Revisit.tsx` finds the selected note by object identity.**
