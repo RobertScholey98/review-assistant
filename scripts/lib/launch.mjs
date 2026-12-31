@@ -35,8 +35,9 @@ const HEALTH_MS = 1500;
 /** How long a process gets to go after each signal. */
 const KILL_WAIT_MS = 2000;
 /**
- * How long a host that was asked to stop gets to go before it is killed. A host may take 15 s to close and still
- * stop as it should, and the rest is room for a slow machine. Every wait for a host to go is this one.
+ * How long a host that was asked to stop gets to go before it is killed. A host may take 15 s and still stop as it
+ * should: a second for its answer to leave, then the 14 s a close may take (`CLOSE_LIMIT_MS` in src/server/index.ts).
+ * The rest is room for a slow machine. Every wait for a host to go is this one.
  */
 const HOST_STOP_MS = 25_000;
 /** More than the longest `stopHost` takes: one look, the wait for the process, then both signals. */
