@@ -113,6 +113,9 @@ function rmQuietly(path: string): void {
 
 // ---- finding a server ----
 
+/** Whether a fetch failed because the port refused the connection, which is what a port nothing listens on does. */
+const refused = (e: unknown): boolean => (e as { cause?: { code?: unknown } } | null)?.cause?.code === "ECONNREFUSED";
+
 /**
  * One look at the port `api.json` names: what a healthy server answers there, "closing" for a host that has accepted
  * a stop, and null when nothing answers or what answers is neither.
@@ -132,11 +135,13 @@ async function look(api: ApiInfo): Promise<HostHealth | "closing" | null> {
       const res = await fetch(`http://127.0.0.1:${api.port}${path}`, { method, signal });
       status = res.status;
       text = await res.text();
-    } catch {
+    } catch (e) {
       // A host drops the connections it holds as its close begins, and a request sent on a kept one in that moment
       // fails though the host is still there. So a failure is looked at once more, on what will be a fresh
       // connection. A timeout is not: a port that takes requests and never answers would then cost twice the wait.
-      if (again || signal.aborted) return null;
+      // Nor is a refusal: nothing listens there, a host that is closing keeps its port, and every look at a home
+      // whose host has gone would otherwise be made twice.
+      if (again || signal.aborted || refused(e)) return null;
       continue;
     }
     let body: { ok?: unknown; data?: HostHealth; error?: { code?: unknown } | null } | null;

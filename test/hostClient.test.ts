@@ -659,9 +659,13 @@ describe("what a server answers on /health", () => {
     expect(health?.clients).toBeUndefined();
   });
 
-  it("is null for a port nothing listens on", async () => {
+  it("is null for a port nothing listens on, and asks it once", async () => {
     const { gone } = await staleHome();
+    const asks = vi.spyOn(globalThis, "fetch");
+
     expect(await hostHealth(gone)).toBeNull();
+    // A refusal is the answer of a port nothing listens on, so it is not looked at again as a dropped connection is.
+    expect(asks).toHaveBeenCalledTimes(1);
   });
 
   it("is null when the server answers with another pid", async () => {
