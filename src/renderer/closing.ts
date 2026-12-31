@@ -14,6 +14,8 @@ const working = new Set<Promise<void>>();
 const unanswered = new Set<string>();
 /** One entry for each field whose words are nowhere but on the page. */
 const unsaved = new Set<symbol>();
+/** How many fields have stopped counting. Their words may have gone to a store, which then has them still to save. */
+let cleared = 0;
 /** How many pieces of work have ended without being done. A close compares it with what it was when it began. */
 let undone = 0;
 
@@ -31,6 +33,7 @@ export const NO_ANSWER: Extract<Result<never>, { ok: false }> = {
 async function safe(): Promise<boolean> {
   const before = undone;
   let drained: boolean;
+  let clearedThen: number;
   // Every listener of the event runs first, so that a draft captured by one of them is part of what is drained.
   await turn();
   do {
@@ -39,12 +42,16 @@ async function safe(): Promise<boolean> {
       await Promise.all(working);
       await turn();
     }
+    const until = performance.now() + CLEAR_MS;
+    while (unsaved.size > 0 && working.size === 0 && performance.now() < until) await turn(20);
+    // A field can clear by giving its words to a store, so the stores are drained after it, and once more when one clears
+    // while they are.
+    clearedThen = cleared;
+    await turn();
     // A drain that throws before it has a promise to give has saved nothing either.
     const saved = await Promise.all([...drains].map((drain) => new Promise<boolean>((answer) => answer(drain())).catch(() => false)));
     drained = saved.every((all) => all === true);
-    const until = performance.now() + CLEAR_MS;
-    while (unsaved.size > 0 && working.size === 0 && performance.now() < until) await turn(20);
-  } while (working.size > 0);
+  } while (working.size > 0 || cleared !== clearedThen);
   return drained && undone === before && unanswered.size === 0 && unsaved.size === 0;
 }
 
@@ -105,6 +112,9 @@ export function useUnsaved(dirty: boolean) {
     listen();
     const field = Symbol();
     unsaved.add(field);
-    return () => { unsaved.delete(field); };
+    return () => {
+      unsaved.delete(field);
+      cleared++;
+    };
   }, [dirty]);
 }

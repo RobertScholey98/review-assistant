@@ -40,7 +40,10 @@ async function page() {
   return { ...closing, window, close };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.doUnmock("react");
+});
 
 describe("a write the user made", () => {
   it("holds the answer until it has one of its own", async () => {
@@ -216,6 +219,57 @@ describe("a store with its own saving", () => {
     window.addEventListener(PREPARE_CLOSE, () => { captured = "half a question"; });
     expect(await close()).toBe(true);
     expect(saved).toBe("half a question");
+  });
+
+  /** A field without a DOM: its effect runs at once, and `clear` is what React does when it no longer counts. */
+  async function field() {
+    let clear!: () => void;
+    vi.doMock("react", () => ({ useLayoutEffect: (run: () => () => void) => { clear = run(); } }));
+    const { useUnsaved, ...rest } = await page();
+    return { ...rest, type: () => { useUnsaved(true); return () => clear(); } };
+  }
+
+  it("drains words that a field gave to it while the close waited for that field", async () => {
+    const { onDesktopClose, close, type } = await field();
+    let pending = "";
+    let saved = "";
+    onDesktopClose(async () => {
+      saved = pending;
+      return true;
+    });
+    const clear = type();
+    const answer = close();
+    await wait(60);
+    pending = "words heard";
+    clear();
+    expect(await answer).toBe(true);
+    expect(saved).toBe("words heard");
+  });
+
+  it("drains again when a field clears while it is draining", async () => {
+    const { onDesktopClose, close, type } = await field();
+    const first = deferred<boolean>();
+    const drain = vi.fn<() => Promise<boolean>>().mockReturnValueOnce(first.promise).mockResolvedValue(false);
+    onDesktopClose(drain);
+    const clear = type();
+    const answer = close();
+    await vi.waitFor(() => expect(drain).toHaveBeenCalledTimes(1));
+    clear();
+    first.complete(true);
+    // What the field gave away is what the second one could not save.
+    expect(await answer).toBe(false);
+    expect(drain).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks over a field that never clears, and has still drained the rest", async () => {
+    const { onDesktopClose, close, type } = await field();
+    const drain = vi.fn(async () => true);
+    onDesktopClose(drain);
+    const clear = type();
+    expect(await close()).toBe(false);
+    expect(drain).toHaveBeenCalledTimes(1);
+    clear();
+    expect(await close()).toBe(true);
   });
 
   it("drains again after a write that was under way, and asks when that write failed", async () => {
