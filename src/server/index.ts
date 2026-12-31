@@ -14,14 +14,10 @@ import { openInVsCode, type OpenEditor } from "./editor";
 import { authoring } from "./authoring";
 import { watchIdle } from "./hostIdle";
 import { refuseRunningServer, takeHostLock } from "./hostLock";
+import { HOST_CLOSE_MS } from "./hostTimes";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
-/**
- * The longest a close may take. The host ends its process when its close takes longer, and `takeHostLock` waits a
- * little longer than this for a closing host to let go.
- */
-export const CLOSE_LIMIT_MS = 14_000;
 
 export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
@@ -233,7 +229,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     // The start's own failure is the one to report, whatever closing after it does. A close that hangs would keep it
     // from whoever waits for the start, so the close gets as long as a host's does and no longer.
     let limit: NodeJS.Timeout | undefined;
-    await Promise.race([closeAll(opened).catch(() => {}), new Promise<void>((done) => (limit = setTimeout(done, CLOSE_LIMIT_MS)))]);
+    await Promise.race([closeAll(opened).catch(() => {}), new Promise<void>((done) => (limit = setTimeout(done, HOST_CLOSE_MS)))]);
     clearTimeout(limit);
     throw error;
   }

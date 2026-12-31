@@ -50,7 +50,7 @@ import {
 const MAX_BODY_BYTES = 48 * 1024 * 1024;
 /** One image, sent as its bytes. */
 const MAX_BLOB_BYTES = 33 * 1024 * 1024;
-/** A local route's body is a flag at most, and it is read before its signature can be checked. */
+/** A local route's body names a host and holds a flag at most, and it is read before its signature can be checked. */
 const MAX_LOCAL_BYTES = 4 * 1024;
 /** How long a stop waits for its own answer to leave before it goes ahead without that. */
 const STOP_ANSWER_MS = 1000;

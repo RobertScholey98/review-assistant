@@ -2,7 +2,8 @@ import { writeSync } from "node:fs";
 import { updatesOff } from "../core/appUpdate";
 import { configureLaunch } from "./appData";
 import { hostIdleMs } from "./hostIdle";
-import { CLOSE_LIMIT_MS, startServer, type RunningServer } from "./index";
+import { HOST_CLOSE_MS } from "./hostTimes";
+import { startServer, type RunningServer } from "./index";
 
 /**
  * The host: the review server as its own background process, which outlives the window and the command that started
@@ -35,7 +36,7 @@ function stop(): void {
   stopped.abort();
   // A close that hangs would keep the home from the next host for ever. This timer also keeps the process alive, so
   // a close that never settles can't end it quietly with a 0.
-  setTimeout(() => fail("revdoc didn't close in time, so it was stopped."), CLOSE_LIMIT_MS);
+  setTimeout(() => fail("revdoc didn't close in time, so it was stopped."), HOST_CLOSE_MS);
   // A signal can come while the server is still starting. The start then gives up where it can, which is settled
   // below, and a server that came up all the same is closed here. A start that fails is reported below.
   void started.then(

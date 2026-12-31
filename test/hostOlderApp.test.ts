@@ -142,7 +142,7 @@ describe.skipIf(missing !== null)("an app from before the host split", () => {
     expect(await healthOf(port)).toMatchObject({ ok: true, data: { pid: older.child.pid } });
   }, 60_000);
 
-  // Windows has no signal that suspends a process. A host waits sixteen seconds for a server that says nothing, so the
+  // Windows has no signal that suspends a process. A host waits many seconds for a server that says nothing, so the
   // start is asked for here as the host asks for it, with no time to wait.
   it.skipIf(process.platform === "win32")("keeps its home while it is suspended and can't answer", async () => {
     const home = tempDir("review-host-");

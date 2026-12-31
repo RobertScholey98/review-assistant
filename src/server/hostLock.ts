@@ -3,11 +3,17 @@ import { DatabaseSync } from "node:sqlite";
 import { HOST_LOCK_FILE } from "../core/hostLockFile";
 import { health } from "../core/http/agent";
 import { readApi, type ApiInfo } from "./appData";
+import { HOST_CLOSE_MS } from "./hostTimes";
 
 export type HostLock = { release(): void };
 
 const RETRY_MS = 200;
 const HEALTH_TIMEOUT_MS = 1500;
+/**
+ * How long a start waits for the server that has the home. A host that was asked to stop holds it for up to a second
+ * until its answer has left and then for as long as its close may take, and the start must outwait both.
+ */
+const LOCK_WAIT_MS = HOST_CLOSE_MS + 2000;
 
 /** Whether a process with this ID exists, whoever owns it. */
 function alive(pid: number): boolean {
@@ -111,7 +117,7 @@ function tryLock(home: string): HostLock | null {
  * has the home and isn't answering. When `stopped` aborts, the wait ends and the signal's reason is thrown, with the
  * home left free.
  */
-export async function takeHostLock(home: string, waitMs = 16_000, stopped?: AbortSignal): Promise<HostLock> {
+export async function takeHostLock(home: string, waitMs = LOCK_WAIT_MS, stopped?: AbortSignal): Promise<HostLock> {
   const deadline = performance.now() + waitMs;
   for (;;) {
     stopped?.throwIfAborted();
