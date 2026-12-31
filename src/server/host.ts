@@ -2,15 +2,12 @@ import { writeSync } from "node:fs";
 import { updatesOff } from "../core/appUpdate";
 import { configureLaunch } from "./appData";
 import { hostIdleMs } from "./hostIdle";
-import { startServer, type RunningServer } from "./index";
+import { CLOSE_LIMIT_MS, startServer, type RunningServer } from "./index";
 
 /**
  * The host: the review server as its own background process, which outlives the window and the command that started
  * it. docs/v2/host-split.md says how the desktop and the CLI find it, and when it stops.
  */
-
-/** The longest a close may take. `takeHostLock` waits a little longer than this for a closing host to let go. */
-const CLOSE_LIMIT_MS = 14_000;
 
 // The desktop and an installed CLI start the host with the app's own executable run as Node. An Electron app the host
 // starts must not inherit that, or it would come up as plain Node too.
@@ -29,17 +26,18 @@ function fail(error: unknown): never {
   process.exit(1);
 }
 
-let stopping = false;
+/** Aborted by the first stop, which a start that is still under way then ends on. */
+const stopped = new AbortController();
 
 /** A signal, the shutdown route and idle exit all end here, and the first one closes the server. */
 function stop(): void {
-  if (stopping) return;
-  stopping = true;
+  if (stopped.signal.aborted) return;
+  stopped.abort();
   // A close that hangs would keep the home from the next host for ever. This timer also keeps the process alive, so
   // a close that never settles can't end it quietly with a 0.
   setTimeout(() => fail("revdoc didn't close in time, so it was stopped."), CLOSE_LIMIT_MS);
-  // A signal can come while the server is still starting, and then it closes as soon as it is up. A start that fails
-  // is reported below.
+  // A signal can come while the server is still starting. The start then gives up where it can, which is settled
+  // below, and a server that came up all the same is closed here. A start that fails is reported below.
   void started.then(
     (server) => server.close().then(() => process.exit(0), fail),
     () => {},
@@ -53,7 +51,7 @@ async function start(): Promise<RunningServer> {
     advisory: candidate ? (await import("../server/advisory.mjs")).createAdvisory : undefined,
     // Settings shows the host's answer now, so it is the one the desktop used to give.
     updates: updatesOff("Automatic updates are off for revdoc v2."),
-    host: { idleMs: hostIdleMs(), stop },
+    host: { idleMs: hostIdleMs(), stop, signal: stopped.signal },
   });
 }
 
@@ -65,8 +63,10 @@ process.on("SIGHUP", stop);
 try {
   const server = await started;
   // scripts/lib/harness.mjs reads the address and its token from this line. The launchers send stdout nowhere, so
-  // the token never reaches disk.
-  process.stdout.write(`revdoc is running at ${server.url}\n`);
+  // the token never reaches disk. A host that is already stopping isn't running at any address.
+  if (!stopped.signal.aborted) process.stdout.write(`revdoc is running at ${server.url}\n`);
 } catch (error) {
+  // The start gave up because it was asked to stop, which is what the stop wanted.
+  if (stopped.signal.aborted && error === stopped.signal.reason) process.exit(0);
   fail(error);
 }

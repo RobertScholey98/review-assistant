@@ -1,12 +1,16 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { closeSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished } from "vitest";
+import { HOST_LOCK_FILE } from "../src/core/hostLockFile";
 import { health } from "../src/core/http/agent";
 import { local } from "../src/core/http/local";
 import type { RequestFor } from "../src/core/http/route";
 import type { Result } from "../src/core/types";
-import { apiFile, logFile, readApi, type ApiInfo } from "../src/server/appData";
+import { apiFile, checkReviewHome, logFile, readApi, writeApi, type ApiInfo } from "../src/server/appData";
 import { localSignature } from "../src/server/authoring";
 import { disposeTemps, tempDir, until } from "./helpers";
 
@@ -168,6 +172,22 @@ it("refuses a second host on the same home and leaves the first as it was", asyn
   expect(await healthOf(port)).toMatchObject({ ok: true, data: { pid: first.child.pid } });
 });
 
+it("leaves one host running when two start at the same moment on a new home, and the other names it", async () => {
+  const home = tempDir("review-host-");
+  const pair = [start(home), start(home)];
+  await until(() => pair.some((host) => host.exit !== undefined), "one of the two to give up", START_MS);
+  const loser = pair.find((host) => host.exit !== undefined)!;
+  const winner = pair.find((host) => host !== loser)!;
+  const { port } = await printed(winner);
+
+  expect(loser.exit).toBe(1);
+  expect(loser.stderr).toBe(`revdoc is already running for this home (process ${winner.child.pid}, port ${port}).\n`);
+  expect(loser.stdout).toBe("");
+  expect(readApi(home)).toMatchObject({ host: true, pid: winner.child.pid, port });
+  expect(await healthOf(port)).toMatchObject({ ok: true, data: { pid: winner.child.pid } });
+  expect(stillRunning(winner)).toBe(true);
+}, 60_000);
+
 // This is the stop that also works on Windows, where a signal ends a process at once.
 it("stops when a signed request asks it to, and the next host takes the same port", async () => {
   const home = tempDir("review-host-");
@@ -187,6 +207,51 @@ it.skipIf(process.platform === "win32")("closes and exits 0 on SIGTERM", async (
   await printed(host);
   host.child.kill("SIGTERM");
   expect(await ended(host)).toBe(0);
+});
+
+it.skipIf(process.platform === "win32")("gives up without a word on SIGTERM while it waits for the home, and exits 0", async () => {
+  const home = tempDir("review-host-");
+  // The home has been used, and its lock is held here for as long as the host lives, as a server that is closing holds it.
+  checkReviewHome(home, true);
+  const holder = new DatabaseSync(join(home, HOST_LOCK_FILE), { timeout: 0 });
+  onTestFinished(() => {
+    if (holder.isOpen) holder.close();
+  });
+  holder.exec("BEGIN EXCLUSIVE");
+  // A host that finds the home taken asks the server the file names whether it still runs. Being asked tells the test
+  // that the host is waiting, and a host listens for signals before it can ask. The answer is some other process's,
+  // so the host goes on waiting.
+  let asked = 0;
+  const named = createServer((_req, res) => {
+    asked += 1;
+    res.end(JSON.stringify({ ok: true, data: { pid: 0 } }));
+  });
+  onTestFinished(() => {
+    named.close();
+    named.closeAllConnections();
+  });
+  await new Promise<void>((done) => named.listen(0, "127.0.0.1", () => done()));
+  const api: ApiInfo = { port: (named.address() as AddressInfo).port, agentToken: "agent", pid: process.pid, version: "0.0.0", startedAt: new Date().toISOString(), host: true };
+  writeApi(home, api);
+
+  const host = start(home);
+  await until(() => stillRunning(host) && asked > 0, "the host to wait for the home", START_MS);
+  host.child.kill("SIGTERM");
+  // A host that went on waiting would give up with an error many seconds later.
+  expect(await ended(host)).toBe(0);
+  expect(host.stdout).toBe("");
+  expect(host.stderr).toBe("");
+  // It wrote no file of its own, so the one that was there still stands.
+  expect(readApi(home)).toEqual(api);
+
+  holder.exec("ROLLBACK");
+  holder.close();
+  const next = new DatabaseSync(join(home, HOST_LOCK_FILE), { timeout: 0 });
+  try {
+    next.exec("BEGIN EXCLUSIVE");
+  } finally {
+    next.close();
+  }
 });
 
 it("starts on a home whose last host was killed", async () => {

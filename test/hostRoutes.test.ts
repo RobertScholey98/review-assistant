@@ -1,19 +1,34 @@
-import { connect, createServer } from "node:net";
+import { randomUUID } from "node:crypto";
+import { chmodSync, statSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { connect, createServer, type Socket } from "node:net";
 import { Worker } from "node:worker_threads";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { health } from "../src/core/http/agent";
 import { local, type HostAttach, type HostShutdown } from "../src/core/http/local";
 import type { UiPrefs } from "../src/core/prefs";
 import type { Result } from "../src/core/types";
-import { buildId, packageVersion, readApi } from "../src/server/appData";
+import { apiFile, buildId, packageVersion, readApi } from "../src/server/appData";
 import { localSignature } from "../src/server/authoring";
+import { takeHostLock } from "../src/server/hostLock";
 import { startServer, type ServerOptions } from "../src/server/index";
 import { FakeRuntime } from "./fakeRuntime";
 import { git, makeReviewedRepo, tempDir, until, type TestRepo } from "./helpers";
-import { bad, call, gate, good, ui, writerReview, type Ctx } from "./httpHarness";
+import { agent, bad, call, gate, good, seeded, ui, writerReview, type Ctx } from "./httpHarness";
 
 const IDLE_MS = 200;
 const STILL_WORKING = "An agent or a test run is still working. Wait for it to finish, or force the stop.";
+const CLOSING = { status: 503, code: "unavailable", message: "revdoc is closing." };
+
+/** What a build that finished since this code was loaded would have left in `dist/build-id`. Null leaves the file as it is. */
+const built = vi.hoisted(() => ({ since: null as string | null }));
+vi.mock("../src/server/appData", async (original) => {
+  const real = await original<typeof import("../src/server/appData")>();
+  return { ...real, buildId: () => built.since ?? real.buildId() };
+});
+afterEach(() => {
+  built.since = null;
+});
 
 /** What each test opened, closed after it whether it passed or not. */
 const opened: (() => unknown)[] = [];
@@ -33,9 +48,8 @@ afterEach(async () => {
 type Started = Ctx & { readonly stops: () => number };
 
 /** Starts a server on `home`. With `asHost` it starts as the host process does, and never idles out unless `idleMs` says so. */
-async function start(options: Partial<ServerOptions> & { readonly asHost?: boolean; readonly idleMs?: number; readonly onStop?: () => void } = {}, home = tempDir("review-home-")): Promise<Started> {
-  const { asHost = false, idleMs = 0, onStop, ...rest } = options;
-  const bridge = new FakeRuntime();
+async function start(options: Partial<Omit<ServerOptions, "bridge">> & { readonly asHost?: boolean; readonly idleMs?: number; readonly onStop?: () => void; readonly bridge?: FakeRuntime } = {}, home = tempDir("review-home-")): Promise<Started> {
+  const { asHost = false, idleMs = 0, onStop, bridge = new FakeRuntime(), ...rest } = options;
   // T3 makes a worktree's branch when it starts the thread; the fake does the same so git has something to read.
   bridge.onStart = (input) => {
     if (input.worktree !== null) git(input.cwd, "branch", input.worktree.branch, input.worktree.base);
@@ -46,7 +60,7 @@ async function start(options: Partial<ServerOptions> & { readonly asHost?: boole
     onStop?.();
   };
   const logged: string[] = [];
-  const server = await startServer({ home, bridge, trackerMs: 0, log: (line) => logged.push(line), ...(asHost && { host: { idleMs, stop } }), ...rest });
+  const server = await startServer({ home, bridge, trackerMs: 0, log: (line) => logged.push(line), ...(asHost && { host: { idleMs, stop, signal: new AbortController().signal } }), ...rest });
   opened.push(() => server.close());
   const api = readApi(home);
   if (api === null) throw new Error("the server wrote no api.json");
@@ -76,6 +90,52 @@ const attach = (at: Started) => good(signed<HostAttach>(at, local.attach({})));
 const shutdown = (at: Started, force?: boolean) => signed<HostShutdown>(at, local.shutdown(force === undefined ? {} : { force }));
 const healthOf = (at: Started) => good(call<{ pid: number; version: string; build?: string; clients?: number }>(at, "", "GET", health().path));
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** A connection a test writes to by hand, for what `fetch` won't send. `answer` is everything that has come back. */
+function wire(at: Started): { readonly socket: Socket; answer(): string } {
+  const socket = connect(at.server.port, "127.0.0.1");
+  opened.push(() => socket.destroy());
+  socket.on("error", () => {});
+  let answer = "";
+  socket.on("data", (chunk) => (answer += chunk.toString()));
+  return { socket, answer: () => answer };
+}
+
+const hostLine = (at: Started) => `Host: 127.0.0.1:${at.server.port}\r\n`;
+/** The request that opens an event stream, as it goes over the wire. */
+const streamRequest = (at: Started) => `GET /v1/ui/events HTTP/1.1\r\n${hostLine(at)}Authorization: Bearer ${at.server.uiToken}\r\n\r\n`;
+/** The head of a signed call to a local route, as it goes over the wire. The caller ends it and sends the body. */
+const signedHead = (at: Started, { path, body }: { readonly path: string; readonly body?: unknown }) =>
+  `POST ${path} HTTP/1.1\r\n${hostLine(at)}x-review-grant: ${localSignature(at.home, path, body)}\r\nContent-Type: application/json\r\n`;
+
+type Held = Pick<ReturnType<typeof gate>, "asked" | "letGo">;
+
+/** A runtime that a test makes slow to say what a run answered, or whether a thread still runs. */
+class SlowRuntime extends FakeRuntime {
+  #answers: ReturnType<typeof gate> | null = null;
+  #statuses: ReturnType<typeof gate> | null = null;
+
+  /** Holds every answer asked for from now on until `letGo`. `asked` resolves once one has been asked for. */
+  holdAnswers(): Held {
+    return (this.#answers = gate());
+  }
+
+  /** Holds every status asked for from now on until `letGo`, and then can't reach the thread, as when its run was cut off meanwhile. */
+  loseStatuses(): Held {
+    return (this.#statuses = gate());
+  }
+
+  override async answer(...args: Parameters<FakeRuntime["answer"]>): ReturnType<FakeRuntime["answer"]> {
+    await this.#answers?.wait();
+    return super.answer(...args);
+  }
+
+  override async status(...args: Parameters<FakeRuntime["status"]>): ReturnType<FakeRuntime["status"]> {
+    if (this.#statuses === null) return super.status(...args);
+    await this.#statuses.wait();
+    return { kind: "unreachable", error: "t3 did not answer within 5 s" };
+  }
+}
 
 /** An open event stream. `heard` is everything it has sent so far. */
 async function listen(at: Started): Promise<{ heard(): string; close(): Promise<void> }> {
@@ -151,6 +211,31 @@ describe("attaching to a host", () => {
     for (const token of [at.server.uiToken, at.agentToken]) expect(await bad(call(at, token, "POST", path, body))).toMatchObject(refused);
   });
 
+  it("refuses a signed call that names another host or comes from another site's page", async () => {
+    const at = await start();
+    const { path, body } = local.attach({});
+    // `fetch` sets these two headers itself, so the call is made without it. A signature is good once, so each call has its own.
+    const send = (headers: Record<string, string>) =>
+      new Promise<{ status: number; result: Result<HostAttach> }>((done, reject) => {
+        const req = request(
+          { host: "127.0.0.1", port: at.server.port, path, method: "POST", headers: { "content-type": "application/json", "x-review-grant": localSignature(at.home, path, body), ...headers } },
+          (res) => {
+            let text = "";
+            res.setEncoding("utf8").on("data", (chunk: string) => (text += chunk)).on("end", () => done({ status: res.statusCode ?? 0, result: JSON.parse(text) as Result<HostAttach> }));
+          },
+        );
+        req.on("error", reject).end(JSON.stringify(body));
+      });
+    const here = `127.0.0.1:${at.server.port}`;
+
+    expect(await bad(send({ host: "revdoc.example" }))).toEqual({ status: 401, code: "unauthorized", message: "unexpected Host header" });
+    expect(await bad(send({ host: `127.0.0.1:${at.server.port + 1}` }))).toMatchObject({ status: 401, code: "unauthorized" });
+    expect(await bad(send({ host: here, origin: "https://revdoc.example" }))).toEqual({ status: 401, code: "unauthorized", message: "cross-origin requests are refused" });
+    expect(await bad(send({ host: here, origin: `https://${here}` }))).toMatchObject({ status: 401, code: "unauthorized" });
+    // The same call from the server's own page is taken, so it was the headers that were refused.
+    expect((await good(send({ host: here, origin: `http://${here}` }))).uiToken).toBe(at.server.uiToken);
+  });
+
   it("takes nothing but an empty object, and no more than a few kilobytes", async () => {
     const at = await start();
     const { path } = local.attach({});
@@ -164,6 +249,17 @@ describe("stopping a host", () => {
     const at = await start();
     expect(await bad(shutdown(at, true))).toMatchObject({ status: 503, code: "unavailable" });
     expect((await healthOf(at)).pid).toBe(process.pid);
+  });
+
+  it("takes nothing but a force that is true or false, and stops nothing for anything else", async () => {
+    const at = await host();
+    await at.server.service.idle();
+    const { path } = local.shutdown({});
+    for (const body of [{ force: true, now: true }, { when: "now" }, { force: "true" }, { force: 1 }, { force: null }])
+      expect(await bad(signed(at, { path, body })), JSON.stringify(body)).toMatchObject({ status: 400, code: "usage" });
+    // A stop that had been accepted would turn this away, and it is the accepting that asks for the stop.
+    expect((await healthOf(at)).pid).toBe(process.pid);
+    expect(at.stops()).toBe(0);
   });
 
   it("refuses while a writer works, unless it is forced", async () => {
@@ -207,13 +303,84 @@ describe("stopping a host", () => {
     expect(await good(shutdown(at))).toEqual({ stopping: true });
     await until(() => at.stops() === 1, "the stop");
 
-    const closing = { status: 503, code: "unavailable", message: "revdoc is closing." };
-    expect(await bad(call(at, "", "GET", health().path))).toEqual(closing);
-    expect(await bad(ui(at, "GET", "/v1/ui/prefs"))).toEqual(closing);
-    expect(await bad(shutdown(at, true))).toEqual(closing);
+    expect(await bad(call(at, "", "GET", health().path))).toEqual(CLOSING);
+    expect(await bad(ui(at, "GET", "/v1/ui/prefs"))).toEqual(CLOSING);
+    expect(await bad(shutdown(at, true))).toEqual(CLOSING);
     expect((await fetch(`${at.url}/v1/ui/events`, { headers: { authorization: `Bearer ${at.server.uiToken}` } })).status).toBe(503);
-    await pause(50);
+    // A stop that doesn't hear its answer leave goes ahead a second after it was accepted. That one must not come as well.
+    await pause(1500);
     expect(at.stops()).toBe(1);
+  });
+
+  it("starts no writer once a stop is accepted, though the answer that would start one is read just after", async () => {
+    const bridge = new SlowRuntime();
+    const at = await host({ bridge });
+    const { service } = at.server;
+    const id = await seeded(at);
+    const done = <T>(result: Result<T>): T => {
+      if (!result.ok) throw new Error(result.error.message);
+      return result.data;
+    };
+    // A request for a change, sent as the window sends it. A planner reads it first, and its answer starts the writer.
+    done(await service.startChain(id, { about: { kind: "review" }, text: "Rename the constant" }, "request"));
+    done(await service.act(id, { kind: "send_round", operation: randomUUID(), batchToken: done(await service.view(id)).batchToken }));
+    await service.idle();
+    const planner = bridge.started.at(-1)!;
+    expect(planner.title).toBe("Plan change requests");
+
+    const answer = bridge.holdAnswers();
+    bridge.finish(planner.thread, false, JSON.stringify({ groups: [["1.1"]], conflicts: [] }));
+    // The tracker reads sessions this way. It finds the planner's run ended, and what the run said is still on its way.
+    const reading = service.pollAsks();
+    await answer.asked;
+    const started = bridge.started.length;
+
+    // The stop's answer waits behind the stream, so the stop itself comes a second later. That is the gap a writer could start in.
+    const { path, body } = local.shutdown({});
+    const text = JSON.stringify(body);
+    wire(at).socket.write(`${streamRequest(at)}${signedHead(at, { path, body })}Content-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`);
+    // Its own answer can't be read, so that it was accepted shows in what everyone else is told.
+    await until(async () => (await call(at, "", "GET", health().path)).status === 503, "the stop to be accepted");
+
+    answer.letGo();
+    await reading;
+    await service.idle();
+    await until(() => at.stops() === 1, "the stop");
+    expect(bridge.started.length).toBe(started);
+  });
+
+  it("starts nothing more from the tick in which it is asked to close, before anything else has closed", async () => {
+    // A signal and an idle exit both end in this call.
+    const at = await host();
+    const { service } = at.server;
+    await writerReview(at, true);
+    expect(service.active()).toBe(true);
+    const closing = at.server.close();
+    // A halted service says that nothing is active, as a closed one does. Nothing else can have run yet.
+    expect(service.active()).toBe(false);
+    await closing;
+  });
+
+  it("tells a call whose body the stop cut short that it is closing, and not that the call was wrong", async () => {
+    const at = await host();
+    await at.server.service.idle();
+    const fromWindow = `POST /v1/ui/pick-folder HTTP/1.1\r\n${hostLine(at)}Authorization: Bearer ${at.server.uiToken}\r\nContent-Type: application/json\r\n`;
+    // A signed call that has sent half its body, one that has sent none of it, and a window's call that has sent
+    // half. Each ends its body there once the stop is accepted.
+    const callers = ([[signedHead(at, local.attach({})), "{"], [signedHead(at, local.attach({})), ""], [fromWindow, "{"]] as const).map(([head, sent]) => {
+      const caller = wire(at);
+      // The server says to go on once it has taken the request, so the stop below finds it waiting for its body.
+      caller.socket.write(`${head}Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n${sent === "" ? "" : `${sent.length}\r\n${sent}\r\n`}`);
+      return caller;
+    });
+    for (const caller of callers) await until(() => caller.answer().includes("100 Continue"), "the server to take the request");
+    expect(await good(shutdown(at))).toEqual({ stopping: true });
+    for (const caller of callers) {
+      caller.socket.write("0\r\n\r\n");
+      await until(() => /HTTP\/1\.1 [2-5]/.test(caller.answer()) && caller.answer().includes('"ok"'), "the call to be answered");
+      expect(caller.answer()).toContain("HTTP/1.1 503");
+      expect(caller.answer()).toContain("revdoc is closing.");
+    }
   });
 
   it("turns away a request whose body was still arriving when the stop was accepted", async () => {
@@ -241,6 +408,19 @@ describe("stopping a host", () => {
     await until(() => answer.includes("revdoc is closing."), "the request to be turned away");
     expect(answer).toContain("HTTP/1.1 503");
     expect(asked).toBe(false);
+  });
+
+  it("tells a writer whose run was being checked when the stop was accepted that it is closing", async () => {
+    const bridge = new SlowRuntime();
+    const at = await host({ bridge });
+    const { id, thread } = await writerReview(at, true);
+    const checking = bridge.loseStatuses();
+    const replying = agent(at, "POST", `/v1/agent/reviews/${id}/reply`, { thread, chain: 1, text: "Done." });
+    await checking.asked;
+    expect(await good(shutdown(at, true))).toEqual({ stopping: true });
+    // The run can't be read any more. That would be a writer with no run, were the stop not the reason.
+    checking.letGo();
+    expect(await bad(replying)).toEqual(CLOSING);
   });
 
   it("asks for the stop only after its answer has reached the caller", async () => {
@@ -310,6 +490,44 @@ describe("what a server says about itself", () => {
     expect((await healthOf(at)).clients).toBe(1);
     await stream.close();
     await until(async () => (await healthOf(at)).clients === 0, "the stream to be counted out");
+  });
+
+  it("counts out a stream that waited behind another when their connection drops", async () => {
+    const at = await start();
+    const { socket } = wire(at);
+    socket.write(streamRequest(at) + streamRequest(at));
+    await until(async () => (await healthOf(at)).clients === 2, "both streams to open");
+    socket.destroy();
+    await until(async () => (await healthOf(at)).clients === 0, "both streams to be counted out");
+  });
+
+  it("names the build its code was loaded from, though another is built while it waits for the home", async () => {
+    const home = tempDir("review-home-");
+    const loaded = buildId();
+    const held = await takeHostLock(home);
+    opened.push(() => held.release());
+    const starting = start({}, home);
+    built.since = "built-during-the-wait";
+    held.release();
+    const at = await starting;
+    expect(readApi(home)?.build).toBe(loaded);
+    expect((await healthOf(at)).build).toBe(loaded);
+  });
+
+  it.skipIf(process.platform === "win32")("lets nobody but its owner read api.json, which holds the agent token", async () => {
+    const home = tempDir("review-home-");
+    const first = await start({}, home);
+    expect(statSync(apiFile(home)).mode & 0o777).toBe(0o600);
+    await first.server.close();
+
+    // An earlier version left the file open to every account, and a process that died with this pid could have left
+    // its temp file so too. `chmod` sets the mode whatever this process's umask is.
+    const temp = `${apiFile(home)}.${process.pid}.tmp`;
+    writeFileSync(temp, "{}");
+    for (const file of [apiFile(home), temp]) chmodSync(file, 0o644);
+    const second = await start({}, home);
+    expect(readApi(home)?.agentToken).toBe(second.agentToken);
+    expect(statSync(apiFile(home)).mode & 0o777).toBe(0o600);
   });
 
   it("writes its build to api.json, and marks the file only when a host process runs it", async () => {
@@ -411,6 +629,24 @@ describe("one server for a home", () => {
     expect((await healthOf(next)).pid).toBe(process.pid);
   });
 
+  it("writes no api.json and gives the home back when the stop comes during its start", async () => {
+    const home = tempDir("review-home-");
+    const stop = new AbortController();
+    const reason = new Error("the start was stopped");
+    const starting = startServer({
+      home,
+      bridge: new FakeRuntime(),
+      trackerMs: 0,
+      host: { idleMs: 0, stop: () => {}, signal: stop.signal },
+      // The settings are handed over once the home is taken and before the server listens.
+      onSettings: () => stop.abort(reason),
+    });
+    await expect(starting).rejects.toBe(reason);
+    expect(readApi(home)).toBeNull();
+    const next = await start({}, home);
+    expect((await healthOf(next)).pid).toBe(process.pid);
+  });
+
   it("closes once however often it is asked", async () => {
     const at = await host();
     const closing = at.server.close();
@@ -472,23 +708,66 @@ describe("a host with nothing to do", () => {
     await until(() => at.stops() === 1, "the idle stop");
   });
 
+  it("stops though a request was left waiting behind a stream on a connection that dropped", async () => {
+    const { at, held: socket } = await kept({}, async (at) => {
+      const { socket } = wire(at);
+      socket.write(`${streamRequest(at)}GET ${health().path} HTTP/1.1\r\n${hostLine(at)}\r\n`);
+      await until(async () => (await healthOf(at)).clients === 1, "the stream to open");
+      return socket;
+    });
+    socket.destroy();
+    await until(() => at.stops() === 1, "the idle stop");
+  });
+
+  it("stays while the body of a signed call is still arriving, and then answers the call", async () => {
+    const attaching = local.attach({});
+    const text = JSON.stringify(attaching.body);
+    const { at, held: caller } = await kept({}, async (at) => {
+      const caller = wire(at);
+      // The server says to go on once it has taken the request, and here it gets half the body with that.
+      caller.socket.write(`${signedHead(at, attaching)}Content-Length: ${Buffer.byteLength(text)}\r\nExpect: 100-continue\r\n\r\n${text.slice(0, 1)}`);
+      await until(() => caller.answer().includes("100 Continue"), "the server to take the request");
+      return caller;
+    });
+    await outlast();
+    expect(at.stops()).toBe(0);
+    caller.socket.write(text.slice(1));
+    await until(() => caller.answer().includes(`"uiToken":"${at.server.uiToken}"`), "the answer");
+    expect(caller.answer()).toContain("HTTP/1.1 200");
+    await until(() => at.stops() === 1, "the idle stop");
+  });
+
   it("starts its wait again when a client looks for it, and not for a caller with a stale token", async () => {
-    // Asked for more often than the host waits, so a gap long enough to stop it can only mean the calls don't count.
-    const ask = async (at: Started, once: () => Promise<unknown>) => {
+    /** Calls over and over for longer than the host waits, or until it stops. Answers the longest time between two calls. */
+    const ask = async (at: Started, once: () => Promise<unknown>): Promise<number> => {
       const from = performance.now();
-      while (at.stops() === 0 && performance.now() - from < IDLE_MS * 4) {
+      let last = from;
+      let longest = 0;
+      while (at.stops() === 0 && last - from < IDLE_MS * 4) {
         await once().catch(() => {});
+        const now = performance.now();
+        longest = Math.max(longest, now - last);
+        last = now;
         await pause(20);
       }
+      return longest;
     };
-    const { at } = await kept({}, healthOf);
-    await ask(at, () => healthOf(at));
-    expect(at.stops()).toBe(0);
-    await until(() => at.stops() === 1, "the idle stop");
+    let stayed: Started | null = null;
+    for (let attempt = 0; attempt < 5 && stayed === null; attempt += 1) {
+      const { at } = await kept({}, healthOf);
+      const longest = await ask(at, () => healthOf(at));
+      if (at.stops() === 0) stayed = at;
+      // A slow machine can leave a gap that the host is right to stop in. Without one, it stopped under a client.
+      else expect(longest).toBeGreaterThan(IDLE_MS / 2);
+    }
+    if (stayed === null) throw new Error("the calls came too far apart to show anything, five times over");
+    await until(() => stayed.stops() === 1, "the idle stop");
 
     const stale = await host({ idleMs: IDLE_MS });
-    await ask(stale, () => call(stale, "an-older-host-gave-this", "GET", "/v1/ui/prefs"));
-    expect(stale.stops()).toBe(1);
+    await until(async () => {
+      await call(stale, "an-older-host-gave-this", "GET", "/v1/ui/prefs").catch(() => {});
+      return stale.stops() === 1;
+    }, "the idle stop");
   });
 
   it("stays while a writer works", async () => {

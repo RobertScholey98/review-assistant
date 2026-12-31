@@ -17,6 +17,11 @@ import { takeHostLock } from "./hostLock";
 import { createHttpHandler } from "./http";
 
 const TRACKER_MS = 3000;
+/**
+ * The longest a close may take. The host ends its process when its close takes longer, and `takeHostLock` waits a
+ * little longer than this for a closing host to let go.
+ */
+export const CLOSE_LIMIT_MS = 14_000;
 
 export type ServerOptions = {
   /** Defaults to REVIEW_HOME, then the platform's review-assistant-v2 profile. */
@@ -38,8 +43,11 @@ export type ServerOptions = {
   readonly openEditor?: OpenEditor;
   /** Takes each line the service logs, for tests that read one. Without it each line is kept in the home's `server.log`. */
   readonly log?: (line: string) => void;
-  /** Set by the host process alone. It marks `api.json`, tries the last port again and can be asked to stop. */
-  readonly host?: { readonly idleMs: number; readonly stop: () => void };
+  /**
+   * Set by the host process alone. It marks `api.json`, tries the last port again and can be asked to stop. `signal`
+   * aborts when the stop comes during the start, which then throws the signal's reason and leaves the home free.
+   */
+  readonly host?: { readonly idleMs: number; readonly stop: () => void; readonly signal: AbortSignal };
 };
 
 export type RunningServer = {
@@ -93,8 +101,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const home = options.home ?? reviewHome();
   reviewRuntime();
   checkReviewHome(home, true);
+  // Read once, because a rebuild replaces the file under a server that is still running the old code. It is read
+  // before the wait for the lock, which a build can finish in, so the ID is the one of the code that is loaded.
+  const build = buildId();
   // The lock comes before the database is opened, so two servers never write one home.
-  const lock = await takeHostLock(home);
+  const lock = await takeHostLock(home, undefined, options.host?.signal);
   /** How to close each thing opened so far, in the order it was opened. */
   const opened: (() => unknown)[] = [() => lock.release()];
   try {
@@ -122,8 +133,6 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     const agentToken = token();
     const uiToken = token();
     const version = packageVersion();
-    // Read once, because a rebuild replaces the file under a server that is still running the old code.
-    const build = buildId();
 
     let port = 0;
     let idle: ReturnType<typeof watchIdle> | null = null;
@@ -157,6 +166,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     }));
     opened.push(() => http.closeStreams());
     port = (server.address() as AddressInfo).port;
+    // A client takes the file as a server to wait for, so a start that was stopped on the way here writes none.
+    options.host?.signal.throwIfAborted();
     writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString(), build, ...(options.host && { host: true }) });
 
     const trackerMs = options.trackerMs ?? TRACKER_MS;
@@ -175,6 +186,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       idle = watch;
       opened.push(() => watch.close());
     }
+    // Last in, so first out: it runs in the tick that asks for the close, before anything else closes. Nothing new
+    // may start between the decision to stop and the close, where it would be cut off.
+    opened.push(() => service.halt());
     // A signal, the shutdown route and idle exit can each ask for the close, and it must run once.
     let closed: Promise<void> | null = null;
     return {
@@ -185,8 +199,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       close: () => (closed ??= closeAll(opened)),
     };
   } catch (error) {
-    // The start's own failure is the one to report, whatever closing after it does.
-    await closeAll(opened).catch(() => {});
+    // The start's own failure is the one to report, whatever closing after it does. A close that hangs would keep it
+    // from whoever waits for the start, so the close gets as long as a host's does and no longer.
+    let limit: NodeJS.Timeout | undefined;
+    await Promise.race([closeAll(opened).catch(() => {}), new Promise<void>((done) => (limit = setTimeout(done, CLOSE_LIMIT_MS)))]);
+    clearTimeout(limit);
     throw error;
   }
 }

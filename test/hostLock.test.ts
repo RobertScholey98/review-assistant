@@ -110,8 +110,8 @@ async function deadPort(): Promise<number> {
 const api = (port: number, pid: number, host?: true): ApiInfo =>
   ({ port, agentToken: "agent", pid, version: "0.0.0", startedAt: new Date().toISOString(), ...(host ? { host } : {}) });
 
-async function take(home: string, waitMs?: number): Promise<HostLock> {
-  const lock = await takeHostLock(home, waitMs);
+async function take(home: string, waitMs?: number, stopped?: AbortSignal): Promise<HostLock> {
+  const lock = await takeHostLock(home, waitMs, stopped);
   locks.push(lock);
   return lock;
 }
@@ -193,6 +193,44 @@ describe("the lock on a review home", () => {
     expect(await refused(home)).toBe(runningAt(child.pid!, port));
     await end(child);
     // No wait is allowed here, so a lock the refused start had kept would fail this.
+    await take(home, 0);
+  });
+
+  it("refuses a home where a host that lost its lock is still answering, and leaves the lock free", async () => {
+    const home = tempDir("review-home-");
+    const { child, line } = await other("serve");
+    const port = Number(line.replace("port ", ""));
+    // Marked as a host's, and the lock is free all the same. The server answers, so it is still at work on the home.
+    writeApi(home, api(port, child.pid!, true));
+    expect(await refused(home)).toBe(runningAt(child.pid!, port));
+    await end(child);
+    // No wait is allowed here, so a lock the refused start had kept would fail this.
+    await take(home, 0);
+  });
+
+  it("stops waiting for a holder when the start is stopped, with the reason it was stopped for", async () => {
+    const home = tempDir("review-home-");
+    await take(home);
+    const stop = new AbortController();
+    const second = take(home, undefined, stop.signal);
+    const reason = new Error("the start was stopped");
+    stop.abort(reason);
+    await expect(second).rejects.toBe(reason);
+    // A start that was stopped before it began doesn't try at all.
+    await expect(take(tempDir("review-home-"), undefined, stop.signal)).rejects.toBe(reason);
+  });
+
+  it("keeps no lock it took while the start was being stopped", async () => {
+    const home = tempDir("review-home-");
+    const stop = new AbortController();
+    const reason = new Error("the start was stopped");
+    // The lock is free, and the server the file names is asked whether it still runs. The stop comes while it is
+    // asked, and it never answers.
+    const server = createServer(() => stop.abort(reason));
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+    writeApi(home, api((server.address() as AddressInfo).port, process.pid + 1, true));
+    await expect(take(home, undefined, stop.signal)).rejects.toBe(reason);
     await take(home, 0);
   });
 
