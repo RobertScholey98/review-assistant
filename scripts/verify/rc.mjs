@@ -3,9 +3,9 @@ import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { _electron as electron } from "playwright";
+import { closeApp, findHost, IDLE_MS, launchApp, stopAtExit, stopHost } from "../lib/launch.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -33,7 +33,9 @@ const env = {
   TMPDIR: home,
   DEVELOPER_DIR: "/Library/Developer/CommandLineTools",
   LANG: "en_US.UTF-8",
-  PATH: home + ":/usr/bin:/bin:/usr/sbin:/sbin",
+  PATH: [home, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
+  // Each profile's host outlives its app. One that a killed run leaves behind exits by itself after this long.
+  REVIEW_HOST_IDLE_MS: String(IDLE_MS),
 };
 const lab = (...args) => JSON.parse(command(process.execPath, ["scripts/assessment-lab.mjs", ...args], env));
 const jobs = (profile) => {
@@ -48,20 +50,24 @@ const jobs = (profile) => {
   }
 };
 const opened = [];
+// Every profile an app was started on, with what takes back the promise to stop its host on the way out.
+const hosts = new Map();
 const usageLog = join(home, "fixture.log");
 const processes = new Set();
-async function checkRuntime(profile, app) {
+// `server` is the pid of the process that serves the profile: its host, or the app itself when it was built before the
+// host split. The private runtime and the SDK sessions are that process's children.
+async function checkRuntime(profile, server) {
   // The existing model picker requests provider discovery at launch. Waiting
   // for it avoids racing the runtime while checking for unexpected sessions.
   const file = join(profile, "runtime", "userdata", "server-runtime.json");
   for (let i = 0; i < 150 && !existsSync(file); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   const { pid, origin } = read(file);
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-  assert.equal(command("/bin/ps", ["-p", String(pid), "-o", "ppid="]), String(app.process().pid));
+  assert.equal(command("/bin/ps", ["-p", String(pid), "-o", "ppid="]), String(server));
   assert(!processes.has(pid));
   processes.add(pid);
 }
-async function checkAdvisory(page, app) {
+async function checkAdvisory(page, app, server) {
   // Refuse to exercise the button unless this process uses our throwaway home.
   assert.equal(await app.evaluate(() => process.env.HOME), home);
   const bell = page.getByRole("button", { name: /^Activity, [0-9]+ unread$/ });
@@ -98,7 +104,7 @@ async function checkAdvisory(page, app) {
     assert.deepEqual(
       readFileSync(usageLog, "utf8").trim().split("\n"),
       ["inventory", "comparison", "editor"].flatMap((stage) => [
-        "open " + app.process().pid,
+        "open " + server,
         "initialize",
         "get_settings",
         "mcp_status",
@@ -141,9 +147,12 @@ async function checkAdvisory(page, app) {
 async function launch(fixture, expectJobs = []) {
   const profile = fixture ? join(profiles, "cases", fixture.caseId) : join(profiles, "profile");
   const local = fixture ? { ...env, REVDOC_RC_CASE: fixture.caseId } : env;
-  const app = await electron.launch({ executablePath, env: local, timeout: 30000 });
+  if (!hosts.has(profile)) hosts.set(profile, stopAtExit(profile));
+  const app = await launchApp(local, { packaged: executablePath, timeout: 30000 });
   opened.push(app);
   const page = await app.firstWindow({ timeout: 30000 });
+  // The window's address is the host's, which the app has only once it has found a host or started one.
+  await page.waitForURL(/^http:/, { timeout: 30000 });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(15000);
@@ -154,9 +163,20 @@ async function launch(fixture, expectJobs = []) {
     session: app.getPath("sessionData"),
   }));
   assert.deepEqual(info, { version: "2.1.0", profile: join(profile, "electron"), session: join(profile, "electron") });
-  const api = read(join(profile, "api.json"));
+  // The server api.json names has to be this launch's, so it must answer /health under the pid in the file.
+  const serving = await findHost(profile);
+  assert.ok(serving, "the profile's server answers under the pid in api.json");
+  const { api } = serving;
   assert.equal(api.version, "2.1.0");
-  assert.equal(api.pid, app.process().pid);
+  if (api.host) {
+    // A host is a process of its own, which runs the build this app was packaged with.
+    assert.notEqual(api.pid, app.process().pid);
+    assert.equal(api.build, readFileSync(join(packageRoot, "dist", "build-id"), "utf8").trim());
+    assert.equal(serving.health.build, api.build);
+  } else {
+    // An app built before the host split serves from its own process.
+    assert.equal(api.pid, app.process().pid);
+  }
   assert.equal(new URL(page.url()).port, String(api.port));
   if (fixture) {
     assert.equal(await page.locator("[data-review-card]").count(), 1);
@@ -170,11 +190,11 @@ async function launch(fixture, expectJobs = []) {
     await page.locator("[data-card-open]").first().click();
     await page.locator("#pane-review").waitFor();
     await page.locator("#pane-review").getByText("Input border contrast", { exact: true }).first().waitFor();
-    if (fixture.mode === "blind") await checkAdvisory(page, app);
+    if (fixture.mode === "blind") await checkAdvisory(page, app, api.pid);
   }
   assert.deepEqual(errors, []);
   assert.deepEqual(jobs(profile), expectJobs);
-  await checkRuntime(profile, app);
+  await checkRuntime(profile, api.pid);
   assert.ok(!existsSync(env.REVIEW_HOME));
   assert.ok(!existsSync(join(parent, "review-assistant-v2")));
   console.log("Verified", fixture?.mode ?? "empty", "profile, renderer, private journal and isolated runtime.");
@@ -243,7 +263,7 @@ try {
   assert.equal(result.state, "complete");
   const primary = await launch();
   assert.notEqual(await launch(guide), primary);
-  await opened.pop().close();
+  await closeApp(opened.pop());
   assert.notEqual(
     await launch(blind, [
       ["inventory", "observe/applied"],
@@ -255,6 +275,12 @@ try {
   assert.equal(lab("plan", blind.caseId).pin, plan.pin, "Opening a review must leave it eligible for blind labelling");
   console.log("Verified simultaneous isolation, bundled CLI routing and unchanged hidden exercise.");
 } finally {
-  for (const app of opened.reverse()) await app.close();
+  for (const app of opened.reverse()) await closeApp(app);
+  // A host outlives its app and holds its profile, so each one is stopped before the folder goes. The apps are closed
+  // first, because an app that loses its host starts another.
+  for (const [profile, stopped] of hosts) {
+    await stopHost(profile);
+    stopped();
+  }
   rmSync(home, { recursive: true, force: true });
 }

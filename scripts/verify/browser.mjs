@@ -21,22 +21,20 @@ import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createSecureServer } from "node:https";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { connect, createServer } from "node:net";
+import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { _electron as electron } from "playwright";
-import { removeQuietly, root, sleep } from "../lib/harness.mjs";
+import { removeQuietly, root } from "../lib/harness.mjs";
+import { launchRun } from "../lib/launch.mjs";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 import { reviewFiles } from "../reading-fixture/review.mjs";
 
 const shots = process.env.REVIEW_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
-const temp = mkdtempSync(join(tmpdir(), "verify-browser-"));
-const home = join(temp, "home");
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(T3CODE_|REVIEW_|GIT_|ELECTRON_|CLAUDE|CODEX_|OPENAI_|ANTHROPIC_)/.test(k)));
-Object.assign(env, { HOME: temp, PATH: temp + ":" + env.PATH, REVIEW_HOME: home, REVIEW_RUNTIME: "private" });
+// The app starts the host with its own environment, so the provider stubs on PATH reach the server there too.
+const run = launchRun("verify-browser-", { env: ({ dir }) => ({ HOME: dir, PATH: dir + delimiter + process.env.PATH }) });
+const { dir: temp, home, env } = run;
 const routes = { "zero-threshold": "/settings/alerts", cooldown: "/reports?team=fleet#totals", "config-channel": "/account", "alert-wording": "/inbox" };
 const fixture = join(root, "scripts/verify/browser-fixture.mjs");
 
@@ -78,10 +76,26 @@ async function serveSelfSigned() {
   return server;
 }
 
-const packaged = process.env.REVIEW_PACKAGED;
+/**
+ * Asks the server on `port` for a WebSocket, as a page's worker does, and answers how many bytes came back before the
+ * server hung up.
+ */
+const handshake = (port) => new Promise((done, failed) => {
+  let bytes = 0, asked = false;
+  const socket = connect(port, "127.0.0.1", () => {
+    asked = true;
+    socket.write(`GET /?from=script HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+  });
+  socket.on("data", (chunk) => { bytes += chunk.length; });
+  // A server may hang up with a reset, which is no byte either. A server that can't be reached has not hung up.
+  socket.on("error", (error) => { if (!asked) failed(error); });
+  socket.on("close", () => done(bytes));
+  socket.setTimeout(5000, () => { failed(new Error("the server kept the handshake open")); socket.destroy(); });
+});
+
 let step = "starting";
 const say = (name) => { step = name; console.log("· " + name); };
-let app, child, page, secure;
+let app, page, secure;
 try {
   // No real agent is reachable: the providers on PATH are stubs that fail.
   for (const bin of ["codex", "claude"]) writeFileSync(join(temp, bin), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -89,9 +103,10 @@ try {
   const seed = JSON.parse(/^SEED (.+)$/m.exec(seeded)[1]);
   const second = await seedSecondProject(seed);
   secure = await serveSelfSigned();
-  app = await electron.launch({ ...(packaged ? { executablePath: packaged } : { args: [root] }), env, colorScheme: null, timeout: 30000 });
-  child = app.process();
+  app = await run.app({ colorScheme: null, timeout: 30000 });
   page = await app.firstWindow();
+  // The window's address is the host's, which the app has only once it has found a host or started one.
+  await page.waitForURL(/^http:/, { timeout: 30000 });
   page.setDefaultTimeout(10000);
   const issues = [];
   page.on("pageerror", (e) => issues.push(e.message));
@@ -115,11 +130,14 @@ try {
   const f = (selector) => page.locator(selector);
   const click = (selector) => f(selector).first().click();
   const key = (k) => page.keyboard.press(k);
-  // Saving a setting puts the system's own theme back, so each picture says which it is taken in.
+  // Saving a setting puts the system's own theme back, so each picture says which it is taken in. The app hears of a
+  // save from the host a moment after it, so the theme is set again until it has stayed for the wait.
   const shot = async (name, theme = "light") => {
     if (!shots) return;
-    await main(({ nativeTheme }, theme) => { nativeTheme.themeSource = theme; }, theme);
-    await page.waitForTimeout(350);
+    do {
+      await main(({ nativeTheme }, theme) => { nativeTheme.themeSource = theme; }, theme);
+      await page.waitForTimeout(350);
+    } while ((await main(({ nativeTheme }) => nativeTheme.themeSource)) !== theme);
     // The window's own pixels: a DevTools screenshot resizes the guest page while it is taken.
     const png = await main(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString("base64"));
     writeFileSync(join(shots, name + ".png"), Buffer.from(png, "base64"));
@@ -263,16 +281,22 @@ try {
   // fails proves nothing by itself, so what the pane did with each is watched without a hand in it, and so is the server.
   await main(({ webContents }, [id, port]) => {
     const guest = webContents.fromId(id);
-    const seen = globalThis.seen = { errors: {}, frames: [], requests: [], sockets: [], answered: 0 };
+    const seen = globalThis.seen = { errors: {}, frames: [], requests: [], sockets: [], answered: 0, server: false };
     guest.session.webRequest.onErrorOccurred(({ url, error }) => { seen.errors[url] = error; });
     guest.on("will-frame-navigate", (event) => { if (!event.isMainFrame) seen.frames.push([event.url, event.defaultPrevented]); });
+    // A host's server is in another process, where nothing here can listen. Only an app that serves from its own
+    // process has one to watch.
     const server = process._getActiveHandles().find((handle) => { try { return String(handle.address?.()?.port) === port && handle.listenerCount("request") > 0; } catch { return false; } });
+    if (!server) return;
+    seen.server = true;
     server.prependListener("request", (req) => seen.requests.push(req.url));
     server.prependListener("upgrade", (req, socket) => { seen.sockets.push(req.url); socket.on("close", () => { seen.answered += socket.bytesWritten; }); });
   }, [await front(), appPort]);
   const seen = () => main(() => globalThis.seen);
+  const watched = (await seen()).server;
+  if (!watched) console.log("  the server runs in a host, so the requests that reach it are not watched");
   await page.evaluate(() => fetch("/?from=window"));
-  assert.deepEqual((await seen()).requests.filter((url) => /from=/.test(url)), ["/?from=window"], "a request that arrives is seen to");
+  if (watched) assert.deepEqual((await seen()).requests.filter((url) => /from=/.test(url)), ["/?from=window"], "a request that arrives is seen to");
   const fetched = [`http://127.0.0.1:${appPort}/?from=page`, `http://localhost:${appPort}/v1/ui/reviews?from=page`, `http://[::1]:${appPort}/?from=page`, `https://127.0.0.1:${appPort}/?from=page`];
   const sockets = [`ws://127.0.0.1:${appPort}/?from=page`, `ws://localhost:${appPort}/?from=page`, `wss://127.0.0.1:${appPort}/?from=page`];
   await inGuest(`Promise.all(${JSON.stringify(fetched)}.map((url) => fetch(url, { mode: "no-cors" }).catch(() => 0)).concat(${JSON.stringify(sockets)}.map((url) => new Promise((done) => { new WebSocket(url).onclose = done; })))).then(() => 1)`);
@@ -289,7 +313,9 @@ try {
     assert.deepEqual(await inGuest(`(() => { const urls = ${JSON.stringify(urls)}; return ${ask}; })()`), ["closed", "closed"], "no socket from a " + kind + " worker opens");
   }
   await inGuest("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((one) => one.unregister()))).then(() => 1)");
-  assert.equal((await seen()).answered, 0, "a worker's handshake gets no byte from the app");
+  // The same handshake from here, whose answer can be read. It is all there is to go by when the server is a host's.
+  assert.equal(await handshake(appPort), 0, "a handshake gets no byte from the server");
+  if (watched) assert.equal((await seen()).answered, 0, "a worker's handshake gets no byte from the app");
   await inGuest(`void (location.href = "http://127.0.0.1:${appPort}/?from=page")`);
   await noticed(/doesn't load/, "the app by navigation to be refused");
   await inGuest(`void window.open("http://localhost:${appPort}/?from=window-open")`);
@@ -301,7 +327,7 @@ try {
   assert.equal(await guestUrl(), first);
   assert.deepEqual([await guests(), await tabs()], [1, 0], "no refused window opens a tab");
   assert.equal(await main(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1, "no page opens a window");
-  assert.deepEqual((await seen()).requests.filter((url) => /from=/.test(url)), ["/?from=window"], "nothing the page did reached the app");
+  if (watched) assert.deepEqual((await seen()).requests.filter((url) => /from=/.test(url)), ["/?from=window"], "nothing the page did reached the app");
   assert.deepEqual(await inGuest(`Promise.all([navigator.permissions.query({ name: "geolocation" }).then(s => s.state), Notification.requestPermission(),
     navigator.mediaDevices.getUserMedia({ audio: true }).then(() => "granted", () => "denied"), navigator.clipboard.readText().then(() => "read", (e) => e.name)])`), ["denied", "denied", "denied", "NotAllowedError"]);
   // Writing is the one thing granted, for a page's Copy button. It is asked about, not done: the clipboard is the user's.
@@ -1099,8 +1125,7 @@ try {
   if (page && shots) await capturePrivate(page, { path: join(shots, "fail.png"), scale: "css" }).catch(() => {});
   throw error;
 } finally {
-  await Promise.race([app?.close().catch(() => {}), sleep(8000)]);
-  if (child && child.exitCode === null) child.kill("SIGKILL");
   secure?.close();
-  removeQuietly(temp);
+  // The fixture the review started runs in the host, which outlives the window. Stopping the host ends it.
+  await run.finish();
 }
