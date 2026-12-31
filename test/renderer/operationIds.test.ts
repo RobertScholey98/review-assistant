@@ -12,12 +12,22 @@ const FORM = /^[A-Za-z0-9._:-]{8,128}$/;
 const done = () => ({ ok: true, data: null });
 const refused = () => ({ ok: false, error: { code: "invalid_action", message: "The item changed." } });
 const signedOut = () => ({ ok: false, error: { code: "unauthorized", message: "" } });
+const made = () => ({ ok: false, error: { code: "applied", message: "The change was made. Read the review again." } });
 const offline = () => { throw new TypeError("fetch failed"); };
+/** An answer that says which of the page's writes the host was still running when it took the request. */
+const running = (names: string) => () => Response.json(done(), { headers: { "x-review-running": names } });
+const sync = { kind: "send_sync" } as const;
 
-/** A page whose host answers each request with what `host.answer` gives when it is sent, or not at all when that throws. */
+/**
+ * A page whose host answers each request with what `host.answer` gives when it is sent, or not at all when that throws.
+ * An answer that is a response is given as it is, headers and all.
+ */
 function page() {
   const host = { answer: done as () => unknown };
-  const send = vi.fn(async (_path: string, _init: RequestInit) => Response.json(await host.answer()));
+  const send = vi.fn(async (_path: string, _init: RequestInit) => {
+    const said = await host.answer();
+    return said instanceof Response ? said : Response.json(said);
+  });
   vi.stubGlobal("fetch", send);
   /** The operation ID each request went out with, in the order they were sent. */
   const ids = () => send.mock.calls.map(([, init]) => (init.headers as Record<string, string>)[HEADER]);
@@ -93,6 +103,16 @@ it("sends the same request again with the same ID until the host answers it, and
 it("makes a new ID for the same request once the host has refused it", async () => {
   const { api, host, ids } = page();
   host.answer = refused;
+  await api.act(id, approve());
+  await api.act(id, approve());
+  const [first, second] = ids();
+  expect(second).toMatch(FORM);
+  expect(second).not.toBe(first);
+});
+
+it("makes a new ID for the same request once the host has said the write was made", async () => {
+  const { api, host, ids } = page();
+  host.answer = made;
   await api.act(id, approve());
   await api.act(id, approve());
   const [first, second] = ids();
@@ -244,4 +264,181 @@ it("keeps the IDs of the 200 paths written to last, and forgets the ones before 
   expect(first).not.toBe(made[0]);
   expect(third).toMatch(FORM);
   expect(third).not.toBe(made[2]);
+});
+
+/** A page whose Sync had no answer. `again` clicks it once more and says whether that carried the first one's ID. */
+async function unanswered(lost: () => unknown = offline) {
+  const at = page();
+  at.host.answer = lost;
+  await at.api.act(id, sync);
+  at.host.answer = done;
+  const again = async () => {
+    await at.api.act(id, sync);
+    const sent = at.ids().filter((one) => one !== undefined);
+    expect(sent.at(-1)).toMatch(FORM);
+    return sent.at(-1) === sent[0];
+  };
+  return { ...at, again };
+}
+
+it("makes a new ID for a request that had no answer once the page has read its review afresh", async () => {
+  for (const lost of [offline, signedOut]) {
+    const { api, again } = await unanswered(lost);
+    expect((await api.view(id)).ok).toBe(true);
+    // The page shows what the host holds now, so the same click asks for something new.
+    expect(await again()).toBe(false);
+  }
+});
+
+it("counts the look at git as such a read, since it answers with the review", async () => {
+  const { api, again } = await unanswered();
+  expect((await api.act(id, { kind: "check" })).ok).toBe(true);
+  expect(await again()).toBe(false);
+});
+
+it("keeps the ID over a read that began before the write went unanswered", async () => {
+  const { api, host, ids } = page();
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => { answer = resolve; });
+  host.answer = async () => {
+    await waiting;
+    return done();
+  };
+  // The host may have taken this read before the write reached it.
+  const early = api.view(id);
+  host.answer = offline;
+  await api.act(id, sync);
+  answer();
+  expect((await early).ok).toBe(true);
+  await api.act(id, sync);
+  const [, first, second] = ids();
+  expect(second).toBe(first);
+  // The next read began after it.
+  host.answer = done;
+  await api.view(id);
+  await api.act(id, sync);
+  expect(ids()[4]).not.toBe(first);
+});
+
+it("keeps the ID over a read whose answer says the host is still running the write", async () => {
+  const { api, host, ids, again } = await unanswered();
+  const first = ids()[0]!;
+  // The write may be made after this read, and the same click has to join it.
+  host.answer = running(first);
+  await api.view(id);
+  host.answer = offline;
+  expect(await again()).toBe(true);
+  host.answer = running(`other-0001, ${first}`);
+  await api.act(id, { kind: "check" });
+  host.answer = offline;
+  expect(await again()).toBe(true);
+  // More than the host lists, so every write counts as running.
+  host.answer = running("*");
+  await api.view(id);
+  host.answer = offline;
+  expect(await again()).toBe(true);
+  // Another write is running, and this one no longer.
+  host.answer = running("other-0001");
+  await api.view(id);
+  expect(await again()).toBe(false);
+});
+
+it("keeps the ID over a read that failed or had no answer", async () => {
+  const { api, host, again } = await unanswered();
+  for (const failed of [refused, offline, signedOut, () => ({ ok: false, error: { code: "unavailable", message: "" } })]) {
+    host.answer = failed;
+    expect((await api.view(id)).ok).toBe(false);
+    expect((await api.act(id, { kind: "check" })).ok).toBe(false);
+  }
+  host.answer = offline;
+  expect(await again()).toBe(true);
+});
+
+it("keeps the ID over a read of another review, and over a read of less than the review", async () => {
+  const { api, host, again } = await unanswered();
+  await api.view("r_example2" as ReviewId);
+  await api.act("r_example2" as ReviewId, { kind: "check" });
+  // A review whose ID begins with this one's is another review.
+  await api.view((id + "0") as ReviewId);
+  await api.item(id, item);
+  await api.workspace(id);
+  await api.verify(id);
+  await api.home();
+  host.answer = offline;
+  expect(await again()).toBe(true);
+});
+
+it("keeps the ID while the same request is under way again, whatever the page reads meanwhile", async () => {
+  const { api, host, ids } = page();
+  host.answer = offline;
+  await api.act(id, sync);
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => { answer = resolve; });
+  host.answer = async () => {
+    await waiting;
+    throw new TypeError("fetch failed");
+  };
+  const retry = api.act(id, sync);
+  host.answer = done;
+  // The retry may not have reached the host yet, so the host's answer says nothing of it.
+  await api.view(id);
+  host.answer = offline;
+  await api.act(id, sync);
+  answer();
+  await retry;
+  const [first, second, , third] = ids();
+  expect([second, third]).toEqual([first, first]);
+});
+
+it("makes new IDs for every unanswered write under the review that the read came after, on whatever path", async () => {
+  const { api, host, ids } = page();
+  const writes = [
+    () => api.act(id, sync),
+    () => api.startChain(id, { about: { kind: "review" }, text: "Rename it." }),
+    () => api.deleteReview(id),
+  ];
+  host.answer = offline;
+  for (const write of writes) await write();
+  host.answer = done;
+  await api.view(id);
+  host.answer = offline;
+  for (const write of writes) await write();
+  const sent = ids().filter((one) => one !== undefined);
+  expect(new Set(sent).size).toBe(6);
+});
+
+it("keeps a mark's ID over a read of the review", async () => {
+  const { api, host, ids } = page();
+  host.answer = offline;
+  await api.mark(id, file("all"));
+  host.answer = done;
+  await api.view(id);
+  await api.workspace(id);
+  await api.act(id, { kind: "check" });
+  host.answer = offline;
+  // A mark says what the user saw, so the same mark is the user's own words made again.
+  await api.mark(id, file("all"));
+  const sent = ids().filter((one) => one !== undefined);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]);
+});
+
+it("keeps the ID of a write to a path under no review over every read", async () => {
+  const { api, host, ids } = page();
+  host.answer = offline;
+  await api.setPrefs({ inOrder: true });
+  await api.newReview({ title: "Feature work", base: "main", tip: "feature", instructions: "", path: "/repo" });
+  await api.settleV1(id);
+  host.answer = done;
+  await api.view(id);
+  await api.act(id, { kind: "check" });
+  await api.home();
+  await api.prefs();
+  host.answer = offline;
+  await api.setPrefs({ inOrder: true });
+  await api.newReview({ title: "Feature work", base: "main", tip: "feature", instructions: "", path: "/repo" });
+  await api.settleV1(id);
+  const sent = ids().filter((one) => one !== undefined);
+  expect(sent).toHaveLength(6);
+  expect(sent.slice(3)).toEqual(sent.slice(0, 3));
 });

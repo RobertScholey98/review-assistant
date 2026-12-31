@@ -3,10 +3,17 @@ import type { Failure, Result, ReviewId, ReviewView, UserAction } from "../../co
 /**
  * Whether a refusal says the window shows something that has moved, so the review and the item are read again. A stale
  * refusal always does. A refused approval or reopening does whatever its reason, as the item may have changed under it.
+ * An `applied` answer does too: the change was made, and the answer could not bring the review that shows it.
  */
 export function outdates(error: Failure, request: UserAction): boolean {
-  return error.code === "stale" || (error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove"));
+  return error.code === "stale" || error.code === "applied" || (error.code === "invalid_action" && (request.kind === "approve" || request.kind === "unapprove"));
 }
+
+/**
+ * What became of an action the user took. `made` says the server made the change. `view` is the review as the answer
+ * shows it, and null when the answer brought none: a refusal, or a change the server made and could not read back.
+ */
+export type Submitted = { readonly made: boolean; readonly view: ReviewView | null };
 
 /** One response order per keyed workspace. A failed action owns its notice, but has no view to apply. */
 export class ReviewResponses {

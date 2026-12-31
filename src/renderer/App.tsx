@@ -21,7 +21,7 @@ import { clampWidth, type PaneLimits } from "./hooks/use-pane-width";
 import { ModelPreferences } from "./planning/ModelPicker";
 import { providerCache } from "./planning/providerCache";
 import { NewReviewDialog } from "./NewReview";
-import { failedTitle, privateNotice, worktreeNotice, type Notice } from "./notice";
+import { answerNotice, failedTitle, privateNotice, worktreeNotice, type Notice } from "./notice";
 import { alertsBetween, raise } from "./notify";
 import { WindowControls } from "./navigation/Controls";
 import { resumeDrafts } from "./navigation/drafts";
@@ -486,8 +486,12 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
     async (r: ReviewListing) => {
       const action = { kind: "settle", settled: false } as const;
       const result = await api.act(r.id, action);
-      if (!result.ok) return setNotice({ title: failedTitle(action), detail: result.error.message });
-      setNotice(null);
+      if (result.ok) setNotice(null);
+      else {
+        setNotice(answerNotice(action, result.error));
+        // Brought back all the same when the answer says so, and the list shows it.
+        if (result.error.code !== "applied") return;
+      }
       void refreshList();
     },
     [api, refreshList],

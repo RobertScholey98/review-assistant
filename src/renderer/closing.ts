@@ -33,6 +33,12 @@ export const NO_ANSWER: Extract<Result<never>, { ok: false }> = {
 /** Whether the server never answered, so that nobody knows if the write was applied. A token it refused is no answer either. */
 export const noAnswer = (result: Result<unknown>): boolean => !result.ok && (result === NO_ANSWER || result.error.code === "unauthorized");
 
+/**
+ * Whether the write was made. The server says `applied` for one it made and could not answer with what it changed,
+ * which is a failure only of the answer.
+ */
+export const made = (result: Result<unknown>): boolean => result.ok || result.error.code === "applied";
+
 async function safe(): Promise<boolean> {
   const before = undone;
   let drained: boolean;
@@ -102,9 +108,9 @@ export function finishing<T>(work: Promise<T>, done: (result: T) => boolean): Pr
 export function confirming<R extends Result<unknown>>(key: string, write: Promise<R>): Promise<R> {
   // A write that threw had no answer either.
   void finishing(write.catch((): Result<unknown> => NO_ANSWER), (result) => {
-    if (result.ok) unanswered.delete(key);
+    if (made(result)) unanswered.delete(key);
     else if (noAnswer(result)) unanswered.add(key);
-    return result.ok;
+    return made(result);
   });
   return write;
 }
