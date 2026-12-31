@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,10 +66,23 @@ export function configureLaunch(env: NodeJS.ProcessEnv = process.env, marker = n
   if (!env.REVIEW_HOME) env.REVIEW_HOME = reviewHome(env) + "-" + id;
 }
 
-/** Unmarked databases and live servers predate private profiles. Never claim one on startup. */
+const markerFile = (home: string): string => join(home, "runtime-mode");
+
+/** What the marker reads in a home that no server has. An app older than the host split takes a home that reads this and no other. */
+const FREE = "private";
+/** What it reads while the server with this process ID has the home, and after one that didn't close cleanly. */
+const served = (pid: number): string => `private-host ${pid}`;
+const SERVED = /^private-host [0-9]+$/;
+
+/**
+ * Unmarked databases and live servers predate private profiles. Never claim one on startup.
+ *
+ * A home that a server has is as much this runtime's as one that is free, so a client reads either as its own. Whether
+ * a server runs there is the lock's question and not the marker's.
+ */
 export function checkReviewHome(home: string, initialise = false): void {
-  const marker = join(home, "runtime-mode");
-  const profile = "private";
+  const marker = markerFile(home);
+  const profile = FREE;
   if (!existsSync(marker) && !existsSync(dbFile(home)) && !existsSync(apiFile(home))) {
     if (!initialise) return;
     mkdirSync(home, { recursive: true });
@@ -86,7 +99,66 @@ export function checkReviewHome(home: string, initialise = false): void {
     }
   }
   const stored = existsSync(marker) ? readFileSync(marker, "utf8") : "external";
-  if (stored !== profile) throw new Error("This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.");
+  if (stored !== profile && !SERVED.test(stored)) throw new Error("This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.");
+}
+
+const RENAME_TRIES = 20;
+const RENAME_RETRY_MS = 50;
+
+/**
+ * Puts the marker in place whole and on disk. It is written twice in every run of a server, and one that a power cut
+ * left empty would be refused by every build. The marker that is there is never removed first, since a home with a
+ * database and no marker is refused too.
+ *
+ * Only the holder of the home's lock writes it, so one name for the temp file is enough, and what a cut-off write left
+ * under that name is written over.
+ */
+async function writeMarker(home: string, text: string): Promise<void> {
+  const marker = markerFile(home);
+  const temp = `${marker}.tmp`;
+  const fd = openSync(temp, "w");
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  for (let tried = 1; ; tried += 1) {
+    try {
+      renameSync(temp, marker);
+      return;
+    } catch (error) {
+      // Windows refuses to replace a file that another process has open, and every command of the CLI reads this one.
+      // A reader is done with it in a moment, so the rename is tried again for about a second.
+      const refused = ["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "");
+      if (!refused || tried === RENAME_TRIES) throw error;
+    }
+    await new Promise((done) => setTimeout(done, RENAME_RETRY_MS));
+  }
+}
+
+/**
+ * Marks the home as served by this process, which keeps an app older than the host split out of it: such an app takes
+ * no lock and asks no server, and the marker is the one thing it reads before it opens the database. Call it with the
+ * home's lock held, and call what it returns with the lock still held, once everything else has closed.
+ *
+ * What it returns frees the home for such an app again. It never throws, because a marker that stays is harmless: every
+ * build that knows the host accepts it, and the next server to close cleanly frees the home.
+ */
+export async function markHomeServed(home: string): Promise<() => Promise<void>> {
+  const mine = served(process.pid);
+  await writeMarker(home, mine);
+  return async () => {
+    try {
+      // The home can be deleted or moved away while it is served, and another server can then have a new one at the
+      // same path. Its marker isn't this server's to change, and a home that is gone isn't made again: neither the
+      // read nor the write makes a folder.
+      if (readFileSync(markerFile(home), "utf8") !== mine) return;
+      await writeMarker(home, FREE);
+    } catch {
+      // Left as it is, which reads as a server that didn't close cleanly.
+    }
+  };
 }
 
 /** Where screenshots and diagrams are kept, one file per image, named by its hash. */

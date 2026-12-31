@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, statSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
-import { connect, createServer, type Socket } from "node:net";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer, request } from "node:http";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { health } from "../src/core/http/agent";
 import { local, type HostAttach, type HostIdentity, type HostShutdown } from "../src/core/http/local";
 import type { UiPrefs } from "../src/core/prefs";
-import type { Result } from "../src/core/types";
-import { apiFile, buildId, packageVersion, readApi } from "../src/server/appData";
+import { ok, type Result } from "../src/core/types";
+import { apiFile, buildId, checkReviewHome, markHomeServed, packageVersion, readApi, writeApi } from "../src/server/appData";
 import { localSignature } from "../src/server/authoring";
 import { takeHostLock } from "../src/server/hostLock";
 import { startServer, type ServerOptions } from "../src/server/index";
@@ -29,6 +30,7 @@ vi.mock("../src/server/appData", async (original) => {
 });
 afterEach(() => {
   built.since = null;
+  vi.unstubAllEnvs();
 });
 
 /** What each test opened, closed after it whether it passed or not. */
@@ -777,6 +779,282 @@ describe("one server for a home", () => {
     await at.server.close();
     const next = await start({}, at.home);
     expect((await healthOf(next)).pid).toBe(process.pid);
+  });
+});
+
+describe("the marker of a home that a server has", () => {
+  const MARKED = `private-host ${process.pid}`;
+  const marker = (home: string): string => readFileSync(join(home, "runtime-mode"), "utf8");
+  const plain = (home: string) => startServer({ home, bridge: new FakeRuntime(), trackerMs: 0, log: () => {} });
+  /** What a home holds beside the lock's file and the journal SQLite keeps with it while the lock is held. */
+  const beside = (home: string): string[] => readdirSync(home).filter((name) => !name.startsWith("host-lock.db")).sort();
+  /** Some process that is alive and isn't this one. */
+  const another = process.ppid;
+
+  /** A home that a server has had before, and that no server has now. */
+  async function usedHome(): Promise<string> {
+    const home = tempDir("review-home-");
+    await (await plain(home)).close();
+    return home;
+  }
+
+  /**
+   * What listens on the port that the home's `api.json` names, for a process that isn't this one. Each question a start
+   * asks it is answered by the next of `answers`, and by the last of them from then on. Null is no answer at all.
+   */
+  async function namedServer(home: string, answers: readonly (number | null)[]): Promise<{ readonly port: number; asked(): number }> {
+    let asked = 0;
+    const server = createHttpServer((_req, res) => {
+      const pid = answers[Math.min(asked, answers.length - 1)];
+      asked += 1;
+      if (pid !== null) res.end(JSON.stringify({ ok: true, data: { pid } }));
+    });
+    opened.push(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", () => done()));
+    const { port } = server.address() as AddressInfo;
+    writeApi(home, { port, agentToken: "agent", pid: another, version: "0.0.0", startedAt: new Date().toISOString() });
+    return { port, asked: () => asked };
+  }
+
+  it("names the server's process for as long as it has the home, and frees the home when it closes", async () => {
+    // Not even the folder is there yet.
+    const home = join(tempDir("review-home-"), "new");
+    for (const begin of [start, host]) {
+      const at = await begin({}, home);
+      // This is all that keeps out an app older than the host split: it takes a home whose marker reads exactly
+      // "private", and it looks at nothing else.
+      expect(marker(home)).not.toBe("private");
+      expect(marker(home)).toBe(MARKED);
+      await at.server.close();
+      expect(marker(home)).toBe("private");
+    }
+  });
+
+  it("frees the home when a start fails after it marked the home", async () => {
+    const home = tempDir("review-home-");
+    let seen = "";
+    const failing = startServer({
+      home,
+      bridge: new FakeRuntime(),
+      trackerMs: 0,
+      onSettings: () => {
+        seen = marker(home);
+        throw new Error("The window couldn't take the settings.");
+      },
+    });
+    await expect(failing).rejects.toThrow("The window couldn't take the settings.");
+    // The database was open by then, so the home was marked first.
+    expect(seen).toBe(MARKED);
+    expect(marker(home)).toBe("private");
+  });
+
+  it("frees the home when the stop comes during a start that had marked it", async () => {
+    const home = tempDir("review-home-");
+    const stop = new AbortController();
+    const reason = new Error("the start was stopped");
+    let seen = "";
+    const starting = startServer({
+      home,
+      bridge: new FakeRuntime(),
+      trackerMs: 0,
+      host: { idleMs: 0, stop: () => {}, signal: stop.signal },
+      onSettings: () => {
+        seen = marker(home);
+        stop.abort(reason);
+      },
+    });
+    await expect(starting).rejects.toBe(reason);
+    expect(seen).toBe(MARKED);
+    expect(marker(home)).toBe("private");
+  });
+
+  it("stays marked when a part of the close failed, and lets the next server have the home all the same", async () => {
+    const home = tempDir("review-home-");
+    const server = await startServer({
+      home,
+      bridge: new FakeRuntime(),
+      trackerMs: 0,
+      log: () => {},
+      advisory: () => ({
+        handle: async () => ok({}),
+        close: () => {
+          throw new Error("the advisory service broke");
+        },
+      }),
+    });
+    await expect(server.close()).rejects.toThrow("the advisory service broke");
+    // Something of that server may still be at work in the home, as after a crash, so an older app is kept out.
+    expect(marker(home)).toBe(MARKED);
+
+    const next = await start({}, home);
+    await next.server.close();
+    expect(marker(home)).toBe("private");
+  });
+
+  it("takes a home that a server left marked when it died, and frees it on closing", async () => {
+    const home = await usedHome();
+    writeFileSync(join(home, "runtime-mode"), `private-host ${another}`);
+    const at = await start({}, home);
+    expect(marker(home)).toBe(MARKED);
+    await at.server.close();
+    expect(marker(home)).toBe("private");
+  });
+
+  it("writes nothing to a home that isn't this runtime's, not even the lock's file", async () => {
+    const foreign: readonly (readonly [string, string])[] = [
+      // From before private profiles: a database or a running server, and no marker.
+      ["review.db", "legacy"],
+      ["api.json", "legacy"],
+      // Another runtime's marker, and markers that only look like this one's.
+      ["runtime-mode", "external"],
+      ["runtime-mode", ""],
+      ["runtime-mode", "private\n"],
+      ["runtime-mode", "private-host"],
+      ["runtime-mode", "private-host "],
+      ["runtime-mode", `private-host ${process.pid}\n`],
+      ["runtime-mode", `private-host ${process.pid} 2`],
+      ["runtime-mode", "private-host -1"],
+      ["runtime-mode", "private-host 1e3"],
+    ];
+    for (const [name, text] of foreign) {
+      const home = tempDir("review-home-");
+      writeFileSync(join(home, name), text);
+      await expect(plain(home), JSON.stringify(text)).rejects.toThrow("This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.");
+      expect(readdirSync(home)).toEqual([name]);
+      expect(readFileSync(join(home, name), "utf8")).toBe(text);
+    }
+  });
+
+  it("writes nothing when a retired runtime is asked for, to a new home or to a used one", async () => {
+    const fresh = join(tempDir("review-home-"), "new");
+    const used = await usedHome();
+    const before = readdirSync(used).sort();
+    vi.stubEnv("REVIEW_RUNTIME", "external");
+    for (const home of [fresh, used]) await expect(plain(home)).rejects.toThrow("revdoc uses its own runtime. Unset REVIEW_RUNTIME and try again.");
+    expect(existsSync(fresh)).toBe(false);
+    expect(readdirSync(used).sort()).toEqual(before);
+    expect(marker(used)).toBe("private");
+  });
+
+  it("names the one server that runs when two start at once on a new home", async () => {
+    const home = join(tempDir("review-home-"), "new");
+    const both = await Promise.allSettled([plain(home), plain(home)]);
+    const running = both.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
+    for (const server of running) opened.push(() => server.close());
+    expect(both.map((one) => one.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(both.find((one) => one.status === "rejected")?.reason).toMatchObject({ message: `revdoc is already running for this home (process ${process.pid}, port ${running[0]!.port}).` });
+    // The start that was refused has cleaned up by now, and it must not have freed the home under the other.
+    expect(marker(home)).toBe(MARKED);
+    await running[0]!.close();
+    expect(marker(home)).toBe("private");
+  });
+
+  it("writes nothing to a new home while another server holds its lock", async () => {
+    const home = tempDir("review-home-");
+    const held = await takeHostLock(home);
+    opened.push(() => held.release());
+    const stop = new AbortController();
+    const reason = new Error("the start was stopped");
+    const starting = startServer({ home, bridge: new FakeRuntime(), trackerMs: 0, host: { idleMs: 0, stop: () => {}, signal: stop.signal } });
+    starting.catch(() => {});
+    // Long enough for the start to have asked for the lock more than once.
+    await pause(500);
+    // A marker written here would be written over the one of the server that holds the lock.
+    expect(beside(home)).toEqual([]);
+    stop.abort(reason);
+    await expect(starting).rejects.toBe(reason);
+    expect(beside(home)).toEqual([]);
+  });
+
+  it("refuses a home that became another runtime's while the start waited for its lock", async () => {
+    const home = await usedHome();
+    const held = await takeHostLock(home);
+    opened.push(() => held.release());
+    const starting = plain(home);
+    starting.catch(() => {});
+    await pause(300);
+    // The folder was swapped for another runtime's while the server that had it was closing.
+    writeFileSync(join(home, "runtime-mode"), "external");
+    const before = beside(home);
+    held.release();
+    await expect(starting).rejects.toThrow("This revdoc home belongs to a different runtime. Use a separate REVIEW_HOME.");
+    expect(marker(home)).toBe("external");
+    expect(beside(home)).toEqual(before);
+  });
+
+  it("leaves a marker alone on closing when another server has marked the home since", async () => {
+    const at = await start();
+    // The home was moved away and a new one made at its path, which another host then took.
+    const theirs = `private-host ${another}`;
+    writeFileSync(join(at.home, "runtime-mode"), theirs);
+    await at.server.close();
+    expect(marker(at.home)).toBe(theirs);
+  });
+
+  // Windows doesn't let go of a folder whose files are open.
+  it.skipIf(process.platform === "win32")("closes without a failure when its home was deleted, and doesn't make the home again", async () => {
+    const at = await start();
+    rmSync(at.home, { recursive: true });
+    await at.server.close();
+    expect(existsSync(at.home)).toBe(false);
+  });
+
+  // Windows refuses to replace a file that a reader has open. Here the folder refuses it instead, for a moment.
+  it.skipIf(process.platform === "win32")("tries again when the marker can't be put in place at first", async () => {
+    const home = await usedHome();
+    // Left by a start that was cut off. It is written over, which a folder that takes no new files still allows.
+    writeFileSync(join(home, "runtime-mode.tmp"), "");
+    chmodSync(home, 0o555);
+    opened.push(() => chmodSync(home, 0o755));
+    const marking = markHomeServed(home);
+    await pause(120);
+    expect(marker(home)).toBe("private");
+    chmodSync(home, 0o755);
+    const free = await marking;
+    expect(marker(home)).toBe(MARKED);
+    await free();
+    expect(marker(home)).toBe("private");
+  });
+
+  it.skipIf(process.platform === "win32")("fails the start when the marker can't be put in place at all, and leaves the one that was there", async () => {
+    const home = await usedHome();
+    writeFileSync(join(home, "runtime-mode.tmp"), "");
+    chmodSync(home, 0o555);
+    opened.push(() => chmodSync(home, 0o755));
+    const started = performance.now();
+    await expect(markHomeServed(home)).rejects.toMatchObject({ code: "EACCES" });
+    // It gave the reader time to finish, and it didn't wait for ever.
+    expect(performance.now() - started).toBeGreaterThan(500);
+    expect(marker(home)).toBe("private");
+  });
+
+  it("finds a server that came up after the start first asked, and frees the home it had just marked", async () => {
+    const home = tempDir("review-home-");
+    checkReviewHome(home, true);
+    // An older app's server, which answers as some other process until it has come up.
+    const older = await namedServer(home, [0, another]);
+    const api = readApi(home);
+
+    await expect(plain(home)).rejects.toThrow(`revdoc is already running for this home (process ${another}, port ${older.port}).`);
+    expect(older.asked()).toBe(2);
+    expect(marker(home)).toBe("private");
+    // Nothing of the home was opened, and the older server's file still stands.
+    expect(readdirSync(home).sort()).toEqual(["api.json", "host-lock.db", "runtime-mode"]);
+    expect(readApi(home)).toEqual(api);
+  });
+
+  it("refuses a home whose server came up after the start first asked and is too busy to answer", async () => {
+    const home = tempDir("review-home-");
+    checkReviewHome(home, true);
+    const older = await namedServer(home, [0, null]);
+
+    await expect(plain(home)).rejects.toThrow("Another revdoc process has this home and isn't answering. Quit it, then try again.");
+    expect(older.asked()).toBe(2);
+    expect(marker(home)).toBe("private");
+    expect(readdirSync(home).sort()).toEqual(["api.json", "host-lock.db", "runtime-mode"]);
   });
 });
 

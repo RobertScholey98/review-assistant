@@ -26,6 +26,8 @@ The host is started with Node in a checkout, and with the app's own executable a
 
 `src/server/hostLock.ts` holds an exclusive lock on `<home>/host-lock.db` for the life of a server, through an open SQLite transaction. The operating system releases it when the process dies. `startServer` takes the lock before it opens `review.db` and releases it in `close()`. A second server on the same home fails with an error that names the running one.
 
+While a server holds the lock, `<home>/runtime-mode` reads `private-host <pid>` in place of `private`, and a clean close writes `private` back. An app from before the host opens a home only when the file reads exactly `private`, so it is refused while a host runs or after one crashed, until a host has stopped cleanly on that home.
+
 ## Discovery
 
 `api.json` in the home stays the way a client finds a server. It gains two fields:

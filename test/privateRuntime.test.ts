@@ -72,11 +72,13 @@ describe("private runtime", () => {
     for (let launch = 0; launch < 2; launch++) {
       const server = await startServer({ home, trackerMs: 0 });
       try {
-        expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe("private");
+        // While a server has the home the marker names its process, which keeps an app older than the host out of it.
+        expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe(`private-host ${process.pid}`);
         expect(readApi(home)?.port).toBe(server.port);
       } finally {
         await server.close();
       }
+      expect(readFileSync(join(home, "runtime-mode"), "utf8")).toBe("private");
     }
   });
 

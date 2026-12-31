@@ -26,10 +26,11 @@ async function verifyDesktop({ childEnv, work, requests, reply, provider }) {
     const page = await app.firstWindow();
     await page.locator("[data-window-start]").first().waitFor();
     await page.locator("[data-projects-open]").waitFor();
-    assert.equal(readFileSync(join(profile, "runtime-mode"), "utf8"), "private");
     // An installed app has no Node to run the host with. It must run it with its own executable, as a second process.
     const host = await findHost(profile);
     assert(host, "no server answers /health under the pid in api.json");
+    // While a host has the profile the marker names its process, which keeps an app older than the host out of it.
+    assert.equal(readFileSync(join(profile, "runtime-mode"), "utf8"), "private-host " + host.api.pid);
     assert.equal(host.api.host, true);
     assert(host.api.build);
     assert.notEqual(host.api.build, "dev", "the package has no dist/build-id");
@@ -108,7 +109,8 @@ export async function verifyHandoff({ env, repo, home, requests, reply }) {
       const id = JSON.parse(command("handoff", "--base", "main", "--tip", "feature", "--title", "Check independent review", "--json")).data.review;
       const ui = uiClient(server);
       assert.equal((await ui.call("GET", "/v1/ui/about")).privateRuntime, true);
-      assert.equal(readFileSync(join(reviewHome, "runtime-mode"), "utf8"), "private");
+      // While a host has the home the marker names its process. It reads "private" again once that host has stopped cleanly.
+      assert.equal(readFileSync(join(reviewHome, "runtime-mode"), "utf8"), "private-host " + server.pid);
       let writer;
       const deadline = Date.now() + 60_000;
       for (;;) {
