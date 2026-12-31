@@ -131,16 +131,19 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     load();
   });
   contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
-    if (!isMainFrame || code === ABORTED) return;
-    down = true;
+    if (!isMainFrame) return;
+    if (code !== ABORTED) down = true;
+    if (!down) return;
     clearTimeout(timer);
-    timer = setTimeout(load, RETRY_MS);
+    // A newer load goes on in place of the one it aborted. With none, the page that was given up is still on screen and
+    // takes no input, so its replacement is asked for again.
+    timer = setTimeout(() => { if (code !== ABORTED || (down && !contents.isDestroyed() && !contents.isLoadingMainFrame())) load(); }, RETRY_MS);
   });
 
-  /** The page stays, so it takes input again, and an answer it still owes can't stop that. */
-  const release = (): void => {
+  /** Lets the page take input again because it stays, or stops it. An answer the page still owes can't change that. */
+  const input = (takes: boolean): void => {
     if (down || contents.isDestroyed()) return;
-    void contents.executeJavaScript(`(() => { window.reviewAsked = null; ${stopInput(false)} })()`).catch(() => {});
+    void contents.executeJavaScript(`(() => { window.reviewAsked = null; ${stopInput(!takes)} })()`).catch(() => {});
   };
   /**
    * pagehide alone can be too late when the app quits or the page is replaced, so the page is asked and waited for. The
@@ -170,9 +173,9 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     }
   };
   /**
-   * Replaces the page with `go` once it may be: it has saved, or the user gives up what it could not. A quit comes first.
-   * Until the user stays nothing changes, and what the page answered before then is out of date. Nothing is replaced for
-   * a host that has gone meanwhile.
+   * Replaces the page with `go` once it may be: it has saved, or the user gives up what it could not. It takes no input
+   * from then on. A quit comes first: until the user stays nothing changes, and what the page or the user answered before
+   * then is out of date. Nothing is replaced for a host that has gone meanwhile.
    */
   const replace = async (running: () => boolean, go: () => void): Promise<void> => {
     while (running()) {
@@ -181,13 +184,21 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
         continue;
       }
       const ask = asks + 1;
+      const quit = () => o.closing() || asks !== ask;
       const saved = await save(true);
-      if (o.closing() || asks !== ask) continue;
-      if (!saved) release();
-      if (!saved && !await o.lose()) await wait(KEEP_MS);
-      else if (!o.closing() && running()) return go();
+      if (quit()) continue;
+      if (!saved) {
+        input(true);
+        if (!await o.lose()) {
+          await wait(KEEP_MS);
+          continue;
+        }
+        if (quit() || !running()) continue;
+        input(false);
+      }
+      if (running()) return go();
     }
-    release();
+    input(true);
   };
 
   return {
@@ -210,7 +221,7 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
         await Promise.race([given, wait(SAVE_MS)]);
         return replace(running, () => {
           // A page that crashed meanwhile has loaded again by itself, from this build.
-          if (built === next.build) return release();
+          if (built === next.build) return input(true);
           down = true;
           load();
         });

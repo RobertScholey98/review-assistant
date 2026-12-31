@@ -327,6 +327,21 @@ describe("a host shown while the app is asked to quit", () => {
     expect(page.log.slice(2)).toEqual(["save", "save", "load http://127.0.0.1:4200/"]);
   });
 
+  it("asks again after a quit that came and went while the user was asked to give the page up", async () => {
+    const { page, main, state, lose } = await shown();
+    page.writes = [async () => false];
+    lose.mockImplementationOnce(async () => {
+      state.closing = true;
+      await main.save();
+      state.closing = false;
+      return true;
+    }).mockResolvedValueOnce(false);
+    void main.show(B, there);
+    await passes(5000);
+    expect(page.log.slice(2)).toEqual(["save", "save", "save"]);
+    expect(lose).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves the page where it is when the next host has gone by the time it may be replaced", async () => {
     for (const next of [B, host(4100, "second", "b2")]) {
       const { page, main } = await shown();
@@ -358,6 +373,15 @@ describe("typing between the page's last answer and its load", () => {
     page.loadURL = url => { atLoad = page.stopped; return move(url); };
     await main.show(B, there);
     expect([during, atLoad]).toEqual([false, true]);
+  });
+
+  it("is stopped as well once the user gives the page up, so a quit has no new words to ask about", async () => {
+    for (const next of [B, host(4100, "second", "b2")]) {
+      const { page, main } = await shown();
+      page.writes = [async () => false];
+      await main.show(next, there);
+      expect([page.stopped, page.isLoadingMainFrame()]).toEqual([true, true]);
+    }
   });
 
   it("goes on in a page that keeps its words, and after an answer that came too late to be used", async () => {
@@ -617,13 +641,37 @@ describe("a page that is lost", () => {
     expect(page.log).toEqual(["load " + HOME, "give first"]);
   });
 
-  it("is not tried again after a load that was aborted, nor one in a frame", async () => {
+  it("is not tried again after a load in a frame, nor one that a newer load aborted", async () => {
     const { page, main } = setup();
     await main.show(A, there);
     page.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", "http://127.0.0.1:4100/frame", false);
+    page.reload();
+    await passes(5000);
+    expect(page.loads).toHaveLength(2);
+    page.arrive();
+    await passes(5000);
+    expect(page.loads).toHaveLength(2);
+  });
+
+  it("is tried again after a load that was aborted with no other to follow, since the page on screen has been given up", async () => {
+    for (const next of [B, host(4100, "second", "b2")]) {
+      const { page, main } = await shown();
+      await main.show(next, there);
+      page.abort();
+      expect(page.stopped).toBe(true);
+      await passes(1000);
+      expect([page.loads.length, page.isLoadingMainFrame()]).toEqual([3, true]);
+      page.arrive();
+      expect(page.token).toBe(next.uiToken);
+    }
+  });
+
+  it("is left as it is when it was loading again by itself and that was aborted", async () => {
+    const { page } = await shown();
+    page.reload();
     page.abort();
     await passes(5000);
-    expect(page.loads).toHaveLength(1);
+    expect(page.loads).toHaveLength(2);
   });
 
   it("is loaded by nothing while the app is closing, and comes back if the user stays", async () => {
