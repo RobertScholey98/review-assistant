@@ -157,7 +157,8 @@ export class ReviewApprovals {
     const item = this.#ctx.store.item(id, row.id);
     const decided = this.#ctx.store.decisions.sequence(id, "item", row.id);
     const basis = this.#ctx.store.parts.decisionBasis(id, row.id);
-    const reason: StaleReason | null = !current ? "code_changed" : item?.revision !== row.revision ? "item_rewritten"
+    // In the order every stale refusal names what moved: the item's words before the code, the code before a decision.
+    const reason: StaleReason | null = item?.revision !== row.revision ? "item_rewritten" : !current ? "code_changed"
       : decided !== sequence ? "decided_elsewhere" : whatMoved(expected, decisionToken(live, row, sequence, basis));
     if (reason === null) return null;
     if (item === null) return stale(reason, { revision: null, token: null });
