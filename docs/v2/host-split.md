@@ -82,9 +82,9 @@ A host that dies leaves a stale `api.json`. Clients treat a file whose server do
 ## Desktop
 
 - `src/electron/main.ts` no longer imports `startServer`. It connects, attaches and loads the address it is given.
-- **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. If the host refuses because work is active, the desktop asks the user whether to wait or restart now.
-- **Older app.** A healthy server whose `api.json` has no `host` field belongs to an older app. The desktop says so and does not attach.
-- **Host lost.** When the stream ends and the host no longer answers, the desktop connects again and reloads the window with the new address.
+- **Different build.** When the host's `build` differs from the desktop's, the desktop stops the host and starts its own. If the host refuses because work is active, the desktop shows one question with Restart now and Quit. Leaving it open is waiting, and it closes itself when the work ends.
+- **Older app.** A healthy server whose `api.json` has no `host` field belongs to an older app. The desktop says so and does not attach. A second launch that finds an older app running says the same.
+- **Host lost.** When the stream ends and the host no longer answers, the desktop connects again. On the same port and build the page carries on with the new token and loses nothing. On a new port or build the page saves and loads again. Until the host answers, the page sends it nothing, so another program on the old port cannot take a draft. After three hosts in a row that each last under a minute, the desktop asks before starting another.
 - **Quit.** The desktop still waits for the page to save its drafts, then exits. It does not stop the host.
 - **Folder dialog.** The preload exposes `window.reviewDesktop.pickFolder()`, which asks the main process over IPC. The renderer uses it when present and falls back to the `pickFolder` route, which keeps answering `unavailable` where there is no window.
 - **Settings.** The main process reads the saved settings once after attaching and then follows the `settings` event.
