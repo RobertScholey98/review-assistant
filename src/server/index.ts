@@ -144,6 +144,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     const agentToken = token();
     const uiToken = token();
     const version = packageVersion();
+    // Taken once, so that the time `api.json` gives is the one the local routes know this server by.
+    const startedAt = new Date().toISOString();
 
     let port = 0;
     let idle: ReturnType<typeof watchIdle> | null = null;
@@ -152,7 +154,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
     const http = createHttpHandler(
       {
-        service, agentToken, uiToken, version, build, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli,
+        service, agentToken, uiToken, version, startedAt, build, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli,
         onSettings: options.onSettings, openEditor: options.openEditor ?? openInVsCode,
         updates: options.updates ?? updatesOff("The headless server has no app to update."),
         stop: options.host?.stop ?? null, onUse: () => idle?.touch(),
@@ -187,7 +189,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     port = (listening.address() as AddressInfo).port;
     // A client takes the file as a server to wait for, so a start that was stopped on the way here writes none.
     options.host?.signal.throwIfAborted();
-    writeApi(home, { port, agentToken, pid: process.pid, version, startedAt: new Date().toISOString(), build, ...(options.host && { host: true }) });
+    writeApi(home, { port, agentToken, pid: process.pid, version, startedAt, build, ...(options.host && { host: true }) });
 
     const trackerMs = options.trackerMs ?? TRACKER_MS;
     // Independent pollers keep a slow Git or session read from blocking other updates.

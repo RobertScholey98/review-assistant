@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished } from "vitest";
 import { HOST_LOCK_FILE } from "../src/core/hostLockFile";
 import { health } from "../src/core/http/agent";
-import { local } from "../src/core/http/local";
+import { local, type HostIdentity } from "../src/core/http/local";
 import type { RequestFor } from "../src/core/http/route";
 import type { Result } from "../src/core/types";
 import { apiFile, checkReviewHome, logFile, readApi, writeApi, type ApiInfo } from "../src/server/appData";
@@ -125,6 +125,9 @@ async function signed<T>(home: string, port: number, request: RequestFor<"local"
   return (await res.json()) as Result<T>;
 }
 
+/** How a signed call says which host it means: by the process ID and start time in the `api.json` it read. */
+const named = ({ pid, startedAt }: ApiInfo): HostIdentity => ({ pid, startedAt });
+
 /** The files under the home that hold `text` anywhere in their bytes. */
 function filesHolding(home: string, text: string): string[] {
   return readdirSync(home, { recursive: true, withFileTypes: true })
@@ -194,12 +197,39 @@ it("stops when a signed request asks it to, and the next host takes the same por
   const first = start(home);
   const { port } = await printed(first);
 
-  expect(await signed(home, port, local.shutdown({}))).toEqual({ ok: true, data: { stopping: true } });
+  expect(await signed(home, port, local.shutdown(named(await found(first))))).toEqual({ ok: true, data: { stopping: true } });
   expect(await ended(first)).toBe(0);
 
   const second = start(home);
   expect((await printed(second)).port).toBe(port);
   expect(readApi(home)).toMatchObject({ host: true, pid: second.child.pid, port });
+}, 60_000);
+
+// A caller reads `api.json`, asks `/health` and then sends its stop. The host it read about can end in between and the
+// next one take its port, and the home's key signs a call to either.
+it("refuses a forced stop meant for the host that had its port before, and goes on running", async () => {
+  const home = tempDir("review-host-");
+  const first = start(home);
+  const earlier = await found(first);
+  expect(await signed(home, earlier.port, local.shutdown(named(earlier)))).toEqual({ ok: true, data: { stopping: true } });
+  expect(await ended(first)).toBe(0);
+
+  const second = start(home);
+  const later = await found(second);
+  expect(later.port).toBe(earlier.port);
+  expect(named(later)).not.toEqual(named(earlier));
+
+  expect(await signed(home, later.port, local.shutdown({ ...named(earlier), force: true }))).toEqual({
+    ok: false,
+    error: { code: "not_found", message: "That host is no longer running here." },
+  });
+  // A host that had taken the stop would answer from then on that it is closing.
+  expect(await healthOf(later.port)).toMatchObject({ ok: true, data: { pid: second.child.pid } });
+  expect(readApi(home)).toEqual(later);
+  expect(stillRunning(second)).toBe(true);
+
+  expect(await signed(home, later.port, local.shutdown(named(later)))).toEqual({ ok: true, data: { stopping: true } });
+  expect(await ended(second)).toBe(0);
 }, 60_000);
 
 it.skipIf(process.platform === "win32")("closes and exits 0 on SIGTERM", async () => {
@@ -299,7 +329,7 @@ it("keeps the UI token off disk when it is started as the CLI starts it", async 
   const host = start(home, { launched: true });
   const api = await found(host);
 
-  const attached = await signed(home, api.port, local.attach({}));
+  const attached = await signed(home, api.port, local.attach(named(api)));
   if (!attached.ok) throw new Error(`attach: ${attached.error.message}`);
   const { uiToken } = attached.data;
   expect(attached.data.url).toBe(`http://127.0.0.1:${api.port}/#ui=${uiToken}`);
@@ -309,7 +339,7 @@ it("keeps the UI token off disk when it is started as the CLI starts it", async 
   expect(filesHolding(home, uiToken)).toEqual([]);
 
   // A close writes too, to the log and the database.
-  expect(await signed(home, api.port, local.shutdown({}))).toEqual({ ok: true, data: { stopping: true } });
+  expect(await signed(home, api.port, local.shutdown(named(api)))).toEqual({ ok: true, data: { stopping: true } });
   expect(await ended(host)).toBe(0);
   expect(filesHolding(home, uiToken)).toEqual([]);
 }, 60_000);
