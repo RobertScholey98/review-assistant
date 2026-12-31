@@ -66,6 +66,12 @@ const frame = (height: number, buttons: number): BrowserWindowConstructorOptions
     : { titleBarStyle: "hidden", titleBarOverlay: overlay(buttons) }),
 });
 
+/** A page of the desktop's own that says one thing, for a window with no host to load a page from. The window is moved by it. */
+const notice = (words: string) => `<!doctype html><meta charset="utf-8"><title>revdoc</title><style>
+  html { height: 100%; background: ${theme()["app"]}; color: ${theme()["fg"]}; font: 14px system-ui; -webkit-app-region: drag }
+  body { height: 100%; margin: 0; display: grid; place-items: center; user-select: none; cursor: default }
+</style><body><p role="status">${words}</p>`;
+
 // Windows shows a notification only for an app with a model id.
 if (process.platform === "win32") app.setAppUserModelId("io.github.robertscholey98.review-assistant");
 
@@ -271,23 +277,31 @@ async function run(): Promise<void> {
     attach: () => attachDesktop({
       home, build: buildId, client,
       // A question the signal closes answers like Quit, and so does one that never opened because the work had ended.
-      ask: async signal => await ask({
-        type: "question", message: "revdoc was updated, but the earlier version is still working.",
-        detail: "It has a writer, a review or tests under way. revdoc opens by itself when that work ends. Restarting now stops it.",
-        buttons: ["Restart now", "Quit"], defaultId: 1, cancelId: 1, signal,
-      }) === 0 ? "restart" : "quit",
+      ask: async (signal) => {
+        const restart = await ask({
+          type: "question", message: "revdoc was updated, but the earlier version is still working.",
+          detail: "It has a writer, a review or tests under way. revdoc opens by itself when that work ends. Restarting now stops it.",
+          buttons: ["Restart now", "Quit"], defaultId: 1, cancelId: 1, signal,
+        }) === 0;
+        // Stopping the one and starting the other can take most of a minute, in a window that may hold no page yet.
+        if (restart || signal.aborted) page?.say(notice("revdoc is restarting its server. Your reviews open when it is ready."));
+        return restart ? "restart" : "quit";
+      },
     }),
     show: async (address, running) => {
-      // Read before the window is made, so it comes up in the user's colours. The stream brings every change after.
-      if (settings === null) {
+      // Read before the window is made, so it comes up in the user's colours. The stream brings every change after. Once
+      // the host's process has gone another program can take its port, so it is looked for before the token is sent, and
+      // again after each wait.
+      if (settings === null && running()) {
         const saved = await readSettings(address);
         if (saved !== null) apply(saved);
       }
       await staying();
+      if (!running()) return;
       open();
       await page?.show(address, running);
     },
-    read: address => followSettings(address, apply),
+    read: (address, running) => followSettings(address, apply, running),
     lost: () => page?.hold(),
     // A close under way is waited out first, so the answer is not an old one by the time it is used.
     there: async (host) => { await staying(); return stillThere(home, host.api, client); },

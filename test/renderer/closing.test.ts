@@ -287,6 +287,59 @@ describe("a store with its own saving", () => {
   });
 });
 
+describe("words typed in a review while another is still saving", () => {
+  const typed = { comments: [["new", "my comment"]] };
+
+  /** Two reviews in memory. The first saves as `save` says, and the second's place is on its way until `release`. */
+  async function reviews(save: () => Promise<Result<null>>) {
+    const { onDesktopClose, close } = await page();
+    const { navigationStore } = await import("../../src/renderer/navigation/storage");
+    const slow = deferred<Result<null>>();
+    const entered = deferred<void>();
+    const failed = deferred<void>();
+    const mine = vi.fn(save);
+    const saveNavigation = (id: ReviewId) => {
+      if (id === "r_example1") return mine();
+      entered.complete();
+      return slow.promise;
+    };
+    const store = navigationStore({ saveNavigation } as unknown as Api, () => failed.complete());
+    const [a, b] = [await store.load("r_example1" as ReviewId), await store.load("r_example2" as ReviewId)];
+    onDesktopClose(() => store.drain());
+    b.patch({ tab: "files" });
+    const answer = close();
+    await entered.promise;
+    await wait(5);
+    return { a, b, mine, answer, close, failed: failed.promise, release: () => slow.complete(done) };
+  }
+
+  it("make the close ask when their own save has failed by the time the other ends", async () => {
+    const { a, answer, close, failed, release } = await reviews(async () => refused);
+    a.patch(typed);
+    await failed;
+    release();
+    expect(await answer).toBe(false);
+    expect(await close()).toBe(false);
+  });
+
+  it("are saved before the close is let go when their own save hasn't started by then", async () => {
+    const { a, mine, answer, release } = await reviews(async () => done);
+    a.patch(typed);
+    expect(mine).not.toHaveBeenCalled();
+    release();
+    expect(await answer).toBe(true);
+    expect(mine).toHaveBeenCalledTimes(1);
+  });
+
+  it("are looked for again and a place is not, so scrolling holds no close", async () => {
+    const { a, mine, answer, release } = await reviews(async () => refused);
+    a.patch({ passages: [["overview:reading", { top: 40 }]] });
+    release();
+    expect(await answer).toBe(true);
+    expect(mine).not.toHaveBeenCalled();
+  });
+});
+
 it("answers yes to the main process when nothing was ever registered", async () => {
   const { close } = await page();
   expect(await close()).toBe(true);
