@@ -5,13 +5,13 @@
 // RUNTIME_EXEC picks the host binary, for example Electron's. Set KEEP=1 to keep the home.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { createMockModel, writeProviderConfig } from "../../scripts/lib/mockProvider.mjs";
 
 const review = process.argv.includes("--review");
 const turns = review || process.argv.includes("--turns");
@@ -59,50 +59,8 @@ const freePort = () =>
   });
 
 const REPLY = "smoke reply";
-const requests = [];
-const sse = (response, events) => {
-  response.writeHead(200, { "content-type": "text/event-stream" });
-  for (const event of events) response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-  response.end();
-};
-const usage = { input_tokens: 1, output_tokens: 1 };
-const mockModel = createServer(async (request, response) => {
-  let body = "";
-  for await (const chunk of request) body += chunk;
-  requests.push({ url: request.url, body });
-  if (request.method === "POST" && request.url.includes("/responses")) {
-    const item = {
-      type: "message",
-      id: "msg_1",
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text: REPLY, annotations: [] }],
-    };
-    return sse(response, [
-      { type: "response.created", response: { id: "resp_1" } },
-      { type: "response.output_item.done", output_index: 0, item },
-      {
-        type: "response.completed",
-        response: { id: "resp_1", output: [item], usage: { ...usage, total_tokens: 2 } },
-      },
-    ]);
-  }
-  if (request.method === "POST" && /\/messages(\?|$)/.test(request.url)) {
-    const model = JSON.parse(body).model;
-    return sse(response, [
-      {
-        type: "message_start",
-        message: { id: "msg_1", type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage },
-      },
-      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: REPLY } },
-      { type: "content_block_stop", index: 0 },
-      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage },
-      { type: "message_stop" },
-    ]);
-  }
-  response.writeHead(404, { "content-type": "application/json" }).end("{}");
-});
+const mockModel = createMockModel(REPLY);
+const { requests } = mockModel;
 
 let server;
 let log = "";
@@ -113,18 +71,8 @@ try {
     for (const name of ["codex", "claude"]) {
       symlinkSync(execFileSync("which", [name], { encoding: "utf8" }).trim(), path.join(binDir, name));
     }
-    await new Promise((resolve) => mockModel.listen(0, "127.0.0.1", resolve));
-    const origin = `http://127.0.0.1:${mockModel.address().port}`;
-    mkdirSync(path.join(home, ".codex"));
-    writeFileSync(
-      path.join(home, ".codex/config.toml"),
-      `model_provider = "mock"\n[model_providers.mock]\nname = "mock"\nbase_url = "${origin}/v1"\nwire_api = "responses"\n`,
-    );
-    mkdirSync(path.join(home, ".claude"));
-    writeFileSync(
-      path.join(home, ".claude/settings.json"),
-      JSON.stringify({ env: { ANTHROPIC_BASE_URL: origin, ANTHROPIC_AUTH_TOKEN: "smoke", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } }),
-    );
+    await mockModel.listen();
+    writeProviderConfig(home, mockModel.origin);
   }
 
   if (review) {
