@@ -76,6 +76,9 @@ import { stepViewer, Viewer, type ViewerState } from "./Viewer";
 import { availableTabs, closeTab, followItem, itemDiffs, NO_TABS, openTab, readTabs, replaceTab, shownTab, type ViewerTabs } from "./viewerTabs";
 import { useReviewData } from "./workspace/useReviewData";
 import { useReviewDecisions } from "./workspace/useReviewDecisions";
+import { ContinueFrom } from "./workspace/ContinueFrom";
+import { continued, type Offer } from "./workspace/readingPlace";
+import { useReadingPlace } from "./workspace/useReadingPlace";
 import { useWorkspacePanes } from "./panes/useWorkspacePanes";
 import { usePaneMoves } from "./panes/usePaneMoves";
 
@@ -295,6 +298,9 @@ export function ReviewWorkspace({
     limits, stacked, width, setViewerWidth,
   } = layout;
   const { order, panels, wrap } = mainDesk;
+  const { offer, opened, dismiss: dismissOffer, taken } = useReadingPlace({
+    api, reviewId, review: view, positionsTurn, itemId, viewer, jump, pane: slots.diff, files: filePositions, restored: route.restored?.tabs,
+  });
   // A page link anywhere in the review opens here, over whatever dialog offered it.
   const openInBrowser = useCallback((url: string) => {
     askBrowser(last => ({ url, n: (last?.n ?? 0) + 1 }));
@@ -345,8 +351,9 @@ export function ReviewWorkspace({
   const showView = useCallback((state: ViewerState | null, from?: HTMLElement) => {
     citationRequest.current = state?.kind === "diff" && from?.hasAttribute("data-excerpt-location") ? state.focusRequest : undefined;
     if (state) { rememberOpening(from); focusPane("diff"); }
+    opened(state);
     setTabs(t => state === null ? closeTab(t, t.active) : openTab(t, state));
-  }, [setTabs, rememberOpening, focusPane]);
+  }, [setTabs, rememberOpening, focusPane, opened]);
   // The guide can yield its space in a second layout pass before paint.
   useLayoutEffect(() => {
     const layout = slots.review.parentElement;
@@ -681,7 +688,9 @@ export function ReviewWorkspace({
         }
         if (key === "[" || key === "]") {
           const next = stepViewer(viewer, key === "[" ? -1 : 1, view, shown);
-          if (next !== null) setTabs((t) => replaceTab(t, next));
+          if (next === null) return;
+          opened(next);
+          setTabs((t) => replaceTab(t, next));
           return;
         }
         if (key === "b" && viewer.kind === "shot") {
@@ -753,7 +762,7 @@ export function ReviewWorkspace({
       window.removeEventListener("keydown", fromGuide, true);
       stop();
     };
-  }, [slots, workspace, changeChat, viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise, checkpoint, continuous, tour, returnToReading]);
+  }, [slots, workspace, changeChat, viewer, view, shown, items, position, nextOpen, go, approveNext, settled, page.kind, advance, setTabs, maximised, maximise, checkpoint, continuous, tour, returnToReading, opened]);
 
   const file = viewer?.kind === "diff" && viewer.item === null && viewer.thread === null ? viewer.path : null;
   function leaveGuide() {
@@ -962,7 +971,7 @@ export function ReviewWorkspace({
         : undefined} review={view} item={entry} now={now} act={act} tell={tell} refresh={refreshItem} showNotice={showNotice}
         dives={active ? dives : null} viewer={active ? viewer : null} onViewer={showView}
         continuous={!!continuous} active={active} decisionReady={active && decisionReady}
-        onAllDiffs={from => { rememberOpening(from); setTabs({ open: itemDiffs(entry), active: 0 }); }}
+        onAllDiffs={from => { rememberOpening(from); opened(itemDiffs(entry)[0] ?? null); setTabs({ open: itemDiffs(entry), active: 0 }); }}
         chainAsked={active && chainAsked?.item === entry.id ? chainAsked.n : null} onChainAsked={chainAskedDone}
         onChain={openChain} onItem={go} onShift={shift => move(entry.id, shift)} openFolds={prefs.folds} onFold={setFold}
         position={active ? position : items.findIndex(i => i.id === entry.id)} bar={active ? bar : null} needs={active ? needs : null} />
@@ -1035,6 +1044,15 @@ export function ReviewWorkspace({
     const stale = revision && (view?.git.kind !== "ok" || view.git.tipSha !== revision);
     showView(sourceLink(path, view?.files.some((file) => file.path === path) ? origin ?? null : null, stale ? undefined : line, revision), from);
     if (stale) showNotice({ title: "Showing the current file", detail: "The citation is from " + revision.slice(0, 8) + ". Check the original excerpt in " + context + "." });
+  }
+  /** Goes where another device was reading. Back returns to where the user was. */
+  function continueFrom(offer: Offer) {
+    if (!view) return;
+    rememberPassage();
+    const top = heldTop ?? scroller.current?.scrollTop;
+    focusPane(offer.place.kind === "file" ? "diff" : "review");
+    taken(offer, route.tabs);
+    onRoute((at) => continued(at, offer.place, view, top), true);
   }
   const parked = workspace && view && !viewer ? availableTabs(followItem(readTabs(memory.fields.parkedViewer), shown, !itemId), view, shown) : NO_TABS;
   const files: ViewerState[] = shown ? itemDiffs(shown) : !itemId && view?.files[0]
@@ -1165,6 +1183,8 @@ export function ReviewWorkspace({
             {tour && <ReturnToReading from={tour.from} items={items} onReturn={returnToReading}
               pending={updates.some(update => update.key === tour.key)}
               onNext={upcoming ? () => visitUpdate(upcoming.tour, upcoming.target) : undefined} />}
+            {/* A visit to an update has its own way back at the foot, so an offer waits until it ends. */}
+            {!tour && offer && <ContinueFrom offer={offer} items={items} onContinue={() => continueFrom(offer)} onDismiss={() => dismissOffer(offer)} />}
             {/* A page that scrolls holds the notice itself, clear of the verdict bar; any other state shows it here. */}
             {!scrolls && toast}
           </section>
@@ -1181,7 +1201,7 @@ export function ReviewWorkspace({
               onMaximise={deskOf("diff") === reviewDesk ? () => maximise(!maximised) : undefined}
               stacked={stacked}
               tabs={tabs}
-              onTabs={setTabs}
+              onTabs={next => { opened(shownTab(next)); setTabs(next); }}
               width={width}
               limits={deskOf("diff").wrap ? undefined : limits}
               onWidth={workspace ? width => deskOf("diff").panels.resize("diff", width) : (width) => { memory.patch({ viewerWidth: width }); setViewerWidth(width); }}
@@ -1287,6 +1307,7 @@ export function ReviewWorkspace({
         onItem={go}
         onFile={(path) => {
           const top = heldTop ?? scroller.current?.scrollTop;
+          opened({ kind: "diff", path, thread: null, item: null });
           onRoute((at) => ({
             ...visit(at, at.page, false, top, true),
             tabs: openTab(at.tabs, { kind: "diff", path, thread: null, item: null }),

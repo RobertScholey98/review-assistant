@@ -2,11 +2,16 @@ import { useLayoutEffect, type RefObject } from "react";
 
 export type Positions = RefObject<Map<string, [number, number]>>;
 
-/** Move only the code viewport. Sticky controls can wrap to several lines in a narrow pane. */
+/** How far down the code viewport a revealed row stands, which is also where reading is taken to be. Sticky controls can wrap to several lines in a narrow pane. */
+function readingOffset(body: HTMLElement) {
+  const controls = body.querySelector<HTMLElement>("[data-inspection-controls]");
+  return Math.max((controls?.offsetHeight ?? 0) + 8, body.clientHeight / 3);
+}
+
+/** Move only the code viewport. */
 export function reveal(body: HTMLElement, target: HTMLElement) {
   const top = target.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
-  const controls = body.querySelector<HTMLElement>("[data-inspection-controls]");
-  body.scrollTop = Math.max(0, top - Math.max((controls?.offsetHeight ?? 0) + 8, body.clientHeight / 3));
+  body.scrollTop = Math.max(0, top - readingOffset(body));
 }
 
 /** An explicit jump also returns to the start of a horizontally panned line. */
@@ -30,13 +35,33 @@ export function savePosition(positions: Positions, key: string, body: HTMLElemen
   if (anchor || body.scrollLeft || positions.current.has(windowKey)) save(windowKey, Math.max(body.scrollLeft, 0), anchor);
 }
 
-/** Start plain reading at the visible passage, even if the reader scrolled away from the active change. */
+/**
+ * The line being read, even if the reader scrolled away from the active change: the row that stands where `reveal`
+ * would put it, so revealing the answer moves nothing. A row that only touches that height from above is the one
+ * before it, to within the pixel a scroll offset rounds by. Nothing when the first such row is below the viewport.
+ */
 export function visibleLine(body: HTMLElement | null) {
   if (!body) return;
-  const top = body.getBoundingClientRect().top + body.clientHeight / 3;
+  const frame = body.getBoundingClientRect().top;
+  const at = frame + readingOffset(body);
   for (const row of body.querySelectorAll<HTMLElement>("[data-new]")) {
-    if (row.getBoundingClientRect().bottom >= top) return Number(row.dataset.new);
+    const box = row.getBoundingClientRect();
+    if (box.bottom > at + 1) return box.top < frame + body.clientHeight ? Number(row.dataset.new) : undefined;
   }
+}
+
+/** One file's saved places: its layout, the citation it last showed, and its scroll in each layout. */
+export type FilePlaces = readonly (readonly [string, [number, number]])[];
+
+/** What the panel remembers of a file, to put back with `restoreFile` after a visit elsewhere in it. */
+export function fileMemory(positions: Positions, path: string): FilePlaces {
+  // Every key that is about a file holds its path, as JSON or as it is.
+  const name = JSON.stringify(path).slice(1, -1);
+  return [...positions.current].filter(([key]) => key.includes(name));
+}
+
+export function restoreFile(positions: Positions, places: FilePlaces) {
+  for (const [key, value] of places) positions.current.set(key, value);
 }
 
 /** Remember the passage before changing Wrap. A citation or search hit takes
