@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import type { SessionControl, SessionRequest } from "../../core/bridge/session";
 import { answersFor, type Draft } from "./model";
+import { useUnsaved } from "../closing";
 import { ChoiceMark, DecisionHeading, decisionSurface } from "./Decision";
 
 const names: Record<SessionRequest["kind"], string> = {
@@ -27,6 +28,9 @@ export function Request({ actor, request, visible, disabled, control }: {
 }) {
   const description = useId();
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
+  // An answered request stays mounted, hidden, until the session is read again, and its answer was sent. One hidden
+  // while the session is being read or can't be read (`disabled`) comes back with its words, so those still count.
+  useUnsaved(request.answerable && (visible || disabled) && [...drafts.values()].some((d) => d.custom.trim() !== "" || d.choices.length > 0));
   if (!visible || !request.answerable) return null;
   const update = (id: string, draft: Draft) => setDrafts((old) => new Map(old).set(id, draft));
   const answers = answersFor(request.questions, drafts);

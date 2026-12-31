@@ -7,6 +7,7 @@ import { useSends } from "../feedback/chainActions";
 import { seenIn } from "../feedback/conversation";
 import type { Progress } from "./Changes";
 import { HistoryButton } from "../history/History";
+import { useUnsaved } from "../closing";
 
 const states: Record<string, string> = {
   pending: "Pending",
@@ -72,6 +73,7 @@ export function PartControls({
   const [chosen, choose] = useState(() => p.targets.flatMap((t) => (t.current ? [{ item: t.item, revision: t.current }] : [])));
   const [pieces, split] = useState(p.quote);
   const [why, reason] = useState("");
+  useUnsaved((mode === "resolve" && why.trim() !== "") || (mode === "split" && pieces !== p.quote));
   const sends = useSends(review.review.id);
   const draft = "follow " + p.key + " " + (atItem ?? "");
   const [words, write] = useState(() => sends.drafts.get(draft) ?? "");

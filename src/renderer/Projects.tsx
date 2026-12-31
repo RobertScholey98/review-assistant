@@ -13,6 +13,7 @@ import type { ReviewId, ReviewListing } from "../core/types";
 import type { Api } from "./api";
 import { displayModel } from "./planning/modelCatalog";
 import { useSetupSuggestion } from "./useSetupSuggestion";
+import { useUnsaved } from "./closing";
 
 function Editor({ api, project, back, saved }: {
   api: Api; project?: Project; back: () => void; saved: (project: Project) => void;
@@ -22,6 +23,9 @@ function Editor({ api, project, back, saved }: {
   const [setup, setSetup] = useState(project?.environment?.setup ?? "");
   const [command, setCommand] = useState(project?.environment?.command ?? "");
   const [previewUrl, setPreviewUrl] = useState(project?.environment?.previewUrl ?? "");
+  // A setup a model suggested counts like a typed one until it is saved: the user asked for it.
+  useUnsaved(path !== (project?.path ?? "") || access !== (project?.writerAccess ?? "auto") || setup !== (project?.environment?.setup ?? "")
+    || command !== (project?.environment?.command ?? "") || previewUrl !== (project?.environment?.previewUrl ?? ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [suggested, setSuggested] = useState<{ model: string; reason: string; before: { setup: string; command: string; previewUrl: string } }>();
