@@ -206,7 +206,9 @@ it("gives the same key to a write made again, and its own to each thing written"
   same(ui.act(id, { kind: "approve", item, expected: "a", advance: true }), ui.act(id, { kind: "approve", item, expected: "a" }));
   apart(ui.act(id, { kind: "approve", item, expected: "a" }), ui.act(id, { kind: "unapprove", item, expected: "a" }));
   apart(ui.act(id, { kind: "approve", item }), ui.act("r_example2" as ReviewId, { kind: "approve", item }));
-  same(ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "b", operation: "two" }));
+  // A batch is named by what waited to be sent, and an attempt at it isn't.
+  same(ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "two" }));
+  apart(ui.act(id, { kind: "send_round", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", batchToken: "b", operation: "two" }));
   same(ui.finish(id, { token: "a" }), ui.finish(id, { token: "b" }));
 
   // A part's key names the part, and what the user was comparing is only what they saw.
@@ -263,6 +265,20 @@ it("has a close ask about a write the server never answered, until the same writ
   expect((await api.act(id, { kind: "close_thread", thread: 1 as never })).ok).toBe(true);
   expect(await close()).toBe(false);
   expect((await api.act(id, { kind: "approve", item, expected: "b" })).ok).toBe(true);
+  expect(await close()).toBe(true);
+});
+
+it("has a close go on asking about a batch the server never answered when a different one is sent after it", async () => {
+  // The token is a digest of the requests that wait, and it is all in the message that tells one batch from another.
+  const batch = (...waiting: string[]) => ({ kind: "send_round", operation: crypto.randomUUID(), batchToken: waiting.join() }) as const;
+  let up = false;
+  const { api, close } = await open(() => (up ? { ok: true, data: null } : offline()));
+  await api.act(id, batch("Fix the lock."));
+  expect(await close()).toBe(false);
+  up = true;
+  await api.act(id, batch("Add a test."));
+  expect(await close()).toBe(false);
+  await api.act(id, batch("Fix the lock."));
   expect(await close()).toBe(true);
 });
 

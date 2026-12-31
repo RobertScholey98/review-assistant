@@ -78,8 +78,11 @@ export function followAddress(page: Address, start: (asked: Asked) => void): boo
   return token !== "";
 }
 
-/** What a request made again carries anew: what the user was looking at when they made it, and whether the page moves on after it. */
-const ANEW = new Set(["expected", "token", "batchToken", "comparison", "seen", "advance"]);
+/**
+ * What a request made again carries anew: what the user was looking at when they made it, and whether the page moves on
+ * after it. A batch's token stays, because it is all that says which requests were sent.
+ */
+const ANEW = new Set(["expected", "token", "comparison", "seen", "advance"]);
 
 /**
  * What a write asked for, by which a close tells the write that succeeded from the one that had no answer. It leaves out

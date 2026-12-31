@@ -38,6 +38,7 @@ import { AppSidebar } from "./Sidebar";
 import { Mark } from "./Mark";
 import { WindowBar } from "./TopBar";
 import { find, listen } from "./panes/windows";
+import { reviewOutcomes } from "./workspace/outcomes";
 
 /** Below 1280 px the sidebar starts narrower, so an item keeps room beside the panel. */
 const SIDEBAR_WIDE: PaneLimits = { fallback: 296, min: 220, max: 440 };
@@ -190,29 +191,19 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   }, [rawNotice]);
 
   const reviewId = nav.kind === "review" ? nav.id : null;
-  // Completion messages outlive a keyed workspace. Keep one per absent review,
-  // without keeping any callbacks bound to a retired page.
-  const pendingOutcomes = useRef(new Map<ReviewId, Notice>());
   // A failure that waits there is one the user hasn't seen, and it goes with the page.
-  useEffect(() => onDesktopClose(async () => [...pendingOutcomes.current.values()].every((n) => n.tone === "success" || n.tone === "info")), []);
+  const [outcomes] = useState(reviewOutcomes);
+  useEffect(() => onDesktopClose(async () => outcomes.seen()), [outcomes]);
   const activeReview = useRef<ReviewId | null>(null);
   useLayoutEffect(() => {
     activeReview.current = reviewId;
-    const waiting = reviewId ? pendingOutcomes.current.get(reviewId) : undefined;
-    if (reviewId && waiting) {
-      pendingOutcomes.current.delete(reviewId);
-      setNotice(waiting);
-    } else {
-      setNotice(current => current?.review && current.review !== reviewId ? null : current);
-    }
-  }, [reviewId]);
+    const waiting = reviewId ? outcomes.take(reviewId) : undefined;
+    setNotice(current => waiting ?? (current?.review && current.review !== reviewId ? null : current));
+  }, [reviewId, outcomes]);
   const workspaceNotice = useCallback((notice: Notice) => {
-    if (notice.review && notice.review !== activeReview.current) {
-      if (!notice.action) pendingOutcomes.current.set(notice.review, notice);
-      return;
-    }
+    if (notice.review && notice.review !== activeReview.current) return outcomes.keep(notice.review, notice);
     setNotice(notice);
-  }, []);
+  }, [outcomes]);
   const current = useRef<ReviewId | null>(null);
   current.current = reviewId;
   const loaded = useRef(false);
@@ -381,7 +372,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         const remaining = new Set(reviews.map((r) => r.id));
         for (const row of lastList.current) {
           if (remaining.has(row.id)) continue;
-          pendingOutcomes.current.delete(row.id);
+          outcomes.forget(row.id);
           store.forget(row.id);
           if (row.id === current.current) home();
         }
@@ -503,7 +494,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // A deleted review has no page left to show.
   const deleted = useCallback(
     (id: ReviewId) => {
-      pendingOutcomes.current.delete(id);
+      outcomes.forget(id);
       store.forget(id);
       setNav((at) => (at.kind === "review" && at.id === id ? { kind: "home" } : at));
       void refreshList();

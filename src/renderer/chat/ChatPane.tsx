@@ -20,6 +20,8 @@ import { useDictation } from "./useDictation";
 import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import type { Act } from "../api";
+import type { Notice } from "../notice";
+import { useRefusal } from "../workspace/outcomes";
 import type { ReviewMemory } from "../navigation/storage";
 import type { PaneLimits } from "../hooks/use-pane-width";
 import { PaneGrip } from "../panes/PaneGrip";
@@ -78,9 +80,10 @@ type Props = {
   comment: (item: ItemId, n: ChainN) => void;
   activity: () => void;
   act: Act;
+  showNotice: (notice: Notice) => void;
 };
 
-export function ChatPane({ handle, api, review, item, memory, width, limits, resize, open, show, hide, refresh, read, file, comment, activity, act }: Props) {
+export function ChatPane({ handle, api, review, item, memory, width, limits, resize, open, show, hide, refresh, read, file, comment, activity, act, showNotice }: Props) {
   const turns = review.chats?.find(chat => chat.item === item)?.turns ?? [];
   const last = turns.at(-1);
   const title = review.items.find(entry => entry.id === item)?.title;
@@ -96,6 +99,9 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
   const [editing, setEditing] = useState<Editing>();
   const [offer, setOffer] = useState<Editing>();
   const [failure, setFailure] = useState("");
+  // Another item can be opened, or the review left, while a message is on its way.
+  const refusal = useRefusal(id, showNotice);
+  const refuse = (why: string) => refusal("Couldn't send your message", why, () => setFailure(why));
   const draftField = "chatComment/" + JSON.stringify(item);
   const [pendingDraft, updateDraft] = useState(() => memory.fields[draftField] as PendingDraft | undefined);
   const draft = pendingDraft && last && pendingDraft.turn === last.n && !last.comment && owner ? pendingDraft : undefined;
@@ -227,7 +233,7 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
     atEnd.current = true;
     try {
       const result = await api.chat(id, action);
-      if (!result.ok) { setFailure(result.error.message); return; }
+      if (!result.ok) return refuse(result.error.message);
       if (action.kind === "send" || action.kind === "comment") {
         if (action.kind === "send") uploads.clear();
         if (action.kind === "send" || !draft || draft.fromCommand) replace([], 0);
@@ -238,7 +244,7 @@ export function ChatPane({ handle, api, review, item, memory, width, limits, res
       }
       refresh();
     } catch {
-      setFailure("Couldn’t confirm the message. Check the conversation before trying again.");
+      refuse("Couldn’t confirm the message. Check the conversation before trying again.");
     } finally { submitting.current = false; setPosting(false); }
   }
   const request = (target: ItemId, text: string) => {

@@ -418,7 +418,7 @@ describe("keeping the windows on a host", () => {
         return next === undefined ? forever : Promise.resolve(next);
       }),
       show: vi.fn(async (address: HostAttach) => void log.push(`show:${address.port}`)),
-      read: vi.fn(async (_address: HostAttach): Promise<boolean> => forever),
+      read: vi.fn(async (_address: HostAttach, _running: () => boolean): Promise<boolean> => forever),
       lost: vi.fn(() => void log.push("lost")),
       there: vi.fn(async (): Promise<boolean> => true),
       retry: vi.fn(async (message: string) => {
@@ -441,7 +441,7 @@ describe("keeping the windows on a host", () => {
     expect(o.read).toHaveBeenCalledTimes(1);
     await pass(1);
     const address = addressOf({ pid: 1, port: 4001, build: "new", busy: false });
-    expect(o.read.mock.calls).toEqual([[address], [address]]);
+    expect(o.read.mock.calls).toEqual([[address, expect.any(Function)], [address, expect.any(Function)]]);
     await pass(60_000);
     expect(log).toEqual(["attach", "show:4001", "lost", "show:4001"]);
     expect(o.running).toHaveBeenCalledWith(1);
@@ -480,7 +480,7 @@ describe("keeping the windows on a host", () => {
 
   it("sends nothing from the moment the events end until the same host answers, its token least of all", async () => {
     const { o, log } = desk([on(1), on(2)]);
-    // As a host that is closing: its port is free, and its process still there.
+    // As a host that is closing: it refuses every request, and its process is still there.
     o.read.mockResolvedValueOnce(true);
     o.there.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
     void keepHost(o);

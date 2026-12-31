@@ -1198,7 +1198,7 @@ export function ReviewWorkspace({
             read={() => { maximise(false); focusPane("review"); }}
             file={(path, line, revision) => citeSource(path, line, revision, itemId, "Chat")}
             refresh={() => { refreshItem(); refreshView(); }} activity={() => setStatus("activity")}
-            comment={openChain} act={act} />}</OwnerWindow>, slots.chat)}
+            comment={openChain} act={act} showNotice={showNotice} />}</OwnerWindow>, slots.chat)}
         {createPortal(<OwnerWindow value={drawn("browser")}>{workspace && view && canBrowse && <BrowserPane project={view.project.id} open={browserOpen} hosted={browserHosted} leaving={leavePages}
             parked={contextOf(deskOf("browser")) !== undefined} width={deskOf("browser").panels.browser}
             limits={deskOf("browser").wrap ? undefined : deskOf("browser").panels.limits.browser} resize={width => deskOf("browser").panels.resize("browser", width)}
@@ -1225,7 +1225,7 @@ export function ReviewWorkspace({
       }} />
       {writerSettings && view?.agentSetup && <WriterSettings key={reviewId} api={api} view={view} setup={view.agentSetup}
         close={() => setWriterSettings(false)} refresh={refreshView} />}
-      {view && verifying && <Verify api={api} review={view} checkoutCheck={checkoutCheck} initial={verifying} route={shown?.content.route}
+      {view && verifying && <Verify api={api} review={view} checkoutCheck={checkoutCheck} initial={verifying} route={shown?.content.route} showNotice={showNotice}
         onClose={() => setVerifying(null)} onRefresh={refreshView} onFinished={clearReceipt} onVisit={(b, fromTests = false) => {
           const inspect = (destination: ActivityTarget | "activity") => {
             setTestsReturn(fromTests ? "local" : null);

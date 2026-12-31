@@ -10,6 +10,7 @@ import type { LearnN } from "../../core/learning/types";
 import type { ChainN, ItemId, ReviewView } from "../../core/types";
 import type { Api } from "../api";
 import { HistoryButton } from "../history/History";
+import type { Notice } from "../notice";
 import type { Target } from "./model";
 import { FilteredList } from "./FileList";
 import { commentLabel, matchesRequest, requestOutcome, workSummary, workTitle } from "./work";
@@ -23,6 +24,8 @@ type Journal = EventPage & {
 export type Progress = {
   api?: Api;
   review: ReviewView;
+  /** The review's notices, for what is answered once the part of the page that asked has gone. */
+  showNotice?: (notice: Notice) => void;
   journal: Journal;
   refresh: () => void;
   learn?: (n: LearnN) => void;

@@ -12,6 +12,8 @@ export type Brand<T, B extends string> = T & { readonly [brand]: B };
 export type ReviewId = Brand<string, "ReviewId">;
 /** Desktop close request. The renderer can register local writes to finish before closing. */
 export const PREPARE_CLOSE = "review:prepare-close";
+/** The desktop is about to replace the page, which takes no more keys or clicks while `detail` is true. */
+export const STOP_INPUT = "review:stop-input";
 /** revdoc's own id for a repo, `p_` and 12 hex digits of the hash of its main `.git` path. */
 export type ProjectId = Brand<string, "ProjectId">;
 export type ThreadId = Brand<string, "ThreadId">;

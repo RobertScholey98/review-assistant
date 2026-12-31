@@ -1,5 +1,6 @@
 import type { Result, ReviewId } from "../../core/types";
 import type { Api } from "../api";
+import { wordsHanded } from "../closing";
 
 export type Fields = Record<string, unknown>;
 export type NavigationApi = {
@@ -70,6 +71,7 @@ export class ReviewMemory {
       this.#pending[name] = value;
       this.#lastEdit = stamp;
       this.#edited.set(name, stamp);
+      if (holdsWords(name)) wordsHanded();
     }
     if (!this.#timer && Object.keys(this.#pending).length) this.#timer = setTimeout(() => this.flush(), SAVE_MS);
   }

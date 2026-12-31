@@ -137,7 +137,7 @@ export async function keepHost(o: {
   attach: () => Promise<Outcome>;
   show: (address: HostAttach, running: () => boolean) => Promise<void>;
   /** Follows the host's events until they end. False when the stream never opened. */
-  read: (address: HostAttach) => Promise<boolean>;
+  read: (address: HostAttach, running: () => boolean) => Promise<boolean>;
   /** The host has gone, or may have. Nothing may be sent to its address until `show`, which can be for the same host. */
   lost: () => void;
   /** Whether this host, and not another, answers at its address. */
@@ -158,23 +158,24 @@ export async function keepHost(o: {
     }
     const { api: { pid }, address } = outcome.host;
     const began = Date.now();
-    await o.show(address, () => running(pid));
+    const present = () => running(pid);
+    await o.show(address, present);
     let closedSince: number | null = null;
     let there = true;
     // A dead process is lost at once, and is looked for before each read, so its old token is not offered to whatever
-    // takes the port. A live one that does not answer is busy, or still closing and holding host-lock.db, where starting
-    // another would fail. A closing one has let go of its port first, so from the moment the events end nothing is sent
-    // until the same host answers.
+    // takes the port. A live one that does not answer is busy or closing. A closing one keeps its port and host-lock.db
+    // until its process ends, so starting another would fail, and it refuses every request. So from the moment the events
+    // end nothing is sent until the same host answers.
     for (;;) {
       const opened = Date.now();
-      if (there && running(pid) && await o.read(address)) closedSince = null;
+      if (there && present() && await o.read(address, present)) closedSince = null;
       else closedSince ??= Date.now();
       o.lost();
-      if (!running(pid) || (closedSince !== null && Date.now() - closedSince >= GIVE_UP_MS)) break;
+      if (!present() || (closedSince !== null && Date.now() - closedSince >= GIVE_UP_MS)) break;
       // The pause comes before the look, so the events are followed again as soon as the page may send.
       await wait(Math.max(0, opened + REOPEN_MS - Date.now()));
       there = await o.there(outcome.host);
-      if (there) await o.show(address, () => running(pid));
+      if (there) await o.show(address, present);
     }
     brief = Date.now() - began < BRIEF_MS ? brief + 1 : 0;
     if (brief < BRIEF_LIVES) continue;

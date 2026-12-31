@@ -1,6 +1,6 @@
 import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from "electron";
 import type { HostAttach } from "../core/http/local";
-import { PREPARE_CLOSE } from "../core/types";
+import { PREPARE_CLOSE, STOP_INPUT } from "../core/types";
 
 /** How long a load that failed waits before it is tried again, and how often one put off by a close looks again. */
 const RETRY_MS = 1000;
@@ -10,6 +10,9 @@ const ABORTED = -3;
 const SAVE_MS = 3500;
 /** Long enough to copy the words out of a page that could not save them. */
 const KEEP_MS = 60_000;
+
+/** Tells the page, in a script it is sent, whether to take no more keys and clicks. */
+const stopInput = (stop: boolean) => `window.dispatchEvent(new CustomEvent(${JSON.stringify(STOP_INPUT)}, { detail: ${stop} }));`;
 
 const wait = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 
@@ -41,6 +44,8 @@ export type MainPage = {
   origin(): string;
   /** Puts the page on a host. `running` says whether that host's process is still there. */
   show(address: HostAttach, running: () => boolean): Promise<void>;
+  /** Shows a page of the desktop's own while there has been no host to load the app's from. It gives way to the first. */
+  say(html: string): void;
   /** The host has gone, or may have: load nothing from its address, and let nothing be sent there, until `show`. */
   hold(): void;
   /**
@@ -75,6 +80,8 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
   /** This document has taken a token once. It has a script, then, and can hold words the user has typed. */
   let taken = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** How often the page has been asked to save. */
+  let asks = 0;
 
   const take = (next: HostAttach, at: URL, running: () => boolean): void => {
     at.hash = "";
@@ -87,7 +94,12 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     clearTimeout(timer);
     if (held || address === null || contents.isDestroyed()) return;
     if (o.closing()) return void (timer = setTimeout(load, RETRY_MS));
-    void contents.loadURL(home).catch(() => {});
+    void contents.loadURL(home).catch(() => {
+      // A newer load goes on in place of one it aborted. With none, as when the answer held no page, the page that was
+      // given up is still on screen and takes no input, so its replacement is asked for again. Only this tells of it.
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (down && !contents.isDestroyed() && !contents.isLoadingMainFrame()) load(); }, RETRY_MS);
+    });
   };
   /**
    * Looks whether the page took its token, which it wipes from its address as it does. One that has never done so and
@@ -130,16 +142,29 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     timer = setTimeout(load, RETRY_MS);
   });
 
-  /** pagehide alone can be too late when the app quits or the page is replaced, so the page is asked and waited for.
-   * The only result accepted from it is a boolean. */
-  const save = async (): Promise<boolean> => {
+  /** Lets the page take input again because it stays, or stops it. An answer the page still owes can't change that. */
+  const input = async (takes: boolean): Promise<void> => {
+    if (down || contents.isDestroyed()) return;
+    await contents.executeJavaScript(`(() => { window.reviewAsked = null; ${stopInput(!takes)} })()`).catch(() => {});
+  };
+  /**
+   * pagehide alone can be too late when the app quits or the page is replaced, so the page is asked and waited for. The
+   * only result accepted from it is a boolean. With `last` the page takes no input from the moment it answers that all is
+   * saved, so nothing is typed into it before it goes. Any later ask gives the input back.
+   */
+  const save = async (last = false): Promise<boolean> => {
+    asks++;
     if (down || contents.isDestroyed() || contents.isCrashed() || read(contents.getURL())?.origin !== origin) return true;
     let limit: ReturnType<typeof setTimeout> | undefined;
     try {
       const saved = contents.executeJavaScript(`(async () => {
+        const asked = window.reviewAsked = {};
+        ${stopInput(false)}
         const writes = [];
         window.dispatchEvent(new CustomEvent(${JSON.stringify(PREPARE_CLOSE)}, { detail: writes }));
-        return (await Promise.all(writes)).every(result => result !== false);
+        const safe = (await Promise.all(writes)).every(result => result !== false);
+        if (${last} && safe && window.reviewAsked === asked) ${stopInput(true)}
+        return safe;
       })()`);
       const late = new Promise<boolean>(resolve => { limit = setTimeout(() => resolve(false), SAVE_MS); });
       return (await Promise.race([saved, late])) === true;
@@ -149,9 +174,35 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
       clearTimeout(limit);
     }
   };
-  /** Waits until the page may be replaced: it has saved, or the user gives up what it could not. */
-  const settled = async (): Promise<void> => {
-    while (!await save() && !await o.lose()) await wait(KEEP_MS);
+  /**
+   * Replaces the page with `go` once it may be: it has saved, or the user gives up what it could not. It takes no input
+   * from then on. A quit comes first: until the user stays nothing changes, and what the page or the user answered before
+   * then is out of date. Nothing is replaced for a host that has gone meanwhile.
+   */
+  const replace = async (running: () => boolean, go: () => void): Promise<void> => {
+    while (running()) {
+      if (o.closing()) {
+        await wait(RETRY_MS);
+        continue;
+      }
+      const ask = asks + 1;
+      const quit = () => o.closing() || asks !== ask;
+      const saved = await save(true);
+      if (quit()) continue;
+      if (!saved) {
+        void input(true);
+        if (!await o.lose()) {
+          await wait(KEEP_MS);
+          continue;
+        }
+        if (quit()) continue;
+        // Waited for, because keys that are on their way reach the page before a script does. A page that hangs isn't.
+        await Promise.race([input(false), wait(SAVE_MS)]);
+        if (quit()) continue;
+      }
+      if (running()) return go();
+    }
+    void input(true);
   };
 
   return {
@@ -172,16 +223,22 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
         if (built === next.build) return;
         // A page that has stopped answering is not waited for longer than its save would be.
         await Promise.race([given, wait(SAVE_MS)]);
-        await settled();
-        // A page that crashed meanwhile has loaded again by itself, from this build.
-        if (built !== next.build) load();
-        return;
+        return replace(running, () => {
+          // A page that crashed meanwhile has loaded again by itself, from this build.
+          if (built === next.build) return void input(true);
+          down = true;
+          load();
+        });
       }
       // Still against the origin the page is on, which stays the app's until its words are safe.
-      await settled();
-      take(next, at, running);
-      down = true;
-      load();
+      return replace(running, () => {
+        take(next, at, running);
+        down = true;
+        load();
+      });
+    },
+    say(html) {
+      if (address === null && !contents.isDestroyed()) void contents.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)).catch(() => {});
     },
     hold() {
       held = true;
@@ -191,6 +248,6 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
       const to = read(url)?.origin;
       return to !== undefined && (left.has(to) || (to === origin && (held || !there())));
     },
-    save,
+    save: () => save(),
   };
 }
