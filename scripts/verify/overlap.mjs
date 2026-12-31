@@ -156,6 +156,8 @@ try {
   await shot("keyboard", "After advancing, Undo identifies the previous item and the single credited change");
   await click("[data-toast-action]");
   await wait('[data-item-page="stalled-jobs"] h1');
+  // Both items are on one page, so the heading was there before the click and says nothing of the undo.
+  await eventually(async () => (await approvals())[0] === "none");
   check("Undo returns to the item and withdraws only its new coverage",
     [await approvals(), (await coverage(target)).selection], [["none", "none"], []]);
   await page.locator("[data-guide-pinned]").click({ modifiers: ["Shift"] });

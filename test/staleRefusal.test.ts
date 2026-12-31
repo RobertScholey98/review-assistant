@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { failureLines } from "../src/cli/lines";
 import { decisionToken } from "../src/core/coverage";
 import type { Comparison } from "../src/core/decisions/ranges";
+import { QUIET_POLLS } from "../src/core/machines";
 import { ReviewReadings } from "../src/core/review/readings";
 import { itemToken, missingExpected, stale, whatMoved } from "../src/core/sync/stale";
-import type { CommitResult, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
+import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
+import { dbFile } from "../src/server/appData";
 import { git } from "./helpers";
-import { type Ctx, CONSTANTS, PR, RENAME, act, agent, good, itemJson, itemView, manifest, refused, rows, seeded, setup, ui, view } from "./httpHarness";
+import { type Ctx, CONSTANTS, PR, RENAME, TestGit, act, agent, bad, good, itemJson, itemView, manifest, refresh, refused, rows, seeded, setup, ui, view } from "./httpHarness";
 
 const ITEM = "app-constants" as ItemId;
 const PATH = "src/app.ts";
@@ -266,6 +270,113 @@ describe("an approval refused because something moved says what moved", () => {
   });
 });
 
+describe("a reopening and a quick undo look again just before they are stored", () => {
+  const KINDS = [["a reopening", false], ["a quick undo", true]] as const;
+  /** Everything a reopening or an undo would write to. */
+  const stored = (ctx: Ctx) => [decisions(ctx), rows(ctx, "SELECT * FROM verdict")];
+
+  /** An item approved a moment ago, and its reopening or quick undo with the token the approval gave. */
+  async function approved(undo: boolean, reader?: TestGit) {
+    const ctx = await setup(reader), id = await seeded(ctx);
+    const { expected } = (await act(ctx, id, { kind: "approve", item: ITEM, advance: true })).justApproved!;
+    const reopen = (token: string | null = expected, restore = undo) => post(ctx, id, { kind: "unapprove", item: ITEM, expected: token, ...(restore && { restore }) });
+    return { ctx, id, reopen, read: listed(await view(ctx, id)), before: stored(ctx) };
+  }
+
+  const CONVERSATION = `
+    INSERT INTO chain(review_id, n, item_id, created_at) SELECT review_id, 1, id, '2026-01-01T00:00:00.000Z' FROM item WHERE id = '${ITEM}';
+    INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, created_at) SELECT review_id, n, 1, 'user', 'comment', 'Is twenty right?', created_at FROM chain;`;
+  const DECISION = `
+    INSERT INTO review_decision(review_id, scope, subject, record_json)
+      SELECT review_id, scope, subject, record_json FROM review_decision WHERE scope = 'item' AND subject = '${ITEM}';`;
+  /** A write from outside the service, since a review's own writes wait their turn. */
+  function writeOutside(ctx: Ctx, sql: string): void {
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.exec(sql);
+    } finally {
+      db.close();
+    }
+  }
+
+  /** Something else writes to the review once, just before the service looks a second time. Answers what was stored straight after it. */
+  function writeAtSecondLook(ctx: Ctx, sql: string): () => unknown {
+    const still = ReviewReadings.prototype.stillCurrent;
+    let after: unknown;
+    vi.spyOn(ReviewReadings.prototype, "stillCurrent").mockImplementationOnce(function (this: ReviewReadings, ...args) {
+      writeOutside(ctx, sql);
+      after = stored(ctx);
+      return still.apply(this, args);
+    });
+    return () => after;
+  }
+
+  it.each(KINDS)("refuses %s when a commit lands while the comparison is read", async (_, undo) => {
+    const reader = new TestGit();
+    const { ctx, id, reopen, read, before } = await approved(undo, reader);
+    // Git resolves the branch first and reads its changes after, so a commit made in between is in neither.
+    const changes = reader.changes.bind(reader);
+    let landed = false;
+    reader.changes = (...args) => {
+      if (!landed) commitCode(ctx);
+      landed = true;
+      return changes(...args);
+    };
+    const refusal = await staleOf(reopen());
+    expect(landed).toBe(true);
+    const now = listed(await view(ctx, id));
+    expect(refusal).toEqual({ code: "stale", reason: "code_changed", revision: 1, token: now.decisionToken, message: SAYS.code_changed + " Nothing was changed." });
+    expect(refusal.token).not.toBe(read.decisionToken);
+    expect(now.approval).toEqual({ ...read.approval, state: "stale" });
+    expect(stored(ctx)).toEqual(before);
+    // The undo was offered for the code as it was approved. The item as it is now can still be reopened.
+    expect(await refused(ctx, id, { kind: "unapprove", item: ITEM, expected: refusal.token, restore: true }))
+      .toMatchObject({ status: 409, code: "invalid_action", message: expect.stringContaining("The quick undo is no longer available.") });
+    expect(stored(ctx)).toEqual(before);
+    expect(listed(await good(reopen(refusal.token, false))).approval.state).toBe("none");
+  });
+
+  it.each(KINDS)("gives %s that the code moved under the token of the item as it is once that code was read", async (_, undo) => {
+    const { ctx, id, reopen } = await approved(undo);
+    moveAtSecondLook(ctx);
+    // Reading new code can reopen a request on the item. Here a conversation begins on it, and a decision is made, while
+    // the code is read again.
+    const live = ReviewReadings.prototype.liveOf;
+    let reads = 0;
+    const reading = vi.spyOn(ReviewReadings.prototype, "liveOf").mockImplementation(async function (this: ReviewReadings, ...args) {
+      const read = await live.apply(this, args);
+      if (++reads === 2) writeOutside(ctx, CONVERSATION + DECISION);
+      return read;
+    });
+    const refusal = await staleOf(reopen());
+    reading.mockRestore();
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(refusal).toMatchObject({ reason: "code_changed", token: listed(await view(ctx, id)).decisionToken });
+  });
+
+  const MOVES: readonly (readonly [StaleReason, number, string, string])[] = [
+    ["item_rewritten", 2, "the item is rewritten", `
+      INSERT INTO item_revision(review_id, item_id, n, hash, content_json, described_rev, thread_n, note, created_at)
+        SELECT review_id, item_id, n + 1, hash, content_json, described_rev, thread_n, note, created_at FROM item_revision WHERE item_id = '${ITEM}';
+      UPDATE item SET revision = revision + 1 WHERE id = '${ITEM}';`],
+    ["decided_elsewhere", 1, "a decision on the item is made", DECISION],
+    ["check_needed", 1, "a conversation on the item begins", CONVERSATION],
+  ];
+  describe.each(KINDS)("%s", (_, undo) => {
+    it.each(MOVES)("is refused as %s, with revision %i, when %s between its two looks", async (reason, revision, _what, sql) => {
+      const { ctx, id, reopen, read } = await approved(undo);
+      const after = writeAtSecondLook(ctx, sql);
+      const refusal = await staleOf(reopen());
+      const now = listed(await view(ctx, id));
+      expect(refusal).toEqual({ code: "stale", reason, revision, token: now.decisionToken, message: SAYS[reason] + " Nothing was changed." });
+      expect(refusal.token).not.toBe(read.decisionToken);
+      // Nothing was stored after the other write.
+      expect(after()).toBeDefined();
+      expect(stored(ctx)).toEqual(after());
+    });
+  });
+});
+
 describe("a file approval refused because something moved says what moved", () => {
   it("names the code when the file changed or left the comparison", async () => {
     const ctx = await setup(), id = await seeded(ctx);
@@ -315,6 +426,9 @@ describe("a file approval refused because something moved says what moved", () =
     expect(await good(mark(ctx, id, { fingerprint: refusal.token, previous: [0], value: "all" }))).toMatchObject({ value: "all" });
   });
 });
+
+/** What a conversation that needs the code is answered while git can't be read. */
+const UNREADABLE = { status: 409, code: "git_unavailable", message: "Couldn't read the current code, so this conversation stays open. Refresh the comparison and try again." };
 
 /** The code of a refusal that is answered 409. */
 async function bad409(pending: Promise<{ status: number; result: Result<unknown> }>): Promise<string> {
@@ -381,6 +495,26 @@ describe("other decisions refused because the code moved say so", () => {
     expect(await staleOf(post(ctx, id, { kind: "approve_chain", chain: chain.n, expected: now.itemChains[0]!.expected }))).toMatchObject({ reason: "code_changed", token: null });
   });
 
+  it("withdraws a request that was never sent, whatever the code is now", async () => {
+    const { ctx, id, v } = await requested();
+    const chain = v.itemChains[0]!;
+    commitCode(ctx);
+    await good(post(ctx, id, { kind: "withdraw_chain", chain: chain.n, expected: chain.expected }));
+    expect(rows(ctx, "SELECT state FROM request_part")).toEqual([{ state: "withdrawn" }]);
+  });
+
+  it("refuses to resolve a request while git can't be read, however it was read", async () => {
+    const { ctx, id, v } = await requested();
+    const chain = v.itemChains[0]!;
+    const resolve = (expected: ChainExpectation | undefined) => bad(post(ctx, id, { kind: "approve_chain", chain: chain.n, expected }));
+    rmSync(ctx.repo.root, { recursive: true, force: true });
+    expect(await resolve(chain.expected)).toEqual(UNREADABLE);
+    const gone = (await view(ctx, id)).itemChains[0]!;
+    expect(gone.expected?.comparison).not.toBe(chain.expected?.comparison);
+    expect(await resolve(gone.expected)).toEqual(UNREADABLE);
+    expect(rows(ctx, "SELECT state FROM request_part")).toEqual([{ state: "open" }]);
+  });
+
   it("refuses a direct decision that was already made or undone, and one the branch moved under", async () => {
     const ctx = await setup(), id = await seeded(ctx);
     for (const file of (await view(ctx, id)).files)
@@ -410,5 +544,97 @@ describe("other decisions refused because the code moved say so", () => {
     moveAtSecondLook(ctx);
     expect(await staleOf(post(ctx, id, decide(undone.expected)))).toMatchObject({ reason: "code_changed", revision: null, token: null });
     expect(direct()).toHaveLength(0);
+  });
+});
+
+describe("a question is resolved against the code its answer was read on", () => {
+  const ON_ITEM: ChainAnchor = { kind: "item", item: ITEM };
+  const ON_REVIEW: ChainAnchor = { kind: "review" };
+
+  /** A private question that has its answer and is not resolved yet. */
+  async function answered(about: ChainAnchor = ON_ITEM, reader?: TestGit) {
+    const ctx = await setup(reader), id = await seeded(ctx);
+    const { chain } = await good(ui<{ chain: ChainN }>(ctx, "POST", `/v1/ui/reviews/${id}/conversation`, { access: "read-only", about, text: "What does b do?" }));
+    await ctx.server.service.idle();
+    ctx.bridge.finish(ctx.bridge.started.at(-1)!.thread, false, "b is 20.");
+    for (let n = 0; n <= QUIET_POLLS; n += 1) {
+      await ctx.server.service.pollAsks();
+      await ctx.server.service.idle();
+    }
+    /** The conversation as the window shows it now, and whether it is stored as resolved. */
+    const shown = async () => {
+      const v = await view(ctx, id);
+      const { state, expected, ask } = [...v.chains, ...v.itemChains].find((c) => c.n === chain)!;
+      return { state, ask: ask?.status.kind, expected: expected!, basis: v.requestBasis, resolved: rows(ctx, "SELECT approved_at FROM chain")[0]!.approved_at !== null };
+    };
+    const resolve = (expected: Partial<ChainExpectation>) => post(ctx, id, { kind: "approve_chain", chain, expected });
+    const read = await shown();
+    expect(read).toMatchObject({ state: "waiting", ask: "answered", resolved: false, expected: { comparison: read.basis } });
+    return { ctx, id, shown, resolve, read };
+  }
+
+  it.each([["an item", ON_ITEM], ["the whole review", ON_REVIEW]] as const)("refuses to resolve a question about %s that was answered before the code changed, and resolves it on the current code", async (_, about) => {
+    const { ctx, shown, resolve, read } = await answered(about);
+    commitCode(ctx);
+    const refusal = await staleOf(resolve(read.expected));
+    const now = await shown();
+    expect(refusal).toEqual({ code: "stale", reason: "code_changed", revision: null, token: now.basis, message: SAYS.code_changed + " Nothing was changed." });
+    expect(refusal.token).not.toBe(read.basis);
+    expect(now).toEqual({ ...read, basis: now.basis, expected: { ...read.expected, comparison: now.basis } });
+    await good(resolve(now.expected));
+    expect(await shown()).toMatchObject({ state: "approved", resolved: true });
+  });
+
+  it("refuses to resolve a question when the branch moves at the last look", async () => {
+    const { ctx, shown, resolve, read } = await answered();
+    moveAtSecondLook(ctx);
+    expect(await staleOf(resolve(read.expected))).toMatchObject({ reason: "code_changed", revision: null, token: null });
+    const now = await shown();
+    expect([now.state, now.resolved]).toEqual(["waiting", false]);
+    await good(resolve(now.expected));
+    expect((await shown()).resolved).toBe(true);
+  });
+
+  it("resolves a question that was read while git can't be read, and refuses one that was read before", async () => {
+    const { ctx, shown, resolve, read } = await answered();
+    rmSync(ctx.repo.root, { recursive: true, force: true });
+    expect(await bad(resolve(read.expected))).toEqual(UNREADABLE);
+    const gone = await shown();
+    expect([gone.state, gone.resolved]).toEqual(["waiting", false]);
+    expect(gone.expected.comparison).not.toBe(read.expected.comparison);
+    await good(resolve(gone.expected));
+    expect((await shown()).resolved).toBe(true);
+  });
+
+  it("refuses to resolve a question that was read while git couldn't be read, when the code comes back in the meantime", async () => {
+    const reader = new TestGit();
+    const { ctx, id, shown, resolve } = await answered(ON_ITEM, reader);
+    const base = ctx.repo.sha("main");
+    git(ctx.repo.root, "branch", "-D", "main");
+    expect((await refresh(ctx, id)).git.kind).toBe("unavailable");
+    const gone = await shown();
+    // The base is missing when git first looks for it. It comes back, with a new commit on the tip, before that read ends.
+    const resolveRef = reader.resolve.bind(reader);
+    let back = false;
+    reader.resolve = async (repo, ref) => {
+      const sha = await resolveRef(repo, ref);
+      if (ref === "main" && sha === null && !back) {
+        back = true;
+        git(ctx.repo.root, "branch", "main", base);
+        commitCode(ctx);
+      }
+      return sha;
+    };
+    const refusal = await staleOf(resolve(gone.expected));
+    expect(back).toBe(true);
+    const now = await shown();
+    expect(refusal).toMatchObject({ reason: "code_changed", token: now.basis });
+    expect([now.state, now.resolved]).toEqual(["waiting", false]);
+  });
+
+  it("refuses to resolve a question when the comparison it was read on is not named", async () => {
+    const { shown, resolve, read } = await answered();
+    expect(await bad(resolve({ ...read.expected, comparison: undefined }))).toMatchObject({ status: 409, code: "invalid_action" });
+    expect(await shown()).toEqual(read);
   });
 });

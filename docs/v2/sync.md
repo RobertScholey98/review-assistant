@@ -243,14 +243,18 @@ When more than one thing moved, the reason is the first in that order.
 | --- | --- |
 | `approve` and `unapprove` whose `expected` is not the current token | The first part of the token that differs. |
 | `approve` whose `confirmed` is not the current check token | `check_needed`. |
-| `approve` when something moved while its evidence was read | `item_rewritten`, `code_changed` or `decided_elsewhere`, the first that the second look finds. |
+| `approve` when something moved while its evidence was read, and `unapprove` when something moved while the comparison was | The first of `item_rewritten`, `code_changed`, `decided_elsewhere` and `check_needed` that the second look finds. A quick undo is an `unapprove`. |
 | A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is not the one the user saw. |
-| The actions `part` and `approve_chain` | `code_changed` when the comparison they name is not the current one. |
+| The actions `part` and `approve_chain` | `code_changed` when the comparison they name is not the current one. `approve_chain` is held to it for a question as for a request, on an item or on the whole review. One that accepts a fix is held to the fix token instead. |
 | The action `treatment` | `code_changed` when the comparison moved, `decided_elsewhere` when the decision is already made or already undone. |
+
+`withdraw_chain` is not held to the comparison. It takes back words that were never sent, which says nothing about the code.
+
+When git can't be read at first, `approve_chain` answers `git_unavailable`. A conversation with no open request is still resolved when it was read in that same state, so a question can be closed after its repository is gone.
 
 An approval's refusal carries `check` whenever the item has something to check now, because an item whose code moved usually gains something. A reopening's carries none.
 
-These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, and a `treatment` whose token differs with nothing else to go on.
+These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, an `approve_chain` whose `expected` names no comparison, a fix that changed, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, and a `treatment` whose token differs with nothing else to go on.
 
 ### How the host tells what moved
 
@@ -377,13 +381,13 @@ Each row of `review_decision` says what the user had on screen, in columns of it
 
 `comparison` in the row's JSON is the comparison a decision is bound to. For an approval and a file decision it is the same as the columns. For the reopening of an item, the JSON keeps the comparison, the revision and the files of the approval that was withdrawn, and the columns say what the user saw when they reopened it.
 
-**Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen. It does so too when it brings back an approval that came with an imported guide, because that approval has no row. The newest row then says withdrawn while the item shows as approved.
+**Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen. It does so too when it brings back an approval that came with an imported guide, because that approval has no row. The newest row then says withdrawn while the item shows as approved. Such an approval is treated as the imported one it was: a revision that changes the item's claim or evidence clears it, and one that changes only its title or place leaves it, though the item asks for a check while its words are behind the code. An approval with no decision holds for the words the item had when it was given. So one that an earlier version left on a rewritten item reads as stale.
 
 **Marks on files.** A mark names the file's version by its fingerprint and says nothing of the comparison. When another file changed between reading and marking, the columns hold the newer comparison, in which this file is the same.
 
 **Selections.** A file decision holds the file's whole selection after it, blocks from earlier decisions included.
 
-**Imported approvals.** An approval that came with an imported guide has no decision row. Reopening it now stores one, with the comparison on screen in both places.
+**Imported approvals.** An approval that came with an imported guide has no decision row. Reopening it now stores one, with the comparison on screen in both places, also when an undo had put the approval back.
 
 Rows from before this change have these columns empty, and so has an undo that puts such a row back, apart from `restores` and its origin. `client` and `operation` are also empty when the caller sent no origin.
 
@@ -420,7 +424,7 @@ A fingerprint doesn't cover how Git draws the patch, which follows the `context`
 | `npx vitest run test/staleRefusal.test.ts test/finishedToken.test.ts` | Each reason over HTTP, with nothing decided and the current revision and token in the answer, and the digest a finished review rests on. |
 | `npx vitest run test/renderer/operationIds.test.ts test/renderer/reviewMarks.test.ts test/renderer/readingPlace.test.ts` | The page's operation IDs, its reload of marks, and the place it writes and offers. |
 | `npx vitest run test/pins.test.ts test/pinFailures.test.ts` | Pins in real temporary repositories: publish and decide, then rebase, expire the reflog and run `git gc --prune=now`. The same in a linked worktree. Each failure, and each removal. |
-| `npx vitest run test/decisionRecords.test.ts test/readFingerprints.test.ts` | What each kind of decision's row says was read, the client and operation of a decision that came over HTTP, and the fingerprints and commits of `diff` and `source`. |
+| `npx vitest run test/decisionRecords.test.ts test/readFingerprints.test.ts` | What each kind of decision's row says was read, which approvals outlast a new revision of the item, the client and operation of a decision that came over HTTP, and the fingerprints and commits of `diff` and `source`. |
 | `npx vitest run test/migration.test.ts test/storage.test.ts test/hostOlderApp.test.ts` | The upgrade to version 22 with its saved copy, and the refusal an app from before the host gives the upgraded database. |
 | `npm run verify:overlap`, `npm run verify:migration` | From the page: an approval that is out of date is refused as stale with its reason. A repository's own refs are as they were after reviews ran in it, with the pins left out of the comparison. |
 
@@ -453,7 +457,5 @@ The crash test for an approval between its effect and its answer depends on how 
 
 **Older faults found on the way, and left**
 
-- **A quick undo over an imported approval.** After it, later changed claims keep that approval. The guard near `publication.ts:513` tests for any decision where it should test for a current approval.
-- **A reopening makes no last check that the comparison is still current.** An approval does.
 - **`Viewer` caches a thread's diff by how many commits it is ahead**, not by its head commit.
 - **`progress/Revisit.tsx` finds the selected note by object identity.**

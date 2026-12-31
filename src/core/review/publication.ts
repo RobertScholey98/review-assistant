@@ -507,10 +507,12 @@ export class ReviewPublication {
         if (copy.guide !== null) this.#ctx.store.records.set(id, "settings", "guide", copy.guide);
         for (const item of copy.items) {
           if (!created.includes(item.id) && !changed.includes(item.id)) continue;
-          // Imported and legacy verdicts can predate decision history. Never
+          // A verdict whose item's latest decision is no approval has no
+          // stored scope for the listing to check. It came with an import,
+          // predates decision history or was put back by an undo. Never
           // transfer one to new claims just because the blobs still match.
           const prior=byId.get(item.id);
-          if(prior && !this.#ctx.store.decisions.item(id,item.id) && scopeChange(approvedScope(prior.content),item.content))
+          if(prior && !this.#ctx.store.decisions.item(id,item.id)?.approved && scopeChange(approvedScope(prior.content),item.content))
             this.#ctx.store.clearVerdict(id,item.id);
           this.#ctx.store.writeRevision({
             review: id,
