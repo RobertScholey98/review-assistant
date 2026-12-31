@@ -12,19 +12,18 @@
 // the same steps against a packaged app. It prints VERIFIED, or exits non-zero with what failed.
 import { strict as assert } from "node:assert";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { _electron as electron } from "playwright";
-import { removeQuietly, root, sleep } from "../lib/harness.mjs";
+import { delimiter, join } from "node:path";
+import { root, sleep } from "../lib/harness.mjs";
+import { launchRun } from "../lib/launch.mjs";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 
 const shots = process.env.REVIEW_SHOTS ?? join(root, ".scratch/project-setup/shots");
 mkdirSync(shots, { recursive: true });
-const temp = mkdtempSync(join(tmpdir(), "verify-ports-"));
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(T3CODE_|REVIEW_|GIT_|ELECTRON_|CLAUDE|CODEX_|OPENAI_|ANTHROPIC_)/.test(k)));
-Object.assign(env, { HOME: temp, PATH: temp + ":" + env.PATH, REVIEW_HOME: join(temp, "home"), REVIEW_RUNTIME: "private" });
+// The app starts the host with its own environment, so the provider stubs on PATH reach the server there too.
+const run = launchRun("verify-ports-", { env: ({ dir }) => ({ HOME: dir, PATH: dir + delimiter + process.env.PATH }) });
+const { dir: temp, env } = run;
 const fixture = join(root, "scripts/verify/ports-fixture.mjs");
 const ITEM = "zero-threshold";
 const ROUTE = "/settings/alerts?team=fleet#totals";
@@ -39,10 +38,9 @@ async function usualPort() {
   throw new Error("no run of free ports");
 }
 
-const packaged = process.env.REVIEW_PACKAGED;
 let step = "starting";
 const say = (name) => { step = name; console.log("· " + name); };
-let app, child, page, other;
+let app, page, other;
 try {
   for (const bin of ["codex", "claude"]) writeFileSync(join(temp, bin), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const seeded = execFileSync(process.execPath, [join(root, "scripts/seed-reading.mjs")], { env: { ...env, REVIEW_SEED_ROUTES: JSON.stringify({ [ITEM]: ROUTE }) }, encoding: "utf8" });
@@ -55,9 +53,10 @@ try {
   const releasePort = () => new Promise((done) => { other.once("exit", done); other.kill(); });
   await holdPort();
 
-  app = await electron.launch({ ...(packaged ? { executablePath: packaged } : { args: [root] }), env, colorScheme: null, timeout: 30000 });
-  child = app.process();
+  app = await run.app({ colorScheme: null, timeout: 30000 });
   page = await app.firstWindow();
+  // The window's address is the host's, which the app has only once it has found a host or started one.
+  await page.waitForURL(/^http:/, { timeout: 30000 });
   page.setDefaultTimeout(10000);
   const issues = [];
   page.on("pageerror", (e) => issues.push(e.message));
@@ -240,8 +239,7 @@ try {
   if (page) await capturePrivate(page, { path: join(shots, "fail.png"), scale: "css" }).catch(() => {});
   throw error;
 } finally {
-  await Promise.race([app?.close().catch(() => {}), sleep(8000)]);
-  if (child && child.exitCode === null) child.kill("SIGKILL");
   other?.kill();
-  removeQuietly(temp);
+  // A copy the review started runs in the host, which outlives the window. Stopping the host ends it.
+  await run.finish();
 }

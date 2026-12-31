@@ -1,6 +1,6 @@
 # Trying revdoc v2 on a Mac
 
-revdoc runs its own review service and writer sessions by default. Leave T3 Code closed. The desktop and CLI share `~/Library/Application Support/review-assistant-v2` unless you set `REVIEW_HOME` or open a revision-specific build.
+revdoc runs its own review service and writer sessions by default. Leave T3 Code closed. The service runs in a background process, the host, which keeps running after you quit the app. The [README](../../README.md#the-review-command) says how to see and stop it. The desktop and CLI share `~/Library/Application Support/review-assistant-v2` unless you set `REVIEW_HOME` or open a revision-specific build.
 
 ## Upgrading from v1
 
@@ -62,9 +62,9 @@ In **Settings → Agents**, choose **Auto**, **Codex** or **Claude** for new rev
 
 **Model guidance** accepts plain text, including bullet lists. For example, “Use Opus 5.5 High for most code, Astra 6.3 High for UI work and Fable for complex or interconnected changes.” Choose **Save guidance** to apply it across reviews. Only the orchestrator receives this text, and only when choosing between multiple allowed pairs. Preferences cannot enable other models, reasoning levels or permissions. Clear the text and save to remove it.
 
-The orchestrator groups related requests and orders the assignments. Writers start automatically in that order, one at a time per checkout. Conflicting requests wait for a decision in **Writer details** while independent work continues. If the plan fails, the app restarts during planning or the batch changes, check **Requests** and retry. **Add guidance** lets you draft and edit additional instructions before sending.
+The orchestrator groups related requests and orders the assignments. Writers start automatically in that order, one at a time per checkout. Conflicting requests wait for a decision in **Writer details** while independent work continues. If the plan fails, the host restarts during planning or the batch changes, check **Requests** and retry. **Add guidance** lets you draft and edit additional instructions before sending.
 
-New local reviews of your own changes default to **Auto** unless you’ve saved a different project preference. Choose **Ask first** before starting a writer in an unfamiliar checkout. Peer reviews always ask. Without a saved model or a provider list, the presets are Codex Astra 6.3 and Claude Opus 5.5. The launch defaults are `REVIEW_PROVIDER=codex` or `REVIEW_PROVIDER=claudeAgent`, with optional `REVIEW_MODEL` and `REVIEW_EFFORT`. Restart the app to change its environment. There is no spending cap. To change an existing review’s writer, open **Writer details → Change agent**. If a model is unavailable, repair the choice before retrying. Check the comparison first. Changing the model does not restart a completed assignment.
+New local reviews of your own changes default to **Auto** unless you’ve saved a different project preference. Choose **Ask first** before starting a writer in an unfamiliar checkout. Peer reviews always ask. Without a saved model or a provider list, the presets are Codex Astra 6.3 and Claude Opus 5.5. The launch defaults are `REVIEW_PROVIDER=codex` or `REVIEW_PROVIDER=claudeAgent`, with optional `REVIEW_MODEL` and `REVIEW_EFFORT`. The host reads them when it starts. To change them, run `review host stop`, then start the app from the new environment. There is no spending cap. To change an existing review’s writer, open **Writer details → Change agent**. If a model is unavailable, repair the choice before retrying. Check the comparison first. Changing the model does not restart a completed assignment.
 
 Changing the provider, model or effort starts a new read-only session the next time you ask a follow-up. The selected provider receives earlier messages in that conversation. Saving settings alone starts no turn. Click a provider name on an answer to inspect the original session in **Writer details**. Older answers may lack a session link.
 
@@ -101,7 +101,7 @@ Use **Edit** in the source pane for a local change. Review the proposed patch an
 - **Writer details** shows the provider, model, access, recent messages, runs and requests. Grant one command, deny it, answer a clarification or interrupt the selected run. Closing Writer details leaves the work running. Reopen a session to see which actions were confirmed. A saved outcome can remain visible while its provider is offline. Check the live state before repeating an action.
 - **Projects → select a repository → Edit → New review writers** sets the default for local reviews of your own work across that repository’s worktrees. You can override it in **New review**. Changing the project preference leaves existing reviews alone. A `review handoff` still asks unless you explicitly save **Full access** for the project.
 - **Auto** allows commands, file reads and edits while the writer generates the review. Commands can run local code and some providers classify other tools as commands. Only use Auto for a checkout you trust. Questions and separate permission grants still wait for you. Review decisions and later fix requests stay separate.
-- During generation, open **Writer settings** beside the model or **Writer details**. **Allow for this run** handles a waiting command and future tool prompts for that run. **Switch to Ask first** stops further automatic approvals. An action already sent can still run. Neither change restarts the writer. The app must be running to process prompts. Auto pauses if delivery is uncertain. Check **Responses** before trying again.
+- During generation, open **Writer settings** beside the model or **Writer details**. **Allow for this run** handles a waiting command and future tool prompts for that run. **Switch to Ask first** stops further automatic approvals. An action already sent can still run. Neither change restarts the writer. The host processes the prompts, with or without a window open. Auto pauses if delivery is uncertain. Check **Responses** before trying again.
 - **Ask first** can prompt for tool access. Check the command, working directory and reason. **Approve once** records your decision for that command. Codex may still need permission to write. Verify the result in **Writer details** and the resulting commit in file history.
 - **Full access** permits writes without those prompts. This provider setting stays fixed once the writer starts. Provider configuration, user hooks and repository scripts can run local code. The private runtime has separate session data. Installed clients may still use your credentials, settings and history. Use a trusted checkout. See the [runtime limits](../../runtime/UPSTREAM.md).
 - Unrelated edits and untracked files need no acknowledgement. The writer checks the checkout before editing. revdoc flags changes to existing tracked edits and commits that include protected files. Staged changes, overlapping edits and another writer’s unfinished work can still pause a request.
@@ -185,7 +185,7 @@ Each review remembers the order of its panes, which window each is in, and where
 - The main window always keeps one open pane. You can't hide that pane or move it away. If it closes another way, such as when you close its last file, a pane comes back from another window, Review first. So at most three other windows can be open.
 - A Browser page is loaded again when its pane changes window, and when you hide and show a Browser pane that had a window to itself. Its tabs, addresses, back and forward history and the text in its forms come back. Anything a page held only in memory doesn't, and text you typed in the last second or so may not. A page that keeps several megabytes in its history gets back only the nearest part of it. A page that came from a submitted form loads its address without sending the form again. Moving the pane within its window leaves its pages running.
 - Pane windows hide while you are on the **Messages** page or a chapter's checkpoint. They close when you go Home or open another review. Either way they come back with the review.
-- Reloading the main window closes the pane windows, and they open again with the review. Closing the main window quits the app.
+- Reloading the main window closes the pane windows, and they open again with the review. Closing the main window quits the app and leaves the host running, with its writers and tests.
 - The app can't tell when another app covers one of its windows. Letting go there still drops the pane in the window underneath.
 - **Maximise panel** in the Diff shows only while Diff and Review are in the same window.
 - In a plain browser you can reorder the panes, but not give them windows.
@@ -274,6 +274,8 @@ npm ci
 npm start
 ```
 
+`npm start` opens the app, which attaches to the profile's host or starts one. `node bin/review.mjs host start` starts the host with no window. Every build writes `dist/build-id`. When the app opens on a build other than the running host's, it stops that host and starts its own. To replace the host without opening the app, run `node bin/review.mjs host stop`. The next command starts a new one.
+
 For an isolated, unpacked build use `REVIEW_PREVIEW_ID=hc-$(git rev-parse --short=12 HEAD) npm run package:private` on a clean checkout. The package includes the runtime and its native dependencies. Running without the ID produces the original developer preview in `release/preview` using the general `review-assistant-v2` profile.
 
 ### Offline checks
@@ -300,14 +302,15 @@ After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary prof
 | `npm run verify:panes` | Reordering the panes within the main window, by dragging and from the grip's menu: where a pane lands, what each pane keeps, widths and dividers, **F6**, a narrow window and the order after a reload |
 | `npm run verify:pane-windows` | Panes in windows of their own, moved from the menu: what they keep, the windows staying in step, shortcuts, menus and dialogs in each, what a page is refused there, and closing, hiding, reloading and quitting |
 | `npm run verify:pane-drags` | Panes dragged between windows and out to new ones: where they land, the label outside the windows, a Browser page's history and form text, refusals, and every way a drag can end |
+| `npm run verify:host` | The background host: one host for two launches, a writer that keeps working through a closed window, a newer desktop replacing an older host, a refused and a forced stop, and the idle exit |
 | `npm run verify:private`, `npm run verify:handoff`, `npm run verify:writer-recovery` | Private service lifecycle, linked checkout handoff and recovery from a missing model |
 | `npm run verify:model-settings` | Settings picker fit and keyboard focus, provider reasoning levels, restart and changed availability, using scripted catalogues |
 | `npm run verify:providers`, `npm run verify:provider-window` | Installed clients with local model fixtures, grants, denials, interruption after commit, a queued writer and local reply recovery |
 | `npm run verify:package:mac` | Handoff from the packaged CLI, both local provider fixtures and the writer reply in Writer details. Set the same `REVIEW_PREVIEW_ID` used for packaging |
 | `npm run verify:workspace`, `npm run verify:inspection` | Walk through the v2 workspace and inspect changes offline |
 
-Run `npm run build` after source edits and rebuild the runtime after runtime edits. The scripts above use disposable data and simulated providers. Separately authorised live runs are needed to assess model behaviour.
+Run `npm run build` after source edits and rebuild the runtime after runtime edits. The scripts above use disposable data and simulated providers. A script that starts the app or the host stops its host when it ends, even when it fails. Separately authorised live runs are needed to assess model behaviour.
 
 ## Return to the regular app
 
-Quit the revision-specific preview and open the regular app with `REVIEW_HOME` unset. It will reopen the stable v2 profile. Older builds may reject newer databases. Keep each older preview on its own profile. V2 refuses to open a v1 profile and leaves its reviews in place.
+Quit the revision-specific preview and open the regular app with `REVIEW_HOME` unset. It will reopen the stable v2 profile. The preview's host keeps running on its own profile until it has had nothing to do for ten minutes. Older builds may reject newer databases. Keep each older preview on its own profile. V2 refuses to open a v1 profile and leaves its reviews in place.

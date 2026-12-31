@@ -9,17 +9,14 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { _electron as electron } from "playwright";
-import { commit, git, initRepo, removeQuietly, root, sleep, tempDir, write } from "../lib/harness.mjs";
+import { delimiter, join } from "node:path";
+import { commit, git, initRepo, root, sleep, write } from "../lib/harness.mjs";
+import { launchRun } from "../lib/launch.mjs";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 import { startMockModel } from "./provider-fixture/model.ts";
 
 const shots = process.env.REVIEW_SHOTS ?? join(root, ".scratch/project-setup/shots");
 mkdirSync(shots, { recursive: true });
-const temp = tempDir("verify-project-setup-");
-const bin = join(temp, "bin");
-const started = join(temp, "started");
 
 // What the model says next. Holding an answer back keeps the run at work for as long as a step needs.
 let say = { text: "", gate: Promise.resolve() };
@@ -38,20 +35,23 @@ const answer = (value) => {
   return resolve;
 };
 
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(T3CODE_|REVIEW_|GIT_|ELECTRON_|CLAUDE|CODEX_|OPENAI_|ANTHROPIC_)/.test(k)));
-Object.assign(env, {
-  HOME: temp, PATH: bin + ":" + env.PATH, REVIEW_HOME: join(temp, "home"), REVIEW_RUNTIME: "private",
-  REVIEW_PROVIDER: "codex", REVIEW_MODEL: "gpt-6.1-terra", ...mock.proxy, CODEX_HOME: join(temp, ".codex"), OPENAI_BASE_URL: mock.origin + "/v1",
-});
+// The app starts the host with its own environment, so the stubs on PATH and the mock model's address reach the server
+// and the runtime there too.
+const run = launchRun("verify-project-setup-", { env: ({ dir }) => ({
+  HOME: dir, PATH: join(dir, "bin") + delimiter + process.env.PATH,
+  REVIEW_PROVIDER: "codex", REVIEW_MODEL: "gpt-6.1-terra", ...mock.proxy, CODEX_HOME: join(dir, ".codex"), OPENAI_BASE_URL: mock.origin + "/v1",
+}) });
+const { dir: temp, env } = run;
+const bin = join(temp, "bin");
+const started = join(temp, "started");
 write(temp, ".codex/config.toml", `model_provider = "mock"\n[model_providers.mock]\nname = "mock"\nwire_api = "responses"\nbase_url = "${mock.origin}/v1"\n`);
 
 const WEB = { setup: "npm install", command: 'npm run dev -- --port "$PORT"', previewUrl: "/", reason: "The dev script runs Vite, which ignores PORT, so the command passes the port as a flag." };
 const OWN = { setup: "", command: "npm run mine", previewUrl: "/mine" };
 
-const packaged = process.env.REVIEW_PACKAGED;
 let step = "starting";
 const now = (name) => { step = name; console.log("· " + name); };
-let app, child, page;
+let app, page;
 try {
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -65,9 +65,10 @@ try {
   write(repo, "src/main.js", "document.body.textContent = 'Shop';\n");
   commit(repo, "A small shop");
 
-  app = await electron.launch({ ...(packaged ? { executablePath: packaged } : { args: [root] }), env, colorScheme: null, timeout: 30000 });
-  child = app.process();
+  app = await run.app({ colorScheme: null, timeout: 30000 });
   page = await app.firstWindow();
+  // The window's address is the host's, which the app has only once it has found a host or started one.
+  await page.waitForURL(/^http:/, { timeout: 30000 });
   page.setDefaultTimeout(10000);
   const issues = [];
   page.on("pageerror", (e) => issues.push(e.message));
@@ -224,8 +225,7 @@ const parent = process.ppid; setInterval(() => { if (process.ppid !== parent) pr
   if (page) await capturePrivate(page, { path: join(shots, "suggest-fail.png"), scale: "css" }).catch(() => {});
   throw error;
 } finally {
-  await Promise.race([app?.close().catch(() => {}), sleep(8000)]);
-  if (child && child.exitCode === null) child.kill("SIGKILL");
+  // A setup the model is still reading for, or an application left running, lives in the host and goes with it.
+  await run.finish();
   mock.close();
-  removeQuietly(temp);
 }

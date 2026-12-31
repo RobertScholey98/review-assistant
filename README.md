@@ -46,7 +46,7 @@ Every page in the pane is treated as hostile. It has no Node, no preload and no 
 
 ## Start a review
 
-Use **New review** in the app, or run `review handoff --title "My changes" --base main --tip my-branch` from the checkout. The app starts an independent writer. An outside agent can use the [start-review skill](skills/start-review/SKILL.md) to hand over context. The writer uses the [bundled instructions](skills/use-review/SKILL.md) and CLI for this installation.
+Use **New review** in the app, or run `review handoff --title "My changes" --base main --tip my-branch` from the checkout. revdoc starts an independent writer, and the command opens the app when no window is open. An outside agent can use the [start-review skill](skills/start-review/SKILL.md) to hand over context. The writer uses the [bundled instructions](skills/use-review/SKILL.md) and CLI for this installation.
 
 Ask questions about a selection in **Learn**, leave feedback in the review and check sessions in **Work**. Open **Activity** to see recent notifications. You can close the calling tool after a successful handoff.
 
@@ -83,6 +83,7 @@ npm run verify:browser  # the Browser pane in the Electron app (scripts/verify/b
 npm run verify:panes  # the review's panes reordered in the main window of the Electron app, by dragging and from the grip's menu: where a pane lands, what it keeps, widths and dividers, F6, a narrow window and the order after a reload
 npm run verify:pane-windows  # panes in windows of their own, moved from the menu: what they keep, the windows staying in step, shortcuts, menus and dialogs in each, what a page is refused there, and closing, hiding, reloading and quitting
 npm run verify:pane-drags  # panes dragged between windows and out to new ones: where they land, the label outside the windows, a Browser page's history and form text, refusals, and every way a drag can end
+npm run verify:host  # the background host (scripts/verify/host.mjs): one host for two launches, a writer that keeps working through a closed window, a newer desktop replacing an older host, a refused and a forced stop, and the idle exit
 npm run lint:skill   # the skill against the CLI, the validator, the issue codes and the voice rules
 npm run lint:design  # renderer classes stay on the closed scales and colour tokens
 npm run dist         # builds, then packages this platform's installer into release/
@@ -90,7 +91,7 @@ npm run dist         # builds, then packages this platform's installer into rele
 
 Run `npm run typecheck`, `npm test`, `npm run lint:skill`, `npm run lint:design` and `npm run verify:v2` before committing. The offline v2 checks use the app’s own writer protocol with simulated providers.
 
-The desktop, CLI and headless server share `review-assistant-v2` under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS or `$XDG_CONFIG_HOME` (default `~/.config`) on Linux. Set `REVIEW_HOME` for a separate profile. Existing v1 data and revision-specific preview profiles stay separate.
+The desktop, the CLI and the [host](#the-review-command) share `review-assistant-v2` under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS or `$XDG_CONFIG_HOME` (default `~/.config`) on Linux. Set `REVIEW_HOME` for a separate profile, which gets a host of its own. Existing v1 data and revision-specific preview profiles stay separate.
 
 ## Release
 
@@ -98,11 +99,13 @@ In the Actions tab, open **Release**, choose **Run workflow** on `master`, and p
 
 The workflow tests on Windows, then builds a Windows installer and a macOS disk image and zip. Each runner packages the private runtime for its own CPU. The workflow publishes the installers and update feeds under the selected version tag. It leaves the checkout version unchanged in Git.
 
-Automatic updates are off in v2. Install a new build manually to update.
+Automatic updates are off in v2. Install a new build manually to update. When you open the new build, it stops the [host](#the-review-command) that the old build left running and starts its own. If a writer, generation or test run is still active, it asks whether to wait or restart now.
 
 ## The `review` command
 
-`npm link` puts `review` on PATH. Use `review --help` to list commands. A handoff starts the app if necessary. The writer uses the bundled CLI to read context, pull a working copy, commit items and reply to comments.
+`npm link` puts `review` on PATH. Use `review --help` to list commands. The writer uses the bundled CLI to read context, pull a working copy, commit items and reply to comments.
+
+The review server runs in a background process, the host. Every command starts the host when none is running, and opens no window. `review handoff` and `review new` also open the app when no window is open. Closing or quitting the app leaves reviews, writers and tests running in the host. `review host status` shows the host, and `review host stop` stops it. The host refuses to stop while a writer, generation or test run is active, unless you add `--force`. It exits by itself after ten minutes with nothing to do. The [architecture guide](docs/v2/architecture.md#host) has the details.
 
 A thread the app starts also carries the command's own path in its first message, so an agent without `review` on PATH can still run it.
 

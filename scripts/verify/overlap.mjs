@@ -4,25 +4,21 @@ import { join } from "node:path";
 import { mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import { chromium } from "playwright";
 import {
-  runEnv,
   git,
   write,
   readJson,
   initRepo,
   commit,
-  tempDir,
-  removeQuietly,
-  startHeadless,
   uiClient,
   cliJson,
 } from "../lib/harness.mjs";
+import { launchRun } from "../lib/launch.mjs";
 import { capturePrivate } from "../lib/privateCapture.mjs";
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
-const tmp = tempDir("review-overlap-");
-const home = join(tmp, "home");
-mkdirSync(home);
-const env = runEnv(home, { REVIEW_MODEL: "gpt-6.1-terra", REVIEW_EFFORT: "low" });
+const run = launchRun("review-overlap-", { env: { REVIEW_MODEL: "gpt-6.1-terra", REVIEW_EFFORT: "low" } });
+const tmp = run.dir;
+const env = run.env;
 const checks = [],
   files = [],
   errors = [];
@@ -86,7 +82,7 @@ try {
   write(repo, "icon.bin", Buffer.from([0, 1, 22, 255, 0, 3]));
   write(repo, "check.sh", "echo today\n");
   commit(repo, "Retry stalled jobs sooner");
-  app = await startHeadless(env);
+  app = await run.host();
   const client = uiClient(app);
   const call = (...args) => {
     const { result } = cliJson(env, args, { cwd: repo });
@@ -389,6 +385,6 @@ try {
       ) + "\n",
     );
   await browser?.close();
-  await app?.stop();
-  removeQuietly(tmp);
+  // The host outlives this script unless it is stopped, and it keeps the temporary home locked.
+  await run.finish();
 }

@@ -22,6 +22,7 @@
     "verify:v2": "npm run build && node scripts/verify/speech.mjs && npm run test:v2 && npm run verify:v1-upgrade && npm run verify:writer-recovery && npm run verify:orchestration && npm run verify:migration && npm run verify:restore && npm run verify:inspection && npm run verify:workspace",
     "verify:package:mac": "node runtime/scripts/smoke.mjs --review --desktop",
     "verify:handoff": "node runtime/scripts/smoke.mjs --review",
+    "verify:host": "node scripts/verify/host.mjs",
     "verify:private": "esbuild scripts/verify/private-runtime.ts --platform=node --bundle --format=esm --outfile=dist/verify-private.mjs && node dist/verify-private.mjs",
     "verify:overlap": "node scripts/verify/overlap.mjs",
     "verify:migration": "node scripts/verify/migration.mjs",

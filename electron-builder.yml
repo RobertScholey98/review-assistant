@@ -6,6 +6,9 @@ artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 directories:
   output: release
 # Agents run the CLI as `node <install>/resources/app/bin/review.mjs`, and node can't read inside an asar archive.
+# The host is `dist/server/host.js`, run by the app's own executable with ELECTRON_RUN_AS_NODE=1, as the private runtime
+# already is. That needs the RunAsNode fuse, which is on unless a build turns it off, so set no `electronFuses` here
+# that disables it.
 asar: false
 afterPack: ./scripts/after-pack.mjs
 icon: assets/icon.png
@@ -19,6 +22,8 @@ files:
   - dist/electron/**
   - dist/renderer/**
   - dist/server/**
+  # The build these files came from. The desktop compares it with the running host's and replaces an older host.
+  - dist/build-id
   - skills/**
 # The update feed, which electron-updater reads as resources/app-update.yml. The build still runs with --publish never:
 # this only makes electron-builder write latest.yml and latest-mac.yml beside the installers, and the release workflow
