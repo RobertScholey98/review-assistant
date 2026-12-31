@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { delimiter, dirname, join, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { reviewHome } from "../src/server/appData";
 import { desktopLaunch, hostLaunch, type LaunchFrom } from "../src/server/hostClient";
@@ -100,6 +100,39 @@ describe("the command that runs the host", () => {
     const launch = hostLaunch(home, env, fromNode(root));
     expect(launch.command).toBe(NODE);
     expect(launch.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+  });
+
+  // The three the desktop names: where the host finds programs, whose user it runs as, and how long it idles before it exits.
+  const CALLERS_OWN = { PATH: [join("first", "bin"), join("second", "bin")].join(delimiter), HOME: join("somewhere", "home"), REVIEW_HOST_IDLE_MS: "45000" };
+  const callersOwn = (launch: { readonly env: NodeJS.ProcessEnv }): unknown => ({ PATH: launch.env.PATH, HOME: launch.env.HOME, REVIEW_HOST_IDLE_MS: launch.env.REVIEW_HOST_IDLE_MS });
+
+  it("hands the host the caller's PATH, HOME and REVIEW_HOST_IDLE_MS unchanged, and all else it was given, when Node runs it in a checkout", () => {
+    const root = checkout();
+    const { home, env } = homeAndEnv(CALLERS_OWN);
+
+    const launch = hostLaunch(home, env, fromNode(root));
+    expect(callersOwn(launch)).toEqual(CALLERS_OWN);
+    expect(launch.env).toEqual(env);
+  });
+
+  it("hands the host the caller's PATH, HOME and REVIEW_HOST_IDLE_MS unchanged, and adds only what makes Electron run as Node, when Electron is the caller", () => {
+    const root = checkout();
+    const { home, env } = homeAndEnv(CALLERS_OWN);
+
+    const launch = hostLaunch(home, env, fromElectron(root));
+    expect(callersOwn(launch)).toEqual(CALLERS_OWN);
+    expect(launch.env).toEqual({ ...env, ELECTRON_RUN_AS_NODE: "1" });
+  });
+
+  it.skipIf(noInstaller)("hands the host the caller's PATH, HOME and REVIEW_HOST_IDLE_MS unchanged from the installed app, whatever runs the caller", () => {
+    const { root } = installedApp();
+    const { home, env } = homeAndEnv(CALLERS_OWN);
+
+    for (const from of [fromNode(root), fromElectron(root)]) {
+      const launch = hostLaunch(home, env, from);
+      expect(callersOwn(launch)).toEqual(CALLERS_OWN);
+      expect(launch.env).toEqual({ ...env, ELECTRON_RUN_AS_NODE: "1" });
+    }
   });
 
   it("throws an error that says to build when the host's entry is missing", () => {
