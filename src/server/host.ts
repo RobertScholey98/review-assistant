@@ -63,9 +63,9 @@ process.on("SIGHUP", stop);
 
 try {
   const server = await started;
-  // scripts/lib/harness.mjs reads the address and its token from this line. The launchers send stdout nowhere, so
-  // the token never reaches disk. A host that is already stopping isn't running at any address.
-  if (!stopped.signal.aborted) process.stdout.write(`revdoc is running at ${server.url}\n`);
+  // For a developer who runs the host by hand. The address carries the UI token, which must never reach disk, and what
+  // isn't a terminal may be a log. A host that is already stopping isn't running at any address.
+  if (process.stdout.isTTY && !stopped.signal.aborted) process.stdout.write(`revdoc is running at ${server.url}\n`);
 } catch (error) {
   // The start gave up because it was asked to stop, which is what the stop wanted.
   if (stopped.signal.aborted && error === stopped.signal.reason) process.exit(0);

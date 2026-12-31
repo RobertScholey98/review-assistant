@@ -78,7 +78,7 @@ export const stillRunning = (host: Host): true => {
   return true;
 };
 
-/** The address a host prints once it is up. */
+/** The address an older server prints once it is up. This checkout's host prints its own only to a terminal. */
 export async function printed(host: Host): Promise<{ readonly port: number; readonly uiToken: string }> {
   await until(() => stillRunning(host) && host.stdout.includes("\n"), "the host to print its address", START_MS);
   const line = /^revdoc is running at http:\/\/127\.0\.0\.1:(\d+)\/#ui=(\S+)\n$/.exec(host.stdout);

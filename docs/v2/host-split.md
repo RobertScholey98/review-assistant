@@ -20,7 +20,7 @@ Out of scope here: start at login, installers stopping the host, keeping the mac
 
 `src/server/headless.ts` is replaced by `host.ts`. `startServer` in `src/server/index.ts` stays the one place a server is built, and tests keep calling it directly.
 
-The host is started with Node in a checkout, and with the app's own executable and `ELECTRON_RUN_AS_NODE=1` in an installed app or when the desktop starts it. It is spawned detached with no window, with `ELECTRON_RUN_AS_NODE` and `T3CODE_THREAD_ID` handled as `launch()` in `src/cli/main.ts` handles them today. Its stdout is never written to disk, because it could carry a token.
+The host is started with Node in a checkout, and with the app's own executable and `ELECTRON_RUN_AS_NODE=1` in an installed app or when the desktop starts it. It is spawned detached with no window, with `ELECTRON_RUN_AS_NODE` and `T3CODE_THREAD_ID` handled as `launch()` in `src/cli/main.ts` handles them today. It prints its address only to a terminal, because the address carries the UI token and any other stdout could be a log.
 
 ## Single instance
 

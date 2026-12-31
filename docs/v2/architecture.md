@@ -46,7 +46,7 @@ The review server runs in its own background process, the host. One host serves 
 
 `startServer` in `src/server/index.ts` is the one place a server is built. The host calls it, and tests call it directly.
 
-In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. Nothing writes its stdout to disk, because the output could carry a token.
+In a checkout, Node runs the host. In an installed app, or when the desktop starts the host, the app's own executable runs it with `ELECTRON_RUN_AS_NODE=1`, so no second runtime ships. The host starts detached, with no window. It prints its address only to a terminal, because the address carries the UI token and any other stdout could be a log.
 
 ### Single instance
 

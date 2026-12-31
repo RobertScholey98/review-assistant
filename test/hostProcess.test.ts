@@ -9,7 +9,7 @@ import { HOST_LOCK_FILE } from "../src/core/hostLockFile";
 import { local } from "../src/core/http/local";
 import { apiFile, checkReviewHome, readApi, writeApi, type ApiInfo } from "../src/server/appData";
 import { disposeTemps, makeReviewedRepo, tempDir, until } from "./helpers";
-import { buildHost, ended, endHosts, found, healthOf, named, printed, signed, START_MS, startHost, stillRunning } from "./hostHarness";
+import { buildHost, ended, endHosts, found, healthOf, named, signed, START_MS, startHost, stillRunning } from "./hostHarness";
 
 // Twice in a row, because the ID rightly changes when the sources do.
 const builds: string[] = [];
@@ -41,22 +41,26 @@ it("writes the same build ID for a second build of the same sources", () => {
   expect(builds[1]).toBe(builds[0]);
 });
 
-it("says where it is in api.json, on /health and on stdout", async () => {
+it("says where it is in api.json and on /health, and prints nothing where there is no terminal", async () => {
   const home = tempDir("review-host-");
   const host = startHost(home);
-  const { port, uiToken } = await printed(host);
+  const api = await found(host);
+  expect(api).toMatchObject({ host: true, pid: host.child.pid, build: expect.stringMatching(/^[0-9a-f]{16}$/) });
+  expect(await healthOf(api.port)).toMatchObject({ ok: true, data: { pid: host.child.pid, build: api.build } });
 
-  const api = readApi(home);
-  expect(api).toMatchObject({ host: true, pid: host.child.pid, port, build: expect.stringMatching(/^[0-9a-f]{16}$/) });
-  expect(await healthOf(port)).toMatchObject({ ok: true, data: { pid: host.child.pid, build: api?.build } });
-  expect(filesHolding(home, uiToken)).toEqual([]);
+  // Whatever started the host may keep its output, and its address carries the UI token. All of it has come once the
+  // process has ended.
+  expect(await signed(home, api.port, local.shutdown(named(api)))).toEqual({ ok: true, data: { stopping: true } });
+  expect(await ended(host)).toBe(0);
+  expect(host.stdout).toBe("");
+  expect(host.stderr).toBe("");
 });
 
 it("refuses a second host on the same home and leaves the first as it was", async () => {
   const home = tempDir("review-host-");
   const first = startHost(home);
-  const { port } = await printed(first);
-  const api = readApi(home);
+  const api = await found(first);
+  const { port } = api;
 
   const second = startHost(home);
   expect(await ended(second)).toBe(1);
@@ -73,7 +77,7 @@ it("leaves one host running when two start at the same moment on a new home, and
   await until(() => pair.some((host) => host.exit !== undefined), "one of the two to give up", START_MS);
   const loser = pair.find((host) => host.exit !== undefined)!;
   const winner = pair.find((host) => host !== loser)!;
-  const { port } = await printed(winner);
+  const { port } = await found(winner);
 
   expect(loser.exit).toBe(1);
   expect(loser.stderr).toBe(`revdoc is already running for this home (process ${winner.child.pid}, port ${port}).\n`);
@@ -89,14 +93,14 @@ it("leaves one host running when two start at the same moment on a new home, and
 it("stops when a signed request asks it to, and the next host takes the same port", async () => {
   const home = tempDir("review-host-");
   const first = startHost(home);
-  const { port } = await printed(first);
+  const api = await found(first);
+  const { port } = api;
 
-  expect(await signed(home, port, local.shutdown(named(await found(first))))).toEqual({ ok: true, data: { stopping: true } });
+  expect(await signed(home, port, local.shutdown(named(api)))).toEqual({ ok: true, data: { stopping: true } });
   expect(await ended(first)).toBe(0);
 
   const second = startHost(home);
-  expect((await printed(second)).port).toBe(port);
-  expect(readApi(home)).toMatchObject({ host: true, pid: second.child.pid, port });
+  expect(await found(second)).toMatchObject({ host: true, pid: second.child.pid, port });
 }, 60_000);
 
 // A caller reads `api.json`, asks `/health` and then sends its stop. The host it read about can end in between and the
@@ -128,7 +132,7 @@ it("refuses a forced stop meant for the host that had its port before, and goes 
 
 it.skipIf(process.platform === "win32")("closes and exits 0 on SIGTERM", async () => {
   const host = startHost(tempDir("review-host-"));
-  await printed(host);
+  await found(host);
   host.child.kill("SIGTERM");
   expect(await ended(host)).toBe(0);
 });
@@ -200,22 +204,22 @@ it.skipIf(process.platform === "win32")("hands nothing it starts the variable th
 it("starts on a home whose last host was killed", async () => {
   const home = tempDir("review-host-");
   const killed = startHost(home);
-  await printed(killed);
+  await found(killed);
   killed.child.kill("SIGKILL");
   await ended(killed);
   // Nothing closed, so the file still names the host that is gone.
   expect(readApi(home)).toMatchObject({ pid: killed.child.pid });
 
   const next = startHost(home);
-  const { port } = await printed(next);
-  expect(readApi(home)).toMatchObject({ host: true, pid: next.child.pid, port });
-  expect(await healthOf(port)).toMatchObject({ ok: true, data: { pid: next.child.pid } });
+  expect(await found(next)).toMatchObject({ host: true, pid: next.child.pid });
 }, 60_000);
 
 it("exits 0 by itself once it has been idle for REVIEW_HOST_IDLE_MS", async () => {
-  const host = startHost(tempDir("review-host-"), { env: { REVIEW_HOST_IDLE_MS: "300" } });
-  await printed(host);
+  const home = tempDir("review-host-");
+  const host = startHost(home, { env: { REVIEW_HOST_IDLE_MS: "300" } });
+  // It isn't asked anything, since each question would start its wait again. The file shows that it had come up.
   expect(await ended(host)).toBe(0);
+  expect(readApi(home)).toMatchObject({ pid: host.child.pid });
 });
 
 it("keeps the UI token off disk when it is started as the CLI starts it", async () => {
