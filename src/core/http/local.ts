@@ -11,14 +11,15 @@ export type HostAttach = {
 
 export type HostShutdown = { readonly stopping: true };
 
-const { emptyPost, post } = routesFor("local");
+const { post } = routesFor("local");
 
 /**
  * Routes for programs on this machine that can read the home's `authoring.key`. Each call carries a local signature
  * over its path and body in `x-review-grant`, and no bearer token.
  */
 export const local = {
-  attach: emptyPost<HostAttach>()("/attach"),
+  /** Takes an empty object, so the signature always covers a body. */
+  attach: post<HostAttach, Record<string, never>>()("/attach"),
   /** Refused while a writer, generation or test run is active, unless `force` is set. */
   shutdown: post<HostShutdown, { force?: boolean }>()("/shutdown"),
 };

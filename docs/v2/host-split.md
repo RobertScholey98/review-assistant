@@ -43,11 +43,11 @@ The host tries the port it last used, kept in the home, and takes a free one whe
 
 ## Local routes
 
-Declared in `src/core/http/local.ts` under `/v1/local`. Both need the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and body. Neither takes a bearer token.
+Declared in `src/core/http/local.ts` under `/v1/local`. Both need the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body. Attach sends an empty object, because the signature cannot cover a missing body. Neither takes a bearer token.
 
 | Route | Body | Answers |
 | --- | --- | --- |
-| `POST /v1/local/attach` | none | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
+| `POST /v1/local/attach` | `{}` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
 | `POST /v1/local/shutdown` | `{ force?: boolean }` | `{ stopping: true }`, then the host closes and exits. Refused with `invalid_action` while a writer, generation or test run is active, unless `force` is set. |
 
 Every attach answers the same UI token for the life of the host.
