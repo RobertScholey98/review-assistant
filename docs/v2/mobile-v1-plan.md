@@ -99,6 +99,7 @@ Milestone 3 built this section. [sync.md](sync.md) describes it as the code has 
 
 - The table of operations is `client_operation`, keyed by client, so the desktop uses it as well as a device.
 - An epoch is one run of the host and is never stored. Every restart of the host makes each client read everything once.
+- The stale refusal has a fifth reason, `read_again`, for a token from before an update. There is also a failure code `applied`, for a write that was made when the review could not be read after it.
 - A reading position's time says when the place last changed, not that someone is still there. The rule in [Notifications](#notifications) that skips a push for a recent position needs a signal of its own.
 
 - **Missing events.** Read marks and notes are saved without an event (`src/core/review/workspace.ts`); only parking and file decisions tell other clients. The desktop also loads marks once per open review (`src/renderer/readingState.tsx`). Emit on every mark and reload marks on each review event.
