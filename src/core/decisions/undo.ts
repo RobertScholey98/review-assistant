@@ -1,6 +1,7 @@
 import type { Store } from "../store";
+import type { Origin } from "../sync/client";
 import type { ChainN, ReviewId } from "../types";
-import type { FileDecision, ItemDecision, ReviewedRevision } from "./history";
+import type { FileDecision, ItemDecision, Read } from "./history";
 
 /**
  * The shortcut advances to another item. Its brief Undo restores the whole
@@ -8,11 +9,13 @@ import type { FileDecision, ItemDecision, ReviewedRevision } from "./history";
  * "Reopen item" deliberately leaves those independent decisions alone.
  * Keep only the last gesture per review, in this process. All actual decisions
  * and their reversals still go through the ordinary transaction and journal.
+ * `read` is what the approval was made on. A decision the undo puts back keeps
+ * what was read for it, because it holds for that version and not for this one.
  */
 export function beforeApproval(
   store: Store,
   id: ReviewId,
-  comparison: ReviewedRevision,
+  read: Read,
   decision: ItemDecision,
   files: readonly FileDecision[],
   questions: readonly ChainN[],
@@ -21,8 +24,11 @@ export function beforeApproval(
   const { decisions } = store;
   const { item } = decision;
   const verdict = store.verdicts(id).get(item);
+  const earlier = (kind: "item" | "file", subject: string) =>
+    ({ read: decisions.provenance(id, kind, subject)?.read ?? null, restores: decisions.sequence(id, kind, subject) });
   const prior = decisions.item(id, item);
-  const touched = files.map(file => ({ file, before: decisions.file(id, file.path) }));
+  const priorMade = earlier("item", item);
+  const touched = files.map(file => ({ file, before: decisions.file(id, file.path), made: earlier("file", file.path) }));
   const answers = questions.map(n => ({ n, seq: store.chain(id, n)?.facts.entries.at(-1)?.seq }));
   const closed = store.threads(id).filter(t => t.item === item && t.state !== "closed")
     .map(({ n, state, closedAt, threadId }) => ({ n, state, closedAt, threadId }));
@@ -33,7 +39,7 @@ export function beforeApproval(
     return {
       item, expected, expires,
       /** The caller checks the current item, decision sequence and Git comparison first. */
-      restore(now: string): boolean {
+      restore(now: string, origin: Origin | undefined): boolean {
         if (Date.now() > expires || touched.some(({ file }, i) => decisions.sequence(id, "file", file.path) !== versions[i])) return false;
         for (const { n, seq } of answers) {
           const chain = store.chain(id, n);
@@ -46,9 +52,13 @@ export function beforeApproval(
 
         if (verdict) store.setVerdict(id, item, verdict.rev, verdict.at);
         else store.clearVerdict(id, item);
-        decisions.record(id, prior?.comparison ?? comparison, now, prior ?? { ...decision, approved: false });
-        for (const { file, before } of touched) {
-          decisions.record(id, before?.comparison ?? comparison, now, before ?? { ...file, value: [], anchors: [] });
+        // With nothing to put back, the row is a withdrawal of what the approval was made on, sent with the undo's token.
+        const shown = { ...read, token: expected };
+        decisions.record(id, prior?.comparison ?? read.comparison, now, prior ?? { ...decision, approved: false },
+          prior ? { ...priorMade, origin } : { read: shown, origin });
+        for (const { file, before, made } of touched) {
+          decisions.record(id, before?.comparison ?? read.comparison, now, before ?? { ...file, value: [], anchors: [] },
+            before ? { ...made, origin } : { read: { ...shown, hash: file.fingerprint }, origin });
         }
         for (const { n } of answers) store.setChainApproved(id, n, null);
         for (const { n, state, closedAt } of closed) store.updateThread(id, n, { state, closedAt });

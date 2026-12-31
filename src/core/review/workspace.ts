@@ -42,7 +42,7 @@ export class WorkspaceMarks {
     return ok(await this.#coverage.workspace(found.project.repoPath, id, live, this.#ctx.store.workspace(id)));
   }
 
-  async mark(id: ReviewId, mark: WorkspaceMark, _origin?: Origin): Promise<Result<WorkspaceMark>> {
+  async mark(id: ReviewId, mark: WorkspaceMark, origin?: Origin): Promise<Result<WorkspaceMark>> {
     return this.#ctx.inTurn(id, async (): Promise<Result<WorkspaceMark>> => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
@@ -93,7 +93,8 @@ export class WorkspaceMarks {
       const decision = this.#ctx.store.transaction(() => {
         const next = this.#coverage.decide(id, proof, mark, () =>
           this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
-        if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next);
+        if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next,
+          { read: { comparison, revision: null, hash: next.fingerprint, token: mark.fingerprint }, origin });
         return next;
       });
       this.#ctx.changed(id);

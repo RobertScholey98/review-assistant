@@ -145,7 +145,7 @@ export class ReviewFixes {
   }
 
   /** Accept exactly the commits the preview showed. Restore the approval only when the preview proves it, or leave the item stale. */
-  async acceptFix(review: ReviewSummary, project: ProjectRow, n: ChainN, token: string, _origin?: Origin): Promise<Result<FixAccepted>> {
+  async acceptFix(review: ReviewSummary, project: ProjectRow, n: ChainN, token: string, origin?: Origin): Promise<Result<FixAccepted>> {
     const id = review.id;
     const read = await this.#fixRead(review, project, n);
     if (!read.ok) return read;
@@ -176,8 +176,9 @@ export class ReviewFixes {
       this.#ctx.store.records.set(id, FIX_NAMESPACE, String(n), { ...accepted, at });
       if (reason !== null || !evidence) return true;
       this.#ctx.store.setVerdict(id, row.id, fingerprint(content.files, tipBlobs), at);
-      this.#ctx.store.decisions.record(id, git, at, { ...evidence.decision, ...(prior?.confirmed && { confirmed: prior.confirmed }) });
-      for (const file of evidence.files) this.#ctx.store.decisions.record(id, git, at, file);
+      const shown = { comparison: git, revision: row.revision, hash: row.hash, token };
+      this.#ctx.store.decisions.record(id, git, at, { ...evidence.decision, ...(prior?.confirmed && { confirmed: prior.confirmed }) }, { read: shown, origin });
+      for (const file of evidence.files) this.#ctx.store.decisions.record(id, git, at, file, { read: { ...shown, hash: file.fingerprint }, origin });
       return true;
     });
     if (!saved) return fail("invalid_action", "The review changed. Inspect the fix again.");

@@ -88,11 +88,38 @@ export class DecisionHistory {
     this.#pins = new PinRows(db);
   }
 
-  /** Also lists the commits to pin. The caller writes the refs with `ReviewPins.hold` once its transaction is over. */
-  record(id: ReviewId, comparison: ReviewedRevision, at: string, decision: FileDecision | ItemDecision): void {
-    this.#db.prepare("INSERT INTO review_decision(review_id, scope, subject, record_json) VALUES (?, ?, ?, ?)")
-      .run(id, decision.kind, decision.kind === "file" ? decision.path : decision.item, JSON.stringify({ ...decision, at, comparison }));
-    this.#pins.want(id, commitsOf(comparison));
+  /**
+   * `comparison` is what the decision is bound to, and `made` what the user had on screen and who sent it. `read` is null
+   * only where an undo puts back a decision from before this was stored.
+   * Also lists the commits to pin. The caller writes the refs with `ReviewPins.hold` once its transaction is over.
+   */
+  record(id: ReviewId, comparison: ReviewedRevision, at: string, decision: FileDecision | ItemDecision,
+    made: { readonly read: Read | null; readonly origin: Origin | undefined; readonly restores?: number }): void {
+    const { read, origin } = made;
+    this.#db.prepare(`INSERT INTO review_decision(review_id, scope, subject, record_json,
+      client, operation, token, item_revision, content_hash, base_sha, merge_base, tip_sha, restores)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      id, decision.kind, decision.kind === "file" ? decision.path : decision.item, JSON.stringify({ ...decision, at, comparison }),
+      origin?.client ?? null, origin?.operation ?? null, read?.token ?? null, read?.revision ?? null, read?.hash ?? null,
+      read?.comparison.baseSha ?? null, read?.comparison.mergeBase ?? null, read?.comparison.tipSha ?? null, made.restores ?? null);
+    this.#pins.want(id, [...commitsOf(comparison), ...(read ? commitsOf(read.comparison) : [])]);
+  }
+
+  /** What the newest decision on a subject was made on. Undefined when it has none. */
+  provenance(id: ReviewId, kind: "item" | "file", subject: string): Provenance | undefined {
+    const row = this.#db.prepare(`SELECT client, operation, token, item_revision, content_hash, base_sha, merge_base, tip_sha, restores
+      FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC LIMIT 1`).get(id, kind, subject);
+    if (!row) return undefined;
+    return {
+      read: row.tip_sha === null ? null : {
+        comparison: { kind: "ok", baseSha: String(row.base_sha), tipSha: String(row.tip_sha), mergeBase: String(row.merge_base) },
+        revision: row.item_revision === null ? null : Number(row.item_revision),
+        hash: String(row.content_hash),
+        token: String(row.token),
+      },
+      origin: row.client === null ? null : { client: String(row.client) as ClientId, operation: row.operation === null ? null : String(row.operation) },
+      restores: row.restores === null ? null : Number(row.restores),
+    };
   }
 
   file(id: ReviewId, path: string): Recorded<FileDecision> | undefined {

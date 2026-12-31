@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Coverage, decisionToken } from "../src/core/coverage";
 import { locateEvidence } from "../src/core/evidence";
-import { DECISION_SCHEMA, DecisionHistory } from "../src/core/decisions/history";
+import { DECISION_SCHEMA, DecisionHistory, type FileDecision, type ItemDecision, type ReviewedRevision } from "../src/core/decisions/history";
 import { RECORD_SCHEMA } from "../src/core/sync/recordSchema";
 import { openSource, commitSource } from "../src/core/decisions/editor";
 import { fileIdentity, mapChanges, verifiedBlocks, type Comparison } from "../src/core/decisions/ranges";
@@ -31,6 +31,13 @@ async function read(repo: TestRepo) {
     git: state, files: await reader.changes(repo.root, state.mergeBase, state.tipSha),
     baseBlobs: await reader.blobs(repo.root, state.mergeBase), tipBlobs: await reader.blobs(repo.root, state.tipSha),
   };
+}
+
+/** Stores a decision as a caller that sent no origin makes it on `git`: an item's hash here is its name, and a file's token its fingerprint. */
+function record(history: DecisionHistory, git: ReviewedRevision, at: string, decision: FileDecision | ItemDecision): void {
+  const hash = decision.kind === "file" ? decision.fingerprint : decision.item;
+  const revision = decision.kind === "file" ? null : decision.revision;
+  history.record(review, git, at, decision, { read: { comparison: git, revision, hash, token: hash }, origin: undefined });
 }
 
 function fixture() {
@@ -144,7 +151,7 @@ describe("evidence-backed coverage", () => {
     expect((await readAll()).get(first.path)?.gaps).toEqual([]);
     expect(reads).toHaveLength(0);
     const proof = await coverage.proof("demo", live, first);
-    history.record(review, git, "now", coverage.manual(proof, "all")!);
+    record(history, git, "now", coverage.manual(proof, "all")!);
     items[0]!.row.hash = "different";
     items[0]!.content.excerpts[0]!.after = "unrelated";
     expect((await readAll()).get(first.path)).toMatchObject({ approved: true, unmapped: true, gaps: [0] });
@@ -167,13 +174,13 @@ describe("evidence-backed coverage", () => {
     expect(proof.map.blocks).toHaveLength(5);
     expect(coverage.manual(proof, [5])).toBeNull();
     expect(coverage.manual(proof, [3, 3])).toBeNull();
-    history.record(review, live.git, "start", coverage.manual(proof, "all")!);
+    record(history, live.git, "start", coverage.manual(proof, "all")!);
     expect(history.latest(review, "item").size).toBe(0);
-    history.record(review, live.git, "undo", coverage.manual(proof, [])!);
+    record(history, live.git, "undo", coverage.manual(proof, [])!);
     for (const entry of items) {
       const { files, decision } = await coverage.approve(repo.root, review, live, entry);
-      history.record(review, live.git, entry.row.id, decision);
-      for (const f of files) history.record(review, live.git, entry.row.id, f);
+      record(history, live.git, entry.row.id, decision);
+      for (const f of files) record(history, live.git, entry.row.id, f);
     }
     expect(await check()).toMatchObject({ gaps: [4], covered: 4, total: 5, selection: [0, 1, 2, 3], approved: false });
     expect((await check())?.matches).toEqual([{ item: "first", blocks: [0, 1] }, { item: "second", blocks: [1, 2, 3] }]);
@@ -182,9 +189,9 @@ describe("evidence-backed coverage", () => {
       .toEqual(["first-new", "second-new"]);
     const annotations = coverage.annotations(proof, live, items, new Map());
     expect(annotations.filter((a) => a.block === 1).map((a) => a.item)).toEqual(["first", "second"]);
-    history.record(review, live.git, "whole", coverage.manual(proof, "all")!);
+    record(history, live.git, "whole", coverage.manual(proof, "all")!);
     expect(await check()).toMatchObject({ approved: true });
-    history.record(review, live.git, "undo-1", coverage.manual(proof, [0, 2, 3, 4])!);
+    record(history, live.git, "undo-1", coverage.manual(proof, [0, 2, 3, 4])!);
     expect(history.latest(review, "item").size).toEqual(2);
     expect(await check()).toMatchObject({ selection: [0, 2, 3, 4], approved: false });
     expect(history.history(review, "file", path).map((h) => h.at)).toEqual(["undo-1", "whole", "second", "first", "undo", "start"]);
@@ -196,7 +203,7 @@ describe("evidence-backed coverage", () => {
     const initial = await coverage.proof(repo.root, live, file);
     const entry = item("one", pair(1));
     const { decision } = await coverage.approve(repo.root, review, live, entry);
-    history.record(review, live.git, "whole", coverage.manual(initial, "all")!);
+    record(history, live.git, "whole", coverage.manual(initial, "all")!);
     repo.write(path, text.replace("changed 0", "longer\nchange").replace("changed 3", "field 3"));
     repo.commit("move and remove");
     const next = await read(repo);
@@ -227,7 +234,7 @@ describe("evidence-backed coverage", () => {
     const entry = item("one", ...[0, 1, 2, 3, 4].map((i) => pair(i)));
     const result = await coverage.approve(repo.root, review, before, entry);
     expect(result.files[0]!.value).toBe("all");
-    history.record(review, before.git, "before", result.files[0]!);
+    record(history, before.git, "before", result.files[0]!);
     git(repo.root, "update-index", "--chmod=+x", "--", path);
     git(repo.root, "commit", "-q", "-m", "publish as executable");
     const next = await read(repo);
@@ -238,10 +245,10 @@ describe("evidence-backed coverage", () => {
     expect(await coverage.stillApproved(repo.root, next, entry, result.decision, true)).toBe(false);
     const renewed = await coverage.approve(repo.root, review, next, entry);
     expect(renewed.files[0]!.value).toEqual([0, 1, 2, 3, 4]);
-    history.record(review, next.git, "text", renewed.files[0]!);
+    record(history, next.git, "text", renewed.files[0]!);
     expect((await current()).approved).toBe(false);
     const proof = await coverage.proof(repo.root, next, next.files[0]!);
-    history.record(review, next.git, "file", coverage.manual(proof, "all")!);
+    record(history, next.git, "file", coverage.manual(proof, "all")!);
     expect(await current()).toMatchObject({ covered: 6, total: 6, approved: true });
     expect((await coverage.approve(repo.root, review, next, entry)).files[0]!.value).toBe("all");
   });

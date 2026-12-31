@@ -54,7 +54,7 @@ export class ReviewHistory {
     });
   }
 
-  async reassess(id: ReviewId, token: string, reopen: readonly ItemId[], _origin?: Origin): Promise<Result<null>> {
+  async reassess(id: ReviewId, token: string, reopen: readonly ItemId[], origin?: Origin): Promise<Result<null>> {
     return this.#ctx.inTurn(id, async (): Promise<Result<null>> => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
@@ -64,7 +64,8 @@ export class ReviewHistory {
       const view = await this.#view(id);
       if (!view.ok) return view;
       const impact = view.data.impacts?.find((i) => i.token === token);
-      if (!impact || !await this.#reads.stillCurrent(review, project, live))
+      const comparison = live.git;
+      if (!impact || comparison.kind !== "ok" || !await this.#reads.stillCurrent(review, project, live))
         return fail("invalid_action", "This dependency changed again. Check the latest consumers.");
       const consumers = new Set(impact.groups.flatMap((g) => g.items.map((item) => item.id)));
       if (reopen.some((item) => !consumers.has(item))) return fail("invalid_action", "Choose an item in this group.");
@@ -76,11 +77,12 @@ export class ReviewHistory {
         for (const item of consumers) {
           this.#ctx.store.records.set(id, "impact", impact.key + "/" + item, { at, reopen: reopen.includes(item) });
           const previous = approved.get(item);
-          if (!previous || !reopen.includes(item)) continue;
+          const row = this.#ctx.store.item(id, item);
+          if (!previous || !row || !reopen.includes(item)) continue;
           this.#ctx.store.clearVerdict(id, item);
           this.#ctx.store.decisions.record(id, previous.comparison, at, {
             kind: "item", item, revision: previous.revision, bindings: previous.bindings, approved: false,
-          });
+          }, { read: { comparison, revision: row.revision, hash: row.hash, token }, origin });
         }
       });
       this.#ctx.changed(id);

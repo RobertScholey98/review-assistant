@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { Reviews } from "../src/core/reviews";
 import { reviewMigrations } from "../src/core/storage/reviewSchema";
+import { Store } from "../src/core/store";
+import { RECORD_SCHEMA } from "../src/core/sync/recordSchema";
 import type { ItemId, ReviewId, ThreadN } from "../src/core/types";
 import { checkReviewHome, dbFile, reviewHome } from "../src/server/appData";
 import { readV1Archive } from "../src/server/v1";
@@ -1571,6 +1573,9 @@ describe("a database a newer build wrote", () => {
   });
 });
 
+/** What version 22 added to a decision's row, in the order it added them. */
+const READ = ["client", "operation", "token", "item_revision", "content_hash", "base_sha", "merge_base", "tip_sha", "restores"];
+
 describe("a new database", () => {
   it("is made with no copy beside it", () => {
     const home = tempDir("review-fresh-");
@@ -1580,6 +1585,18 @@ describe("a new database", () => {
     expect(existsSync(join(home, "review.v2.db"))).toBe(false);
     expect(existsSync(join(home, "review.v3.db"))).toBe(false);
     expect(existsSync(join(home, "review.v4.db"))).toBe(false);
+  });
+
+  it("has the columns that say what a decision was made on and the two tables of pins, with no row in them", () => {
+    const home = tempDir("review-fresh-");
+    open(home).close();
+    const db = new DatabaseSync(dbFile(home));
+    const columns = (table: string) => db.prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid").all(table).map((c) => c.name);
+    expect(columns("review_decision")).toEqual(["seq", "review_id", "scope", "subject", "record_json", ...READ]);
+    expect(columns("review_pin")).toEqual(["review_id", "sha", "state"]);
+    expect(columns("review_pin_release")).toEqual(["review_id", "sha", "repo_git"]);
+    expect(["review_decision", "review_pin", "review_pin_release"].map((table) => db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n)).toEqual([0, 0, 0]);
+    db.close();
   });
 });
 
@@ -1757,5 +1774,91 @@ describe("a database from before PR descriptions", () => {
       ["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json", "author_n"],
     ]);
     copy.close();
+  });
+});
+
+describe("a database from before decisions said what was read", () => {
+  const UNDO_RECORDS = `DROP TABLE review_pin; DROP TABLE review_pin_release; ${READ.map((column) => `ALTER TABLE review_decision DROP COLUMN ${column};`).join(" ")}`;
+  const DECISIONS = "SELECT seq, review_id, scope, subject, record_json FROM review_decision ORDER BY seq";
+  const PINS = "SELECT review_id, sha, state FROM review_pin ORDER BY review_id, sha";
+  const sha = (digit: string, length = 40) => digit.repeat(length);
+  const [BASE, TIP, LATER_BASE, LATER_TIP, WHOLE] = [sha("a"), sha("b"), sha("c"), sha("d"), sha("e")];
+  /** Commits of a repository that names them by SHA-256. */
+  const [LONG_BASE, LONG_TIP] = [sha("1", 64), sha("2", 64)];
+  const on = (baseSha: unknown, mergeBase: unknown, tipSha: unknown) => ({ kind: "ok", baseSha, mergeBase, tipSha });
+  const approval = (comparison?: object) => JSON.stringify({ kind: "item", item: ITEM, revision: 1, bindings: [], approved: true, at: AT, ...(comparison && { comparison }) });
+  const mark = (comparison: object) => JSON.stringify({ kind: "file", path: "src/app.ts", fingerprint: "f", value: "all", anchors: [], via: "file", count: 1, at: AT, comparison });
+  /** Each decision as the build before wrote it: on an open and a settled review, of an item and of a file. */
+  const STORED = [
+    { review_id: REVIEW, scope: "item", subject: ITEM, record_json: approval(on(BASE, BASE, TIP)) },
+    // The file was marked on the comparison the item was approved on, so the two share every commit.
+    { review_id: REVIEW, scope: "file", subject: "src/app.ts", record_json: mark(on(BASE, BASE, TIP)) },
+    // The base moved and the branch was merged with it: only the first base is shared.
+    { review_id: REVIEW, scope: "item", subject: ITEM, record_json: approval(on(BASE, LATER_BASE, LATER_TIP)) },
+    { review_id: SHELVED, scope: "item", subject: ITEM, record_json: approval(on(LONG_BASE, LONG_BASE, LONG_TIP)) },
+    // The settled review read the same tip as the open one, and each lists it.
+    { review_id: SHELVED, scope: "file", subject: "src/app.ts", record_json: mark(on(BASE, BASE, TIP)) },
+    { review_id: REVIEW, scope: "item", subject: "no-comparison", record_json: approval() },
+    // A branch's name, a number, an ID in capitals, one a digit short and one followed by a line break name no commit. The whole ID beside them does.
+    { review_id: REVIEW, scope: "file", subject: "docs/notes.md", record_json: mark(on("feature", 7, sha("A"))) },
+    { review_id: REVIEW, scope: "file", subject: "docs/notes.md", record_json: mark(on(sha("f", 39), `${sha("f")}\n`, WHOLE)) },
+    { review_id: REVIEW, scope: "item", subject: "cut-short", record_json: '{"kind":"item","comparison":{"baseSha":"' + sha("9") },
+  ].map((row, i) => ({ seq: i + 1, ...row }));
+  const LISTED = [
+    ...[SHELVED, REVIEW].flatMap((review_id) => [BASE, TIP].map((sha) => ({ review_id, sha }))),
+    { review_id: SHELVED, sha: LONG_BASE },
+    { review_id: SHELVED, sha: LONG_TIP },
+    ...[LATER_BASE, LATER_TIP, WHOLE].map((sha) => ({ review_id: REVIEW, sha })),
+  ].map((pin) => ({ ...pin, state: "wanted" })).sort((a, b) => (a.review_id + a.sha < b.review_id + b.sha ? -1 : 1));
+
+  /** A home at version 21 that holds `STORED`. */
+  function before(): { home: string; dbPath: string } {
+    const made = v4Home();
+    open(made.home).close();
+    // Back to version 21, as the build before decisions said what was read left it.
+    const old = new DatabaseSync(made.dbPath);
+    old.exec(`${UNDO_RECORDS} PRAGMA user_version = 21;`);
+    const store = old.prepare("INSERT INTO review_decision(review_id, scope, subject, record_json) VALUES (?, ?, ?, ?)");
+    for (const row of STORED) store.run(row.review_id, row.scope, row.subject, row.record_json);
+    old.close();
+    return made;
+  }
+  // The store alone brings the data up to date. The service also pins at its start, which changes the states read here.
+  const upgrade = (dbPath: string) => new Store(dbPath).close();
+
+  it("comes up from version 21 with every decision as it was, nothing said of what was read, each commit listed once, and a copy taken first", () => {
+    const { home, dbPath } = before();
+    upgrade(dbPath);
+
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("SELECT id, settled_at FROM review ORDER BY id").all()).toEqual([{ id: SHELVED, settled_at: LATER }, { id: REVIEW, settled_at: null }]);
+    expect(db.prepare(DECISIONS).all()).toEqual(STORED);
+    const empty = Object.fromEntries(READ.map((column) => [column, null]));
+    expect(db.prepare(`SELECT ${READ.join(", ")} FROM review_decision ORDER BY seq`).all()).toEqual(STORED.map(() => empty));
+    expect(db.prepare(PINS).all()).toEqual(LISTED);
+    expect(db.prepare("SELECT count(*) AS n FROM review_pin_release").get()).toEqual({ n: 0 });
+    db.close();
+    const copy = new DatabaseSync(join(home, "review.v21.db"));
+    expect([copy.prepare("PRAGMA user_version").get(), copy.prepare(DECISIONS).all(), copy.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'review_pin%'").all()]).toEqual([{ user_version: 21 }, STORED, []]);
+    copy.close();
+  });
+
+  it("is as it was when the step runs on it again, with a pin git has written since still marked so", () => {
+    const { dbPath } = before();
+    upgrade(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.prepare("UPDATE review_pin SET state = 'held' WHERE review_id = ? AND sha = ?").run(REVIEW, TIP);
+    db.prepare("UPDATE review_pin SET state = 'gone' WHERE review_id = ? AND sha = ?").run(SHELVED, LONG_TIP);
+    const all = () => [
+      db.prepare("SELECT * FROM review_decision ORDER BY seq").all(),
+      db.prepare(PINS).all(),
+      db.prepare("SELECT name, sql FROM sqlite_master WHERE tbl_name IN ('review_decision', 'review_pin', 'review_pin_release') ORDER BY name").all(),
+    ];
+    const once = all();
+    expect(once[1]).toEqual(LISTED.map((pin) => (pin.sha === TIP && pin.review_id === REVIEW ? { ...pin, state: "held" } : pin.sha === LONG_TIP ? { ...pin, state: "gone" } : pin)));
+    RECORD_SCHEMA(db);
+    expect(all()).toEqual(once);
+    db.close();
   });
 });
