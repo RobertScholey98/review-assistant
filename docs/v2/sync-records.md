@@ -16,7 +16,7 @@ Three commits are pinned for a comparison: the base, the merge base and the tip.
 | --- | --- |
 | An agent commits to the review (`review commit`) | The review's comparison at that moment. `review validate` pins nothing. |
 | A guide is imported | The review's comparison, when both refs resolve, and the commit the guide was written against |
-| A decision is stored: approving or reopening an item, marking or reopening a file, undoing an approval, accepting a fix that restores an approval, or reopening items after a dependency changed | The comparison on screen, and the one the decision is bound to when that is another |
+| A decision is stored: approving or reopening an item, marking or reopening a file, undoing an approval, accepting a fix that restores an approval, or reopening items after a dependency changed | The comparison on screen, and the one the decision is bound to when that is another. For an undo, those of the decision it puts back. |
 
 The transaction that stores a decision also stores which commits it needs, in `review_pin`. The refs are written straight after it, before the request is answered. If the app stops in between, the next start writes them.
 
@@ -35,25 +35,25 @@ The decision and the publication stand. Refusing them would stop a review in a r
 | --- | --- | --- |
 | `wanted` | Not tried yet, or the app stopped first | At the next decision, publication or start |
 | `held` | The ref is there and points to the commit | The same, if the ref has gone since |
-| `failed` | Git couldn't write the ref: the repository is gone, read-only, locked, too slow or gets no pins, or the commit is damaged | The same |
+| `failed` | Git couldn't write the ref: the repository is gone, read-only or locked, git took longer than 10 seconds, the repository gets no pins, or the commit is damaged | The same |
 | `gone` | The repository no longer has the commit, or another tool has pointed the ref at something else | Only when a decision or publication is made on the commit again |
 
-A problem is written to `server.log` when a commit's state changes to `failed` or `gone`, and not again while it stays so. The app shows nothing.
+A problem is written to `server.log` when a commit's state changes to `failed` or `gone`, and not again at each start. The app shows nothing.
 
 **Damaged commits.** Git accepts a ref to a commit whose tree, parent or file it has already deleted. The user's own `git gc` and `git fetch` then fail on it. So before it writes a ref, revdoc has Git walk everything the commit needs that no ref already keeps. A commit that fails the walk gets no ref. Like the check that `git fetch` makes, it takes a commit that a branch already reaches to be whole. It fetches nothing in a partial clone.
 
 **Repositories that get no pins.** revdoc writes none where a pin would leave the machine or could do harm:
 
-- One with a mirror remote (`remote.<name>.mirror`, which `git clone --mirror` sets) or a push setting that covers every ref. A plain `git push` would publish the pinned commits.
+- One with a mirror remote (`remote.<name>.mirror`, which `git clone --mirror` sets) or a push setting whose pattern takes in the pins, such as `refs/*:refs/*`. A plain `git push` would publish the pinned commits.
 - One that borrows objects from another repository (`git clone --shared` or `--reference`). The other repository can delete a borrowed object, and `git gc` then fails here on the pin.
 
 ### When pins are removed
 
-- **Deleted review.** All its pins are removed. The delete moves their names to `review_pin_release`, and the rows go once Git has removed the refs. A repository that is gone or read-only at that moment is tried again at each start.
+- **Deleted review.** All its pins are removed. The delete moves their names to `review_pin_release`, and the rows go once Git has removed the refs. A repository that is gone or read-only at that moment is tried again at each start, with a line in the log each time.
 - **Settled review.** Its pins stay. The user can bring a settled review back, and its approvals must still show what was approved.
 - **Changed base or tip.** The older pins stay, because decisions refer to them.
 
-revdoc removes only refs it has stored the names of. It never touches another ref under `refs/revdoc/`, because another home may own it.
+revdoc removes only refs it has stored the names of, wherever they point by then. It never touches another ref under `refs/revdoc/`, because another home may own it.
 
 ### Reviews from before this change
 
@@ -91,13 +91,13 @@ To remove every pin by hand, with the host stopped:
 git for-each-ref --format='delete %(refname)' refs/revdoc/ | git update-ref --no-deref --stdin
 ```
 
-The next start writes the pins of existing reviews again. To keep a commit from being pinned again, delete the review.
+The next start writes the pins of existing reviews again, unless the repository gets no pins by then. To keep a commit from being pinned again, delete the review.
 
 ### Limits
 
 - A copy of `review.db` in another home has the same review IDs. Deleting a review in the copy removes the pins that the original uses. The original writes them again at its next start or decision.
 - A repository that moved keeps its pins. revdoc knows the review by the old path and can no longer remove them.
-- `git filter-repo` and `git filter-branch -- --all` rewrite pins as they rewrite every ref. revdoc leaves a rewritten pin as it is, so it doesn't bring back history that was removed on purpose.
+- `git filter-repo` and `git filter-branch -- --all` rewrite pins as they rewrite every ref. revdoc leaves a rewritten pin as it is until the review is deleted, so it doesn't bring back history that was removed on purpose.
 
 ## What was read
 
@@ -108,11 +108,11 @@ Each row of `review_decision` says what the user had on screen, in columns of it
 | `item_revision` | The item's revision | The item's revision when approving an item marked the file. Empty when the user marked the file itself, because a file has no revisions. |
 | `content_hash` | The hash of that revision | The file's fingerprint, which covers both versions, the names and the mode |
 | `base_sha`, `merge_base`, `tip_sha` | The comparison on screen | The comparison the mark was checked against |
-| `token` | What the client sent to show which version it had: the decision token, the fix token or the dependency's token | The file's fingerprint, or the token of the item that was approved |
+| `token` | What the client sent to show which version it had: the decision token, the fix token or the dependency's token | The file's fingerprint, or the token that approved the item or accepted the fix |
 | `client`, `operation` | The `Origin` of the write | The same |
 | `restores` | For an undo, the `seq` of the decision it puts back | The same |
 
-`comparison` in the row's JSON is the comparison a decision is bound to. For an approval and a file decision it is the same as the columns. For the reopening of an item it is the comparison of the approval that was withdrawn, and the columns say what the user saw when they reopened it.
+`comparison` in the row's JSON is the comparison a decision is bound to. For an approval and a file decision it is the same as the columns. For the reopening of an item, the JSON keeps the comparison, the revision and the files of the approval that was withdrawn, and the columns say what the user saw when they reopened it.
 
 **Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen.
 
@@ -120,7 +120,7 @@ Each row of `review_decision` says what the user had on screen, in columns of it
 
 **Selections.** A file decision holds the file's whole selection after it, blocks from earlier decisions included.
 
-**Imported approvals.** An approval that came with an imported guide has no decision row. Reopening it now stores one.
+**Imported approvals.** An approval that came with an imported guide has no decision row. Reopening it now stores one, with the comparison on screen in both places.
 
 Rows from before this change have these columns empty, and so has an undo that puts such a row back, apart from `restores` and its origin. `client` and `operation` are also empty when the caller sent no origin.
 
@@ -137,4 +137,8 @@ Rows from before this change have these columns empty, and so has an undo that p
 
 `comparison` has the shape of `git` in the review's view: `baseSha`, `mergeBase` and `tipSha`.
 
-A fingerprint names the file's two versions. It doesn't cover how Git draws the patch, which follows the `context` asked for and the user's Git settings, or the annotations, which follow the review.
+A fingerprint names the file's two versions, the one at the merge base and the one at the tip. When only the base moves on, `baseSha` changes and the fingerprint doesn't. `plain.fingerprint` covers the file's path and content but not its mode, and no decision is made with it.
+
+A fingerprint doesn't cover how Git draws the patch, which follows the `context` asked for and the user's Git settings, or the annotations, which follow the review.
+
+`diff` can answer from a reading up to 1.5 seconds old. Its fingerprint and commits are then those of that reading, and a decision made with them is refused if the file has changed since.
