@@ -25,11 +25,12 @@ function page() {
   const workspace = vi.fn(() => new Promise<Result<WorkspaceMark[]>>((answer) => void reads.push(answer)));
   const mark = vi.fn((_id: ReviewId, sent: WorkspaceMark) => new Promise<Result<WorkspaceMark>>((answer) => void writes.push({ mark: sent, answer })));
   const notify = vi.fn();
-  const marks = new ReviewMarks({ workspace, mark }, review, notify);
+  const refreshReview = vi.fn();
+  const marks = new ReviewMarks({ workspace, mark }, review, notify, refreshReview);
   const changes = vi.fn();
   marks.subscribe(changes);
   return {
-    marks, workspace, mark, notify, changes, writes,
+    marks, workspace, mark, notify, refreshReview, changes, writes,
     answer: async (result: Result<WorkspaceMark[]> | WorkspaceMark[]) => {
       reads[read++]!(Array.isArray(result) ? ok(result) : result);
       await turn();
@@ -252,6 +253,33 @@ it("keeps what the user has just decided in a file when the marks are read again
   // The review says it too once it has been read, and also when it is undone elsewhere.
   marks.project(files(covered("a.ts", []), covered("b.ts", [])));
   expect(shown()).toEqual([read(pencil)]);
+});
+
+it("has the review read again when it told of a file whose write was still unanswered, since either may be the newer", async () => {
+  const { marks, refreshReview, wrote, shown } = await opened();
+  void marks.save(file("a.ts", "all"));
+  void marks.save(file("b.ts", "all"));
+  // The write of a.ts was stored and undone elsewhere, and the review has been read since. Its answer comes last.
+  marks.project(files(covered("a.ts", [])));
+  await wrote();
+  expect(shown()).toEqual([file("a.ts", "all")]);
+  expect(refreshReview).toHaveBeenCalledTimes(1);
+  marks.project(files(covered("a.ts", [])));
+  expect(shown()).toEqual([]);
+  // The review said nothing of b.ts.
+  await wrote();
+  expect(refreshReview).toHaveBeenCalledTimes(1);
+
+  // A write whose answer comes before the review is read needs no second look, and neither does one that failed.
+  void marks.save(file("a.ts", "all"));
+  await wrote();
+  marks.project(files(covered("a.ts", "all")));
+  void marks.save(file("a.ts", []));
+  marks.project(files(covered("a.ts", "all")));
+  await wrote(refused);
+  void marks.save(file("a.ts", []));
+  await wrote();
+  expect(refreshReview).toHaveBeenCalledTimes(1);
 });
 
 it("lays the review's file coverage over the marks, and keeps it over what a later read says", async () => {

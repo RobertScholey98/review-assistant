@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { ReviewContext, type ReviewsEvent } from "../src/core/review/context";
+import { EventLog } from "../src/core/sync/events";
 import { ok, type ReviewId } from "../src/core/types";
 import { disposeTemps, tempDir } from "./helpers";
 
@@ -156,6 +157,18 @@ describe("the event log", () => {
     expect(second.heard).toEqual([[{ kind: "reviews" }, `${epochOf(second.log.cursor)}.3`]]);
   });
 
+  it("tells the other listeners of an event that one of them failed on", async () => {
+    const { ctx, heard, logged, log } = context();
+    ctx.subscribe(() => { throw new Error("no filter for that"); });
+    const last: (string | null)[] = [];
+    ctx.subscribe((_event, id) => last.push(id));
+    ctx.changed(review(1));
+    await told();
+    expect(heard).toHaveLength(2);
+    expect(last).toEqual([heard[0]![1], log.cursor]);
+    expect(logged).toEqual(Array(2).fill("Couldn't tell a listener of an event: no filter for that"));
+  });
+
   it("tells nobody and records nothing once the context has closed, though the change was emitted before", async () => {
     const { ctx, path, heard, logged } = context();
     ctx.changed(review(1));
@@ -257,6 +270,33 @@ describe("a commit by another connection", () => {
     // A client that has heard nothing is owed nothing, and is given the place to resume from.
     expect(ctx.resume(null)).toEqual({ cursor: resumed.cursor, missed: [] });
     expect(heard).toHaveLength(1);
+  });
+
+  it("is found again when the log couldn't be read as it was first seen, so nobody is given a new ID without a reset", async () => {
+    const { ctx, path } = context();
+    ctx.changed(review(1));
+    await told();
+    const db = another(path);
+    let broken = false;
+    // The one read that can fail between seeing the commit and starting the new epoch.
+    const log = new EventLog(Object.create(db, {
+      prepare: { value: (sql: string) => {
+        const statement = db.prepare(sql);
+        return !sql.includes("sqlite_sequence") ? statement : { get: () => {
+          if (broken) throw new Error("disk I/O error");
+          return statement.get();
+        } };
+      } },
+    }) as DatabaseSync, () => {});
+    const held = log.cursor;
+
+    ctx.store.setPref("from-elsewhere", 1);
+    broken = true;
+    expect(() => log.renewedForOthers()).toThrow("disk I/O error");
+    expect(log.cursor).toBe(held);
+    broken = false;
+    expect(log.renewedForOthers()).toBe(true);
+    expect(log.missed(held)).toBe("reset");
   });
 
   it("may have written events of its own, whose numbers are never given again", async () => {

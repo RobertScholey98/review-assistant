@@ -55,7 +55,7 @@ export function ReminderBar({ review, item, onConversation }: {
     setElsewhere("");
     setSaving(true);
     try {
-      if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }) })) setDraft(null);
+      if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }), previous: seen.held && (seen.reminder ?? null) })) setDraft(null);
       else setFailed(true);
     } finally { setSaving(false); }
   };

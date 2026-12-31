@@ -155,7 +155,8 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   const { review } = host;
   const { item } = about;
   const [previous] = useState(() => reading?.notes.get(item) ?? "");
-  const [notes] = useState(() => savedNotes(item, previous, reading?.noteSources?.get(item)));
+  const [stored] = useState(() => reading?.noteSources?.get(item) ?? []);
+  const [notes] = useState(() => savedNotes(item, previous, stored));
   const [fresh] = useState<Note>(() => ({ about, seen: seenIn(review), text: "" }));
   const [index, choose] = useState(() => {
     // Opening from Status can target the second note on the same words,
@@ -178,9 +179,8 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   const save = async () => {
     if (!canSave) return;
     // The same words can come to be split between other notes, or to be about another place.
-    const stored = reading.notes.get(item) ?? "";
-    if (stored !== previous || !sameNotes(savedNotes(item, stored, reading.noteSources?.get(item)), notes)) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
-    const mark = noteMark(item, previous, notes, index, { ...note, text: value });
+    if ((reading.notes.get(item) ?? "") !== previous || !sameNotes(reading.noteSources?.get(item) ?? [], stored)) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
+    const mark = { ...noteMark(item, previous, notes, index, { ...note, text: value }), previousNotes: stored };
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
     try {

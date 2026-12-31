@@ -136,8 +136,15 @@ export class ReviewContext {
     return { cursor: events.cursor, missed };
   }
 
+  /** A listener that throws keeps no other from hearing, and stops nothing that led to the event. */
   #tell(event: ReviewsEvent, id: string | null): void {
-    for (const listener of this.#listeners) listener(event, id);
+    for (const listener of this.#listeners) {
+      try {
+        listener(event, id);
+      } catch (e) {
+        this.log(`Couldn't tell a listener of an event: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
   }
 
   /** Where a thread T3 answered for is. The first of each class that asked for no worktree and has one is news for the window. */

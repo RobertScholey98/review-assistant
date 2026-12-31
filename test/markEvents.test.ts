@@ -66,3 +66,46 @@ describe("what a mark tells the other clients", () => {
     expect(await after()).toEqual(["review", "reviews"]);
   });
 });
+
+describe("a mark that changed since the user saw it", () => {
+  const saved = async (ctx: Ctx, id: ReviewId) => (await good(ui<WorkspaceMark[]>(ctx, "GET", `/v1/ui/reviews/${id}/workspace`))).filter((m) => m.kind === "park" || m.kind === "note");
+  const changed = { status: 409, code: "invalid_action" };
+
+  it("is a reminder that isn't written over, and tells nobody", async () => {
+    const { ctx, id, save, after } = await listening();
+    const park = (reminder: object | null, previous?: unknown) => save({ kind: "park", item: ITEM, value: true, ...(reminder && { reminder }), ...(previous !== undefined && { previous }) });
+    const [ask, wait] = [{ reason: "ask", text: "Is the lock held?" }, { reason: "waiting", text: "For the storage team." }];
+
+    // The item was parked when this user began to write, and has been taken back since.
+    expect(await bad(park(ask, null))).toMatchObject(changed);
+    await good(park(null, false));
+    await good(park(wait, null));
+    await after();
+    for (const previous of [false, null, ask]) expect(await bad(park(ask, previous))).toMatchObject(changed);
+    expect(await after()).toEqual([]);
+    expect(await saved(ctx, id)).toEqual([{ kind: "park", item: ITEM, value: true, reminder: wait }]);
+
+    // What was seen is no part of what is stored, and the order of its fields says nothing.
+    expect(await good(park(ask, { text: wait.text, reason: wait.reason }))).toEqual({ kind: "park", item: ITEM, value: true, reminder: ask });
+    expect(await saved(ctx, id)).toEqual([{ kind: "park", item: ITEM, value: true, reminder: ask }]);
+    expect(await after()).toEqual(["review"]);
+    // Parking and unparking with a click names nothing that was seen.
+    await good(save({ kind: "park", item: ITEM, value: false }));
+    expect(await saved(ctx, id)).toEqual([]);
+  });
+
+  it("is a note that was moved to other words, though it says the same", async () => {
+    const { ctx, id, save, after } = await listening();
+    const text = "Check the lock.";
+    const at = (quote: string) => [{ about: { kind: "section", item: ITEM, section: "summary", quote }, text }];
+    const note = (notes: object[], previousNotes?: object[]) => save({ kind: "note", item: ITEM, value: text, notes, previous: text, ...(previousNotes && { previousNotes }) });
+    await good(save({ kind: "note", item: ITEM, value: text, notes: at("one"), previous: "", previousNotes: [] }));
+    await good(note(at("two"), at("one")));
+    await after();
+    expect(await bad(note(at("three"), at("one")))).toMatchObject(changed);
+    expect(await after()).toEqual([]);
+    expect(await saved(ctx, id)).toEqual([{ kind: "note", item: ITEM, value: text, notes: at("two") }]);
+    await good(note(at("three"), at("two")));
+    expect(await after()).toEqual(["marks"]);
+  });
+});

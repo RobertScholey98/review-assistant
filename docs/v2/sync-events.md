@@ -56,7 +56,7 @@ A publish of 12 items took a median of 76 ms with recording and 76 ms without it
 
 ### A second listener
 
-`eventStreams` in `src/server/eventStream.ts` holds everything above and no authentication. A listener for paired devices makes its own instance. It authenticates the request, then calls `open(req, res, hears)`, where `hears` says which kinds of event this caller may have. `reset` always goes out. `open` answers with a function that ends that one stream at once, for a device that was revoked. A stream whose reader has stopped reading is cut when more than 1 MB waits for it, and its client resumes.
+`eventStreams` in `src/server/eventStream.ts` holds everything above and no authentication. A listener for paired devices makes its own instance. It authenticates the request, then calls `open(req, res, hears)`, where `hears` says which kinds of event this caller may have. `reset` always goes out. `open` answers with a function that ends that one stream at once, for a device that was revoked. A stream whose reader has stopped reading is cut when more than 1 MB waits for it, and its client resumes. A stream whose filter throws is cut too. It does not go on with a gap, and the other streams hear the event.
 
 A filtered client's ID falls behind while only hidden events pass. It gets `reset` once it is more than about 1000 events behind, which costs a read and hides nothing.
 
@@ -64,11 +64,13 @@ A filtered client's ID falls behind while only hidden events pass. It gets `rese
 
 `src/renderer/eventReader.ts` reads the stream. The ID moves on only after the event has been handed to the page.
 
-An ID proves nothing if the read that the event asked for failed. So the reads that events ask for (the list, a review, an item, its marks and its positions) are watched. When one fails with `unavailable` or `internal`, or gets no answer, the page reads everything again after 2 seconds, then 4, and so on up to once a minute while such reads go on failing. If the stream is closed at that moment, the next connection reads everything. Any other client needs the same rule.
+An ID proves nothing if the read that the event asked for failed. So the reads that events ask for (the list, a review, an item, its marks, its positions and what the page keeps of it) are watched. When one fails with `unavailable` or `internal`, or gets no answer, the page reads everything again after 2 seconds, then 4, and so on up to once a minute while such reads go on failing. A read that has no answer after two minutes counts as failed. If the stream is closed at that moment, the next connection reads everything. Any other client needs the same rule.
 
 `src/renderer/workspace/marks.ts` holds the marks of the open review. One read of them runs at a time and at most one more waits. A mark that is being written keeps its local value, and the marks are read again once the write is over. The open item is marked read once for each time it is opened, so an item that another client marks unread stays unread.
 
-A form that is open while its subject changes elsewhere keeps its words. Saving a note or a reminder that changed elsewhere says so first.
+A decision about a file comes from two places: the answer to the desktop's own write, and the review as it is read. If the review was read while the write had no answer yet, either can be the newer one, so the review is read once more.
+
+A form that is open while its subject changes elsewhere keeps its words. A save of a note or a reminder names what the user saw (`previous`, and `previousNotes` for a note). The host compares that with what is stored, in the same transaction as the write, and refuses the save if they differ. So a change that the page has not read yet is not written over either.
 
 ## Reading positions
 

@@ -118,18 +118,25 @@ it("uses a token that changed for the next request, blob and event stream attemp
 });
 
 const failure = (code: string) => ({ ok: false, error: { code, message: "" } });
+/** For a request that is taken and never answered. */
+const NEVER = Symbol("never");
 
 /**
  * A page on a server whose event stream the test writes by hand. `streams` holds each connection in turn, with the id it
- * offered. `end` closes one, and by itself waits for the next. Every other request is answered by `answer`, and not at
- * all when that throws. `stop` ends the page.
+ * offered. `end` closes one, and by itself waits for the next. Every other request is answered by `answer`, fails when
+ * that throws, and hangs when it gives `NEVER`. `stop` ends the page.
  */
 function streaming(answer: (path: string) => unknown = () => ({ ok: true, data: null })) {
   vi.useFakeTimers();
   const streams: { offered: string | null; send(text: string): Promise<unknown>; end(ms?: number): Promise<unknown> }[] = [];
   const encoder = new TextEncoder();
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
-    if (path !== "/v1/ui/events") return Response.json(answer(path));
+    if (path !== "/v1/ui/events") {
+      const said = answer(path);
+      return said !== NEVER ? Response.json(said) : new Promise<Response>((_answered, fail) => {
+        init.signal?.addEventListener("abort", () => fail(new DOMException("The request took too long.", "AbortError")));
+      });
+    }
     let writer!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({ start: (controller) => void (writer = controller) });
     init.signal?.addEventListener("abort", () => writer.error(new DOMException("The page went away.", "AbortError")));
@@ -274,6 +281,32 @@ it("reads everything once a minute at most for a read that fails every time", as
   expect(waits.slice(0, 5)).toEqual([2000, 4050, 8050, 16_050, 32_050]);
   expect(waits).toHaveLength(13);
   expect(waits.slice(5).every((wait) => wait === 60_050)).toBe(true);
+  await stop();
+});
+
+it("gives up on a read that is never answered, and has everything read again", async () => {
+  const { api, heard, streams, stop } = streaming((path) => (path.endsWith("/workspace") ? NEVER : { ok: true, data: null }));
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n");
+  let answer: unknown;
+  void api.workspace(id).then((result) => (answer = result));
+  // A slow read is left to finish.
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(answer).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(answer).toMatchObject({ ok: false, error: { code: "unavailable" } });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(heard.onReset).toHaveBeenCalledTimes(1);
+  await stop();
+});
+
+it("has everything read again when what the page keeps of a review couldn't be read", async () => {
+  const { api, heard, streams, stop } = streaming(() => failure("unavailable"));
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n");
+  await api.navigation(id);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(heard.onReset).toHaveBeenCalledTimes(1);
   await stop();
 });
 

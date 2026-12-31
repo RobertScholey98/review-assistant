@@ -63,20 +63,29 @@ export function eventStreams(service: Pick<Reviews, "subscribe" | "resume">, onG
       };
       /** The frame for an event, or nothing when this stream's caller may not hear it. */
       const heard = (kind: StreamKind, data: unknown, id: string | null): string => (hears(kind) ? frame(kind, data, id) : "");
-      const hear = (kind: StreamKind, data: unknown): void => {
-        if (hears(kind)) write(frame(kind, data, null));
+      /** A frame that can't be made cuts the stream, whose client then asks for it again. Had the stream gone on, the next ID would have passed over it. */
+      const orCut = (say: () => void): void => {
+        try {
+          say();
+        } catch (e) {
+          console.error(`Cut an event stream that couldn't be written: ${e instanceof Error ? e.message : String(e)}`);
+          res.destroy();
+        }
       };
+      const hear = (kind: StreamKind, data: unknown): void => orCut(() => {
+        if (hears(kind)) write(frame(kind, data, null));
+      });
 
       // From reading what was missed to subscribing nothing else runs, so no event falls between the two.
       const { cursor, missed } = service.resume(lastId);
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
       if (lastId === null) write(`: connected\nid: ${cursor}\n\n`);
       else if (missed === "reset") write(`: connected\n\n${frame("reset", {}, cursor)}`);
-      else write(`: connected\n\n${missed.map(({ id, event }) => heard(...onWire(event), id)).join("")}`);
-      const unsubscribe = service.subscribe((event, id) => {
+      else orCut(() => write(`: connected\n\n${missed.map(({ id, event }) => heard(...onWire(event), id)).join("")}`));
+      const unsubscribe = service.subscribe((event, id) => orCut(() => {
         const text = event.kind === "reset" ? frame("reset", {}, id) : heard(...onWire(event), id);
         if (text !== "") write(text);
-      });
+      }));
       hearing.add(hear);
       const heartbeat = setInterval(() => write(": heartbeat\n\n"), HEARTBEAT_MS);
 

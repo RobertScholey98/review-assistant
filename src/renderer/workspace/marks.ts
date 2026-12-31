@@ -48,6 +48,7 @@ export class ReviewMarks {
   readonly #api: Pick<Api, "workspace" | "mark">;
   readonly #id: ReviewId;
   readonly #notify: (notice: Notice) => void;
+  readonly #refreshReview: () => void;
   readonly #listeners = new Set<() => void>();
   #state: MarksState = { ready: false, marks: new Map() };
   #files: ReviewView["files"] = [];
@@ -60,16 +61,20 @@ export class ReviewMarks {
   #written: Promise<unknown> = Promise.resolve();
   /** How many writes of each key wait or are under way. */
   readonly #writing = new Map<string, number>();
+  /** The files whose write was under way when the review last said what is decided in them. */
+  readonly #overtaken = new Set<string>();
   /** The keys written while a read is under way. Null between reads. */
   #crossed: Set<string> | null = null;
   #visiting: ItemId | undefined;
   /** This visit to the open item has still to mark it read. */
   #arriving = false;
 
-  constructor(api: Pick<Api, "workspace" | "mark">, id: ReviewId, notify: (notice: Notice) => void) {
+  /** `refreshReview` has the review read again, for when it isn't known whether what it says of a file is newer than a write. */
+  constructor(api: Pick<Api, "workspace" | "mark">, id: ReviewId, notify: (notice: Notice) => void, refreshReview: () => void = () => {}) {
     this.#api = api;
     this.#id = id;
     this.#notify = notify;
+    this.#refreshReview = refreshReview;
   }
 
   readonly state = (): MarksState => this.#state;
@@ -97,6 +102,7 @@ export class ReviewMarks {
   /** What the review says of each file's coverage, laid over the marks. */
   project(files: ReviewView["files"]): void {
     this.#files = files;
+    for (const { path } of files) if (this.#writing.has("file:" + path)) this.#overtaken.add("file:" + path);
     if (this.#state.ready) this.#set({ ready: true, marks: projected(this.#state.marks, files) });
   }
 
@@ -125,6 +131,7 @@ export class ReviewMarks {
       const left = this.#writing.get(key)! - 1;
       if (left > 0) this.#writing.set(key, left);
       else this.#writing.delete(key);
+      const overtaken = left <= 0 && this.#overtaken.delete(key);
       if (!r.ok) {
         this.#notify({ review: this.#id, title: "Couldn't save your review progress", detail: r.error.message });
         return false;
@@ -132,6 +139,8 @@ export class ReviewMarks {
       const marks = new Map(this.#state.marks).set(key, r.data);
       if (r.data.kind === "file" && !r.data.value.length) marks.delete(key);
       this.#set({ ready: this.#state.ready, marks });
+      // The review may already have told of a later decision made elsewhere, which this answer has just covered.
+      if (overtaken) this.#refreshReview();
       return true;
     });
     this.#written = saved.catch(() => {});

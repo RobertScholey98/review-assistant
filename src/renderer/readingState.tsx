@@ -26,11 +26,11 @@ export function useReading() {
 }
 
 /** `turn` changes whenever the marks may have changed elsewhere, and they are read again. */
-export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void, view?: ReviewView | null, turn = ""): Reading {
+export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefined, notify: (n: Notice) => void, view?: ReviewView | null, turn = "", refreshView?: () => void): Reading {
   const tell = useRef(notify);
   tell.current = notify;
   // One for each review that is opened: the workspace is mounted anew for another review.
-  const [store] = useState(() => new ReviewMarks(api, id, (notice) => tell.current(notice)));
+  const [store] = useState(() => new ReviewMarks(api, id, (notice) => tell.current(notice), refreshView));
   const { ready, marks } = useSyncExternalStore(store.subscribe, store.state, store.state);
   const { save } = store;
   useEffect(() => store.open(), [store]);

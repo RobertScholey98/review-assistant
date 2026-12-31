@@ -12,6 +12,8 @@ type Optional = "positions" | "savePosition" | "models" | "adaptWriting" | "dism
 export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
+/** How long a read may take. Git can be slow in a large repository, and this is well past that. */
+const READ_MS = 120_000;
 
 /**
  * What a read answers, asked again every second until it does. The page stays open over a server that stops and starts
@@ -105,10 +107,10 @@ export function createApi(token: () => string) {
   const blobs = new Map<BlobHash, Promise<string | null>>();
   const { events, watched } = eventReader(headers);
 
-  async function call<T>({ method, path, body }: RequestFor<"ui", T>, keepalive = false): Promise<Result<T>> {
+  async function call<T>({ method, path, body }: RequestFor<"ui", T>, keepalive = false, signal?: AbortSignal): Promise<Result<T>> {
     try {
       const data = body === undefined ? undefined : JSON.stringify(body);
-      const res = await fetch(path, { method, headers: headers(), body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000 });
+      const res = await fetch(path, { method, headers: headers(), body: data, keepalive: keepalive && data !== undefined && new Blob([data]).size < 60_000, signal });
       return (await res.json()) as Result<T>;
     } catch {
       return NO_ANSWER;
@@ -147,6 +149,22 @@ export function createApi(token: () => string) {
   }
 
   /**
+   * A read that an event makes the page do. The stream reader hears when it fails, and has everything read again. One
+   * that is never answered would hold up every read behind it, so it fails too in the end.
+   */
+  function read<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>) {
+    return watched(async (...args: Args) => {
+      const limit = new AbortController();
+      const timer = setTimeout(() => limit.abort(), READ_MS);
+      try {
+        return await call(build(...args), false, limit.signal);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  }
+
+  /**
    * A write the user made. A close waits for its answer, and asks when the write failed meanwhile or was never answered.
    * `mine` leaves out what shares the route and isn't one: a read, or what the app sends by itself.
    */
@@ -159,7 +177,7 @@ export function createApi(token: () => string) {
   }
 
   return {
-    home: watched(bind(ui.home)),
+    home: read(ui.home),
     session: bind(ui.session),
     control: own(ui.control),
     topics: own((id: ReviewId, input: TopicQuery) => ui.topics(id, input), (_id, input) => input.kind === "rename"),
@@ -191,18 +209,18 @@ export function createApi(token: () => string) {
     revert: own(ui.revert),
     reassess: own((id: ReviewId, token: string, reopen: readonly ItemId[]) => ui.reassess(id, { token, reopen })),
     newReview: own(ui.newReview),
-    view: watched(bind(ui.view)),
-    item: watched(bind(ui.item)),
-    workspace: watched(bind(ui.workspace)),
+    view: read(ui.view),
+    item: read(ui.item),
+    workspace: read(ui.workspace),
     coordinate: own(ui.coordinate),
     source: (id: ReviewId, path: string, fingerprint: string) => call(ui.source(id, { path, fingerprint })),
     saveSource: own((id: ReviewId, path: string, revision: string, text: string, subject?: string) =>
       ui.saveSource(id, { path, revision, text, subject })),
-    navigation: bind(ui.navigation),
+    navigation: read(ui.navigation),
     saveNavigation: bind(ui.saveNavigation, true),
     // A mark is counted where it is queued, in workspace/marks, which is before its turn to be sent.
     mark: bind(ui.mark),
-    positions: watched(bind(ui.positions)),
+    positions: read(ui.positions),
     // Where the user is reading is kept for their other devices. It is nothing they wrote, so a close never waits for it.
     savePosition: bind(ui.savePosition, true),
     imports: (id: ReviewId, path: string, revision: string) => call(ui.imports(id, { path, revision })),

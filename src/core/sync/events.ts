@@ -72,9 +72,11 @@ export class EventLog {
   renewedForOthers(): boolean {
     const version = this.#readVersion();
     if (version === this.#version) return false;
+    // Read before anything is taken over. If it fails, the next look finds the commit again and tells of it then.
+    const head = this.#storedHead();
     this.#version = version;
     this.#epoch = newEpoch();
-    this.#head = this.#storedHead();
+    this.#head = head;
     return true;
   }
 

@@ -570,8 +570,16 @@ export type PrivateNote = {
 /** Personal reading state, available only through the window's API. */
 export type WorkspaceMark =
   | { kind: "read"; item: ItemId; value: boolean }
-  | { kind: "park"; item: ItemId; value: boolean; reminder?: Reminder }
-  | { kind: "note"; item: ItemId; value: string; notes?: readonly PrivateNote[]; previous?: string }
+  | {
+      kind: "park"; item: ItemId; value: boolean; reminder?: Reminder;
+      /** On writes, what the user saw: the reminder, null when the item was parked without one, or false when it wasn't parked. */
+      previous?: Reminder | null | false;
+    }
+  | {
+      kind: "note"; item: ItemId; value: string; notes?: readonly PrivateNote[];
+      /** On writes, the text and the notes that the user saw. */
+      previous?: string; previousNotes?: readonly PrivateNote[];
+    }
   | {
       kind: "file"; path: string; fingerprint: string; value: "all" | number[];
       /** On writes, compare the selection actually displayed. A block write only owns that block. */

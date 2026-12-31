@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Coverage } from "../coverage";
 import { fileIdentity } from "../decisions/ranges";
 import { SETTLED_REFUSAL } from "../conversation";
@@ -57,25 +58,23 @@ export class WorkspaceMarks {
             return fail("invalid_action", "Choose a matching question or change request from this conversation.");
         }
         if (mark.kind === "note") {
-          const { previous, ...saved } = mark;
+          const { previous, previousNotes, ...saved } = mark;
           if (saved.notes && (saved.value !== saved.notes.map(n => n.text).join("\n\n") ||
             saved.notes.some(n => n.about.item !== mark.item || !n.text.trim() ||
               (n.about.kind === "diff" && n.about.diff.lines && n.about.diff.lines.from > n.about.diff.lines.to)) ||
             JSON.stringify(saved.notes).length > 160000)) return fail("invalid_action", "Check each note and its source before saving.");
           return this.#ctx.store.transaction(() => {
             const current = this.#ctx.store.workspace(id).find(m => m.kind === "note" && m.item === mark.item);
-            if (previous !== undefined && (current?.value ?? "") !== previous)
+            const notes = (current?.kind === "note" && current.notes) || [];
+            if ((previous !== undefined && (current?.value ?? "") !== previous) || (previousNotes !== undefined && !isDeepStrictEqual(notes, previousNotes)))
               return fail("invalid_action", "Your notes changed in another window. Keep your draft and reopen the review before saving.");
             // An emit is heard in a later microtask, which is after the commit.
             if (this.#ctx.store.mark(id, saved)) this.#ctx.emit({ kind: "marks", review: id });
             return ok(saved);
           });
         }
-        this.#ctx.store.transaction(() => {
-          if (this.#ctx.store.mark(id, mark) && mark.kind === "read") this.#ctx.emit({ kind: "marks", review: id });
-          if (mark.kind === "park") this.#ctx.store.advanceDecision(id);
-        });
-        if (mark.kind === "park") this.#ctx.emit({ kind: "review", review: id });
+        if (mark.kind === "park") return this.#park(id, mark);
+        if (this.#ctx.store.mark(id, mark)) this.#ctx.emit({ kind: "marks", review: id });
         return ok(mark);
       }
       const { review, project } = found;
@@ -101,5 +100,22 @@ export class WorkspaceMarks {
       if (!decision) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
     });
+  }
+
+  /** Parks an item or takes it back. A reminder that changed since the user saw it is not written over. */
+  #park(id: ReviewId, { previous, ...mark }: Extract<WorkspaceMark, { kind: "park" }>): Result<WorkspaceMark> {
+    const { store } = this.#ctx;
+    const written = store.transaction(() => {
+      if (previous !== undefined) {
+        const current = store.workspace(id).find((m) => m.kind === "park" && m.item === mark.item);
+        if (!isDeepStrictEqual(current?.kind === "park" ? current.reminder ?? null : false, previous)) return false;
+      }
+      store.mark(id, mark);
+      store.advanceDecision(id);
+      return true;
+    });
+    if (!written) return fail("invalid_action", "This reminder changed in another window. Keep your words and check it before saving.");
+    this.#ctx.emit({ kind: "review", review: id });
+    return ok(mark);
   }
 }

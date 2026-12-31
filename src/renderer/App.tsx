@@ -405,10 +405,11 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
   // live reviews have to notify of.
   const readAll = useCallback(() => {
     void refreshList();
-    setRevision((r) => r + 1);
+    // As if it had changed, so that the notifications read it once it is left, should that be before it is read here.
+    if (current.current !== null) openEvents.heard(current.current, null);
     setPositionsTurn((t) => t + 1);
     for (const row of lastList.current ?? []) if (row.settledAt === null) changed(row.id);
-  }, [refreshList, changed]);
+  }, [refreshList, changed, openEvents]);
   // The stream carries only what changed, and sends again what a dropped connection missed.
   useEffect(() => {
     const controller = new AbortController();

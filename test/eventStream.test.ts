@@ -1,7 +1,7 @@
 import { connect } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReviewContext } from "../src/core/review/context";
 import type { ClientId } from "../src/core/sync/client";
 import type { ReadingPosition } from "../src/core/sync/place";
@@ -285,6 +285,41 @@ describe("event streams", () => {
     await told();
     expect(await back.next(2)).toEqual([position, { id: ctx.store.events.cursor, event: "reset", data: {} }]);
     expect(back.heard()).not.toContain("event: reviews");
+  });
+
+  it("cut a stream whose filter fails, which then misses nothing, and go on telling the others", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    closers.push(() => said.mockRestore());
+    let failing = 0;
+    let opened = 0;
+    const { ctx, streams, listen } = await streamsOver(() => {
+      if (failing > 0 && opened > 0) {
+        failing -= 1;
+        throw new Error("The device has gone.");
+      }
+      return true;
+    });
+    const [first, second] = [await listen(), await listen()];
+    const held = first.lastId()!;
+    [failing, opened] = [1, 1];
+    ctx.changed(review(1));
+    await told();
+    ctx.emit({ kind: "position", review: review(1) });
+    await told();
+    const events = ["review", "reviews", "position"];
+    expect((await second.next(3)).map((heard) => heard.event)).toEqual(events);
+    await until(() => first.ended() && streams.size === 1, "the failing stream to be cut");
+    expect([first.events(), first.lastId()]).toEqual([[], held]);
+
+    // It fails once more while it is sent what it missed, and then while it is sent what isn't recorded.
+    failing = 1;
+    await expect(listen(held)).rejects.toThrow();
+    const back = await listen(held);
+    expect((await back.next(3)).map((heard) => heard.event)).toEqual(events);
+    failing = 1;
+    streams.send("update", { kind: "idle" });
+    await until(() => streams.size === 1, "one stream to be cut");
+    expect(said).toHaveBeenCalledTimes(3);
   });
 
   it("end one stream at once when asked, and leave the others open", async () => {

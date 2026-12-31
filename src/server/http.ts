@@ -199,15 +199,16 @@ const chainAnchor: z.ZodType<ChainAnchor> = z.discriminatedUnion("kind", [
 ]);
 const seen = z.strictObject({ tip: historyRevision, base: historyRevision.nullable() }).optional();
 const fileSelection = z.union([z.literal("all"), z.array(z.number().int().nonnegative()).max(50000)]);
+const privateNotes = z.array(z.strictObject({
+  about: z.discriminatedUnion("kind", [inSection, inDiff, z.strictObject({ kind: z.literal("item"), item: itemId })]),
+  text: z.string().min(1).max(16000), seen,
+})).max(250);
 const workspaceMark = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), item: itemId, value: z.boolean() }),
-  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional() }),
+  z.strictObject({ kind: z.literal("park"), item: itemId, value: z.boolean(), reminder: reminder.optional(), previous: z.union([reminder, z.null(), z.literal(false)]).optional() }),
   z.strictObject({
     kind: z.literal("note"), item: itemId, value: z.string().max(16000), previous: z.string().max(16000).optional(),
-    notes: z.array(z.strictObject({
-      about: z.discriminatedUnion("kind", [inSection, inDiff, z.strictObject({ kind: z.literal("item"), item: itemId })]),
-      text: z.string().min(1).max(16000), seen,
-    })).max(250).optional(),
+    notes: privateNotes.optional(), previousNotes: privateNotes.optional(),
   }),
   z.strictObject({
     kind: z.literal("file"), path: z.string().min(1).max(4096), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
