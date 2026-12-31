@@ -15,12 +15,58 @@ export type ConnectOptions = {
   readonly env?: NodeJS.ProcessEnv;
 };
 
+/** What `/health` answers. An older app's server reports neither `build` nor `clients`. */
+export type HostHealth = { readonly pid: number; readonly version: string; readonly build?: string; readonly clients?: number };
+
+/** A program to run and the environment it runs in. */
+export type Launch = { readonly command: string; readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv };
+
+/** Where a launch is made from. The defaults describe this process and this install, and a test passes its own. */
+export type LaunchFrom = {
+  /** The folder that holds package.json. */
+  readonly root: string;
+  readonly execPath: string;
+  /** Whether `execPath` is Electron, as it is for the desktop and for a CLI the app's executable runs. */
+  readonly electron: boolean;
+  readonly platform: NodeJS.Platform;
+};
+
+/** A host that was just started. `exited` answers true once its process has gone. */
+export type StartedHost = { readonly exited: () => boolean };
+
+/** How long `connectWith` waits. A test shortens them. */
+export type ConnectWaits = { readonly startMs: number; readonly exitGraceMs: number; readonly pollMs: number };
+
 const pending = (): never => {
   throw new Error("The host client isn't built yet.");
 };
 
+/** What the server `api.json` names answers on `/health`. Null when nothing answers there, or another process does. */
+export async function hostHealth(_api: ApiInfo): Promise<HostHealth | null> {
+  return pending();
+}
+
+/** The command that runs the host for `home`. Throws when the host isn't built. */
+export function hostLaunch(_home: string, _env: NodeJS.ProcessEnv = process.env, _from: Partial<LaunchFrom> = {}): Launch {
+  return pending();
+}
+
+/** The command that opens the desktop app's window for `home`. */
+export function desktopLaunch(_home: string, _env: NodeJS.ProcessEnv = process.env, _from: Partial<LaunchFrom> = {}): Launch {
+  return pending();
+}
+
 /** Finds the home's healthy server, or starts a host and waits for it to answer. */
 export async function connectHost(_options: ConnectOptions = {}): Promise<ApiInfo | Failure> {
+  return pending();
+}
+
+/** `connectHost` with the step that starts the host replaced, so a test can stand a fake host in for a real one. */
+export async function connectWith(
+  _start: (home: string, env: NodeJS.ProcessEnv) => StartedHost,
+  _options: ConnectOptions = {},
+  _waits: Partial<ConnectWaits> = {},
+): Promise<ApiInfo | Failure> {
   return pending();
 }
 
