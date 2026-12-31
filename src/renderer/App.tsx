@@ -76,9 +76,15 @@ function resume(memory: ReviewMemory): Open {
 export function App({ api }: { api: Api }) {
   useWindowShortcuts();
   const [prefs, setPrefs] = useState<UiPrefs | null>(null);
+  /** What the user changed before the saved settings had come, which is newer than them. Null once they have. */
+  const early = useRef<UiPrefsPatch[] | null>([]);
   useEffect(() => {
     let live = true;
-    void answered(() => api.prefs(), () => live, () => setPrefs(NO_PREFS)).then((saved) => { if (saved !== null) setPrefs(saved); });
+    void answered(() => api.prefs(), () => live, () => setPrefs(NO_PREFS)).then((saved) => {
+      if (saved === null) return;
+      setPrefs((early.current ?? []).reduce(applyPrefs, saved));
+      early.current = null;
+    });
     return () => { live = false; };
   }, [api]);
   // One save goes at a time, in the order the user made them. Two that crossed on the way could leave the older list of folds stored.
@@ -87,7 +93,10 @@ export function App({ api }: { api: Api }) {
     (patch: UiPrefsPatch) => {
       const apply = () => setPrefs((p) => applyPrefs(p ?? NO_PREFS, patch));
       const remember = patch.settings?.insights !== undefined;
-      if (!remember) apply();
+      if (!remember) {
+        early.current?.push(patch);
+        apply();
+      }
       const submitted = remember ? { ...patch, previousInsights: prefs?.settings.insights ?? [] } : patch;
       const saved = saving.current.then(() => api.setPrefs(submitted)).then(async result => {
         if (remember && !result.ok) {
