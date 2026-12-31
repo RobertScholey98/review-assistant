@@ -199,6 +199,25 @@ describe("attaching the desktop to the home's host", () => {
     expect(w.sent).toEqual(["connect", "stop:101", "look", "connect", "attach:102"]);
   });
 
+  it("stops nothing when the user quits while the host is being looked at", async () => {
+    const w = world({ build: "old", busy: true });
+    const q = question();
+    const connect = w.client.connectHost.getMockImplementation()!;
+    let look: () => void = () => {};
+    w.client.connectHost.mockImplementation(async options => {
+      if (options?.start === false) await new Promise<void>(done => { look = done; });
+      return connect(options);
+    });
+    const result = run(w, q);
+    await pass(2000);
+    w.state.running!.busy = false;
+    q.answer("quit");
+    await pass(0);
+    look();
+    expect(await result).toEqual({ kind: "quit" });
+    expect(w.sent).toEqual(["connect", "stop:101", "look"]);
+  });
+
   it("never has two stops under way, and waits for one to end before forcing", async () => {
     const w = world({ build: "old", busy: true });
     const q = question();
@@ -393,6 +412,15 @@ describe("keeping the windows on a host", () => {
     expect(o.read).toHaveBeenLastCalledWith(expect.objectContaining({ port: 4002, uiToken: "token-2" }));
   });
 
+  it("offers nothing to the address of a host that died while its window was being shown", async () => {
+    const { o, log } = desk([on(1), on(2)]);
+    o.running.mockImplementation(pid => pid !== 1);
+    void keepHost(o);
+    await pass(0);
+    expect(log).toEqual(["attach", "show:4001", "lost", "attach", "show:4002"]);
+    expect(o.read.mock.calls.map(([address]) => address.port)).toEqual([4002]);
+  });
+
   it("is lost at once when the stream never opened and the process has died", async () => {
     const { o, log } = desk([on(1), on(2)]);
     o.read.mockResolvedValueOnce(false);
@@ -426,9 +454,15 @@ describe("keeping the windows on a host", () => {
 
   it("asks before starting a host that keeps stopping, and counts again after one that lasted", async () => {
     const { o, log } = desk([on(1), on(2), on(3), on(4), on(5), on(6)]);
-    o.running.mockReturnValue(false);
-    // The fourth lasts a minute, so the two after it are a new count.
-    o.read.mockImplementation(address => (address.port === 4004 ? new Promise(done => { setTimeout(done, 60_000, true); }) : address.port === 4006 ? forever : Promise.resolve(true)));
+    // Each is there until its stream ends. The fourth lasts a minute, so the two after it are a new count.
+    const dead = new Set<number>();
+    o.running.mockImplementation(pid => !dead.has(pid));
+    o.read.mockImplementation(async ({ port }) => {
+      if (port === 4006) return forever;
+      if (port === 4004) await new Promise(done => { setTimeout(done, 60_000); });
+      dead.add(port - 4000);
+      return true;
+    });
     void keepHost(o);
     await pass(0);
     expect(log.filter(line => line !== "lost")).toEqual(["attach", "show:4001", "attach", "show:4002", "attach", "show:4003",
@@ -479,7 +513,7 @@ describe("keeping the windows on a host", () => {
       o.read.mockResolvedValueOnce(true);
       void keepHost({ ...o, running: undefined });
       await pass(0);
-      expect(kill.mock.calls).toEqual([[4242, 0]]);
+      expect(new Set(kill.mock.calls.map(call => call.join()))).toEqual(new Set(["4242,0"]));
       expect(log.includes("lost")).toBe(lost);
     }
   });

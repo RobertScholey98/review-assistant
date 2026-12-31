@@ -87,7 +87,10 @@ async function replace(home: string, api: ApiInfo, client: HostClient, ask: AskR
   try {
     while (!gone && said.answer === undefined) {
       await within(WATCH_MS, answered);
-      if (said.answer === undefined) gone = !(await same()) || (await client.stopHost(home, api)).ok;
+      if (said.answer !== undefined) break;
+      gone = !(await same());
+      // Quit can be answered during the look, and stops nothing.
+      if (!gone && said.answer === undefined) gone = (await client.stopHost(home, api)).ok;
     }
   } finally {
     question.abort();
@@ -146,11 +149,12 @@ export async function keepHost(o: {
     const began = Date.now();
     await o.show(address);
     let closedSince: number | null = null;
-    for (;;) {
+    // A dead process is lost at once, and is looked for before each read, so its old token is not offered to whatever
+    // takes the port. A live one that does not answer is busy, or still closing and holding host-lock.db, where starting
+    // another would fail.
+    while (running(pid)) {
       if (await o.read(address)) closedSince = null;
       else closedSince ??= Date.now();
-      // A dead process is lost at once, so its old token is not offered to whatever takes the port. A live one that does
-      // not answer is busy, or still closing and holding host-lock.db, where starting another would fail.
       if (!running(pid) || (closedSince !== null && Date.now() - closedSince >= GIVE_UP_MS)) break;
       await wait(REOPEN_MS);
     }

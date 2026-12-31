@@ -25,6 +25,8 @@ class Page extends EventEmitter {
   crashed = false;
   /** Everything asked of the page, in order: `load <address>` for the network, then `give <token>`, `save` and `reload`. */
   readonly log: string[] = [];
+  /** False for a page whose script never came, so nothing on it takes a token. */
+  script = true;
   /** The page's unsaved work: each answers false when it could not be written. */
   writes: (() => Promise<unknown>)[] = [];
   readonly window = new EventTarget();
@@ -41,12 +43,13 @@ class Page extends EventEmitter {
   getURL = () => this.url;
   isDestroyed = () => this.destroyed;
   isCrashed = () => this.crashed;
+  isLoadingMainFrame = () => this.#pending !== null;
   loadURL = (url: string): Promise<void> => {
     if (this.url !== "" && !this.crashed && url.includes("#") && bare(url) === bare(this.url)) {
       this.url = url;
       this.emit("did-navigate-in-page", {}, url, true);
       const token = new URLSearchParams(new URL(url).hash.slice(1)).get("ui");
-      if (token) {
+      if (token && this.script) {
         this.log.push("give " + token);
         [this.token, this.url] = [token, bare(url)];
       }
@@ -55,9 +58,10 @@ class Page extends EventEmitter {
     this.log.push("load " + url);
     return this.#start(url);
   };
+  /** The page asks to be loaded again, as a script in it can. */
   reload = (): void => {
     this.log.push("reload");
-    this.#start(this.url).catch(() => {});
+    this.#start(bare(this.url)).catch(() => {});
   };
   executeJavaScript = (script: string): Promise<unknown> => {
     this.log.push("save");
@@ -78,6 +82,7 @@ class Page extends EventEmitter {
     const { url, done } = this.#end();
     [this.url, this.token, this.crashed] = [url, "", false];
     this.emit("did-navigate", {}, url, 200, "OK");
+    this.emit("did-finish-load");
     done();
   }
   /** The load under way fails. Its promise rejects with the address in it, so one left uncaught fails the run. */
@@ -168,11 +173,11 @@ describe("a host shown to a window that has a page", () => {
     expect(page.token).toBe("second");
   });
 
-  it("saves with the new token and then reloads for another build, once", async () => {
+  it("saves with the new token and then loads again for another build, once", async () => {
     const { page, main } = await shown();
     const next = host(4100, "second", "b2");
     await main.show(next);
-    expect(page.log.slice(2)).toEqual(["give second", "save", "reload"]);
+    expect(page.log.slice(2)).toEqual(["give second", "save", "load " + HOME]);
     page.arrive();
     expect(page.token).toBe("second");
     await main.show(next);
@@ -190,7 +195,7 @@ describe("a host shown to a window that has a page", () => {
       expect(page.log.slice(2)).toEqual([]);
       if (!hangs) deliver();
       await passes(hangs ? 1 : 0);
-      expect(page.log.slice(2)).toEqual([...(hangs ? [] : ["give second"]), "save", "reload"]);
+      expect(page.log.slice(2)).toEqual([...(hangs ? [] : ["give second"]), "save", "load " + HOME]);
     }
   });
 
@@ -276,6 +281,63 @@ describe("a page that is lost", () => {
       page.arrive();
       expect(page.token).toBe("second");
     }
+  });
+
+  it("loads again when it came without its script, which leaves the token lying in its address", async () => {
+    const { page, main } = setup();
+    page.script = false;
+    await main.show(A);
+    page.arrive();
+    expect(page.url).toBe(A.url);
+    await passes(1000);
+    expect(page.log).toEqual(["load " + HOME, "load " + HOME]);
+    page.script = true;
+    page.arrive();
+    expect(page.token).toBe("first");
+    await passes(60_000);
+    expect(page.loads).toHaveLength(2);
+  });
+
+  it("without its script is loaded from the next host when its own has gone, not handed a token it can't take", async () => {
+    const { page, main } = setup();
+    page.script = false;
+    await main.show(A);
+    page.arrive();
+    main.hold();
+    await passes(1000);
+    expect(page.loads).toHaveLength(1);
+    page.script = true;
+    await main.show(host(4100, "second"));
+    expect(page.loads).toHaveLength(2);
+    page.arrive();
+    expect(page.token).toBe("second");
+  });
+
+  it("loads again when it can't take a token handed over after it had loaded", async () => {
+    const { page, main } = setup();
+    page.script = false;
+    await main.show(A);
+    main.hold();
+    page.arrive();
+    await main.show(host(4100, "second"));
+    await passes(1000);
+    expect(page.loads).toHaveLength(2);
+  });
+
+  it("sends nothing to the address of a host that has gone, whoever answers there now", async () => {
+    const { page, main, lose } = await shown();
+    const draft = HOME + "v1/ui/reviews/r_1/navigation";
+    expect(main.astray(draft)).toBe(false);
+    main.hold();
+    expect([draft, "https://example.com/", "http://127.0.0.1:4200/", "data:text/html,"].map(main.astray)).toEqual([true, false, false, false]);
+    // The words are still kept from the old port while the page is asked for them.
+    page.writes = [async () => !main.astray(draft)];
+    await main.show(B);
+    expect(lose).toHaveBeenCalledTimes(1);
+    main.hold();
+    expect(main.astray("http://127.0.0.1:4200/v1/ui/home")).toBe(true);
+    await main.show(B);
+    expect(main.astray("http://127.0.0.1:4200/v1/ui/home")).toBe(false);
   });
 
   it("is given no token by a load that lands while the host is gone", async () => {

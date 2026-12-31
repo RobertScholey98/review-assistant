@@ -69,7 +69,6 @@ const frame = (height: number, buttons: number): BrowserWindowConstructorOptions
 // Windows shows a notification only for an app with a model id.
 if (process.platform === "win32") app.setAppUserModelId("io.github.robertscholey98.review-assistant");
 
-const client = { connectHost, attachHost, stopHost };
 /** What a step answers once the app is on its way out, so that nothing carries on behind the exit. */
 const gone = new Promise<never>(() => {});
 
@@ -81,7 +80,7 @@ if (app.requestSingleInstanceLock()) {
 } else {
   // The copy that holds the lock brings its own window forward. When that copy predates the host split, the user is told
   // why this version didn't open.
-  void olderApp(home, client).then((told) => {
+  void olderApp(home, { connectHost, attachHost, stopHost }).then((told) => {
     if (told !== null) dialog.showErrorBox("revdoc couldn't start", told);
     app.quit();
   });
@@ -131,6 +130,8 @@ async function run(): Promise<void> {
       && "mediaTypes" in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === "audio";
     callback((ALLOWED.has(permission) || microphone) && details.isMainFrame && new URL(details.requestingUrl).origin === origin());
   });
+
+  session.defaultSession.webRequest.onBeforeRequest((details, callback) => { callback({ cancel: page?.astray(details.url) ?? false }); });
 
   /**
    * Quit, the window's close button and a host that can't be reached all leave this way, one at a time. pagehide alone
@@ -266,7 +267,9 @@ async function run(): Promise<void> {
 
   await keepHost({
     attach: () => attachDesktop({
-      home, build: buildId, client,
+      home, build: buildId,
+      // Closing the app never stops a host, not even one that was about to be replaced.
+      client: { connectHost, attachHost, stopHost: async (...asked) => { await staying(); return stopHost(...asked); } },
       // A question the signal closes answers like Quit, and so does one that never opened because the work had ended.
       ask: async signal => await ask({
         type: "question", message: "revdoc was updated, but the earlier version is still working.",

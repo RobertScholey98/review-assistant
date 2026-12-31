@@ -40,8 +40,10 @@ export type MainPage = {
   /** The origin whose pages are the app's. "" before the first host. */
   origin(): string;
   show(address: HostAttach): Promise<void>;
-  /** The host has gone: load nothing from its address until `show`. */
+  /** The host has gone: load nothing from its address, and let nothing be sent there, until `show`. */
   hold(): void;
+  /** Whether a request is for a host that has gone. Another program can take the port, and would be sent the page's drafts. */
+  astray(url: string): boolean;
   /** Asks the page to save what it has not. True when nothing would be lost. */
   save(): Promise<boolean>;
 };
@@ -70,18 +72,28 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     [address, origin, home, held] = [next, at.origin, at.href, false];
   };
   /** Loads the page from the network. A close puts it off rather than drops it, in case the user stays after all. */
-  const load = (again = false): void => {
+  const load = (): void => {
     clearTimeout(timer);
     if (held || address === null || contents.isDestroyed()) return;
-    if (o.closing()) return void (timer = setTimeout(load, RETRY_MS, again));
-    if (again && !down) contents.reload();
-    else void contents.loadURL(home).catch(() => {});
+    if (o.closing()) return void (timer = setTimeout(load, RETRY_MS));
+    void contents.loadURL(home).catch(() => {});
   };
+  /**
+   * Looks whether the page took its token, which it wipes from its address as it does. One that still shows it after it
+   * has loaded has no script to take it with: its host went between the page and its script, and nothing on it would
+   * ever answer.
+   */
+  const check = (): void => void setTimeout(() => {
+    if (down || contents.isDestroyed() || contents.isLoadingMainFrame() || !read(contents.getURL())?.hash.startsWith("#ui=")) return;
+    down = true;
+    load();
+  }, RETRY_MS);
   /** Gives the page its token. Only a page already at the address takes it as a move within itself. */
   const feed = async (): Promise<void> => {
     if (address === null || held || down || fed === address.url || contents.isDestroyed() || bare(contents.getURL()) !== home) return;
     fed = address.url;
     await contents.loadURL(address.url).catch(() => {});
+    check();
   };
 
   // A page that loads again (a reload, or a renderer brought back after a crash) comes up without the token.
@@ -90,6 +102,7 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
     [down, built, fed] = [false, address.build, at];
     void feed();
   });
+  contents.on("did-finish-load", check);
   contents.on("render-process-gone", (_event, details) => {
     if (details.reason === "clean-exit") return;
     down = true;
@@ -144,7 +157,7 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
         await Promise.race([given, wait(SAVE_MS)]);
         await settled();
         // A page that crashed meanwhile has loaded again by itself, from this build.
-        if (built !== next.build) load(true);
+        if (built !== next.build) load();
         return;
       }
       // Still against the origin the page is on, which stays the app's until its words are safe.
@@ -157,6 +170,7 @@ export function mainPage(contents: WebContents, o: { closing: () => boolean; los
       held = true;
       clearTimeout(timer);
     },
+    astray: url => held && read(url)?.origin === origin,
     save,
   };
 }
