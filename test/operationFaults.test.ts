@@ -298,6 +298,36 @@ describe("what only one answer says", () => {
     expect([ITEM, OTHER].map((item) => itemOf(undone, item).approval.state)).toEqual(["approved", "none"]);
   });
 
+  it("offers no quick undo with an approval's answer once a file mark has changed what the undo would put back", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx, { [ITEM]: SHOWN, "rename-helper": RENAME });
+    const body = await approval(ctx, id);
+    const file = (await view(ctx, id)).files.find((f) => f.path === PATH)!;
+    // The approval is made, and its answer waits where it reads the view.
+    const read = ReviewViews.prototype.view;
+    const held = gate();
+    vi.spyOn(ReviewViews.prototype, "view").mockImplementationOnce(async function (this: ReviewViews, ...args) {
+      await held.wait();
+      return read.apply(this, args);
+    });
+    const first = send(ctx, actions(id), body, ID);
+    try {
+      await held.asked;
+      // The approval checked the change the item shows. The user checks the file's other change before the answer comes.
+      expect(data(await send(ctx, `${base(id)}/workspace`, { kind: "file", path: PATH, fingerprint: file.fingerprint, previous: [0], value: "all" }, "faults:mark-1"))).toMatchObject({ value: "all" });
+    } finally {
+      held.letGo();
+    }
+    const answer = data(await first);
+    expect(itemOf(answer).approval.state).toBe("approved");
+    // The undo would put the file's selection back as it was before the approval, and so take the user's mark with it.
+    // The host refuses that, so the answer offers none.
+    const undo = await send(ctx, actions(id), { kind: "unapprove", item: ITEM, expected: itemOf(answer).decisionToken, restore: true }, "faults:undo-3");
+    expect(undo).toMatchObject({ status: 409, result: { ok: false, error: { code: "invalid_action", message: expect.stringMatching(/quick undo is no longer available/) } } });
+    expect("justApproved" in answer).toBe(false);
+    expect((await view(ctx, id)).files.find((f) => f.path === PATH)!.coverage).toMatchObject({ approved: true });
+  });
+
   it("offers no quick undo with the same ID sent again, though an earlier build's row kept one", async () => {
     let ctx = await setup();
     const id = await seeded(ctx);

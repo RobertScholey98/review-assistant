@@ -35,12 +35,13 @@ export class ReviewApprovals {
   }
 
   /**
-   * Whether the review's one quick undo is the one for this approval, and has not expired. A later approval in the
-   * review takes its place, and then this approval's undo would be refused. It changes nothing.
+   * Whether the review's one quick undo is the one for this approval, and could be done now. A later approval in the
+   * review takes its place, and a later decision on anything the undo would put back makes it one the host refuses.
+   * It changes nothing.
    */
   holdsUndo(id: ReviewId, item: ItemId, expected: string): boolean {
     const undo = this.#recentApprovals.get(id);
-    return undo !== undefined && undo.item === item && undo.expected === expected && Date.now() <= undo.expires;
+    return undo !== undefined && undo.item === item && undo.expected === expected && undo.holds();
   }
 
   async approve(review: ReviewSummary, project: ProjectRow, action: Extract<UserAction, { kind: "approve" }>, origin?: Origin): Promise<Result<ApprovalUndo | null>> {
