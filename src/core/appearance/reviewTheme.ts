@@ -27,14 +27,37 @@ const T3_CODE_THEME: ThemeDefinition = {
   variants: { dark: T3_CODE_DARK_THEME_COLORS },
 };
 
+/** Blueprint uses the same portable roles as imported palettes. */
+const BLUEPRINT: ThemeDefinition = {
+  id: "blueprint",
+  label: "Blueprint",
+  appearance: "light",
+  colors: {
+    ...T3_CODE_LIGHT_THEME_COLORS,
+    sidebar: "#e9eff8", canvas: "#f0f5fd", surface: "#f7faff", surfaceOverlay: "#ffffff",
+    text: "#10243e", textMuted: "#516986", border: "#cdd9ec", input: "#b4c6dd", focus: "#215cb3",
+    accent: "#215fca", accentForeground: "#ffffff", accentSurface: "#e1ebfc",
+    warningForeground: "#935404", errorForeground: "#b23146",
+  },
+  variants: {
+    dark: {
+      ...T3_CODE_DARK_THEME_COLORS,
+      sidebar: "#101927", canvas: "#121e2e", surface: "#152133", surfaceOverlay: "#1c2c42",
+      text: "#e1edff", textMuted: "#94aac6", border: "#2a3d57", input: "#3e5876", focus: "#87bfff",
+      accent: "#80bbff", accentForeground: "#061b33", accentSurface: "#203550",
+      warningForeground: "#edb96c", errorForeground: "#ff9aa6",
+    },
+  },
+};
+
 /** The themes that come with the app, beside revdoc's own colours, which are no theme at all (null). */
-export const REVIEW_THEMES: readonly ThemeDefinition[] = [T3_CODE_THEME, ...BUILT_IN_THEMES];
+export const REVIEW_THEMES: readonly ThemeDefinition[] = [BLUEPRINT, T3_CODE_THEME, ...BUILT_IN_THEMES];
 
 /** Every token a theme sets. The elevations and the shade stay revdoc's, for the appearance shown. */
 export type ReviewThemeToken =
   | "app" | "canvas" | "card" | "raised" | "muted"
   | "fg" | "fg-muted" | "border" | "border-strong" | "ring"
-  | "inverse" | "inverse-fg" | "accent" | "accent-fg"
+  | "inverse" | "inverse-fg" | "navigation" | "accent" | "accent-fg"
   | "success" | "warning" | "danger" | "info";
 
 /** Each token as #rrggbb, which Electron's title bar overlay and core/design's contrast functions also take. */
@@ -88,6 +111,7 @@ export function reviewThemeColours(colors: ThemeColors): ReviewThemeColours {
     ring: readableThemeColorOn(solid("focus"), rows, RING),
     inverse: fg,
     "inverse-fg": canvas,
+    navigation: accent,
     accent,
     "accent-fg": readableThemeColorOn(solid("accentForeground"), [accent], TEXT),
     // T3 has no role for success or for plain information, so these keep revdoc's hues.

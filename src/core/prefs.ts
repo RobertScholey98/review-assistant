@@ -27,8 +27,9 @@ export const DEFAULT_DIFF: DiffPrefs = { layout: "file", wrap: true };
 
 /** `system` follows the OS. */
 export type ThemeChoice = "system" | "light" | "dark";
+const builtInPalettes = ["review", "blueprint", ...MOBILE_THEME_IDS] as const;
 /** The original single-palette preference, read until a light/dark pair is chosen. */
-export const PALETTES = ["review", ...MOBILE_THEME_IDS, "custom"] as const;
+export const PALETTES = [...builtInPalettes, "custom"] as const;
 export type PaletteChoice = (typeof PALETTES)[number];
 /** System alerts for a thread that couldn't start, raised while the window is in the background. */
 export type NotifyChoice = "off" | "silent" | "sound";
@@ -131,7 +132,7 @@ export const themeExtras = z.strictObject({
 });
 const savedTheme = customTheme.extend(themeExtras.shape);
 
-const themeKey = z.union([z.enum(["review", ...MOBILE_THEME_IDS]), z.string().regex(/^saved:[a-z0-9][a-z0-9-]{0,47}$/)]);
+const themeKey = z.union([z.enum(builtInPalettes), z.string().regex(/^saved:[a-z0-9][a-z0-9-]{0,47}$/)]);
 
 /** One schema per setting, so each stored row reads back on its own and a bad one costs only itself. */
 const SETTING = {

@@ -31,6 +31,18 @@ try {
   };
 
   await open();
+  assert.equal(await css("--app"), "#121315");
+  await button("Use Blueprint in dark mode");
+  assert.equal(await css("--app"), "#101927");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForFunction(() => !document.documentElement.classList.contains("dark"));
+  assert.equal(await css("--app"), "#f3f4f5");
+  await find("[data-palette=blueprint]").click();
+  assert.equal(await css("--app"), "#e9eff8");
+  await button("Reset colours");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
+  assert.equal(await css("--app"), "#121315");
   await button("Use Grove in light mode");
   await button("Use Iris in dark mode");
   await button("Create theme");

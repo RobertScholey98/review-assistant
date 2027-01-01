@@ -10,7 +10,7 @@ export type Palette = { id: string; label: string; theme: ThemeDefinition | null
 
 export function library(settings: AppearanceSettings): Palette[] {
   return [
-    { id: "review", label: "revdoc", theme: null, saved: false },
+    { id: "review", label: "Redline", theme: null, saved: false },
     ...REVIEW_THEMES.map(theme => ({ id: theme.id, label: theme.label, theme, saved: false })),
     ...savedThemes(settings).map(theme => ({ id: savedId(theme), label: theme.label, theme, saved: true })),
   ];

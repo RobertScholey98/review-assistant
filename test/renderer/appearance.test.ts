@@ -16,7 +16,7 @@ function expectReadable(theme: ThemeDefinition, appearance: "light" | "dark" = t
     if (ratio < least) low.push(`${theme.id} ${appearance} ${name}: ${ratio.toFixed(2)}`);
   };
   for (const surface of ["app", "canvas", "card", "raised"] as const) {
-    for (const ink of ["fg", "fg-muted", "accent", "success", "warning", "danger", "info"] as const) check(`${ink} on ${surface}`, t[ink], t[surface], 4.5);
+    for (const ink of ["fg", "fg-muted", "navigation", "accent", "success", "warning", "danger", "info"] as const) check(`${ink} on ${surface}`, t[ink], t[surface], 4.5);
     check(`ring on ${surface}`, t.ring, t[surface], 3);
   }
   check("fg on muted", t.fg, t.muted, 4.5);
@@ -28,8 +28,8 @@ function expectReadable(theme: ThemeDefinition, appearance: "light" | "dark" = t
 }
 
 describe("the themes that come with the app", () => {
-  it("are T3's, each in light and dark, and read on every surface", () => {
-    expect(REVIEW_THEMES.map((theme) => theme.id)).toEqual(["t3-code", "t3-chat", "grove", "ocean", "ember", "iris"]);
+  it("support light and dark and read on every surface", () => {
+    expect(REVIEW_THEMES.map((theme) => theme.id)).toEqual(["blueprint", "t3-code", "t3-chat", "grove", "ocean", "ember", "iris"]);
     for (const theme of REVIEW_THEMES) {
       expect(onlyAppearance(theme)).toBeNull();
       for (const appearance of APPEARANCES) expectReadable(theme, appearance);
@@ -37,7 +37,7 @@ describe("the themes that come with the app", () => {
   });
 
   it("keep T3's surfaces as they are", () => {
-    const t3Code = REVIEW_THEMES[0]!;
+    const t3Code = REVIEW_THEMES.find(theme => theme.id === "t3-code")!;
     expect(tokens(t3Code, "light")).toMatchObject({ app: "#fafafa", canvas: "#fcfcfc", card: "#ffffff", fg: "#27272a", accent: "#1b4ed8" });
     expect(tokens(t3Code, "dark")).toMatchObject({ app: "#000000", canvas: "#0a0a0a", card: "#111111", fg: "#f5f5f5" });
   });
@@ -118,7 +118,7 @@ describe("a theme's colours", () => {
 
 describe("a theme's CSS", () => {
   it("switches light and dark on the media query design.css uses, and brings the shadows for each", () => {
-    const [light, dark] = reviewThemeCss(REVIEW_THEMES[0]!).split("@media (prefers-color-scheme: dark)");
+    const [light, dark] = reviewThemeCss(REVIEW_THEMES.find(theme => theme.id === "t3-code")!).split("@media (prefers-color-scheme: dark)");
     for (const [css, appearance] of [[light, "light"], [dark, "dark"]] as const) {
       expect(css).toContain(`color-scheme: ${appearance};`);
       for (const name of Object.keys(solidColours(appearance))) expect(css).toContain(`--${name}: `);

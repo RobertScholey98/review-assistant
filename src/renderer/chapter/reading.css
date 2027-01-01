@@ -185,6 +185,15 @@
     }
   }
   & [data-approval-scope] { text-wrap: balance; }
+  & [data-reading-action], & [data-approved], & [data-next-title]:not(:last-child) {
+    font: var(--font-weight-medium) var(--text-xs)/1.5 var(--font-code);
+  }
+  & [data-approved] {
+    color: var(--success);
+    border-color: var(--success);
+    background-color: var(--success-subtle);
+    &:hover { background-color: var(--hover); }
+  }
 
   /* Equal tracks fit the longest labels without changing the kit's
      button height, padding or type. BlockedHint wraps a disabled button. */

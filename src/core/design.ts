@@ -1,5 +1,5 @@
 /**
- * Brainstorm's colour tokens, the one source for the app window and the canvas frame. The renderer reads them as
+ * revdoc's colour tokens, the one source for the app window and the canvas frame. The renderer reads them as
  * `src/renderer/design.css`, written by `npm run design:tokens`; the canvas inlines `designCss("bs-")`, prefixed so
  * agent block code never inherits a shell variable by accident.
  */
@@ -7,31 +7,28 @@
 export type Theme = "light" | "dark";
 export const THEMES: readonly Theme[] = ["light", "dark"];
 
-/** Lagoon, the user's pick at the foundation checkpoint (2026-11-05). */
-const ACCENT: Readonly<Record<Theme, { readonly accent: string; readonly fg: string }>> = {
-  light: { accent: "#0b7570", fg: "#ffffff" },
-  dark: { accent: "#43c4b9", fg: "#062421" },
-};
-
 /** Solid colours that differ by theme. Everything else is mixed from these in `designCss`. */
 const SOLID = {
   light: {
-    app: "#eae9e4",
-    canvas: "#f6f5f2",
+    app: "#f3f4f5",
+    canvas: "#fafafb",
     card: "#ffffff",
     raised: "#ffffff",
-    muted: "#f1f0ec",
-    fg: "#1b1b1a",
-    "fg-muted": "#66655f",
-    border: "#e6e5e1",
-    "border-strong": "#d4d3cd",
-    ring: "#73726c",
-    inverse: "#1f1f1e",
-    "inverse-fg": "#fafaf9",
-    success: "#497011",
-    warning: "#885600",
-    danger: "#bb372c",
-    info: "#2f63c4",
+    muted: "#edf0f3",
+    fg: "#1e2023",
+    "fg-muted": "#60636a",
+    border: "#dfe1e5",
+    "border-strong": "#cbd0d6",
+    ring: "#626971",
+    inverse: "#212326",
+    "inverse-fg": "#ffffff",
+    accent: "#212326",
+    "accent-fg": "#ffffff",
+    navigation: "#565c66",
+    success: "#1a6948",
+    warning: "#874e05",
+    danger: "#a93240",
+    info: "#2b5da1",
     "elevation-xs": "0 1px 2px rgb(0 0 0 / 0.06)",
     "elevation-sm": "0 1px 3px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.04)",
     // An overlay over the white Inspector or a card needs a lift you can see, not only its 1 px edge (T45).
@@ -41,22 +38,25 @@ const SOLID = {
     shade: "rgb(0 0 0 / 0.08)",
   },
   dark: {
-    app: "#161614",
-    canvas: "#1f1f1d",
-    card: "#2e2e2c",
-    raised: "#3d3d3a",
-    muted: "#3b3b37",
-    fg: "#ecebe8",
-    "fg-muted": "#a8a7a1",
-    border: "#3d3d39",
-    "border-strong": "#585852",
-    ring: "#94938d",
-    inverse: "#ecebe8",
-    "inverse-fg": "#1f1f1d",
-    success: "#9ccc5a",
-    warning: "#f2b860",
-    danger: "#ff8395",
-    info: "#86aeff",
+    app: "#121315",
+    canvas: "#17181a",
+    card: "#1b1c1f",
+    raised: "#25272b",
+    muted: "#282a2e",
+    fg: "#f1f1ef",
+    "fg-muted": "#a2a4ab",
+    border: "#303236",
+    "border-strong": "#42454b",
+    ring: "#b2b6bf",
+    inverse: "#efefed",
+    "inverse-fg": "#141619",
+    accent: "#efefed",
+    "accent-fg": "#141619",
+    navigation: "#b2b6bf",
+    success: "#82d3aa",
+    warning: "#edb96c",
+    danger: "#ff9297",
+    info: "#94bcfb",
     "elevation-xs": "0 1px 2px rgb(0 0 0 / 0.3)",
     "elevation-sm": "0 1px 3px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.04)",
     "elevation-md": "0 6px 20px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(255 255 255 / 0.06)",
@@ -86,7 +86,8 @@ const UNTHEMED = {
 const DERIVED: Readonly<Record<string, (v: (name: string) => string) => string>> = {
   hover: (v) => `color-mix(in oklab, ${v("fg")} 8%, transparent)`,
   selected: (v) => `color-mix(in oklab, ${v("accent")} 18%, transparent)`,
-  "accent-hover": (v) => `color-mix(in oklab, ${v("accent")} 88%, ${v("fg")})`,
+  // A neutral action is already close to fg. Let the quieter navigation ink shift it on hover.
+  "accent-hover": (v) => `color-mix(in oklab, ${v("accent")} 76%, color-mix(in oklab, ${v("navigation")} 50%, ${v("fg")}))`,
   "success-subtle": (v) => `color-mix(in oklab, ${v("success")} 12%, ${v("card")})`,
   "warning-subtle": (v) => `color-mix(in oklab, ${v("warning")} 12%, ${v("card")})`,
   "danger-subtle": (v) => `color-mix(in oklab, ${v("danger")} 12%, ${v("card")})`,
@@ -100,7 +101,7 @@ const DERIVED: Readonly<Record<string, (v: (name: string) => string) => string>>
 };
 
 export function solidColours(theme: Theme): Readonly<Record<string, string>> {
-  return { ...SOLID[theme], accent: ACCENT[theme].accent, "accent-fg": ACCENT[theme].fg };
+  return SOLID[theme];
 }
 
 const block = (selector: string, vars: Readonly<Record<string, string>>, prefix: string, indent: string) =>
