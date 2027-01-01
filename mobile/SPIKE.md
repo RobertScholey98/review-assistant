@@ -44,7 +44,7 @@ What the Simulator cannot show:
 - **Signing speed.** 5 ms a signature is this Mac's speed. Expect the phone to be slower.
 - **Tailscale from the phone.** The app's requests went straight to `127.0.0.1`. Tailscale Serve was tried separately, from this Mac to its own tailnet name with a throwaway server: it accepts port 7443, keeps the `Host` header (with `:7443` on it) and passes events on as they are sent. The [plan](../docs/v2/mobile-v1-plan.md#device-access) has the details. The same from the phone, on Wi-Fi and on the mobile network, is still to see.
 - **What iOS does to a stream in the background.** In the Simulator the stream stayed open while the app was suspended and delivered what had queued on return. A phone on a tailnet may drop it. Both paths are handled, and only the first was seen.
-- **Installing on a phone.** See the note under step 7.
+- **Installing on a phone.** Done since, on 2027-01-01. Step 7 has what worked and what did not.
 
 ## 1. Put the app on the iPhone
 
@@ -69,6 +69,16 @@ Do this part once. The build is a release build. It carries its JavaScript insid
 
 6. Choose the signing team. The team's ID must not be written into a tracked file, so it goes in `mobile/.env.local`, which git ignores.
 
+   If Xcode already has your Apple Account, nothing needs doing in Xcode. Read the team's ID from Xcode's settings, put it in `.env.local` and go to step 7, whose build makes the certificate's profile itself:
+
+   ```sh
+   defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier | grep teamID
+   echo "APPLE_TEAM_ID=<the ten characters it printed>" >> .env.local
+   npx expo prebuild --platform ios
+   ```
+
+   Otherwise:
+
    1. Open Xcode, go to **Settings > Accounts** and add your Apple Account if it is not listed. A free account is enough. An app signed with one runs for seven days.
    2. Open the project: `open ios/revdoc.xcworkspace`.
    3. Select the **revdoc** project in the left column, then the **revdoc** target, then **Signing & Capabilities**. Tick **Automatically manage signing** and pick your team under **Team**. Xcode makes the certificate and the profile. If it says the bundle identifier is not available, see the note below.
@@ -85,19 +95,35 @@ Do this part once. The build is a release build. It carries its JavaScript insid
 
 ### Build and install
 
-7. With the phone connected and unlocked, run the one command:
+7. With the phone connected and unlocked, build and install. `xcrun devicectl list devices` prints the phone's identifier.
 
    ```sh
-   EXPO_NO_TELEMETRY=1 npx expo run:ios --device --configuration Release
+   PHONE=<the phone's identifier>
+   xcodebuild -workspace ios/revdoc.xcworkspace -scheme revdoc -configuration Release \
+     -destination "id=$PHONE" -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+   xcrun devicectl device install app --device $PHONE \
+     ~/Library/Developer/Xcode/DerivedData/revdoc-*/Build/Products/Release-iphoneos/revdoc.app
    ```
 
-   It lists the connected devices. Pick the iPhone. The first build takes about five minutes.
+   On 2027-01-01 this built in about three minutes and installed on an iPhone 17 Pro Max with iOS 27.2.1, from Xcode 27.3 with a free account. The two `-allowProvisioning` flags let Xcode register the phone and make the profile, which a first install needs.
 
-   This command has not been run against a real phone. Expo's command line warns that it does not know the device list format of Xcode 27.3 ("Unexpected devicectl JSON version"), so installing may fail after the build succeeds. If it does, install from Xcode instead: in the open workspace choose **Product > Scheme > Edit Scheme > Run > Build Configuration > Release**, pick the iPhone in the toolbar, and press Run.
+   `npx expo run:ios --device --configuration Release` does not do a first install. It warns that it does not know the device list format of Xcode 27.3 ("Unexpected devicectl JSON version"), and it builds without `-allowProvisioningUpdates`, so with no profile yet the build stops at "No profiles for 'dev.revdoc.mobile' were found" before anything is compiled. Whether it installs once a profile exists was not tried.
 
 8. The first time the app is opened the phone refuses it as from an untrusted developer. Go to **Settings > General > VPN & Device Management**, select your developer app entry, and choose **Trust**. Then open **revdoc**.
 
-The cable can come out now.
+The cable can come out now, unless the phone is to be driven from this Mac.
+
+### Driving the phone from this Mac
+
+With the cable in and the phone unlocked, the links that run the screens in the Simulator ([below](#running-it-in-the-simulator)) work on the phone too, and the screen can be read back:
+
+```sh
+xcrun devicectl device process launch --device $PHONE --terminate-existing \
+  --payload-url "revdoc:///diff?auto=1" dev.revdoc.mobile
+xcrun devicectl device capture screenshot --device $PHONE --destination /tmp/phone.png
+```
+
+The phone asks nothing before it opens the link. Every launch brings the app to the front, over whatever was open. `--terminate-existing` starts the app again, so a stored key is read again and Face ID asks. Whether a link reaches an app that is already running, without that flag, was not established.
 
 ## 2. Start the test server and reach it from the phone
 
@@ -134,7 +160,7 @@ The server listens on `127.0.0.1` and nowhere else. The phone reaches it through
 
    | Question | Where to look | Result |
    | --- | --- | --- |
-   | Does Tailscale Serve accept port 7443? | Step 3 | |
+   | Does Tailscale Serve accept port 7443? | Step 3 | Yes, beside port 443, which was left as it was |
    | Does the check succeed, and how long is the round trip? | Phone: "Answered in" | |
    | Is the token passed through? | Phone: "Token" says accepted | |
    | What `Host` does the server see? The plan expects this Mac's tailnet name, `<machine>.<tailnet>.ts.net`, with or without `:7443`. | Phone: "Host the server saw", and `"host"` in the `[req]` line | |
@@ -144,6 +170,17 @@ The server listens on `127.0.0.1` and nowhere else. The phone reaches it through
    | How far apart are the two clocks? | Phone: "Server clock ahead of this device by" | |
 
    The plan also assumes Funnel refuses port 7443. No screen tests that. Tailscale's documentation lists the ports Funnel allows.
+
+   **The first sitting, 2027-01-01, stopped here.** The check failed on the phone with "A server with the specified hostname could not be found", and no request from the phone reached the server. The same check was pointed at three other addresses, by link:
+
+   | The app asked for | What it said | What that shows |
+   | --- | --- | --- |
+   | A public site | An answer that was not the server's | Ordinary names are found, and the internet is reached |
+   | `https://<this Mac's tailnet IP>:7443` | "A TLS error caused the secure connection to fail" | The phone reaches Serve on port 7443. The certificate is for the name, so an address is refused, as the plan expects. |
+   | This Mac's tailnet name, on 7443 | The hostname could not be found | The name is not looked up |
+   | Another machine's tailnet name | The hostname could not be found | No tailnet name is, not only this Mac's |
+
+   Tailscale on the phone was connected and answered this Mac's pings, the phone was in the same tailnet under the same user, MagicDNS was on for the tailnet, and the phone's owner reported **Use Tailscale DNS settings** as on. Why the names were not found is not known. A DNS profile on the phone and iCloud Private Relay were not ruled out, and neither was a Tailscale connection that needed starting again after the setting changed. Nothing below this point has been measured on the phone.
 
 ## 3. Screen 1: the large diff
 

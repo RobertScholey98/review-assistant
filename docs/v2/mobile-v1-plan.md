@@ -57,7 +57,7 @@ Serve was tried on this Mac on 2026-12-31 with Tailscale 1.104.4 and a throwaway
 - Serve adds `Tailscale-User-Login`, `Tailscale-User-Name` and `X-Forwarded-For` with the caller's tailnet address. A process on the same machine can send the same headers to the loopback port, which is why they are never trusted alone.
 - The tailnet IP address and the short machine name do not connect. Only the full tailnet name does.
 
-The same has not been tried from the phone.
+From the phone, on 2027-01-01, with the spike app: the phone reached Serve on port 7443 by this Mac's tailnet address and refused its certificate, as the last point expects. It could not look up this Mac's tailnet name, or any other machine's, though Tailscale was connected and its DNS setting was reported on, so no request got through and nothing else was measured. The cause was not found; [the runbook](../../mobile/SPIKE.md) has what was tried. Whatever it turns out to be, the app has to tell a name that cannot be found from a host that does not answer, and say which it is.
 
 **Pairing.**
 
@@ -182,7 +182,7 @@ S is about one pull request, M is two to four, L is five or more.
 
 | # | Delivers | Verified by | Size |
 | --- | --- | --- | --- |
-| 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request. Built, and run in the iOS Simulator. Not yet measured on the phone: [the runbook](../../mobile/SPIKE.md) says how. | Measured on the phone | S |
+| 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request. Built, and run in the iOS Simulator. Installed on the phone on 2027-01-01 and not yet measured there, because the phone could not look up the host's tailnet name: [the runbook](../../mobile/SPIKE.md) says what was tried and what is left. | Measured on the phone | S |
 | 2 | Host as its own process; the desktop app attaches. Built. The unit suite passes, `npm run verify:host` passes with the real app, host and CLI on macOS, and the unpacked app passes `npm run verify:package:mac`. Nothing has been checked on Windows. The architecture guide lists what is [not done](architecture.md#not-done). | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
 | 3 | Sync contract and commit pins. Built. The unit suite and the app, browser and window checks pass on macOS. Nothing has been checked on Windows. [sync.md](sync.md) describes it and lists what is [not done](sync.md#not-done). | Two-client tests, replay and crash tests, migration tests | M |
 | 4 | Device listener and pairing | Route fixture; forged Host, Origin and replay tests; revocation closes a live stream | M |
