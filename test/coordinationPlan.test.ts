@@ -48,6 +48,9 @@ describe("conflicts", () => {
   });
 
   const same = [
+    ["a bare letter that also reads as an article", "Set the label to A", "Set label to B"],
+    ["a bare value after equals", "Set label = a", "Set label = b"],
+    ["a numbered setting's value", "Set port1 to 80", "Set port1 to 81"],
     ["a sign", "Change offset to -5", "Change offset to 5"],
     ["a comparison", "Change condition to x >= 1", "Change condition to x <= 1"],
     ["a comparison with no spaces", "Change condition to x>=1", "Change condition to x <= 1"],
@@ -69,6 +72,20 @@ describe("conflicts", () => {
     for (const [x, y] of [[first, second], [second, first]]) {
       expect(shape([ask(1, x!, at, ["a.ts"]), ask(2, y!, at, ["a.ts"])])).toEqual({ groups: [[1, 2]], held: [true], duplicates: [] });
       expect(shape([ask(2, y!, at, ["a.ts"])], [ask(1, x!, at, ["a.ts"])])).toEqual({ groups: [[2]], held: [true], duplicates: [] });
+    }
+  });
+
+  it.each([
+    ["Set port1 to 80", "Set port2 to 80"],
+    ["Set port1 to 80", "Set port2 to 81"],
+    ['Set "host" to 80', 'Set "port" to 80'],
+    ["Set the label to a name", "Set label to name"],
+  ])("keeps compatible assignments independent: %s and %s", (first, second) => {
+    const at = item("a");
+    const a = ask(1, first, at, ["a.ts"]), b = ask(2, second, at, ["a.ts"]);
+    for (const [x, y] of [[a, b], [b, a]] as const) {
+      expect(shape([x, y]).held).toEqual([false]);
+      expect(shape([x], [y]).held).toEqual([false]);
     }
   });
 

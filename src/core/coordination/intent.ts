@@ -3,7 +3,7 @@
  * or gone. Two requests clash when both can't be true of the same thing in the same cases. Pure. It reads instructions
  * one clause at a time and stays silent on what it can't read, since the writer is told to look for the rest.
  */
-import { allPartsIn, isArticle, isValue, LITERAL, meant, type Token } from "./words";
+import { allPartsIn, GIVES, isArticle, isValue, LITERAL, meant, withoutArticles, type Token } from "./words";
 
 const set = (words: string): ReadonlySet<string> => new Set(words.split(" "));
 
@@ -44,7 +44,6 @@ const stems = (words: string): ReadonlySet<string> => new Set(words.split(" ").m
 const SETTERS = set("change set update make bump increase raise decrease reduce lower extend shorten switch convert turn cap limit rename move replace");
 const OWN_ACT = set("rename move replace");
 const CAPS = set("cap limit");
-const GIVES = set("to with = as into");
 const STATES = [
   { of: "presence", yes: stems("add keep restore retain preserve introduce enable allow show include require have"), no: stems("remove delete drop eliminate disable forbid block hide disallow skip omit exclude") },
   { of: "size", yes: stems("increase raise extend"), no: stems("decrease reduce lower shorten") },
@@ -179,7 +178,7 @@ function factOf(parts: readonly Token[], yes: boolean, who: Thing | null, passiv
 
 /** The words of one clause as a fact, with any "should", "must" or "don't" taken off its verb. */
 function read(clause: readonly Token[]): Fact | null {
-  const parts = clause.filter((part) => !isArticle(part));
+  const parts = withoutArticles(clause);
   const strip = (from: number): { readonly at: number; readonly yes: boolean; readonly passive: boolean } => {
     let [at, yes, passive] = [from, true, false];
     for (; at < parts.length; at += 1) {

@@ -6,7 +6,7 @@
 import type { Routing } from "./orchestrator";
 import { addsUp, clash, compatibleQuantities } from "./intent";
 import { requestKey, type Conflict, type PlannedRequest, type RequestRef } from "./types";
-import { alike, isPunctuation, isValue, meant, partsIn, tokensIn, wordsIn, type Token } from "./words";
+import { alike, GIVES, isPunctuation, isValue, meant, partsIn, tokensIn, wordsIn, type Token } from "./words";
 
 /** The most requests one writer is given, so that a file many items list doesn't pull a whole review into one context. */
 export const GROUP_MAX = 6;
@@ -63,7 +63,6 @@ function sides(words: readonly string[]): Map<number, Set<0 | 1>> {
 
 /** Verbs that give one thing one value, which follows the first of `GIVES` after them. */
 const SETTERS: ReadonlySet<string> = new Set("change set rename switch convert turn make move update bump increase raise decrease reduce lower extend shorten replace".split(" "));
-const GIVES: ReadonlySet<string> = new Set(["to", "with", "=", "as", "into"]);
 
 /** Where the value starts in a request that gives one thing a value, as in "Change the offset to 5". Null in any other. */
 function valueAt(parts: readonly Token[]): number | null {
@@ -80,6 +79,8 @@ function differentValues(a: string, b: string): { readonly about: string[] } | n
   const [x, y] = [partsIn(a), partsIn(b)];
   const [from, to] = [valueAt(x), valueAt(y)];
   const sets = from !== null && from === to && x.slice(0, from).every((part, i) => alike(part, y[i]!));
+  // A quoted or numbered setting name can itself look like a value. Leave different prefixes to the intent matcher.
+  if (from !== null && to !== null && !sets) return null;
   if (sets && compatibleQuantities(a, b)) return null;
   const about = sets ? x.slice(0, from).flatMap((part) => (part.literal ? [meant(part)] : wordsIn(part.text).filter((word) => word.length > 2 && !SETTERS.has(word) && !GIVES.has(word) && !FILLER.has(word)))) : [];
   // Two values differ, however either sentence goes on. "Change the loop to skip rows" gives it no value.

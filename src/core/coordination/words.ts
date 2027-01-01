@@ -46,7 +46,16 @@ export const isArticle = (part: Token): boolean => !part.literal && ARTICLES.has
 export function allPartsIn(text: string): Token[] {
   return tokensIn(text).flatMap((token) => (token.literal ? [token] : [...token.text.matchAll(/(?<![\p{L}\p{N}_)\]])[-+−]?\.?\d[\w.%]*|[\p{L}\p{N}_$]+(?:[.'’/-][\p{L}\p{N}_$]+)*|[^\p{L}\p{N}_$\s]+/gu)].map(([part]) => ({ text: part, literal: false }))));
 }
-export const partsIn = (text: string): Token[] => allPartsIn(text).filter((part) => !isArticle(part));
+export const GIVES: ReadonlySet<string> = new Set(["to", "with", "=", "as", "into"]);
+/** A final "A" in "set the label to A" is the assigned value. Keep ordinary articles in prose out of comparisons. */
+export function withoutArticles(parts: readonly Token[]): Token[] {
+  return parts.filter((part, i) => {
+    if (!isArticle(part)) return true;
+    const previous = parts[i - 1];
+    return i === parts.length - 1 && previous !== undefined && !previous.literal && GIVES.has(previous.text.toLowerCase());
+  });
+}
+export const partsIn = (text: string): Token[] => withoutArticles(allPartsIn(text));
 
 /** What a part stands for, without the quotes a literal is in. */
 export const meant = (part: Token): string => (part.literal ? part.text.replace(/^(`+|["'“‘])([\s\S]*?)(`+|["'”’])$/, "$2") : part.text);
