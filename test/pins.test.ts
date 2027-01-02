@@ -226,7 +226,10 @@ describe("what the user's repository sees of its pins", () => {
     git(root, "push", "-q", "--tags", "origin");
     // A push that names nothing, with no setting but the repository's: by the remote's push setting, and then
     // without one, by the branch's upstream.
-    const push = () => execFileSync("git", ["push", "-q"], { cwd: root, env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
+    // The user's own settings are an empty file, since git on Windows can't open the null device as one.
+    const settings = join(tempDir("review-settings-"), "gitconfig");
+    writeFileSync(settings, "");
+    const push = () => execFileSync("git", ["push", "-q"], { cwd: root, env: { ...process.env, GIT_CONFIG_GLOBAL: settings, GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
     ctx.repo.write("docs/notes.md", "# Notes\n\nMore.\n");
     const second = ctx.repo.commit("more notes");
     push();

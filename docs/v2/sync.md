@@ -657,7 +657,7 @@ The crash test for an approval between its effect and its answer depends on how 
 
 **Not tried**
 
-- **Windows.** Nothing here was run on it. `test/hostOperations.test.ts` skips itself there.
+- **Windows, beyond the unit tests.** Those run there in the repository's checks. `test/hostOperations.test.ts` skips itself, so no host was killed there with a write in flight, and the app was not tried.
 - **The desktop app.** `npm run verify:host` and the window checks pass with this code, and none of them sends a write twice, cuts the event stream or takes "Continue from". Those were seen in a headless browser and in tests. What the page shows for `applied`, for a repeated click and for its own refused save was seen in tests only.
 - **Some kills were not made on a real host.** Nothing is awaited between a mark's effect and its answer, so no kill lands there, and that state is set by hand in `test/httpOperations.test.ts`. A reopening and a `treatment` were not killed. For an accepted fix and a reassessment the kill is a copy of the database taken while the pins were being written, served by a new host. A comment that is sent at once and a batch start sessions, so they were sent again across a clean restart in process, not across a kill.
 - **A git process that hangs.** A script stands in for it in the pin tests.

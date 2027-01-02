@@ -230,7 +230,7 @@ Only `pair` prints the link. `status` and the JSON of every other command leave 
 
 - **A phone.** Nothing here was reached from a phone. The spike could not look up the tailnet name from the phone ([the runbook](../../mobile/SPIKE.md)), and that is still open.
 - **Tailscale Serve itself.** The tests ask a stand-in for the `tailscale` command. The real one was only read (`status`, `serve status`), not changed, in building this. The plan's own trial of Serve on port 7443 is what the `Host` and header rules rest on.
-- **Windows.** Nothing was run on it. The key file's mode means nothing there, and the home folder's own permissions are what protect it.
+- **Windows, beyond the unit tests.** Those run there in the repository's checks, except the one that runs a real command in place of `tailscale`. The key file's mode means nothing there, and the home folder's own permissions are what protect it.
 - **The app's side.** Scanning, the key in the Keychain with Face ID, dropping the key after five minutes in the background.
 - **The Phones page in a window.** It was drawn in tests only. Nobody has seen it in the app, in light or dark, or pointed a camera at its code.
 - **Why a code went away.** A pairing that runs out, is cancelled or is ended by wrong secrets is just gone, and the page can't say which it was.

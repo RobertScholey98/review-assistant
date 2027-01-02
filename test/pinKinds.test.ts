@@ -1,11 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ReviewId } from "../src/core/types";
 import { git, makeRepo, makeReviewedRepo, reviewedIn, tempDir, testRepo, type TestRepo } from "./helpers";
 import { type Ctx, act, good, setup, ui } from "./httpHarness";
 import { approve, pin, pinName, pinned, published, reread, rewrite, said, stored } from "./pinsHarness";
+
+/**
+ * For a clone. Git for Windows writes its files with CRLF unless told otherwise, and `testRepo`, which tells the
+ * clone to leave line endings alone, comes after they are written. They would all look edited.
+ */
+const LF = ["-c", "core.autocrlf=false"];
 
 /** Whether the installed git can make a repository with these settings. An older git refuses the option. */
 function gitMakes(...init: string[]): boolean {
@@ -106,7 +112,7 @@ describe("pins in another kind of repository", () => {
     }
     reviewedIn(source);
     const clone = join(tempDir("review-shallow-"), "shop");
-    git(source.root, "clone", "-q", "--depth", "2", "--no-single-branch", pathToFileURL(source.root).href, clone);
+    git(source.root, ...LF, "clone", "-q", "--depth", "2", "--no-single-branch", pathToFileURL(source.root).href, clone);
     const repo = testRepo(clone);
     git(clone, "branch", "main", "origin/main");
     // Without the remote, whose refs would hold the old tip as the pin does.
@@ -126,13 +132,13 @@ describe("pins in another kind of repository", () => {
     const library = makeReviewedRepo();
     const repo = makeReviewedRepo();
     // Git clones a submodule from a folder only when told that it may.
-    git(repo.root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", pathToFileURL(library.root).href, "libs/dep");
+    git(repo.root, ...LF, "-c", "protocol.file.allow=always", "submodule", "add", "-q", pathToFileURL(library.root).href, "libs/dep");
     repo.commit("Take the library in");
     expect(git(repo.root, "ls-files", "--stage", "libs/dep")).toMatch(/^160000 /);
     const inside = testRepo(join(repo.root, "libs", "dep"));
     git(inside.root, "branch", "main", "origin/main");
     git(inside.root, "remote", "remove", "origin");
-    expect(git(inside.root, "rev-parse", "--absolute-git-dir")).toBe(join(repo.root, ".git", "modules", "libs", "dep"));
+    expect(resolve(git(inside.root, "rev-parse", "--absolute-git-dir"))).toBe(join(repo.root, ".git", "modules", "libs", "dep"));
 
     // The reviewed branch of the outer repository changes a file and takes the submodule in. Its pins are its own.
     const outer = await pinsAndOutlives(ctx, repo);
