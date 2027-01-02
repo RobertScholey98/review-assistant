@@ -51,7 +51,7 @@ type Handlers = {
 };
 
 /** An action that was made, as far as its answer depends on it. A request's body that was accepted as an action is one. */
-export type ActionMade = { readonly kind: string; readonly operation?: unknown };
+export type ActionMade = { readonly kind: string; readonly operation?: unknown; readonly fix?: unknown };
 /** What an action says of itself beside the view. The quick undo is only ever offered by the approval's first answer. */
 type Beside = ActionKept & { readonly justApproved?: { readonly item: ItemId; readonly expected: string } };
 
@@ -66,6 +66,7 @@ const RECEIPT_USED = {
 const NOT_RESTORED = {
   none: "The approval was put back when this fix was accepted, and it has been taken back since.",
   stale: "The approval was put back when this fix was accepted, and it no longer covers the item as it is now.",
+  other: "The approval was put back when this fix was accepted. The item was decided again since, and the approval it has now is not that one.",
 } as const;
 
 type Host = {
@@ -140,20 +141,33 @@ export class ReviewActions {
     if (!view.ok) return view;
     const { fixAccepted: fix, justApproved: undo } = beside;
     const standing = (item: ItemId) => view.data.items.find((row) => row.id === item);
-    const fixed = fix?.restored ? (standing(fix.item)?.approval.state ?? "none") : "approved";
+    const fixed = fix?.restored ? this.#restoredStill(id, fix.item, action.fix, standing(fix.item)?.approval.state ?? "none") : "approved";
     // A send's receipt is in the review's own receipts, under the ID its header or its body gave. The action was made,
     // so the receipt under its ID is its own.
     const receipt = action.kind === "send_round" && typeof action.operation === "string" ? this.#ctx.store.operations.receipt<Receipt>(id, action.operation) : null;
     return ok({
       ...view.data,
       ...(receipt !== null && { receipt }),
-      // A fix that put the approval back says so only while the approval stands.
+      // A fix that put the approval back says so only while that approval is the one that stands.
       ...(fix && { fixAccepted: fixed === "approved" ? fix : { chain: fix.chain, item: fix.item, restored: false, reason: NOT_RESTORED[fixed] } }),
       // The quick undo is offered only while the item still stands as that approval left it, and while the review's one
       // undo is still this approval's. Another approval made while this answer was read has taken it.
       ...(undo && standing(undo.item)?.decisionToken === undo.expected && standing(undo.item)?.approval.state === "approved"
         && this.#host.approvals.holdsUndo(id, undo.item, undo.expected) && { justApproved: { item: undo.item, expected: undo.expected } }),
     });
+  }
+
+  /**
+   * How the approval that an accepted fix put back stands now: `approved` only while the item reads approved and the
+   * approval it has is the one the fix stored. The fix's decision holds the fix token as what it was sent with, and the
+   * token names one acceptance, so the newest decision on the item says whose the approval is. An undo that put the
+   * fix's decision back copies what it was made on, and that is the fix's approval again. An approval the user gave
+   * since, for the same words or for others, is not: it is `other`.
+   */
+  #restoredStill(id: ReviewId, item: ItemId, token: unknown, state: "approved" | "stale" | "none"): keyof typeof NOT_RESTORED | "approved" {
+    if (state !== "approved") return state;
+    const [newest] = this.#ctx.store.decisions.newest(id, "item", item, 1);
+    return newest?.approved && typeof token === "string" && newest.made.read?.token === token ? "approved" : "other";
   }
 
   /**
