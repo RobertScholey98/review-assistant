@@ -333,8 +333,9 @@ export class Operations {
     if (result.ok) {
       const kept = write.keep(result.data);
       outcome = held ?? (kept === undefined ? { ok: true } : { ok: true, kept });
-    } else if (row?.state === "applied") {
-      // The effect is committed, and only the answer failed. A replay reads the answer from current state.
+    } else if (row?.state === "applied" || result.error.code === "applied") {
+      // The effect is committed, and only the answer failed: the row says so, or the answer itself does. A replay
+      // reads the answer from current state.
       outcome = held ?? { ok: true };
     } else if (write.kind === "receipt" && write.review && this.#book.receipted(write.review, operation)) {
       // The same for a write with a receipt. Its row stays `running`, so a retry runs the handler and the receipt answers.

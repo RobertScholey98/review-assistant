@@ -1,7 +1,10 @@
 import { copyFileSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Delivery } from "../src/core/coordination";
 import type { FixPreview } from "../src/core/decisions/fixes";
+import { Learn } from "../src/core/learning/learn";
+import type { LearnView } from "../src/core/learning/types";
 import { ReviewPins } from "../src/core/review/pins";
 import { ReviewViews } from "../src/core/review/views";
 import { Verification, type Completion } from "../src/core/verification";
@@ -333,6 +336,107 @@ describe("what only one answer says", () => {
     const again = data(await send(ctx, actions(id), body, ID));
     expect(again.receipt).toEqual({ operation: ID, entries: [{ chain: 1, seq: 1 }] });
     expect([receipts(ctx), count(ctx, "accepted_send")]).toEqual([[ID], 1]);
+    await ctx.server.service.idle();
+  });
+});
+
+/** Fails the next noting of the commit a new request was written against, as a repository that has just gone does. */
+function cannotNote() {
+  return vi.spyOn(Delivery.prototype, "noteRequests").mockRejectedValueOnce(new Error("The repository could not be read."));
+}
+
+const entries = (ctx: Ctx) => rows(ctx, "SELECT chain_n, seq, kind, text FROM chain_entry ORDER BY chain_n, seq").map((row) => [row.chain_n, row.seq, row.kind, row.text]);
+const DONE = '{"ok":true}';
+
+describe("a write that was made, when what the host does after it fails", () => {
+  it("starts one conversation and answers with it when the commit it was written against cannot be noted", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const body = { about: { kind: "item", item: ITEM }, text: WORDS };
+    const noting = cannotNote();
+
+    const first = await send<{ chain: ChainN }>(ctx, `${base(id)}/chains`, body, ID);
+    expect(noting).toHaveBeenCalledTimes(1);
+    expect(first).toEqual({ status: 200, result: { ok: true, data: { chain: 1 } } });
+    expect(entries(ctx)).toEqual([[1, 1, "request", WORDS]]);
+    expect(operations(ctx)).toEqual([{ operation: ID, kind: null, state: "done", outcome_json: '{"ok":true,"kept":{"chain":1}}' }]);
+    expect(ctx.logged.filter((line) => line.includes(`review ${id}`) && line.includes("could not be noted"))).toHaveLength(1);
+
+    expect(await send<{ chain: ChainN }>(ctx, `${base(id)}/chains`, body, ID)).toEqual(first);
+    expect(entries(ctx)).toEqual([[1, 1, "request", WORDS]]);
+    // The next request notes the commit for both, so nothing is left behind.
+    data(await send<{ chain: ChainN }>(ctx, `${base(id)}/chains`, { ...body, text: "And the border" }, "faults:operation-2"));
+    expect(rows(ctx, "SELECT count(*) AS n FROM coordination_request")).toEqual([{ n: 2 }]);
+  });
+
+  it("adds one request to a conversation and answers with the review when the commit cannot be noted", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await requested(ctx, id);
+    const body = { kind: "request_chain", chain: 1, text: "And the border" };
+    const noting = cannotNote();
+
+    const first = await send(ctx, actions(id), body, ID);
+    expect(noting).toHaveBeenCalledTimes(1);
+    expect(first.status, JSON.stringify(first.result)).toBe(200);
+    expect(data(first).itemChains[0]!.entries.map((entry) => entry.text)).toEqual([WORDS, "And the border"]);
+    expect(operations(ctx)).toEqual([{ operation: ID, kind: "request_chain", state: "done", outcome_json: DONE }]);
+
+    expect((await send(ctx, actions(id), body, ID)).status).toBe(200);
+    expect(entries(ctx)).toEqual([[1, 1, "request", WORDS], [1, 2, "request", "And the border"]]);
+  });
+
+  it("adds one follow-up to a request's part and answers with the review when the commit cannot be noted", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const shown = await requested(ctx, id);
+    const part = shown.itemChains[0]!.parts!.find((one) => one.state !== "superseded")!;
+    // The body names no operation, so the receipt is kept under the header's.
+    const body = { kind: "part", action: "follow_up", key: part.key, expected: part.expected, comparison: shown.requestBasis, text: "A shade lighter." };
+    const noting = cannotNote();
+
+    const first = await send(ctx, actions(id), body, ID);
+    expect(noting).toHaveBeenCalledTimes(1);
+    expect(first.status, JSON.stringify(first.result)).toBe(200);
+    expect(operations(ctx)).toEqual([{ operation: ID, kind: "part", state: "done", outcome_json: DONE }]);
+    expect(entries(ctx)).toEqual([[1, 1, "request", WORDS], [1, 2, "request", "A shade lighter."]]);
+
+    // The same ID is answered from the row and from the receipt under it, and adds nothing.
+    expect((await send(ctx, actions(id), body, ID)).status).toBe(200);
+    expect((await send(ctx, actions(id), { ...body, operation: ID })).status).toBe(200);
+    expect(entries(ctx)).toHaveLength(2);
+    expect(receipts(ctx)).toEqual([ID]);
+  });
+
+  it("answers a Learn action as done when the document cannot be read afterwards, records it as done, and asks its question once", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const { learn } = data(await send<{ learn: number }>(ctx, `${base(id)}/learn`, { about: { kind: "item", item: ITEM } }));
+    const path = `${base(id)}/learn/${learn}`;
+    const asked = async () => (await good(ui<LearnView>(ctx, "GET", path))).questions.map((question) => question.text);
+    const body = { kind: "ask", text: "What is a constant?" };
+    const reading = vi.spyOn(Learn.prototype, "view").mockImplementationOnce(() => {
+      throw new Error("The document could not be read.");
+    });
+
+    const first = await send<LearnView>(ctx, path, body, ID);
+    expect(reading).toHaveBeenCalledTimes(1);
+    expect(first).toMatchObject({ status: 503, result: { ok: false, error: { code: "applied", message: expect.stringMatching(/^This was done, but what it changed couldn't be read afterwards\./) } } });
+    expect(await asked()).toEqual([body.text]);
+    expect(operations(ctx).filter((row) => row.operation === ID)).toEqual([{ operation: ID, kind: "ask", state: "done", outcome_json: DONE }]);
+    expect(ctx.logged.filter((line) => line.includes(`review ${id}: a Learn ask was done`))).toHaveLength(1);
+
+    // The same ID reads the document again and asks nothing.
+    const again = await send<LearnView>(ctx, path, body, ID);
+    expect(again.status, JSON.stringify(again.result)).toBe(200);
+    expect(data(again).questions.map((question) => question.text)).toEqual([body.text]);
+    expect(await asked()).toEqual([body.text]);
+    // A request with no ID is told the same.
+    reading.mockImplementationOnce(() => {
+      throw new Error("The document could not be read.");
+    });
+    expect((await send<LearnView>(ctx, path, { kind: "ask", text: "And a binding?" })).result).toMatchObject({ ok: false, error: { code: "applied" } });
+    expect(await asked()).toEqual([body.text, "And a binding?"]);
     await ctx.server.service.idle();
   });
 });

@@ -487,9 +487,17 @@ export class Rounds {
     return this.#delivery.act(review, project, action);
   }
 
-  /** Stores the commit the open round's requests were written against. `Reviews` calls it after each new request. */
+  /**
+   * Stores the commit the open round's requests were written against. `Reviews` calls it after each new request, which
+   * is stored by then. So a failure here is never the request's: it goes to the log and the request is answered as
+   * made. A request left without its commit gets one at the next call, or from the branch's reflog when it is sent.
+   */
   async noteRequests(review: ReviewSummary, project: ProjectRow): Promise<void> {
-    await this.#delivery.noteRequests(review, project);
+    try {
+      await this.#delivery.noteRequests(review, project);
+    } catch (e) {
+      this.#host.log(`review ${review.id}: the commit a new request was written against could not be noted: ${reason(e)}`);
+    }
   }
 
   /** Makes a thread the review's author and the round's, inside the caller's transaction. A round's next group may go to another thread. */

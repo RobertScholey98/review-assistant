@@ -20,6 +20,7 @@ import {
   serve,
   setup,
   stopServer,
+  TestGit,
   ui,
   view,
   type Ctx,
@@ -70,7 +71,7 @@ const answer = ({ job }: Args) => {
 };
 const route = (id: ReviewId) => "/v1/ui/reviews/" + id + "/advisory";
 const api = (ctx: Ctx, id: ReviewId) => (a: AdvisoryAction) => ui<AdvisoryView>(ctx, "POST", route(id), a);
-async function fixture(hook?: (a: Args) => Promise<void>, pre?: (a: Args) => Promise<void>) {
+async function fixture(hook?: (a: Args) => Promise<void>, pre?: (a: Args) => Promise<void>, reader?: TestGit) {
   const calls: Args[] = [];
   let core!: ReviewContext;
   const factory = (c: ReviewContext) => {
@@ -83,7 +84,7 @@ async function fixture(hook?: (a: Args) => Promise<void>, pre?: (a: Args) => Pro
       return answer(a);
     });
   };
-  const ctx = await setup(undefined, undefined, false, factory);
+  const ctx = await setup(reader, undefined, false, factory);
   const id = await seeded(ctx);
   const send = api(ctx, id);
   const current = async () => (await good(send({ kind: "status" }))).run;
@@ -186,6 +187,41 @@ it.each(["inventory", "comparison", "editor"])("stops during %s without acceptin
   expect(await f.current()).toMatchObject({ state: "stopped", starts: count });
   expect((await f.current())!.report).toBeUndefined();
   expect(f.calls).toHaveLength(count);
+});
+
+it("answers a stop as done when the run cannot be read afterwards, records it as done, and stops once", async () => {
+  const lock = gate(),
+    reader = new TestGit(),
+    f = await fixture(async () => lock.wait(), undefined, reader);
+  const run = await f.start();
+  await lock.asked;
+  const stop = (operation?: string) =>
+    fetch(f.ctx.url + route(f.id), {
+      method: "POST",
+      headers: { authorization: "Bearer " + f.ctx.server.uiToken, "content-type": "application/json", ...(operation && { "x-review-operation": operation }) },
+      body: JSON.stringify({ kind: "stop", run: run.id }),
+    }).then(async (res) => ({ status: res.status, result: await res.json() }));
+  const row = () => rows(f.ctx, "SELECT kind, state, outcome_json FROM client_operation WHERE operation = 'advisory:stop-1'");
+  // Git is gone once the stop is stored, so the comparison the answer is checked against cannot be read.
+  const read = reader.state.bind(reader);
+  reader.state = async () => {
+    throw new Error("The repository could not be read.");
+  };
+  const first = await stop("advisory:stop-1");
+  expect(first).toMatchObject({ status: 503, result: { ok: false, error: { code: "applied", message: expect.stringMatching(/^This was done, but what it changed couldn't be read afterwards\./) } } });
+  expect(f.calls.at(-1)!.signal.aborted).toBe(true);
+  expect(row()).toEqual([{ kind: "stop", state: "done", outcome_json: '{"ok":true}' }]);
+  // While it still cannot be read, the same ID is answered the same and a request with no ID finds nothing to stop.
+  expect(await stop("advisory:stop-1")).toEqual(first);
+  expect(await stop()).toMatchObject({ status: 409, result: { ok: false, error: { code: "invalid_action", message: "This assessment is no longer running." } } });
+
+  reader.state = read;
+  const again = await stop("advisory:stop-1");
+  expect(again).toMatchObject({ status: 200, result: { ok: true, data: { run: { id: run.id, state: "stopped" } } } });
+  lock.letGo();
+  await f.ctx.server.service.idle();
+  expect(await f.current()).toMatchObject({ state: "stopped", starts: 1 });
+  expect(f.calls).toHaveLength(1);
 });
 
 it("holds a previously claimed start across restart", async () => {
