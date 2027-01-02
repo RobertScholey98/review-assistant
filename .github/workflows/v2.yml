@@ -30,6 +30,11 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      # On one runner the whole suite takes close to the 30 minutes it is given. Each part runs its own third of the files.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,4 +49,4 @@ jobs:
       - run: npm install --global pnpm@10.33.0
       - run: pnpm --dir runtime install --frozen-lockfile
       - run: npm run typecheck
-      - run: npm test
+      - run: npx vitest run --shard=${{ matrix.part }}/3
