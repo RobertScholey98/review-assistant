@@ -2,6 +2,7 @@ import type { ItemId, PrivateNote, Reminder, Result, ReviewId, ReviewView, Works
 import { answered, type Api } from "../api";
 import { confirming, made, NO_ANSWER, noAnswer } from "../closing";
 import type { Notice } from "../notice";
+import { flat } from "./stored";
 
 type Marks = ReadonlyMap<string, WorkspaceMark>;
 /** `ready` once the saved marks have been read. A mark written before that shows before it. */
@@ -39,10 +40,6 @@ const worded = (mark: WorkspaceMark | undefined): mark is Worded => mark?.kind =
 /** What a save leaves stored, as a later save names it to say that the user saw it. */
 const leaves = (mark: Worded): Seen =>
   mark.kind === "note" ? { previous: mark.value, previousNotes: mark.notes ?? [] } : { previous: mark.value ? mark.reminder ?? null : false };
-
-/** What two stored values are compared by. The order of an object's fields says nothing, and neither does a field with no value. */
-const flat = (value: unknown): string => JSON.stringify(value, (_name, part: unknown) =>
-  part !== null && typeof part === "object" && !Array.isArray(part) ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1))) : part);
 
 /**
  * What this page asked to have stored in the saves of a note or a park that had no answer, by `markAsk`, oldest first.

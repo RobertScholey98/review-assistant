@@ -15,7 +15,7 @@ import { ReadingContext } from "../readingState";
 import { sendOnChord } from "../sendOnChord";
 import { converse, seenIn, sendingOf, targetName, type Context, type Sending } from "./conversation";
 import { comparisonLabel } from "./evidence";
-import { noteAt, noteMark, savedNotes, type Note } from "./notes";
+import { noteAt, noteMark, pickedIndex, sameNotes, savedNotes, type Note, type PickedNote } from "./notes";
 import { copyText } from "../panes/windows";
 
 export type NoteHost = Context;
@@ -152,14 +152,7 @@ function Preview({ about, review, host, seen, close, draft, share }: {
   );
 }
 
-/** Whether two readings of an item's notes hold the same words about the same places. The order of a note's fields says nothing. */
-export function sameNotes(a: readonly Note[], b: readonly Note[]): boolean {
-  const flat = (notes: readonly Note[]) => JSON.stringify(notes, (_name, value: unknown) =>
-    value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1))) : value);
-  return flat(a) === flat(b);
-}
-
-export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: Note }) {
+export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: PickedNote }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const reading = useContext(ReadingContext);
   const { review } = host;
@@ -170,8 +163,9 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   const [fresh] = useState<Note>(() => ({ about, seen: seenIn(review), text: "" }));
   const [index, choose] = useState(() => {
     // Opening from Status can target the second note on the same words,
-    // including a note written on an earlier commit.
-    const found = selected ? notes.indexOf(selected) : -1;
+    // including a note written on an earlier commit. The notes may have been
+    // read again since it was picked, so it is found by what names it.
+    const found = selected ? pickedIndex(notes, selected) : -1;
     return found >= 0 ? found : noteAt(notes, about, fresh.seen);
   });
   const note = notes[index] ?? fresh;

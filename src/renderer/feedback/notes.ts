@@ -1,5 +1,6 @@
 import type { Seen } from "../../core/learning/types";
 import type { ItemAnchor, ItemId, WorkspaceMark } from "../../core/types";
+import { flat } from "../workspace/stored";
 
 // Old reviews have a single free-form note. Never infer a selection, revision or
 // permission to share from that text, even if it looks like a quoted passage.
@@ -18,6 +19,24 @@ export function noteMark(item: ItemId, previous: string, notes: readonly Note[],
   next.splice(index, 1, ...(text ? [{ ...note, text }] : []));
   const value = next.map((n) => n.text).join("\n\n");
   return { kind: "note", item, value, notes: next, previous };
+}
+
+/** Whether two readings of an item's notes hold the same words about the same places. The order of a note's fields says nothing. */
+export function sameNotes(a: readonly Note[], b: readonly Note[]): boolean {
+  return flat(a) === flat(b);
+}
+
+/** A note as a list names it for the dialog that opens it: the note, and where it stood in the list. */
+export type PickedNote = { readonly note: Note; readonly at: number };
+
+/**
+ * Where a picked note stands among an item's notes as they are read now, or -1 when it is no longer there. Each reading
+ * of the marks makes new objects of the same notes, so a note is known by what it says, where, and at which commits.
+ * Of several alike in all that, it is the one where it was picked, and the first of them when that place holds another.
+ */
+export function pickedIndex(notes: readonly Note[], { note, at }: PickedNote): number {
+  const picked = (other: Note | undefined) => other !== undefined && sameNotes([other], [note]);
+  return picked(notes[at]) ? at : notes.findIndex(picked);
 }
 
 /** A selection can recur on other lines or after the comparison moves. Never adopt those notes. */

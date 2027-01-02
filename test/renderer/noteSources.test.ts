@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import type { ItemId } from "../../src/core/types";
-import { sameNotes } from "../../src/renderer/feedback/Promotion";
-import { savedNotes, type Note } from "../../src/renderer/feedback/notes";
+import { sameNotes, savedNotes, type Note } from "../../src/renderer/feedback/notes";
 
 const item = "pencil" as ItemId;
 const seen = { tip: "a".repeat(40), base: "b".repeat(40) };
