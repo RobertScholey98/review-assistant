@@ -244,10 +244,15 @@ export class Coverage {
     return true;
   }
 
-  /** Prepare the whole mutation before entering SQLite's synchronous transaction. */
-  async approve(repo: string, id: ReviewId, live: Comparison, item: Item) {
+  /**
+   * Prepare the whole mutation before entering SQLite's synchronous transaction. `marks` are the review's private marks,
+   * which hold a file's mark from before decisions were stored. What the approval adds to goes with it: `kept` is such a
+   * mark as a decision, by path, for an undo to put back.
+   */
+  async approve(repo: string, id: ReviewId, live: Comparison, item: Item, marks: readonly WorkspaceMark[] = []) {
     const prior = this.#history.latest(id, "file");
     const files: FileDecision[] = [];
+    const kept = new Map<string, FileDecision>();
     const bindings = await bounded([...new Set(item.content.files)], async (path) => {
       const file = changeFor(live, path);
       const fingerprint = identityAt(path, live);
@@ -255,7 +260,9 @@ export class Coverage {
       const proof = await this.proof(repo, live, file);
       const verified = [...matched(proof, item).keys()];
       if (verified.length && !files.some((d) => d.path === file.path)) {
-        const previous = selection(proof, prior.get(file.path));
+        const before = prior.get(file.path);
+        const previous = standing(proof, before, () => marks.find((mark): mark is FileMark => mark.kind === "file" && mark.path === file.path));
+        if (!before && previous.length) kept.set(file.path, fileDecision(proof, previous, previous === "all" ? "file" : "block"));
         const old = indexes(proof.map, previous);
         const union = [...new Set([...old, ...verified])].sort((a, b) => a - b);
         files.push(fileDecision(proof, previous === "all" || union.length === countChanges(proof) ? "all" : union, item.row.id));
@@ -263,14 +270,15 @@ export class Coverage {
       return { path, fingerprint, tree: treeChange(file), anchors: anchorKeys(proof.map, verified) };
     });
     const decision: ItemDecision = { kind: "item",scope:scopeOf(item.content), revision: item.row.revision, item: item.row.id, approved: true, bindings };
-    return { files, decision };
+    return { files, decision, kept };
   }
 
   manual(proof: FileProof, selected: Selected): FileDecision | null {
     if (selected === "all") return fileDecision(proof, "all", "file");
     const value = [...new Set(selected)].sort((a, b) => a - b);
     if (value.length !== selected.length || value.some((n) => !Number.isInteger(n) || n < 0 || n >= proof.map.blocks.length)) return null;
-    return fileDecision(proof, value, "block");
+    // With nothing checked it is the whole file that was unchecked.
+    return fileDecision(proof, value, value.length ? "block" : "file");
   }
 
   /**

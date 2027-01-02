@@ -177,4 +177,32 @@ describe("an approval with no fingerprint and no decision, on an item whose word
     expect(await state()).toBe("none");
     expect(rows(ctx, "SELECT count(*) AS n FROM verdict")).toEqual([{ n: 0 }]);
   });
+
+  it("is not put back by the quick undo of a later approval once the stamp was made, since nothing names its code any more", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx, AUTHOR);
+    const item = async () => (await refresh(ctx, id)).items.find((i) => i.id === ITEM)!;
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.prepare("INSERT INTO verdict(review_id, item_id, rev, at) VALUES (?, ?, NULL, ?)").run(id, ITEM, new Date().toISOString());
+    } finally {
+      db.close();
+    }
+    changeCode(ctx);
+    expect((await item()).approval.state).toBe("stale");
+    await act(ctx, id, { kind: "send_sync" });
+    await ctx.server.service.idle();
+
+    // The user approves the new code while the author is at work, and the author then commits the item as it is.
+    const approved = await act(ctx, id, { kind: "approve", item: ITEM, advance: true });
+    const root = `/v1/agent/reviews/${id}`;
+    const { files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=${ITEM}`));
+    await good(agent<CommitResult>(ctx, "POST", `${root}/commit`, { thread: AUTHOR, files }));
+    expect((await item()).approval.state).toBe("approved");
+
+    // The undo takes the new approval away. The old one was given for the code before, which the stamp wrote over.
+    await act(ctx, id, { kind: "unapprove", ...approved.justApproved!, restore: true });
+    expect((await item()).approval.state).toBe("none");
+    expect(rows(ctx, "SELECT count(*) AS n FROM verdict")).toEqual([{ n: 0 }]);
+  });
 });

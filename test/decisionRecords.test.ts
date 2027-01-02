@@ -559,6 +559,31 @@ describe("the quick undo of an approval", () => {
     expect(made(file!)).toEqual({ client: TABLET, operation: "undo-1", token: fingerprint, item_revision: null, content_hash: fingerprint, ...commits(ctx), restores: mark!.seq });
     expect((await view(ctx, id)).files.find((f) => f.path === PATH)?.coverage).toMatchObject({ selection: [1], approved: false });
   });
+
+  it("adds to a file's mark kept from before decisions were stored, and puts that mark back, with nothing said of what was read for it", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const fingerprint = await fingerprintOf(ctx, id);
+    // The app kept a file's mark with its other marks then. The user had checked the new `d`.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.prepare("INSERT INTO ui_pref(key, value_json) VALUES (?, ?)").run(`workspace:${id}:file:${PATH}`, JSON.stringify({ kind: "file", path: PATH, fingerprint, value: [1] }));
+    } finally {
+      db.close();
+    }
+    const coverage = async () => (await view(ctx, id)).files.find((f) => f.path === PATH)?.coverage;
+    expect(await coverage()).toMatchObject({ selection: [1], approved: false });
+
+    const approved = await approveAndGoOn(ctx, id, from(PHONE, "approve-1"));
+    expect(decisions(ctx, id).map((d) => [d.scope, d.record.value])).toEqual([["item", undefined], ["file", "all"]]);
+    expect(await coverage()).toMatchObject({ selection: "all", approved: true });
+
+    await undo(ctx, id, approved, from(TABLET, "undo-1"));
+    const file = decisions(ctx, id).at(-1)!;
+    expect(file.record).toMatchObject({ via: "block", value: [1], fingerprint });
+    expect(made(file)).toEqual({ ...UNREAD, client: TABLET, operation: "undo-1", restores: null });
+    expect(await coverage()).toMatchObject({ selection: [1], approved: false });
+  });
 });
 
 describe("an approval and a later revision of its item", () => {

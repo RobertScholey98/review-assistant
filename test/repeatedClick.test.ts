@@ -676,6 +676,20 @@ describe("an approval, a reopening or a file mark sent again is answered as made
     expect(await written(ctx)).toEqual(before);
   });
 
+  it("answers the unchecking of a whole file as made when it is sent again, and refuses it once a change of the file was checked since", async () => {
+    const ctx = await setup();
+    const { id, fingerprint } = await markedOnce(ctx);
+    const reopened = { fingerprint, previous: "all", value: [] };
+    expect(said(await markFile(ctx, id, reopened))).toBe("made");
+    const before = await written(ctx);
+    expect(await markFile(ctx, id, reopened)).toEqual({ ok: true, data: { kind: "file", path: PATH, fingerprint, value: [] } });
+    expect(await written(ctx)).toEqual(before);
+    // Another client has no part in it, and a later check is another decision.
+    expect(said(await ctx.server.service.mark(id, { kind: "file", path: PATH, ...reopened } as WorkspaceMark, { client: PHONE, operation: "phone:mark-1" }))).toBe("decided_elsewhere");
+    expect(said(await markFile(ctx, id, { fingerprint, previous: [], value: [0], block: 0 }))).toBe("made");
+    expect(said(await markFile(ctx, id, reopened))).toBe("decided_elsewhere");
+  });
+
   it("refuses an approval with the same token from another client, which did not make the decision", async () => {
     const ctx = await setup();
     const { id, approval } = await approvedOnce(ctx);

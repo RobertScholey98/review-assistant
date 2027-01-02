@@ -73,7 +73,7 @@ export class ReviewApprovals {
         return stale("check_needed", { revision: row.revision, token, check: listing?.reviewCheck?.token });
       standsChecked = listing?.approval.state === "approved" && !listing.reviewCheck;
     }
-    const evidence = await this.#host.coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null);
+    const evidence = await this.#host.coverage.approve(project.repoPath, id, live, { row, content }, this.#ctx.store.workspace(id)).catch(() => null);
     if (!evidence) return fail("git_unavailable", "Couldn't verify the code for this item. Refresh the comparison and try again.");
     const moved = await this.#movedSince(review, project, live, row, sequence, action.expected);
     if (moved) return moved;
@@ -111,7 +111,7 @@ export class ReviewApprovals {
     const standing = standsChecked ? this.#ctx.store.decisions.item(id, row.id) : undefined;
     const confirmed = action.confirmed ?? (standing?.approved ? standing.confirmed : undefined);
     const restore = action.advance
-      ? beforeApproval(this.#ctx.store, id, read, evidence.decision, evidence.files, questions, at) : null;
+      ? beforeApproval(this.#ctx.store, id, read, evidence, questions, at) : null;
     this.#ctx.store.effect(origin, () => {
       this.#ctx.store.setVerdict(id, action.item, rev, at);
       this.#ctx.store.decisions.record(id, comparison, at, { ...evidence.decision, ...(confirmed && { confirmed }) }, { read, origin });

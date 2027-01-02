@@ -158,7 +158,7 @@ export class ReviewFixes {
     if (preview.blocked) return fail("invalid_action", preview.blocked);
     if (open !== null) return fail("invalid_action", `This fix can't be accepted yet: ${open}`);
     let reason = preview.restore.kind === "manual" ? preview.restore.reason : null;
-    const evidence = reason === null ? await this.#host.coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null) : null;
+    const evidence = reason === null ? await this.#host.coverage.approve(project.repoPath, id, live, { row, content }, this.#ctx.store.workspace(id)).catch(() => null) : null;
     if (reason === null && !evidence) reason = "Couldn't verify the code for this item. Approve it yourself.";
     // The preview used effective thread phases. Keeping those same rows and
     // verifying their branch heads preserves the merged/open distinction.
