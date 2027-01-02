@@ -11,6 +11,7 @@ import type { Chains } from "../chains";
 import type { ReplyOutcome } from "../coordination/types";
 import { scopeChange,scopeOf as approvedScope } from "../decisions/scope";
 import { digest } from "../decisions/ranges";
+import type { ItemDecision, ReviewedRevision } from "../decisions/history";
 import { commitsOf } from "../storage/pinRows";
 import { WORDS_MAX } from "../conversation";
 import { fingerprint } from "../git";
@@ -508,7 +509,7 @@ export class ReviewPublication {
         for (const item of copy.items) {
           if (!created.includes(item.id) && !changed.includes(item.id)) continue;
           // A verdict whose item's latest decision is no approval has no
-          // stored scope for the listing to check. It came with an import,
+          // stored scope for the listing to check. It came with an earlier import,
           // predates decision history or was put back by an undo. Never
           // transfer one to new claims just because the blobs still match.
           const prior=byId.get(item.id);
@@ -597,7 +598,8 @@ export class ReviewPublication {
 
   /**
    * A whole review from a guide published before the app existed. It only ever makes a new review. An approval comes
-   * over with the fingerprint of the commit the guide was written against, so code that has moved since shows as changed.
+   * over as a decision bound to the comparison the guide is checked against here, so code that has moved since on either
+   * side shows as changed.
    */
   async importReview(input: ImportInput): Promise<Result<ImportResult>> {
     // The refs needn't resolve: a guide is worth reading even where its branches have gone.
@@ -635,10 +637,14 @@ export class ReviewPublication {
     const warnings = [...copy.warnings];
     const unverified = new Set<ItemId>();
     const quoted = copy.items.filter(i => i.content.excerpts.length);
+    const approvedThere = copy.items.filter(i => input.verdicts.some(v => v.item === i.id && v.state === "approved"));
+    // An approval comes over as a decision, which holds both sides of each file as the guide was checked against them.
+    // The fingerprint of the files at the tip alone can't say that the base side moved, or what a renamed file held.
+    const given = new Map<ItemId, { readonly decision: ItemDecision; readonly comparison: ReviewedRevision }>();
     if (!commit || !blobsAt) {
       for (const item of copy.items) unverified.add(item.id);
       warnings.push(issue("unverified_import", "The guide's original revision is unavailable. Review its items again before approving.", { severity: "warning" }));
-    } else if (quoted.length) {
+    } else if (quoted.length || approvedThere.length) {
       const source = await this.#reads.readLive({ ...review, tip: commit }, project);
       if (source.git.kind === "ok") {
         const evidence = await evidenceIssues(this.#ctx.git, this.#host.coverage, repo, source, quoted);
@@ -650,9 +656,19 @@ export class ReviewPublication {
             warnings.push({ ...problem, code: "unverified_import", severity: "warning", message: problem.message + " Review this item again before approving." });
           }
         }
+        for (const item of approvedThere) {
+          if (unverified.has(item.id)) continue;
+          const made = await this.#host.coverage.approve(repo, review.id, source, { row: { id: item.id, revision: 1, hash: item.hash }, content: item.content }).catch(() => null);
+          if (made) given.set(item.id, { decision: made.decision, comparison: source.git });
+        }
       } else {
         for (const item of quoted) unverified.add(item.id);
         warnings.push(issue("unverified_import", "The original comparison is unavailable. Review items with excerpts again before approving.", { severity: "warning" }));
+      }
+      // Without the comparison nothing says what an approval was given for, so it stays in the guide.
+      for (const item of approvedThere) {
+        if (given.has(item.id) || unverified.has(item.id)) continue;
+        warnings.push(issue("unverified_import", `The comparison ${item.id} was approved on can't be read. Review this item again before approving.`, { file: `items/${item.id}/item.json`, severity: "warning" }));
       }
     }
     // The delete of a review in that wait may have removed an image this guide names, when only that review's words
@@ -683,16 +699,18 @@ export class ReviewPublication {
           content: item.content,
           describedRev: blobsAt && !unverified.has(item.id) ? fingerprint(item.content.files, blobsAt) : null,
           threadN: null,
-          note: unverified.has(item.id) && input.verdicts.some(v => v.item === item.id && v.state === "approved")
+          note: !given.has(item.id) && approvedThere.includes(item)
             ? "Approved in the imported guide. Original evidence unverified."
             : "Imported from the published guide",
           at,
         });
       }
-      for (const verdict of input.verdicts) {
-        const itemFiles = files.get(verdict.item);
-        if (!blobsAt || itemFiles === undefined || verdict.state !== "approved" || unverified.has(verdict.item)) continue;
-        this.#ctx.store.setVerdict(review.id, verdict.item, fingerprint(itemFiles, blobsAt), at);
+      for (const [item, { decision, comparison }] of given) {
+        const itemFiles = files.get(item);
+        if (!blobsAt || itemFiles === undefined) continue;
+        this.#ctx.store.setVerdict(review.id, item, fingerprint(itemFiles, blobsAt), at);
+        // Nobody read it in the app, so the row names no client and nothing on screen.
+        this.#ctx.store.decisions.record(review.id, comparison, at, decision, { read: null, origin: undefined });
         approved += 1;
       }
       for (const note of notes) this.#ctx.store.insertChain(review.id, { kind: "item", item: note.item }, { kind: note.kind, text: note.text }, at);

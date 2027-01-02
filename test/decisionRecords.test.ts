@@ -113,13 +113,24 @@ function asBeforeUpgrade(ctx: Ctx): void {
 }
 const UNREAD = { token: null, item_revision: null, content_hash: null, base_sha: null, merge_base: null, tip_sha: null };
 
-/** A review from an imported guide that says the item is approved, which leaves a verdict and no decision. */
-const imported = async (ctx: Ctx): Promise<ReviewId> =>
-  (await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
+/**
+ * A review from an imported guide that says the item is approved, as an import left it before it stored a decision: a
+ * verdict and no decision. `test/importedApprovals.test.ts` has what an import stores now.
+ */
+async function imported(ctx: Ctx): Promise<ReviewId> {
+  const id = (await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
     path: ctx.repo.root, title: "Feature Review Guide", base: "main", tip: "feature", describedAt: ctx.repo.sha("feature"),
     files: { "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], [ITEM, "rename-helper"]), [`items/${ITEM}/item.json`]: itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
     verdicts: [{ item: ITEM, state: "approved", note: "" }],
   }))).review.id;
+  const db = new DatabaseSync(dbFile(ctx.home));
+  try {
+    db.prepare("DELETE FROM review_decision WHERE review_id = ?").run(id);
+  } finally {
+    db.close();
+  }
+  return id;
+}
 
 /** The approval the `A` key sends, which goes on to the next item and can be undone at once. */
 const approveAndGoOn = async (ctx: Ctx, id: ReviewId, origin?: Origin) => (await press(ctx, id, { kind: "approve", item: ITEM, advance: true }, origin)).shown.justApproved!;

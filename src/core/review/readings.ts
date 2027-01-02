@@ -4,7 +4,7 @@ import { resolve, sep } from "node:path";
 import { type Coverage, decisionToken } from "../coverage";
 import { importIndex } from "../history/definitions";
 import type { ImportIndex } from "../history/types";
-import { digest, identityAt, metadataFor } from "../decisions/ranges";
+import { changeFor, digest, identityAt, metadataFor, type Comparison } from "../decisions/ranges";
 import type { ItemDecision, Recorded } from "../decisions/history";
 import { fingerprint } from "../git";
 import { scopeOf as approvalScope,scopeChange } from "../decisions/scope";
@@ -92,9 +92,10 @@ export const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "s
  * The revisions of an item that an approval with no decision may have been given for. `revisions` and `decisions` are all
  * the item has, newest first.
  *
- * Every approval has stored a decision since decisions exist. So this one is older than the item's first decision, and was
- * given for the revision named there or an earlier one. Of those it was given for the one that was current at its time.
- * An import gives its approval and the first revision one time. Where two fit, both may be the one.
+ * Every approval has stored a decision since decisions exist, and one that comes with an import does now. So this one is
+ * older than the item's first decision, and was given for the revision named there or an earlier one. Of those it was given
+ * for the one that was current at its time. An earlier import gave its approval and the first revision one time, and
+ * stored no decision. Where two fit, both may be the one.
  *
  * The times are those of the hosts that wrote the rows, and a clock can have gone back. The order the rows were written in
  * is known without them: revisions are numbered, decisions have their sequence, and an approval names the revision it was
@@ -110,6 +111,18 @@ function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decis
   const possible = revisions.filter((r) => !first || r.n <= first.n);
   const current = inOrder ? possible.filter((r, i) => r.at <= at && (i === 0 || at <= possible[i - 1]!.at)) : [];
   return (current.length > 0 ? current : possible).map((r) => r.n);
+}
+
+/**
+ * Whether the fingerprint of these paths at the tip says what each file holds there. It has no blob for a path the tip
+ * lacks. So it says nothing of a file that the comparison carries under another name, unless that name is listed too.
+ */
+function fingerprintCovers(files: readonly string[], live: Comparison): boolean {
+  return files.every((path) => {
+    if (live.tipBlobs?.has(path)) return true;
+    const moved = changeFor(live, path);
+    return moved === undefined || moved.path === path || files.includes(moved.path);
+  });
 }
 
 export const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
@@ -315,9 +328,9 @@ export class ReviewReadings {
       const decision = decisions.get(row.id);
       let description:string|undefined;
       if (verdict) {
-        // An approval holds for the words it was given for. A decision names them. One that came with an import, or
-        // from before decisions were stored, has none, also after an undo put it back. It was given for the words the
-        // item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
+        // An approval holds for the words it was given for. A decision names them. One from before decisions were
+        // stored, or from an import of that time, has none, also after an undo put it back. It was given for the words
+        // the item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
         const given=decision?.approved ? decision : undefined;
         const revisions=given ? [given.revision] : revisionsApproved(verdict.at,this.#ctx.store.revisions(id,row.id),
           decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : []);
@@ -327,7 +340,8 @@ export class ReviewReadings {
         };
         description=given?.scope ? scopeChange(given.scope,content) : revisions.filter(n=>n!==row.revision).map(changed).find(Boolean);
         // The scope needs no git. The code does, so without git it is never called changed.
-        const valid = !given ? approval.state === "approved"
+        // An approval with no decision has only the fingerprint of its files at the tip to say which code it was given for.
+        const valid = !given ? approval.state === "approved" && (live.git.kind !== "ok" || fingerprintCovers(content.files, live))
           : live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, given, approval.state === "approved").catch(() => false);
         approval = { state: valid && !description ? "approved" : "stale", at: verdict.at };
       }
