@@ -230,6 +230,34 @@ describe("an approval refused because something moved says what moved", () => {
     expect(listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: read.decisionToken }))).approval.state).toBe("approved");
   });
 
+  /**
+   * A refusal says where things stand, from one reading of git. A commit that lands after that reading is not in it,
+   * and a further reading would only move the gap: the answer is old as soon as it is sent. So the token is never
+   * believed. It is what the caller sends next, and the next try is compared with git again.
+   */
+  it("gives a refusal that is a commit behind when one lands while it is built, and refuses the next try for it with nothing stored", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    const read = listed(await view(ctx, id));
+    commitCode(ctx);
+    // The refusal reads git, and then what there is to check on the item. Another commit lands between the two.
+    const listings = ReviewReadings.prototype.listings;
+    vi.spyOn(ReviewReadings.prototype, "listings").mockImplementationOnce(function (this: ReviewReadings, ...args) {
+      commitCode(ctx, MOVED + "export const f = 6;\n");
+      return listings.apply(this, args);
+    });
+    const behind = await staleOf(post(ctx, id, { kind: "approve", item: ITEM, expected: read.decisionToken }));
+    expect(behind.reason).toBe("code_changed");
+    const now = listed(await refresh(ctx, id));
+    expect(behind.token).not.toBe(now.decisionToken);
+
+    // The token of the refusal approves nothing. The try made with it is refused in turn, with the token of the code as it is.
+    const next = await staleOf(post(ctx, id, { kind: "approve", item: ITEM, expected: behind.token, confirmed: behind.check }));
+    expect(next).toMatchObject({ reason: "code_changed", token: now.decisionToken });
+    expect(decisions(ctx)).toEqual([]);
+    expect(listed(await view(ctx, id)).approval.state).toBe("none");
+    expect(listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: next.token, confirmed: next.check }))).approval.state).toBe("approved");
+  });
+
   it("names the item's words when a writer rewrote it after it was read", async () => {
     const ctx = await setup(), id = await seeded(ctx);
     const read = await itemView(ctx, id, ITEM);

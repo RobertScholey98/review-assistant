@@ -290,6 +290,8 @@ A decision that is refused because what the user read has moved answers the fail
 
 When more than one thing moved, the reason is the first in that order. `read_again` stands outside the order, because it says that nothing moved.
 
+A refusal says where things stood at one reading of git. A commit that lands after that reading is not in its `token`, `check` or `reason`, and reading git once more would only move that gap, since the answer is old as soon as it is sent. So the host never believes a token because it gave it. The next try is compared with git again, and is refused again when the refusal was behind.
+
 ### Where it is answered
 
 | Write | Reason |
