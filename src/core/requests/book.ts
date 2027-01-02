@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { scopeOf } from "../decisions/scope";
 import { digest } from "../decisions/ranges";
+import type { ClientId } from "../sync/client";
 import type { ChainN, ItemId, ReviewId } from "../types";
 import type { Address, EntrySource, Fragment, PartStatus, Receipt, RequestPart, Scope, Target } from "./types";
 
@@ -60,13 +61,18 @@ export class RequestBook {
     );
   }
 
-  replay<T>(id: ReviewId, operation: string, payload: unknown): T | false | null {
-    const row = this.#sql("SELECT digest,receipt_json FROM request_operation WHERE review_id=? AND operation=?").get(id, operation);
+  /**
+   * The receipt `client` was given for this ID in the review: what it answered, false when the ID stands for another
+   * payload, or null when there is none. Another client's receipt under the same ID is never found here.
+   */
+  replay<T>(id: ReviewId, client: ClientId, operation: string, payload: unknown): T | false | null {
+    const row = this.#sql("SELECT digest,receipt_json FROM request_operation WHERE review_id=? AND client=? AND operation=?").get(id, client, operation);
     return !row ? null : row.digest !== digest(payload) ? false : (JSON.parse(String(row.receipt_json)) as T);
   }
 
-  remember(id: ReviewId, receipt: Receipt, payload: unknown, at: string, result: unknown = receipt) {
-    this.#sql("INSERT INTO request_operation VALUES (?,?,?,?,?)").run(id, receipt.operation, digest(payload), JSON.stringify(result), at);
+  remember(id: ReviewId, client: ClientId, receipt: Receipt, payload: unknown, at: string, result: unknown = receipt) {
+    this.#sql("INSERT INTO request_operation(review_id,client,operation,digest,receipt_json,created_at) VALUES (?,?,?,?,?,?)")
+      .run(id, client, receipt.operation, digest(payload), JSON.stringify(result), at);
   }
 
   publicWords(review: ReviewId, chain: ChainN, seq: number, text: string) {

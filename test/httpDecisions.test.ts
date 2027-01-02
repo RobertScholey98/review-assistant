@@ -237,7 +237,8 @@ describe("versioned review decisions", () => {
     const endpoint = (review: ReviewId) => "/v1/ui/reviews/" + review + "/navigation";
     await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 40, page: "new", draft: "PRIVATE READING DRAFT" }));
     await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 20, page: "old", editor: "src/app.ts" }));
-    expect(await good(ui(ctx, "GET", endpoint(id)))).toEqual({ page: "new", draft: "PRIVATE READING DRAFT", editor: "src/app.ts" });
+    // The highest stamp held comes back beside the fields, for the page to stamp above.
+    expect(await good(ui(ctx, "GET", endpoint(id)))).toEqual({ page: "new", draft: "PRIVATE READING DRAFT", editor: "src/app.ts", _writtenAt: 40 });
     expect(await good(ui(ctx, "GET", endpoint(other)))).toEqual({});
     expect((await bad(agent(ctx, "GET", endpoint(id)))).status).toBeGreaterThanOrEqual(400);
     expect(JSON.stringify(await contextOf(ctx, id, author))).not.toContain("PRIVATE READING DRAFT");

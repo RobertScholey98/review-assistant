@@ -113,17 +113,17 @@ export class OperationBook {
       .run(JSON.stringify(outcome), at, client, operation);
   }
 
-  /** Whether the review's own receipts hold this ID. Such a receipt is committed with the write it stands for. */
-  receipted(review: ReviewId, operation: string): boolean {
-    return this.#sql("SELECT 1 FROM request_operation WHERE review_id=? AND operation=?").get(review, operation) !== undefined;
+  /** Whether the review's own receipts hold this ID of this client. Such a receipt is committed with the write it stands for. */
+  receipted(review: ReviewId, client: ClientId, operation: string): boolean {
+    return this.#sql("SELECT 1 FROM request_operation WHERE review_id=? AND client=? AND operation=?").get(review, client, operation) !== undefined;
   }
 
   /**
-   * The receipt the review keeps under this ID, or null. It is found by the ID alone, so it is for the answer to a
-   * request that is known to be the one the receipt was kept for.
+   * The receipt the review keeps for this client under this ID, or null. It is found by the client and the ID alone,
+   * so it is for the answer to a request that is known to be the one the receipt was kept for.
    */
-  receipt<T>(review: ReviewId, operation: string): T | null {
-    const row = this.#sql("SELECT receipt_json FROM request_operation WHERE review_id=? AND operation=?").get(review, operation);
+  receipt<T>(review: ReviewId, client: ClientId, operation: string): T | null {
+    const row = this.#sql("SELECT receipt_json FROM request_operation WHERE review_id=? AND client=? AND operation=?").get(review, client, operation);
     return row === undefined ? null : (JSON.parse(String(row.receipt_json)) as T);
   }
 
@@ -336,7 +336,7 @@ export class Operations {
     } else if (row?.state === "applied") {
       // The effect is committed, and only the answer failed. A replay reads the answer from current state.
       outcome = held ?? { ok: true };
-    } else if (write.kind === "receipt" && write.review && this.#book.receipted(write.review, operation)) {
+    } else if (write.kind === "receipt" && write.review && this.#book.receipted(write.review, client, operation)) {
       // The same for a write with a receipt. Its row stays `running`, so a retry runs the handler and the receipt answers.
       return;
     } else {

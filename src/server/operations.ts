@@ -26,7 +26,7 @@ export type WriteName = Exclude<keyof Routes, Reads>;
 type AnswerOf<K extends keyof Routes> = ReturnType<Routes[K]> extends RequestFor<Auth, infer T, Format> ? T : never;
 
 /** One request, as far as its kind can depend on it. The body is as it came, before the handler has checked it. */
-type Asked = { readonly service: Reviews; readonly params: Readonly<Record<string, string>>; readonly body: unknown };
+type Asked = { readonly service: Reviews; readonly client: ClientId; readonly params: Readonly<Record<string, string>>; readonly body: unknown };
 
 /** How one request is run once, and what is kept of its answer. */
 type Operation<T> = {
@@ -90,7 +90,7 @@ const derived = <T>(read: (asked: Asked) => Promise<Result<T>> | Result<T>, fiel
 /** A route that writes for some of the kinds its body can name, and only reads for the others. */
 const when = <T>(writes: (kind: string | null) => boolean, then: Classify<T>): Classify<T> => (asked) => (writes(named(asked.body)) ? then(asked) : null);
 
-/** The actions whose service method keeps a receipt in `request_operation`, committed with what it wrote. */
+/** The actions whose service method keeps a receipt in `request_operation` for its client, committed with what it wrote. */
 const RECEIPT_ACTIONS = new Set(["send_round", "part", "treatment"]);
 
 /**
@@ -138,7 +138,7 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
   newReview: whole(),
   // Opens files in the editor on this machine and writes nothing.
   openEditor: none,
-  act: ({ service, params, body }) => {
+  act: ({ service, client, params, body }) => {
     const kind = named(body);
     // A check reads git again and writes nothing.
     if (kind === "check") return null;
@@ -161,7 +161,7 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
       // from what the row kept. A row an earlier build wrote can hold a quick undo too, and no replay offers one.
       rebuild: (kept, made) => inReview(params, (id) => {
         const fixAccepted = (kept as ActionKept | undefined)?.fixAccepted;
-        return readAgain(() => service.shown(id, made as ActionMade, fixAccepted === undefined ? undefined : { fixAccepted }));
+        return readAgain(() => service.shown(id, made as ActionMade, client, fixAccepted === undefined ? undefined : { fixAccepted }));
       }),
     };
   },
@@ -207,10 +207,11 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
   // A read.
   source: none,
   saveSource: whole(),
-  // A patch of up to 24 MB that the page stamps with its own time and saves over and over. It is never digested or
-  // recorded. The store keeps the newer of two values by that stamp, so a patch sent again changes nothing.
+  // A patch of up to 24 MB that the page stamps and saves over and over. It is never digested or recorded. The store
+  // takes a field only from a stamp above the one it holds, so a patch sent again changes nothing.
   saveNavigation: none,
-  // Where this client is reading. The host stamps it and keeps the last one sent, so one sent again changes nothing.
+  // Where this client is reading. The client numbers its moves, and the host takes none whose number is not higher
+  // than the last, so one that is sent again or arrives late changes nothing. An operation ID adds nothing to that.
   savePosition: none,
   mark: ({ service, params, body }) => ({
     kind: "atomic",
@@ -272,7 +273,7 @@ export async function runWrite<I extends WriteInput, A>(request: WriteRequest<I,
   const origin: Origin = { client, operation };
   if (operation === null) return handle({ ...input, origin });
   const classify = WRITES[name as WriteName] as unknown as Classify<unknown>;
-  const plan = classify({ service, params: input.params, body: input.body });
+  const plan = classify({ service, client, params: input.params, body: input.body });
   if (plan === null) return handle({ ...input, origin });
   let body = input.body;
   if (plan.passesId && typeof body === "object" && body !== null && !Array.isArray(body)) {

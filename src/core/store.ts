@@ -1255,11 +1255,21 @@ export class Store {
     return Object.fromEntries(this.#all("SELECT field, value_json FROM review_navigation WHERE review_id = ?", id)
       .map((row) => [str(row.field), JSON.parse(str(row.value_json))]));
   }
+  /** The highest stamp any saved field of the review carries, or null when nothing is saved. */
+  navigationStamp(id: ReviewId): number | null {
+    const row = this.#db.prepare("SELECT max(saved_at) AS at FROM review_navigation WHERE review_id = ?").get(id);
+    return row?.at == null ? null : Number(row.at);
+  }
+  /**
+   * Saves each field whose stamp is higher than the one held. A save with the stamp that is held is the same save
+   * again, or one of two that were given one stamp, and what is held stays. So any save sent again changes nothing,
+   * and no order of arrival lets an older value replace a newer one.
+   */
   saveNavigation(id: ReviewId, patch: Record<string, unknown>, at: number): void {
     this.transaction(() => {
       const save = this.#db.prepare(`INSERT INTO review_navigation(review_id, field, saved_at, value_json) VALUES (?, ?, ?, ?)
         ON CONFLICT(review_id, field) DO UPDATE SET saved_at = excluded.saved_at, value_json = excluded.value_json
-        WHERE excluded.saved_at >= review_navigation.saved_at`);
+        WHERE excluded.saved_at > review_navigation.saved_at`);
       for (const [field, value] of Object.entries(patch)) {
         if (field !== "_writtenAt") save.run(id, field, at, JSON.stringify(value));
       }

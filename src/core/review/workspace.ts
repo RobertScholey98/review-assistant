@@ -23,17 +23,27 @@ export class WorkspaceMarks {
     this.#coverage = coverage;
   }
 
+  /**
+   * The fields a window saved for the review. `_writtenAt` beside them is the highest stamp any of them carries. A page
+   * stamps its own saves above it, so what it saves is the newer value even when its clock is behind the clock of the
+   * page that saved before it.
+   */
   navigation(id: ReviewId): Result<Record<string, unknown>> {
-    return this.#ctx.found(id) === null ? this.#ctx.missing(id) : ok(this.#ctx.store.navigation(id));
+    if (this.#ctx.found(id) === null) return this.#ctx.missing(id);
+    const stamp = this.#ctx.store.navigationStamp(id);
+    return ok({ ...this.#ctx.store.navigation(id), ...(stamp !== null && { _writtenAt: stamp }) });
   }
 
   saveNavigation(id: ReviewId, patch: Record<string, unknown>): Result<null> {
     if (this.#ctx.found(id) === null) return this.#ctx.missing(id);
     const at = patch._writtenAt ?? Date.now();
+    // A stamp is a time, so one far ahead is refused: it would hold its fields against every later save. A page that
+    // follows the highest stamp held is ahead of a clock that went back, and is taken.
+    const latest = Math.max(Date.now(), this.#ctx.store.navigationStamp(id) ?? 0) + 60_000;
     // One source draft may contain a full 1 MiB file and its replacement, plus JSON escaping.
     // Keep the smaller ceiling for ordinary UI state and a hard cap on the whole request.
     const ordinary = Object.fromEntries(Object.entries(patch).filter(([key]) => !/^sourceDraft\/[0-9a-f]{64}$/.test(key)));
-    if (typeof at !== "number" || !Number.isFinite(at) || at < 0 || at > Date.now() + 60_000 ||
+    if (typeof at !== "number" || !Number.isFinite(at) || at < 0 || at > latest ||
       Object.keys(patch).length > 128 || Object.keys(patch).some((key) => ["__proto__", "constructor", "prototype"].includes(key)) ||
       Buffer.byteLength(JSON.stringify(ordinary)) > 2_000_000 || Buffer.byteLength(JSON.stringify(patch)) > 24 * 1024 * 1024) return fail("usage", "Invalid workspace data or timestamp.");
     this.#ctx.store.saveNavigation(id, patch, at);

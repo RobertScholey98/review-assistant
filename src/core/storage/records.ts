@@ -53,6 +53,8 @@ type Collections = {
   "learn-revision": LearnRevision;
   "chat-file": { item: ItemId | null; file: ChatFile };
   "chat-bytes": string;
+  /** The ID of a draft file that was removed, so an attach of it that arrives late attaches nothing. */
+  "chat-removed": true;
   question: Omit<Asked, "explained" | "dismissed"> & Partial<Pick<Asked, "explained" | "dismissed">>;
   origin: Origin;
   fix: AcceptedFix;

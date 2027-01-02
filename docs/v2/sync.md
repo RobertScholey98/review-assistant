@@ -18,19 +18,22 @@ No device listener or pairing exists yet. Everything here runs on the UI listene
 
 A `ClientId` names who is calling. The desktop app and the CLI on this machine are one client, `DESKTOP`. Each paired device will be one more. The host works the client out from how the caller proved itself, never from a field in the request.
 
-An `Origin` is the client and the operation ID it gave a write, if it gave one. The listener builds it for every write and passes it to `act`, `mark` and `reassess`. It ends up in the decision's row and marks the operation applied.
+An `Origin` is the client and the operation ID it gave a write, if it gave one. The listener builds it for every write and passes it to `act`, `mark`, `reassess`, `verify` and `converse`. It ends up in the decision's row, marks the operation applied, and says whose receipt a write keeps. A caller that passes no `Origin` is the desktop (`clientOf` in `src/core/sync/client.ts`): the agent's CLI and the service's own work are on this machine.
 
 ## The database
 
-Three steps bring `review.db` from version 19 to 22. Each lives beside the code that owns it, and `src/core/storage/migrate.ts` runs them in one transaction with the copy it saves first.
+Four steps bring `review.db` from version 19 to 23. Each lives beside the code that owns it, and `src/core/storage/migrate.ts` runs them in one transaction with the copy it saves first.
 
 | Version | File | Adds |
 | --- | --- | --- |
 | 20 | `src/core/sync/eventSchema.ts` | `host_event`, `reading_position` |
 | 21 | `src/core/sync/operationSchema.ts` | `client_operation` |
 | 22 | `src/core/sync/recordSchema.ts` | The columns of `review_decision` that say what was read, `review_pin`, `review_pin_release` |
+| 23 | `src/core/sync/clientSchema.ts` | `client` in `request_operation` and `accepted_send`, which are now keyed by review, client and ID. `client_order` in `reading_position` |
 
-A build from before these steps refuses the database once it is at version 22. That includes an app from before the host, which gives up with "was written by a newer revdoc" and writes nothing.
+A build from before one of these steps refuses the database once that step has run. That includes an app from before the host, which gives up with "was written by a newer revdoc" and writes nothing.
+
+Step 23 cannot change a table's key in place, so it makes `request_operation` and `accepted_send` again and copies their rows. Every row that was there becomes the desktop's, and a send keeps its number, so the entries chosen for it still name it. Running the step again changes nothing.
 
 ## Events
 
@@ -110,22 +113,50 @@ A save can be stored although its answer is lost. When what is stored is already
 
 ## Reading positions
 
-`reading_position` holds one row for each client in each review: `review_id`, `client`, `place_json` and `at`. A client writes only its own row and reads all of them.
+`reading_position` holds one row for each client in each review: `review_id`, `client`, `place_json`, `at` and `client_order`. A client writes only its own row and reads all of them.
 
 - `GET /v1/ui/reviews/:review/positions` answers all positions.
-- `POST` to the same path takes a place, writes it as the caller's own, and answers all positions.
+- `POST` to the same path takes a place and the number of the move, `order`, beside the place's own fields. It writes the place as the caller's own and answers all positions.
 
 The client is worked out from how the caller authenticated. On this listener it is always `DESKTOP`. A body with a `client` field is refused.
 
 A place (`src/core/sync/place.ts`) is an item, or a file with a line and the item it was opened from. It holds no scroll offset, since screens wrap differently. The line is one of the file at the tip. It can be off if the branch has moved since.
 
-The host stamps `at`. No two positions in a review share a time, and a later write is always the newer one, even after the clock went back. Writing the same place again while it is the newest changes nothing. So `at` says when the place last changed, not when the client was last there: it is no sign that someone is still reading.
+The host stamps `at`. No two positions in a review share a time, and a later write is always the newer one, even after the clock went back. Writing the same place again while it is the newest changes nothing. So `at` says when the place last changed, not when the client was last there: it is no sign that someone is still reading. Neither is the number of a move, below, which a client raises only when it moves.
 
 A position whose item has gone is answered with `place: null` and keeps its time. If it were left out, an older position would look like the newest.
+
+### The order of a client's moves
+
+A position write can arrive late, after a newer one from the same client, or twice. The host cannot tell that from its own clock, so the client says it: each write carries `order`, a whole number from 1 to 9007199254740991 that the client raises with every move it makes in the review.
+
+- **What the host keeps.** `client_order` is the highest number it has taken from that client in that review. It is stored, so it outlasts a restart of the host.
+- **A number that is higher.** The write is taken, as above.
+- **A number that is not higher.** The write was made before one the host already has, or it is that one again. Nothing changes, nobody is told, and the answer is the positions as they stand.
+- **The same place again.** When the client is already the newest at that place, nothing is written and nobody is told, and the higher number is still kept.
+- **No number.** The write is taken as the client's newest, as every write was before there were numbers, and the number the host holds stays. `parseMove` in `src/core/sync/place.ts` reads the body. The window's listener calls it as it is. A listener that passes `ordered` refuses a write with no number, with `usage`.
+
+The number orders one client's moves in one review and nothing else. Two clients' numbers are never compared: which position is the newest is still said by `at`, which the host stamps. The number need not be a time.
+
+The answer tells a client the number the host holds for it: its own position, the one with `mine`, carries `order`. No other position does. A client needs this because it can lose count:
+
+| What happened | What the client does |
+| --- | --- |
+| The page was loaded again, or the app was restarted | It reads the positions when it opens the review, and numbers its next move above its own `order`. |
+| The app was installed again and is the same client | The same. It kept nothing, and the host kept the number. |
+| The clock went back, for a client that numbers by its clock | The same. The number it reads is higher than its clock, and it goes on from the number. |
+| It wrote before it had read | Its write is passed over if the number was too low. The answer carries the host's number, and it writes its place again with a higher one. |
+| The host's database was replaced by an older copy | The host's number went back, so the client's numbers are higher and are taken. |
+
+A client that was paired again as a new client has a new row and starts anywhere.
+
+A position sent with an operation ID is treated no differently. The number already makes a write that is sent again change nothing, and it also holds a write that arrives late, which an ID does not.
 
 `clientName` in `src/core/sync/clientName.ts` names a client for a sentence such as "Continue from Mac". Any client other than the desktop is "another device" until pairing gives devices names.
 
 ### On the desktop
+
+The desktop numbers its writes with `MoveOrder` in `src/renderer/workspace/readingPlace.ts`: the clock in milliseconds, raised above every number the page has sent and above the `order` of its own position in any answer. The clock lets a page that was loaded again go on above the page before it, and puts the writes of two windows in the order they were made. It is not relied on. When it has gone back, the first answer that lists the positions gives the higher number. A move written before that answer is passed over, and the page does not write it again: the next move is written.
 
 The desktop writes its place when the user opens an item or a file, or scrolls in a file. What the page does by itself, such as restoring a review or following an item with its tabs, is not a move. A file is the place only once the panel shows it, so one that is slow to load is written when it has loaded, and one that fails is never written. The editor of a file takes the place of its lines, so opening it, typing in it and closing it are no moves, and neither are the lines that come back when it closes. The first move is written at once. Later ones are written a second after the last of them, and every five seconds while they go on. A failed write is dropped. A position is not the user's words, so the app never asks about it before closing.
 
@@ -179,7 +210,7 @@ Why the read failed goes to `server.log`, not to the client.
 | Kind | Which | After a host dies in the middle |
 | --- | --- | --- |
 | `atomic` | `approve`, `unapprove` without quick undo, `approve_chain` with a `fix`, `reassess`, `mark` | The service marks the row `applied` in the same transaction as the decision (`Store.effect`). A row marked `applied` is answered from the current state and nothing runs. A row still `running` never took effect, so the write runs. Either way it is applied once. |
-| `receipt` | `converse`, and the actions `send_round`, `part` and `treatment` | The service already keeps a receipt in `request_operation`, committed with the write. The host passes the ID on to it and runs the handler again, and the receipt answers when the write had been made. |
+| `receipt` | `converse`, and the actions `send_round`, `part` and `treatment` | The service already keeps a receipt in `request_operation` for the client, committed with the write. The host passes the ID on to it and runs the handler again, and the receipt answers when the write had been made. |
 | `plain` | Every other write | Nothing is recorded until the write has been made, so nobody can say whether a row left `running` was applied. The row becomes `interrupted` and answers `invalid_action` for good: revdoc stopped while it was doing this, and the user should look at the review before asking again. The write never runs a second time, so a retry cannot dispatch a writer twice. |
 | Not an operation | See below | It runs every time and no row is written, with or without an ID. |
 
@@ -190,10 +221,36 @@ The quick undo of an approval is `plain`, because the next host does not remembe
 These are not operations:
 
 - **Reads and polling.** `inspectPlan`, `fixPreview`, `history`, `imports`, `source`, `startModels`, the action `check`, `verify` with `check`, `coordinate` with `check`, `advisory` with `status` or `preview`, `advice` by key, and `topics` other than a rename.
-- **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`, which go by the file's own ID, the key of the click or the answer they belong to. An attachment is up to 32 MB and is never digested.
-- **`saveNavigation`.** A patch of up to 24 MB that the page stamps with its own time. The store keeps the newer of two values, so a patch sent again changes nothing.
-- **`savePosition`.** Where a client is reading. The host stamps it and keeps the last one sent, so an ID on it is ignored. One that arrives late, after a newer one, moves "Continue from" back to the older place. An ID would stop only the late copy of a request that was already answered once. What a position needs is an order the client gives it, which is for milestone 4.
+- **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`. See [Chat writes](#chat-writes). An attachment is up to 32 MB and is never digested.
+- **`saveNavigation`.** A patch of up to 24 MB that the page stamps, as `_writtenAt`. The store takes a field only from a stamp above the one it holds, so a patch that is sent again, or that arrives after a later one, changes nothing. See [The saved layout](#the-saved-layout).
+- **`savePosition`.** Where a client is reading. The client numbers its moves and the host takes none whose number is not higher than the last, so a write that is sent again or arrives late changes nothing. See [The order of a client's moves](#the-order-of-a-clients-moves). An ID on it is ignored, since it would stop only the second copy of one request. A write with no number is still taken every time.
 - **Nothing in the database.** `openEditor`, `pickFolder` and the three update routes.
+
+### Chat writes
+
+A chat write names what makes it one write, in its body. The service applies it once by that name, and no row is written for it in `client_operation`, with or without an ID in the header. The name is looked for first: a write that was made is answered as made before anything that can have changed since is checked.
+
+| Write | Its name | The same again | Other content under the name |
+| --- | --- | --- | --- |
+| `send` | The message's `key`, in the review | Answered as sent. It is one turn and one session. | Refused with `invalid_action`, and nothing is sent. Other content is other parts, files or model, or another chat of the review. Parts are compared in their order, and the order of an object's fields does not matter. |
+| `attach` | The file's `id`, in the review | Answered as attached. Nothing is written. | Refused with `invalid_action`, and the first file stays. Other content is other bytes, another name, type or size, or another chat. |
+| `detach` | The file's `id` | Answered as removed. | |
+| `comment` | The answer it is made from: the chat and its `turn` | Answered as made, also when the chat has gone on or the review was settled since. It is one request. | Refused with `invalid_action`: the answer already has a comment. |
+
+A removal is final for the file's ID. The ID is marked removed (`chat-removed` in the review's private records), also when it held no file yet, so an attach that arrives after its removal stores nothing and is refused. The page makes a new ID each time a file is chosen. A file that a message carries is not removed, and neither is one of another chat.
+
+A `send` or an `attach` that was refused took nothing, so its key or ID is still free, as with a receipt. A key is the review's, not one client's: two clients that use the same key for different messages get one message and one refusal, and the refused client makes a new key.
+
+### The saved layout
+
+`review_navigation` holds the layout and the drafts of a review field by field, each with the stamp of the save that set it. Only the window writes it. No device route reads or writes it, since it holds desktop drafts.
+
+- **The host takes a field only from a higher stamp.** A save with the stamp that is held changes nothing, whatever it carries. It is the same save again, or one of two that were given one stamp. So any save sent again changes nothing, and no order of arrival puts an older value over a newer one.
+- **One page never gives two different saves the same stamp.** Each edit is stamped above the last, by at least a thousandth of a millisecond, and a save carries the stamp of its newest edit (`ReviewMemory` in `src/renderer/navigation/storage.ts`). A save that failed is sent again with its own stamp and only the fields that were not edited since.
+- **A page starts above what the host holds.** The read of the layout answers `_writtenAt` beside the fields: the highest stamp of any of them. The page stamps every edit above it. The stamp is the page's clock where that is higher, so two windows order their saves by when they were made. Where the clock has gone back since the page before saved, the stamps go on from the host's, and the new page's text is still the newer value.
+- **A stamp far ahead is refused.** A save stamped more than a minute ahead of both the host's clock and the highest stamp it holds is a `usage` failure, since it would hold its fields against every later save.
+
+Two windows on one review can give two saves of one field the same stamp, to the thousandth of a millisecond. The save that arrives first then stays, in both orders of arrival, and the other window is not told.
 
 ### Passing the ID on to a receipt
 
@@ -202,6 +259,8 @@ These are not operations:
 The receipt is looked for first. For `send_round`, `part` and `treatment`, `ReviewActions` looks once the review is found, and before anything that can have changed since the write was made: whether the review is settled, whose it is, and where git stands. An exact receipt is answered as made. The same ID with another payload is refused. Only a request with no receipt is held to how the review stands now. This is so for an ID in the header and for one in the body alone. `converse` looks as early.
 
 A receipt remembers only a write that was accepted. A request with an ID in its body and no header can therefore be sent again with a changed body after a refusal, and the desktop does this when a batch changes under a send. A request with the header follows the stricter rule above.
+
+A receipt belongs to the client that sent the write. `request_operation` is keyed by review, client and ID, and so is `accepted_send`, which holds a send that waits for its plan. The client is the one in the `Origin`, never a field of the body. So two clients that give different writes the same ID each have their write made once, and each is answered from its own receipt when it sends again. One client that gives another payload the ID it used before is refused, as it was. The receipts from before step 23 are the desktop's and answer the same IDs. A writer's report is kept there too, under `report/<assignment>/<attempt>`, as the desktop's.
 
 ### What a replay answers
 
@@ -274,6 +333,8 @@ These user writes go out with no ID: a chat attachment and its removal, `suggest
 ### For milestone 4
 
 The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a write that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision, a note or a reminder without `previous`. The window's listener does not ask a note or a reminder for `previous`, and the window always sends it. A caller that left it out there would write over words its user never saw.
+
+A device's position route calls `parseMove` with `ordered`, so a device always numbers its moves. It reads the positions of a review before it writes one there, and sends a number above its own `order`. When an answer shows its own position with a higher `order` than it last sent and another place, its write was passed over, and it writes its place again.
 
 A retry that carries the same ID is for a client that keeps the operation as an object and offers Retry on it, which is how the phone app will work. Such a client knows that a Retry is the first write again and that a new tap is a new one, so it has nothing to guess. Everything this section says of the host is for it: one ID, one outcome, the first answer again, and the kinds of write after a host dies. The desktop keeps no such object and never sends an ID twice. A device shows what a replayed mark holds, and reads the review again on `applied`.
 

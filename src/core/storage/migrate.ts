@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { coordinationMigrations } from "../coordination/schema";
 import { VERIFICATION_SCHEMA } from "../verification/schema";
 import { REQUEST_SCHEMA } from "../requests/schema";
+import { CLIENT_SCHEMA } from "../sync/clientSchema";
 import { EVENT_SCHEMA } from "../sync/eventSchema";
 import { OPERATION_SCHEMA } from "../sync/operationSchema";
 import { RECORD_SCHEMA } from "../sync/recordSchema";
@@ -20,6 +21,8 @@ const updates: readonly Migration[] = [
   EVENT_SCHEMA,
   OPERATION_SCHEMA,
   RECORD_SCHEMA,
+  // 23. What was wrong with two clients: receipts and sends by client, and the order of a client's moves.
+  CLIENT_SCHEMA,
 ];
 const latest = reviewMigrations.length + updates.length;
 

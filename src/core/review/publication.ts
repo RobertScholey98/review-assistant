@@ -48,6 +48,7 @@ import { type Live, type Loaded, syncOf, contentsOf, scopeOf, type ReviewReading
 import { newReviewId, type ReviewProjects } from "./projects";
 import type { ReviewContext } from "./context";
 import type { ReviewBlobs } from "./blobs";
+import { DESKTOP } from "../sync/client";
 
 const NOTE_MAX = 500;
 /** What an agent is told when it would change a settled review. */
@@ -223,7 +224,7 @@ export class ReviewPublication {
       const previous=ledger.previous(assignment.id,attempt.n);
       const operation="report/"+assignment.id+"/"+attempt.n;
       if(previous && previous.status!=="invalid") {
-        const receipt=store.parts.replay<ReplyResult>(id,operation,input);
+        const receipt=store.parts.replay<ReplyResult>(id,DESKTOP,operation,input);
         return receipt ? ok(receipt) : fail("invalid_action","This attempt already has a report.");
       }
       const head=await branchHead(assignment.checkout,assignment.branch).catch(()=>null);
@@ -249,7 +250,7 @@ export class ReviewPublication {
       const result=(warnings:ReplyResult["warnings"]):ReplyResult=>({chain:input.chain,warnings,
         left:behind.length ? {kind:"behind",items:behind}:{kind:"finished"}});
       const replied=this.#host.rounds.reply(id,input,submission,warnings=>
-        store.parts.remember(id,{operation,entries:[]},input,this.#ctx.at(),result(warnings)));
+        store.parts.remember(id,DESKTOP,{operation,entries:[]},input,this.#ctx.at(),result(warnings)));
       return replied.ok ? ok(result(replied.data.warnings)) : replied;
     }
     const replied = this.#host.rounds.reply(id, input);

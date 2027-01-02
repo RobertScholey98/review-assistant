@@ -200,6 +200,51 @@ describe("navigation writes", () => {
     memory.close();
   });
 
+  it("never gives two different saves the same stamp, though the clock stands still, and sends a failed one again as it was", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+    try {
+      const saveNavigation = vi.fn().mockResolvedValueOnce(fail).mockResolvedValue(ok);
+      const failed = vi.fn();
+      const memory = new ReviewMemory({ saveNavigation }, id, {}, failed);
+      memory.patch({ body: "one" });
+      memory.flush();
+      await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+      for (const body of ["two", "three", "four"]) {
+        memory.patch({ body });
+        memory.flush(true);
+      }
+      await memory.drain();
+      const sent = saveNavigation.mock.calls.map(([, patch]) => [patch._writtenAt, patch.body]);
+      // Four different saves, four stamps that rise. The first was never sent again, since its field was edited since.
+      expect(sent.map(([, body]) => body)).toEqual(["one", "two", "three", "four"]);
+      expect(new Set(sent.map(([stamp]) => stamp)).size).toBe(4);
+      expect(sent.map(([stamp]) => stamp)).toEqual([...sent.map(([stamp]) => stamp)].sort((a, b) => a - b));
+      memory.close();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("stamps above the highest stamp the host holds, so its saves are the newer ones after the clock went back", async () => {
+    const saveNavigation = vi.fn().mockResolvedValue(ok);
+    // The page before saved at a stamp an hour ahead of this page's clock.
+    const ahead = performance.timeOrigin + performance.now() + 3_600_000;
+    const navigation = vi.fn().mockResolvedValue({ ok: true, data: { body: "before", _writtenAt: ahead } });
+    const store = navigationStore({ navigation, saveNavigation } as unknown as Api, vi.fn());
+    const memory = await store.load(id);
+    // The host's stamp is no field of the review.
+    expect(memory.fields).toEqual({ body: "before" });
+    memory.patch({ body: "after" });
+    memory.patch({ tab: "files" });
+    await memory.drain();
+    expect(saveNavigation).toHaveBeenCalledTimes(1);
+    const [, patch] = saveNavigation.mock.calls[0]!;
+    expect(patch).toMatchObject({ body: "after", tab: "files" });
+    expect(patch._writtenAt).toBeGreaterThan(ahead);
+    expect(patch._writtenAt).toBeLessThan(ahead + 1);
+    store.close();
+  });
+
   it("does not reinsert a review whose read completes after deletion", async () => {
     const read = deferred<Result<Fields>>();
     const api = { navigation: () => read.promise };
