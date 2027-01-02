@@ -205,6 +205,8 @@ A write and its answer are two things. An action on a review (`act`) and a verif
 - **The answer.** The failure code `applied`, status 503: the write was made, and what would show it could not be given. Nothing is wrong with the write. The client reads the current state. A request without an ID is answered the same way.
 - **The row.** `ReviewActions.act` marks the row `applied` as soon as the action was made, and `ReviewCompletion.verify` as soon as the command was accepted, before anything is read. A read that fails after that is recorded as a success. A command that is refused before it is accepted is a refusal, recorded as one. Accepted is not the same as started: the worker's process is launched after the command is accepted, so a launch that fails is still recorded as a success and answered `applied`. The run itself is stored as failed, with no exit code, and that is what the next read shows.
 - **The same ID again.** The host builds the answer again and writes nothing. While the review still cannot be read it answers `applied` again.
+- **Writes outside the two.** A Learn action and the stop of an advisory answer `applied` in the same way when what they changed cannot be read afterwards (`ReviewFeedback.learn`, `Advisory.handle`). They have no mark to put on the row, so the runner takes the answer `applied` itself as the record that the write was made, and keeps a success.
+- **The commit a new request was written against** is noted after the request is stored. When that fails, the request still stands and is answered as made: a conversation, a `request_chain`, a follow-up or a `converse`. The failure goes to `server.log`, and the commit is noted with the next request or found when the batch is sent.
 - **Other cases of `applied`.** A replay whose answer cannot be read from current state now, and a success whose first answer was too large to keep or was not kept.
 
 Why the read failed goes to `server.log`, not to the client.
@@ -219,6 +221,10 @@ Why the read failed goes to `server.log`, not to the client.
 | `receipt` | `converse`, and the actions `send_round`, `part` and `treatment` | The service already keeps a receipt in `request_operation` for the client, committed with the write. The host passes the ID on to it and runs the handler again, and the receipt answers when the write had been made. |
 | `plain` | Every other write | Nothing is recorded until the write has been made, so nobody can say whether a row left `running` was applied. The row becomes `interrupted` and answers `invalid_action` for good: revdoc stopped while it was doing this, and the user should look at the review before asking again. The write never runs a second time, so a retry cannot dispatch a writer twice. |
 | Not an operation | See below | It runs every time and no row is written, with or without an ID. |
+
+`test/httpWriteKinds.test.ts` holds this table. Its ledgers name every route and every kind of action a body can carry, and a new kind does not compile until it is in one. Each operation is sent twice with one ID there, or in the test the ledger names.
+
+A question is answered from its receipt before its session starts. When the host dies between the two, the next host starts no session for it. It cannot tell a start that was never asked for from one it never heard back from, and the app sends nothing twice by itself. The question reads as not sent, with a note that says to look in Work first, and the user's Retry sends it once. The same ID sent again is answered as the first was.
 
 Accepting a fix stores its decisions, the mark on the row and what it answers (`fixAccepted`) in one transaction, so the host that comes after a kill still has the answer. `approve_chain` without a `fix` only resolves, and is `plain`. The wait for the commit pins comes after the transaction in an approval, a reopening, a fix and a reassessment, so a kill there finds the row `applied`.
 
@@ -319,8 +325,8 @@ What holds a click made again is what its body says the user read, as it was bef
 | A note, a reminder, a park | Answers it as saved, since it already stands as asked. With other words it is refused as the form sent it, and taken once the page names its own first save as what was read. |
 | A comment, a part | Answers from the receipt, by the `operation` in the body, which the page keeps with the draft. Every box that sends a comment does: the standard comment box, the preview of a note (`feedback/Promotion.tsx`), a suggestion in an item's story (`document/Story.tsx`) and a question about a reply (`document/ReplyQuestion.tsx`). The ID stands for the words and for how they are sent. Other words, or the same words sent as a question where they were a request, get a new one, and so does a send after a refusal of the words as they stand. |
 | A batch | Refuses it: its requests are no longer pending. The Pending panel makes the body's `operation` anew for each click, as the direct-review box does for a `treatment`. |
-| Sync, Tighten | Answers it as made while exactly one round of that kind was sent after the last one the user saw. One round is sent. See [A round or a test run that was already started](#a-round-or-a-test-run-that-was-already-started). |
-| Rerun tests | Answers it as made by the same rule, against the last run of that command the user saw. The command runs once. |
+| Sync, Tighten | Answers it as made while exactly one round of that kind was sent after the last one the user saw. One round is sent, whether it is at work or over when the click comes. Once the page has shown that round, a click is a new one. See [A round or a test run that was already started](#a-round-or-a-test-run-that-was-already-started). |
+| Rerun tests | Answers it as made by the same rule, against the last run of that command the user saw. The command runs once. Once the page has shown that run, a click is a new one. |
 | A review's rename | Sets the same title again. |
 | Settle | Answers it as done. The review keeps its first settled time. |
 
@@ -328,7 +334,7 @@ A review's rename is the one of these whose body says nothing of what the user r
 
 A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself when it may have been made. The one request it repeats is a note or a park that the host refused, which wrote nothing, with its own unanswered save named as what was read.
 
-The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made. An approval, a reopening or a file mark clicked again is answered as made when the first click made it, so that click ends the asking. The button of a Sync, a Tighten or a test run is off while the work it started goes on, so the page also stops asking about one of these once a review or the checks it reads show a round or a run after the one the click named.
+The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made. An approval, a reopening or a file mark clicked again is answered as made when the first click made it, so that click ends the asking. The button of a Sync, a Tighten or a test run is off while the work it started goes on, so the page also stops asking about one of these once a review or the checks it reads show a round or a run after the one the click named. `previous` is left out of what tells one write from another here, so the click made again after a read is the same write.
 
 An `applied` answer is shown as what it is, by every caller of a write. The caller clears up as after a success, says "Done, but the review couldn't be read again" without a failure's heading or tone, and reads again what the answer would have brought. Where the success needs something only the answer carries, such as a new conversation's number, the caller does the rest and reads again. An opinion asked about a reply has nothing to read again, since the answer would have brought the key the opinion is read by. The page says it was asked, shows no failure, and does not ask a second time. A setting is held as the user chose it, so its save only counts as made, and what the host merges (what is remembered) is read again.
 
@@ -338,7 +344,7 @@ These user writes go out with no ID: a chat attachment and its removal, `suggest
 
 ### For milestone 4
 
-The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a write that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision, a note, a reminder, a Sync, a Tighten or a test run without `previous`. `parseVerification` takes `strict` for the last of these. The window's listener does not ask for `previous` on any of them but the file decision, and the window always sends it. A caller that left it out there would write over words its user never saw, or start work that was already done.
+The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a write that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision, a note, a reminder, a Sync, a Tighten or a test run without `previous`, where null says that there was none. `parseVerification` takes `strict` for the last of these. The window's listener does not ask for `previous` on any of them but the file decision, and the window always sends it. A caller that left it out there would write over words its user never saw, or start work that was already done.
 
 A device's position route calls `parseMove` with `ordered`, so a device always numbers its moves. It reads the positions of a review before it writes one there, and sends a number above its own `order`. When an answer shows its own position with a higher `order` than it last sent and another place, its write was passed over, and it writes its place again.
 
@@ -350,14 +356,15 @@ A decision that is refused because what the user read has moved answers the fail
 
 | Field | Holds |
 | --- | --- |
-| `reason` | What moved: `item_rewritten`, `code_changed`, `decided_elsewhere` or `check_needed`. Or `read_again`, when nothing moved and the token is from before revdoc was updated. Or `round_sent` or `tests_run`, when more than one round or run was started since. |
+| `reason` | What moved: `item_rewritten`, `code_changed`, `decided_elsewhere`, `check_needed`, `round_sent` or `tests_run`. Or `read_again`, when nothing moved and the token is from before revdoc was updated. |
 | `revision` | The item's current revision, or null when the decision is not about one item. |
 | `token` | What the caller would have to send now: for an item its decision token, for a file its fingerprint, for `part` and `approve_chain` the comparison. Null when it is not at hand. |
 | `check` | What `confirmed` would have to be now, where the item has something to check. |
-| `round`, `run` | The last round of that kind, or the command's last run, with `round_sent` or `tests_run`. |
-| `message` | One sentence for the user, which ends by saying that nothing was approved or changed. |
+| `round` | With `round_sent`, the number of the review's last round of that kind, which is what `previous` would have to be now. |
+| `run` | With `tests_run`, the ID of the command's last run, for the same use. |
+| `message` | One sentence for the user, which ends by saying that nothing was approved, changed, sent or run. |
 
-When more than one thing moved, the reason is the first in that order. `read_again` stands outside the order, because it says that nothing moved.
+When more than one thing moved, the reason is the first in that order. `read_again` stands outside the order, because it says that nothing moved. `round_sent` and `tests_run` are each the only reason of their write.
 
 A refusal says where things stood at one reading of git. A commit that lands after that reading is not in its `token`, `check` or `reason`, and reading git once more would only move that gap, since the answer is old as soon as it is sent. So the host never believes a token because it gave it. The next try is compared with git again, and is refused again when the refusal was behind.
 
@@ -372,8 +379,8 @@ A refusal says where things stood at one reading of git. A commit that lands aft
 | A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is one the file can have and is not the one that stands. |
 | The actions `part` and `approve_chain` | `code_changed` when the comparison they name is not the current one. `approve_chain` is held to it for a question as for a request, on an item or on the whole review. One that accepts a fix is held to the fix token instead. |
 | The action `treatment` | `code_changed` when the comparison moved, `decided_elsewhere` when the decision is already made or already undone. |
-| The actions `send_sync` and `send_tighten` | `round_sent` when more than one round of that kind was sent after `previous`. |
-| `verify` with `run_tests` | `tests_run` when the command was run more than once after `previous`. |
+| The actions `send_sync` and `send_tighten` | `round_sent` when more than one round of that kind came after `previous`. |
+| `verify` with `run_tests` | `tests_run` when the command ran more than once after `previous`. |
 
 `withdraw_chain` is not held to the comparison. It takes back words that were never sent, which says nothing about the code.
 
@@ -387,7 +394,7 @@ A `part`, a `treatment` or a `send_round` that was already made is not refused a
 
 A file decision whose selection can't be one of the file's is the caller's mistake, and is refused as `usage`, status 400, whatever stands: a change the file doesn't have, changes out of order or named twice, a `block` the file doesn't have, a `value` that checking or unchecking `block` in `previous` would not give, or some of the changes with no `block`. `decide` in `src/core/coverage.ts` judges what the mark says before it compares it with what is stored. The fingerprint names the version of the file, so the changes counted are those the caller read.
 
-These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, an `approve_chain` whose `expected` names no comparison, a fix that changed, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, and a `treatment` whose token differs with nothing else to go on.
+These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, an `approve_chain` whose `expected` names no comparison, a fix that changed, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, a `previous` that names no round or run of the review, and a `treatment` whose token differs with nothing else to go on.
 
 ### A decision that was already made
 
@@ -412,7 +419,7 @@ The request has a row of its own in `client_operation` when it has an ID, record
 
 ### A round or a test run that was already started
 
-A Sync, a Tighten and a run of a test command decide nothing. Each starts work, and a second request for one starts it again. So each carries `previous`, the last one of its kind the user was shown: the number of the review's last sync or tighten round (`lastRound` in the review), or the ID of the command's last run (`last` in its standing). It is null when there was none. The host compares it with what it has stored:
+A Sync, a Tighten and a run of a test command decide nothing. Each starts work, and a second request for one starts it again. So each carries `previous`, the last one of its kind the user was shown: the number of the review's last sync or tighten round (`lastRound` in the review), or the ID of the command's last run (`last` in its standing, which is not always the `run` shown: that can be an older one that passed). It is null when there was none. The two kinds of round are counted apart, so a Tighten sent meanwhile does not answer a Sync. The host compares it with what it has stored:
 
 | Started after `previous` | Answer |
 | --- | --- |

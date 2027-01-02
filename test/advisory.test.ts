@@ -189,6 +189,37 @@ it.each(["inventory", "comparison", "editor"])("stops during %s without acceptin
   expect(f.calls).toHaveLength(count);
 });
 
+it("starts one run and keeps one disagreement when each is sent twice with one ID", async () => {
+  const f = await fixture();
+  const send = (body: AdvisoryAction, operation: string) =>
+    fetch(f.ctx.url + route(f.id), {
+      method: "POST",
+      headers: { authorization: "Bearer " + f.ctx.server.uiToken, "content-type": "application/json", "x-review-operation": operation },
+      body: JSON.stringify(body),
+    }).then(async (res) => ({ status: res.status, result: await res.json() }));
+  const row = (operation: string) => rows(f.ctx, `SELECT kind, state FROM client_operation WHERE operation = '${operation}'`);
+
+  const start = { kind: "start", model: "sonnet", token: (await f.preview()).token } as const;
+  expect((await send(start, "advisory:start-1")).status).toBe(200);
+  await f.ctx.server.service.idle();
+  const run = (await f.current())!;
+  expect(run).toMatchObject({ state: "complete", starts: 3 });
+  const calls = f.calls.length;
+  // A preview's token starts one run, so a second run of the request would be refused.
+  expect(await send(start, "advisory:start-1")).toMatchObject({ status: 200, result: { ok: true, data: { run: { id: run.id } } } });
+  await f.ctx.server.service.idle();
+  expect(f.calls).toHaveLength(calls);
+  expect(row("advisory:start-1")).toEqual([{ kind: "start", state: "done" }]);
+
+  const disagree = { kind: "disagree", run: run.id, slot: 1, value: true } as const;
+  expect((await send(disagree, "advisory:disagree-1")).status).toBe(200);
+  // The mark is taken back meanwhile. The first request sent again does not put it there a second time.
+  expect((await send({ ...disagree, value: false }, "advisory:disagree-2")).status).toBe(200);
+  expect(await send(disagree, "advisory:disagree-1")).toMatchObject({ status: 200, result: { ok: true, data: { run: { disagreed: [] } } } });
+  expect((await f.current())!.disagreed).toEqual([]);
+  expect(row("advisory:disagree-1")).toEqual([{ kind: "disagree", state: "done" }]);
+});
+
 it("answers a stop as done when the run cannot be read afterwards, records it as done, and stops once", async () => {
   const lock = gate(),
     reader = new TestGit(),
