@@ -19,6 +19,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # The advisory check's types come from the Agent SDK, which only the runtime installs.
+      - run: npm install --global pnpm@10.33.0
+      - run: pnpm --dir runtime install --frozen-lockfile
       - run: npm run typecheck
       - run: npm run lint:skill
       - run: npm run lint:design
@@ -37,5 +40,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # The advisory check's types come from the Agent SDK, which only the runtime installs.
+      - run: npm install --global pnpm@10.33.0
+      - run: pnpm --dir runtime install --frozen-lockfile
       - run: npm run typecheck
       - run: npm test
