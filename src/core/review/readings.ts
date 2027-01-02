@@ -98,15 +98,16 @@ export const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "s
  * stored no decision. Where two fit, both may be the one.
  *
  * The times are those of the hosts that wrote the rows, and a clock can have gone back. The order the rows were written in
- * is known without them: revisions are numbered, decisions have their sequence, and an approval names the revision it was
- * made on. An undo comes right after the approval it takes back, though it can name an earlier revision. Where the times
- * don't rise in that order, they don't say which revision was current, and any may be the one.
+ * is known without them: the review's own row comes before any revision of its items, revisions are numbered, decisions
+ * have their sequence, and an approval names the revision it was made on. An undo comes right after the approval it takes
+ * back, though it can name an earlier revision. Where the times don't rise in that order, they don't say which revision
+ * was current, and any may be the one. `madeAt` is when the review was made.
  */
-function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decisions: readonly { readonly revision: number; readonly at: string }[]): readonly number[] {
+function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decisions: readonly { readonly revision: number; readonly at: string }[], madeAt: string | undefined): readonly number[] {
   let n = 0;
   const decided = decisions.toReversed().map((d) => ({ n: (n = Math.max(n, d.revision)), at: d.at }));
   const [first] = decided;
-  const written = [...revisions.toReversed(), ...decided].sort((a, b) => a.n - b.n);
+  const written = [...(madeAt === undefined ? [] : [{ n: 0, at: madeAt }]), ...revisions.toReversed(), ...decided].sort((a, b) => a.n - b.n);
   const inOrder = written.every((row, i) => i === 0 || written[i - 1]!.at <= row.at) && (!first || at <= first.at);
   const possible = revisions.filter((r) => !first || r.n <= first.n);
   const current = inOrder ? possible.filter((r, i) => r.at <= at && (i === 0 || at <= possible[i - 1]!.at)) : [];
@@ -318,6 +319,7 @@ export class ReviewReadings {
   async listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[], commented: ReadonlySet<ItemId>): Promise<ItemListing[]> {
     const verdicts = this.#ctx.store.verdicts(id);
     const decisions = this.#ctx.store.decisions.latest(id, "item");
+    const madeAt = this.#ctx.store.review(id)?.createdAt;
     const rows = threads.map((t) => t.row);
     const listings: ItemListing[] = [];
     for (const item of items) {
@@ -334,7 +336,7 @@ export class ReviewReadings {
         const given=decision?.approved ? decision : undefined;
         const written=given ? [] : this.#ctx.store.revisions(id,row.id);
         const revisions=given ? [given.revision] : revisionsApproved(verdict.at,written,
-          decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : []);
+          decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : [],madeAt);
         const wordsOf=(revision:number)=>revision===row.revision ? content : this.#ctx.store.content(id,row.id,revision);
         const changed=(revision:number)=>{
           const earlier=wordsOf(revision);

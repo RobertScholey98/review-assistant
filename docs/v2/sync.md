@@ -453,6 +453,8 @@ A guide's approval is not brought over when the comparison can't be read at the 
 
 An earlier host stored an approval with no fingerprint at all when git could not be read at that moment. Such an approval is held to the code its words described: each revision of an item keeps the fingerprint of its files as they were when it was written. The approval stands while the files are as each revision it may have been given for described them. A later revision written on newer code says nothing for it, so a new title does not make changed code read as approved. Where the revision it was given for names no code either, it reads stale. Without git it reads approved, as every approval does, because code is never called changed unread.
 
+Nothing names the words such an approval was given for, so the times on the rows have to. It was given for the revision that was current at its time, among those up to the first decision on the item. The times are trusted only while they rise in the order the rows were written: the review's own row, then each revision and each decision on the item. A review dated later than its own first revision shows that the clock changed, like a revision dated before the one it replaced. When the times are out of that order, or fit more than one revision, the approval stands only if it would for every revision it may have been given for.
+
 Reopening an approval with no decision stores a decision, with the comparison on screen in both places, also when an undo had put the approval back.
 
 Rows from before this change have these columns empty, and so has an undo that puts such a row back, apart from `restores` and its origin. `client` and `operation` are also empty when the caller sent no origin.

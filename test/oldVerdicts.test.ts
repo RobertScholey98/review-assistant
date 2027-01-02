@@ -112,3 +112,26 @@ describe("an approval the build of schema 14 stored while git could not be read,
     expect(await listed(ctx)).toMatchObject({ approval: { state: "stale" }, freshness: "unknown" });
   });
 });
+
+describe("an approval the build of schema 14 stored on an item that was rewritten, which no row says was given for the words as they stand", () => {
+  const CLAIM = { ...CONSTANTS, summary: "These constants turn every check off for a signed-out user." };
+  /** The words, then a rewrite of what they claim, and the approval dated after both. */
+  const rewritten = [{ words: CONSTANTS, at: minutes(1) }, { words: CLAIM, at: minutes(2) }];
+  const after = (tipRev: string): Verdict => ({ rev: tipRev, at: minutes(3) });
+
+  it("stands when every time is in the order the rows were written, which places it after the rewrite", async () => {
+    const ctx = await homeOfSchema14(rewritten, after, minutes(0));
+    expect(await standing(ctx)).toBe("approved");
+  });
+
+  it("reads stale when the review is dated later than its own first revision, since the clock changed and the times no longer say which words it was given for", async () => {
+    // The review's row is written before any revision of its items. One dated after them was dated by another clock.
+    const ctx = await homeOfSchema14(rewritten, after, minutes(5));
+    expect(await listed(ctx)).toMatchObject({ approval: { state: "stale" }, reviewCheck: { description: "The explanation or its conditions changed." } });
+  });
+
+  it("stands in such a review while no revision changed the claim or the evidence", async () => {
+    const ctx = await homeOfSchema14([{ words: CONSTANTS, at: minutes(1) }, { words: { ...CONSTANTS, title: "A fourth constant" }, at: minutes(2) }], after, minutes(5));
+    expect(await standing(ctx)).toBe("approved");
+  });
+});
