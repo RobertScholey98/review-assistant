@@ -496,3 +496,39 @@ it.skipIf(!unix)("adds a request to a conversation once when the host is killed 
   expect(await send<Said>(at, write)).toEqual(retried);
   expect((await view(at, id)).itemChains.map((chain) => chain.entries.map((entry) => entry.text))).toEqual([[WORDS]]);
 }, 60_000);
+
+it.skipIf(!unix)("keeps a question, and starts no session for it by itself, when the host is killed after the question was answered and before its session started", async () => {
+  const w = world();
+  let at = await up(w);
+  const id = await seeded(w, at);
+  const question = "Why is this a constant?";
+  const write = { path: `${base(id)}/conversation`, body: { text: question, access: "read-only", about: { kind: "item", item: ITEM } }, operation: "question-before-session" };
+  const asked = () => table(w, "SELECT e.kind, e.text, e.sent_at, e.send_error, c.ask_thread_id, c.ask_start_error FROM chain_entry e JOIN chain c ON c.review_id = e.review_id AND c.n = e.chain_n ORDER BY e.chain_n, e.seq");
+  const waiting = { kind: "ask", text: question, sent_at: null, send_error: null, ask_thread_id: null };
+
+  // The question is answered from its receipt as soon as it is stored. Its delivery then reads git afresh before it
+  // starts a session, and every git call made once the receipt is there is held back. So the host has answered and
+  // cannot have started a session when it is killed.
+  w.git.holdOnce(`SELECT 1 FROM request_operation WHERE operation = '${write.operation}'`);
+  const first = await send<Said>(at, write);
+  expect(first.status, JSON.stringify(first.result)).toBe(200);
+  expect(data(first)).toMatchObject({ chain: 1, receipt: { operation: write.operation, entries: [{ chain: 1, seq: 1 }] } });
+  await until(() => w.git.heldOnce() > 0, "the question's delivery to ask git", START_MS);
+  at.host.child.kill("SIGKILL");
+  expect(await ended(at.host)).toBe("SIGKILL");
+  await w.git.letGo();
+  expect(rowOf(w, write.operation)).toMatchObject({ kind: null, state: "done" });
+  expect(asked()).toEqual([{ ...waiting, ask_start_error: null }]);
+
+  // The next host cannot tell a start that was never asked for from one it never heard back from, and it sends nothing
+  // twice by itself. It starts no session, and the question reads as not sent, with a note that says where to look.
+  at = await up(w);
+  const note = "revdoc closed before it could confirm the session started. Check Work before retrying.";
+  expect(asked()).toEqual([{ ...waiting, ask_start_error: note }]);
+  expect((await view(at, id)).itemChains.map((chain) => [chain.entries.map((entry) => entry.text), chain.ask?.status])).toEqual([[[question], { kind: "unsent", error: note }]]);
+
+  // The request made again with its ID is answered as the first was, and asks nothing more.
+  expect(await send<Said>(at, write)).toEqual(first);
+  expect(asked()).toEqual([{ ...waiting, ask_start_error: note }]);
+  expect(receipts(w)).toEqual([write.operation]);
+}, 60_000);

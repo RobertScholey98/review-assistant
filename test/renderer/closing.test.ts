@@ -449,6 +449,27 @@ describe("a mark on the review", () => {
     expect(mark).toHaveBeenCalledTimes(4);
   });
 
+  it("stops the close asking about a file's mark once the same mark, sent again, is answered as made", async () => {
+    const { close, NO_ANSWER } = await page();
+    const file: WorkspaceMark = { kind: "file", path: "src/a.ts", fingerprint: "a".repeat(64), previous: [], value: "all" };
+    const stale: Result<WorkspaceMark> = { ok: false, error: { code: "stale", reason: "decided_elsewhere", revision: null, token: file.fingerprint, message: "A decision here was made or undone after you read it." } };
+    // The host made the first mark and its answer was lost. A refusal of the second says nothing of the first. The
+    // host answers the same mark as made when the decision that stands is the first one's, and that is its answer.
+    const mark = vi.fn<Api["mark"]>().mockResolvedValueOnce(NO_ANSWER).mockResolvedValueOnce(stale)
+      .mockResolvedValue({ ok: true, data: { kind: "file", path: file.path, fingerprint: file.fingerprint, value: "all" } });
+    const { save } = await reading(mark);
+    expect(await save(file)).toBe(false);
+    await wait(0);
+    expect(await close()).toBe(false);
+    expect(await save(file)).toBe(false);
+    await wait(0);
+    expect(await close()).toBe(false);
+    expect(await save(file)).toBe(true);
+    await wait(0);
+    expect(await close()).toBe(true);
+    expect(mark).toHaveBeenCalledTimes(3);
+  });
+
   it("is answered by a later mark of the same block, or of the same item's note, and by no other", async () => {
     const { markAsk } = await import("../../src/renderer/readingState");
     const block = (n: number, value: number[], fingerprint = "a"): WorkspaceMark => ({ kind: "file", path: "src/a.ts", fingerprint, value, previous: [], block: n });

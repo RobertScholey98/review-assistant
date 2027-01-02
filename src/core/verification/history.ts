@@ -45,14 +45,26 @@ export class RunHistory {
   start(id: string, review: ReviewId, plan: string, command: string, steps: readonly PlanStep[], on: Revision): void {
     this.#db
       .prepare(
-        `INSERT INTO verification_run(id, review_id, plan, command, steps_json, folder, branch, head, inputs, uncommitted, outcome, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
+        `INSERT INTO verification_run(id, n, review_id, plan, command, steps_json, folder, branch, head, inputs, uncommitted, outcome, started_at)
+         VALUES (?, (SELECT coalesce(max(n), 0) + 1 FROM verification_run WHERE review_id = ? AND plan = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)`,
       )
-      .run(id, review, plan, command, JSON.stringify(steps), on.folder, on.branch, on.head, on.inputs, on.uncommitted, new Date().toISOString());
+      .run(id, review, plan, review, plan, command, JSON.stringify(steps), on.folder, on.branch, on.head, on.inputs, on.uncommitted, new Date().toISOString());
     this.#db
       .prepare(`DELETE FROM verification_run WHERE review_id = ? AND outcome <> 'running' AND seq NOT IN (SELECT seq FROM verification_run WHERE review_id = ? ORDER BY seq DESC LIMIT ?)
                 AND seq NOT IN (SELECT max(seq) FROM verification_run WHERE review_id = ? GROUP BY plan, outcome)`)
       .run(review, review, KEEP, review);
+  }
+
+  /**
+   * The newest run of a command, and how many of its runs came after the one named, or how many there were at all with
+   * null. Each run is numbered among its command's runs of the review, so the count holds after the ones between were
+   * deleted. The newest is never deleted, so a number is never given twice. Null when no stored run of the command has
+   * the id.
+   */
+  after(review: ReviewId, plan: string, run: string | null): { readonly count: number; readonly last: string | null } | null {
+    const last = this.#db.prepare("SELECT id, n FROM verification_run WHERE review_id = ? AND plan = ? ORDER BY seq DESC LIMIT 1").get(review, plan);
+    const from = run === null ? { n: 0 } : this.#db.prepare("SELECT n FROM verification_run WHERE review_id = ? AND plan = ? AND id = ?").get(review, plan, run);
+    return from ? { count: Number(last?.n ?? 0) - Number(from.n), last: last ? String(last.id) : null } : null;
   }
 
   /** A run writes its own row, once. A late end can't touch a newer run, or a result already written. */

@@ -252,9 +252,11 @@ export async function restarted(ctx: Ctx): Promise<Ctx> {
 }
 
 export async function call<T>(ctx: Ctx, token: string, method: "GET" | "POST" | "DELETE", path: string, body?: unknown, proof?: string): Promise<{ status: number; result: Result<T> }> {
+  // Each call has a connection of its own. The fixtures run git synchronously, which holds up the server too, since it is
+  // in this process. After six seconds of that, Node 24 sends the next call on a connection the server then closes as idle.
   const res = await fetch(`${ctx.url}${path}`, {
     method,
-    headers: { authorization: `Bearer ${token}`, ...(proof && { "x-review-grant": proof }), "content-type": "application/json" },
+    headers: { connection: "close", authorization: `Bearer ${token}`, ...(proof && { "x-review-grant": proof }), "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, result: (await res.json()) as Result<T> };

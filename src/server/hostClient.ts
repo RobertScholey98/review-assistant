@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { health } from "../core/http/agent";
 import { local, type HostAttach } from "../core/http/local";
+import type { DeviceCommand, DevicesView } from "../core/devices/types";
 import type { Method, RequestFor } from "../core/http/route";
 import { installedExecutable } from "../core/installedApp";
 import { packageRoot } from "../core/packageRoot";
@@ -439,7 +440,7 @@ type Shutdown = Meant & { readonly force?: true };
 type LocalRoute<T> = { readonly method: Method; readonly template: string } & ((...body: never[]) => RequestFor<"local", T>);
 
 /** Posts one local route with a local signature and no bearer token. `reached` is false when no reply came back at all. */
-async function post<T>(home: string, api: ApiInfo, route: LocalRoute<T>, body: Meant): Promise<{ readonly result: Result<T>; readonly reached: boolean }> {
+async function post<T>(home: string, api: ApiInfo, route: LocalRoute<T>, body: Meant, timeoutMs = LOCAL_TIMEOUT_MS): Promise<{ readonly result: Result<T>; readonly reached: boolean }> {
   const path = route.template;
   let grant: string;
   try {
@@ -453,7 +454,7 @@ async function post<T>(home: string, api: ApiInfo, route: LocalRoute<T>, body: M
       method: route.method,
       headers: { "content-type": "application/json", "x-review-grant": grant },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(LOCAL_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     text = await res.text();
   } catch (e) {
@@ -474,6 +475,18 @@ async function post<T>(home: string, api: ApiInfo, route: LocalRoute<T>, body: M
  */
 export async function attachHost(home: string, api: ApiInfo): Promise<Result<HostAttach>> {
   return (await post(home, api, local.attach, meant(api))).result;
+}
+
+/** Turning phone access on or off asks Tailscale several things, and each may take seconds on a machine where it is slow. */
+const DEVICES_TIMEOUT_MS = 60_000;
+
+/**
+ * Asks a running host how phone access stands, or to change it, as `review device` does. The request is signed with
+ * the home's key, so only a program that can read the home can pair or revoke a phone.
+ */
+export async function hostDevices(home: string, api: ApiInfo, command: DeviceCommand | { readonly kind: "status" }): Promise<Result<DevicesView>> {
+  const body: Meant & { readonly command: DeviceCommand | { readonly kind: "status" } } = { ...meant(api), command };
+  return (await post(home, api, local.devices, body, DEVICES_TIMEOUT_MS)).result;
 }
 
 /**

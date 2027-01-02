@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { act, agent, bad, good, manifest, refresh, refused, restarted, rows, seeded, setup, ui, view, writerReview } from "./httpHarness";
+import type { ClientId } from "../src/core/sync/client";
 import type { ItemId, ReviewView } from "../src/core/types";
 import type { Completion } from "../src/core/verification/types";
 import { controls, observe, message, readControls, compareControls } from "./assessmentFixtures";
@@ -103,7 +104,13 @@ it.each(seeds)(
       await act(ctx, id, { kind, item });
       if (kind === "approve") approved.add(item);
       else approved.delete(item);
-      await refused(ctx, id, { kind, item, expected: old.decisionToken });
+      // A pane of this window that still shows the item as it was makes the same click. The window made that decision
+      // with that token, so the click is answered as made and stores nothing. Another client's pane did not make it,
+      // and is refused.
+      const stored = rows(ctx, "SELECT seq FROM review_decision");
+      await act(ctx, id, { kind, item, expected: old.decisionToken });
+      expect(rows(ctx, "SELECT seq FROM review_decision")).toEqual(stored);
+      expect((await ctx.server.service.act(id, { kind, item, expected: old.decisionToken }, { client: "phone-1" as ClientId, operation: null })).ok).toBe(false);
     };
     const observeOnce = async () => {
       const run = observe(ctx, id);

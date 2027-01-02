@@ -10,7 +10,7 @@ import type { ViewerState } from "../../src/renderer/Viewer";
 import { NO_TABS, openTab, shownTab, tabKey } from "../../src/renderer/viewerTabs";
 import { ContinueFrom } from "../../src/renderer/workspace/ContinueFrom";
 import {
-  arrival, backTo, continued, FileScrolls, inTab, LONGEST_MS, MOMENT_MS, offered, offerKey, opensIn, PAGE, PAUSE_MS, placeAt, PlaceWriter, PositionList, SETTLE_MS,
+  arrival, backTo, continued, FileScrolls, inTab, LONGEST_MS, MOMENT_MS, MoveOrder, offered, offerKey, opensIn, PAGE, PAUSE_MS, placeAt, PlaceWriter, PositionList, SETTLE_MS,
   type Move, type Offer,
 } from "../../src/renderer/workspace/readingPlace";
 
@@ -444,6 +444,51 @@ describe("the positions as last heard", () => {
     const heard = vi.fn();
     new PositionList(undefined, heard).refresh();
     expect(heard).not.toHaveBeenCalled();
+  });
+});
+
+describe("the number the desktop gives each write of its place", () => {
+  const mine = (order?: number): ReadingPosition => ({ ...position(DESKTOP, item(first), "2026-03-01T10:00:00.000Z"), mine: true, ...(order !== undefined && { order }) });
+
+  it("is the clock, and still rises when the clock stands still or goes back", () => {
+    vi.setSystemTime(5000);
+    const order = new MoveOrder();
+    expect([order.next(), order.next()]).toEqual([5000, 5001]);
+    vi.setSystemTime(4000);
+    expect(order.next()).toBe(5002);
+    vi.setSystemTime(9000);
+    expect(order.next()).toBe(9000);
+  });
+
+  it("goes on above the page before it after a reload, with nothing remembered", () => {
+    vi.setSystemTime(5000);
+    const before = new MoveOrder();
+    const sent = [before.next(), before.next(), before.next()];
+    vi.setSystemTime(5400);
+    expect(new MoveOrder().next()).toBeGreaterThan(Math.max(...sent));
+  });
+
+  it("goes on from the number the host holds when that is the higher one, as after the clock was set back", () => {
+    // The page before sent up to 90000. The clock has gone back since, and this page has read the positions.
+    vi.setSystemTime(5000);
+    const order = new MoveOrder();
+    order.heard([position(PHONE, item(second), "2026-03-01T10:00:01.000Z"), mine(90_000)]);
+    expect([order.next(), order.next()]).toEqual([90_001, 90_002]);
+    // A lower number in a late answer, a position with no number and another client's position take nothing back.
+    order.heard([mine(70_000)]);
+    order.heard([mine()]);
+    order.heard([{ ...position(PHONE, item(second), "2026-03-01T10:00:01.000Z"), order: 500_000 } as ReadingPosition]);
+    expect(order.next()).toBe(90_003);
+  });
+
+  it("is passed over once when a write goes out before the host's number was heard, and the answer puts the next one right", () => {
+    vi.setSystemTime(5000);
+    const order = new MoveOrder();
+    const sent = order.next();
+    expect(sent).toBe(5000);
+    // The host held 90000 and took nothing. Its answer lists the desktop's position with that number.
+    order.heard([mine(90_000)]);
+    expect(order.next()).toBe(90_001);
   });
 });
 

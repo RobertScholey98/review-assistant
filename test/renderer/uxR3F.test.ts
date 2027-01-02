@@ -12,7 +12,7 @@ const run: TestRun = {
 const verification: VerificationView = {
   target: { id, head, branch: "feature", folder: "/fixture" },
   checkout: { kind: "ok", revision: run.revision, reason: null }, plans: [], planProblem: null, service: null,
-  tests: [{ plan: run.plan, required: true, requiredBy: "project", offered: true, stale: [], run, failure: null }],
+  tests: [{ plan: run.plan, required: true, requiredBy: "project", offered: true, stale: [], run, failure: null, last: run.id }],
 };
 const ready: Completion = {
   head, verification, token: "decision", completedAt: "2026-12-01T12:00:00Z", ownership: "mine",

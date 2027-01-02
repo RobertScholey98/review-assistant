@@ -62,7 +62,7 @@ A holder that does not answer `/health` is starting or closing. The second serve
 
 An app from before the host takes no lock. It opens a home only when `<home>/runtime-mode` reads exactly `private`. So a server that holds the lock writes `private-host <pid>` to that file, with its own process ID, before it opens `review.db`. A clean `close()` writes `private` back just before it releases the lock. The older app is therefore refused while a host runs, and stays refused after a host crashed or failed to close. A host that then runs on the home and stops cleanly sets the file back to `private`. Every build with a host accepts both values.
 
-The file no longer decides alone. A host with the sync contract brings `review.db` to version 22, and an app from before the host reads up to version 19. So once such a host has opened a home, the older app gives up on it with "was written by a newer revdoc", whatever the file says, and writes nothing there. The upgrade leaves a copy of the database as it was, `review.v19.db`, beside it. `test/hostOlderApp.test.ts` runs the older app against both refusals.
+The file no longer decides alone. A host with the sync contract brings `review.db` to version 22 or later, and an app from before the host reads up to version 19. So once such a host has opened a home, the older app gives up on it with "was written by a newer revdoc", whatever the file says, and writes nothing there. The upgrade leaves a copy of the database as it was, `review.v19.db`, beside it. `test/hostOlderApp.test.ts` runs the older app against both refusals.
 
 A start also looks for an older app that is already there. It gives up when that app answers `/health`, or stays silent for the whole wait while its process lives. An older app that is quitting closes its port before its database, so a start waits up to 12 seconds for its process to go.
 
@@ -98,14 +98,15 @@ Callers that start a host at the same moment wait behind `start.lock` in the hom
 
 ### Local routes
 
-`src/core/http/local.ts` declares two routes under `/v1/local`, in the `local` access group. They are for programs on this machine that can read the home's `authoring.key`. Neither takes a bearer token. Each needs the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body.
+`src/core/http/local.ts` declares three routes under `/v1/local`, in the `local` access group. They are for programs on this machine that can read the home's `authoring.key`. Neither takes a bearer token. Each needs the local signature that the CLI already sends as `x-review-grant` (`localSignature` in `src/server/authoring.ts`), made over the path and the JSON body.
 
 | Route | Body | Answers |
 | --- | --- | --- |
 | `POST /v1/local/attach` | `{ pid: number; startedAt: string }` | `{ url, uiToken, port, build }`. `url` is the window's address with the token in its hash. |
 | `POST /v1/local/shutdown` | `{ pid: number; startedAt: string; force?: boolean }` | `{ stopping: true }`, then the host closes and exits. The host refuses with `invalid_action` while [work is active](#when-the-host-stops), unless `force` is set. |
+| `POST /v1/local/devices` | `{ pid: number; startedAt: string; command }` | How [phone access](devices.md#from-the-computer) stands after the command. |
 
-Both bodies name the host the caller means, with the `pid` and `startedAt` of the `api.json` it read. One host can end and the next take its port between that read and the call, and the home's key signs a call to either. A host whose own process ID or start time differs answers `not_found` with `That host is no longer running here.` and does nothing else, `force` or not. Both fields are required. A body without them is a usage error, and so is one with any other field.
+Each body names the host the caller means, with the `pid` and `startedAt` of the `api.json` it read. One host can end and the next take its port between that read and the call, and the home's key signs a call to either. A host whose own process ID or start time differs answers `not_found` with `That host is no longer running here.` and does nothing else, `force` or not. Both fields are required. A body without them is a usage error, and so is one with any other field.
 
 Every attach answers the same UI token for the life of the host. A server that a test builds with `startServer` is no host. It answers the shutdown route with `unavailable`, because it stops with the process that runs it.
 
@@ -116,7 +117,7 @@ The UI event stream carries a `settings` event whenever a saved change touches t
 ### When the host stops
 
 - **A signal or a request.** The host stops on `SIGINT`, `SIGTERM` or `SIGHUP`, or on `POST /v1/local/shutdown`.
-- **Idle exit.** The host exits by itself after `REVIEW_HOST_IDLE_MS` with no open UI event stream, no unfinished request and no active work. The default is ten minutes, and `0` means never. A request that the host refuses does not count, so a window with a stale token cannot keep an idle host alive. Each preview build has its own home, so hosts that never stopped would leave one process per preview.
+- **Idle exit.** The host exits by itself after `REVIEW_HOST_IDLE_MS` with no open UI event stream, no unfinished request, no active work and no listener open for phones. The default is ten minutes, and `0` means never. A request that the host refuses does not count, so a window with a stale token cannot keep an idle host alive. Each preview build has its own home, so hosts that never stopped would leave one process per preview.
 
 Work is active while a stop would cut off an agent or a test run, or might. That covers a writer, a generation, a setup suggestion and tests. `active()` in `src/core/reviews.ts` decides. An assignment that waits in the queue or on the user does not count, and neither does an application that the user runs from a review. The shutdown route also counts a `POST` or `DELETE` request that has not finished.
 
@@ -211,12 +212,21 @@ A second client reads and decides the same reviews as the desktop. [sync.md](syn
 
 - **Events.** The stream carries IDs, a client that was away is sent what it missed or told to read everything again, and every saved mark is announced.
 - **Reading positions.** Each client writes where it is reading and sees where the others are.
-- **Client operations.** A write that carries an operation ID is applied once, however often it arrives.
+- **Client operations.** A write that carries an operation ID is applied once, however often it arrives. Each client has its own IDs and receipts.
 - **The stale refusal.** A decision refused because something moved says what moved.
 - **Commit pins.** The commits a review was read at are kept in the repository under `refs/revdoc/`.
 - **What a decision records.** The version the user had on screen, and which client sent the decision.
 
-The only client today is the desktop. The listener for paired devices is not built.
+The desktop is the only client in use. The host also has a listener for paired phones, which no phone app calls yet.
+
+## Devices
+
+A phone reaches the host through a second HTTP server, `src/server/deviceListener.ts`, with its own routes and its own proof. [devices.md](devices.md) describes pairing, signing in, what each route needs, and revoking.
+
+- **Two listeners, no shared proof.** The window's listener takes the UI token, the agent token or a local signature. The device listener takes a phone's session token, and for what directs the writer the phone's signature too. Neither serves a route of the other.
+- **Closed unless it is needed.** The device listener is open only while phone access is on and a phone is paired or a pairing is in progress.
+- **`core/devices` uses no HTTP.** It decides who is calling from texts, keys and times it is given, so its tests move the clock and need no server. `core/devices/protocol.ts` and `core/http/device.ts` use nothing of Node, because the phone app imports them.
+- **The same services.** A device route calls the method of `Reviews` that the UI route of that name calls, with the phone as its client.
 
 ## Agent runtime
 
@@ -228,7 +238,7 @@ Run `npx vitest run test/providerControl.test.ts` for the contract shared by the
 
 ## HTTP contracts
 
-The CLI and renderer build requests from `src/core/http/agent.ts` and `src/core/http/ui.ts`. The host client builds the two [local routes](#local-routes) from `src/core/http/local.ts`. Each route declares its method, path, access group, transport and TypeScript input and success types. Path arguments come first in template order. A GET can take query fields, including repeated values. A JSON POST takes its body last.
+The CLI and renderer build requests from `src/core/http/agent.ts` and `src/core/http/ui.ts`. The host client builds the three [local routes](#local-routes) from `src/core/http/local.ts`. The routes of a paired phone are in `src/core/http/device.ts`, and `src/server/deviceListener.ts` serves them on a listener of their own. Each route declares its method, path, access group, transport and TypeScript input and success types. Path arguments come first in template order. A GET can take query fields, including repeated values. A JSON POST takes its body last.
 
 Register a handler under the same name in `src/server/http.ts`. TypeScript checks handler coverage, path parameter names and success types. The server still authenticates the caller, enforces byte limits, decodes identifiers and validates untrusted input. The CLI and renderer each keep their own bearer token. A route in the `local` access group takes a signature and no token. Image bytes and the UI event stream use their own transport. Health is public.
 
@@ -244,7 +254,7 @@ Run `npm run verify:workspace` and `npm run verify:restore` for reading and draf
 
 ## Review storage
 
-`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4, any missing verification tables or index, and the later steps up to version 22 are brought up to date in one transaction. Steps 20 to 22 belong to [sync](sync.md#the-database) and live beside that code. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
+`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4, any missing verification tables or index, and the later steps up to version 24 are brought up to date in one transaction. Steps 20 to 23 belong to [sync](sync.md#the-database) and step 24 to [devices](devices.md#storage), and they live beside that code. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
 
 Keep the historical sequences fixed. For the next schema change, define the SQL or migration function with its feature and append it to `updates` in the runner. All features share SQLite’s `user_version` from 18 onwards. Test upgrades and rollback in `test/storage.test.ts` and `test/migration.test.ts`.
 
@@ -302,6 +312,8 @@ Use file identity, base and tip content, explicit changed ranges and reviewed ev
 | Approve a block | Cover that range on this revision |
 | Approve a file | Cover every change in it. Keep unconsidered behaviours open |
 | Approve an item | Approve the behaviour and all verified implementation ranges. Resolve answered questions only |
+| Import a guide that says an item is approved | Store the approval as a decision on the comparison the guide is checked against, with the same bindings as an approval in the app. Mark no file. Bring no approval over when that comparison can't be read |
+| An approval with no stored decision | Hold it to what its rows do say: the fingerprint of its files at the tip, or the code its words described when it has no fingerprint. Read it as stale where those can't speak for the code or the words. [What a decision records](sync.md#what-a-decision-records) has the rules |
 | All ranges covered | Mark the file complete. Retain any independent item decisions |
 | File edits, including manual saves | Revoke file approval. Reopen directly affected blocks and items. Preserve demonstrably unchanged blocks |
 | Indirect dependency changes | Group possible impact by reason, let the reviewer reopen selected consumers. Do not invalidate unchanged consumers automatically |

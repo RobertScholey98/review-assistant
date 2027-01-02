@@ -9,6 +9,7 @@ import {
   chainName,
   chainRoundLine,
   chainSection,
+  choreAction,
   chordOf,
   CONFIRM,
   conversationOf,
@@ -779,6 +780,15 @@ describe("syncCount", () => {
   });
 });
 
+describe("choreAction", () => {
+  it("names the last round of its own kind that the page shows, and null when it shows none", () => {
+    // The host tells a click made again from a new one by this number, so it is the shown review's and no other's.
+    const shown = { lastRound: { sync: 4 as RoundN, tighten: null } };
+    expect(choreAction("sync", shown)).toEqual({ kind: "send_sync", previous: 4 });
+    expect(choreAction("tighten", shown)).toEqual({ kind: "send_tighten", previous: null });
+  });
+});
+
 describe("syncRow", () => {
   const status = (kind: "sending" | "working" | "stopped" | "failed"): ChoreRound => ({ n: 4 as RoundN, status: { kind } });
   const row = (patch: { settled?: boolean; items?: number; behind?: number; uncovered?: number; round?: ChoreRound | null; tipCheckout?: string | null }) =>
@@ -827,7 +837,7 @@ describe("syncRow", () => {
 });
 
 describe("tightenOffer", () => {
-  const KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+  const KEEPS = "It changes no code. An item it rewrites asks for your approval again, and one it only retitles or moves keeps it.";
   const WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
   const WORDS = "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.";
   const BOTH = "Some items run past the length limits or use words the review's writing rules ban, and nothing says what order to read them in. Tighten asks the author to rewrite those items and write the order.";

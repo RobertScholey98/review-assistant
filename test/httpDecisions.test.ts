@@ -132,9 +132,10 @@ describe("versioned review decisions", () => {
     // A stale undo would silently withdraw someone else's work. File-wide decisions compare all ranges.
     expect((await bad(save({ block: 0, previous: [0], value: [] }))).code).toBe("stale");
     expect((await bad(save({ previous: [], value: "all" }))).code).toBe("stale");
-    // A selection that could not have been shown is refused the same way: the service cannot tell it from an old one.
-    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("stale");
-    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("stale");
+    // A selection that no window could have sent is the caller's mistake, whatever stands: checking a change never
+    // empties a selection that has another, and the file has no third change.
+    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("usage");
+    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("usage");
     // With no selection to compare, nothing is known to have moved.
     expect((await bad(save({ block: 0, value: "all" }))).code).toBe("invalid_action");
     expect((await good(save({ previous: [1], block: 0, value: "all" })))).toEqual({ ...mark, value: "all" });
@@ -236,7 +237,8 @@ describe("versioned review decisions", () => {
     const endpoint = (review: ReviewId) => "/v1/ui/reviews/" + review + "/navigation";
     await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 40, page: "new", draft: "PRIVATE READING DRAFT" }));
     await good(ui(ctx, "POST", endpoint(id), { _writtenAt: 20, page: "old", editor: "src/app.ts" }));
-    expect(await good(ui(ctx, "GET", endpoint(id)))).toEqual({ page: "new", draft: "PRIVATE READING DRAFT", editor: "src/app.ts" });
+    // The highest stamp held comes back beside the fields, for the page to stamp above.
+    expect(await good(ui(ctx, "GET", endpoint(id)))).toEqual({ page: "new", draft: "PRIVATE READING DRAFT", editor: "src/app.ts", _writtenAt: 40 });
     expect(await good(ui(ctx, "GET", endpoint(other)))).toEqual({});
     expect((await bad(agent(ctx, "GET", endpoint(id)))).status).toBeGreaterThanOrEqual(400);
     expect(JSON.stringify(await contextOf(ctx, id, author))).not.toContain("PRIVATE READING DRAFT");

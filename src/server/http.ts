@@ -4,6 +4,8 @@ import { matcher, type Auth, type Captures, type RequestFor, type Route } from "
 import { ui, uiEvents } from "../core/http/ui";
 import { EFFORT, MODEL as adviceModel } from "../core/bridge/models";
 import { DESKTOP, type Origin } from "../core/sync/client";
+import { CAPABILITIES } from "../core/devices/protocol";
+import type { DeviceAccess } from "./deviceAccess";
 import { OPERATION_HEADER, OPERATION_ID } from "../core/sync/operations";
 import { missingExpected } from "../core/sync/stale";
 import { CHAT_BYTES, CHAT_FILES } from "../core/learning/chat";
@@ -32,7 +34,8 @@ import { saveProject } from "../core/verification/projects";
 import { suggestSetup } from "../core/verification/suggest";
 import { uiPrefsPatch } from "../core/prefs";
 import type { Reviews } from "../core/reviews";
-import { parsePlace } from "../core/sync/place";
+import type { VerificationAction } from "../core/verification/types";
+import { parseMove } from "../core/sync/place";
 import {
   parseBlobHash,
   parseChainN,
@@ -50,6 +53,7 @@ import {
   type ItemId,
   type Result,
   type ReviewId,
+  type ThreadN,
   type UserAction,
   type WorkspaceMark,
 } from "../core/types";
@@ -78,7 +82,7 @@ const ASSET_TYPES: Record<string, string> = {
   woff2: "font/woff2",
 };
 
-const STATUS: Record<FailureCode, number> = {
+export const STATUS: Record<FailureCode, number> = {
   usage: 400,
   unauthorized: 401,
   not_found: 404,
@@ -106,7 +110,8 @@ const verificationRequest = z.discriminatedUnion("kind", [
     kind: z.literal("check_route"), run, route: z.string().min(1).max(4096),
     params: z.record(z.string().regex(/^\w+$/).max(240), z.string().max(4096)).optional(),
   }),
-  z.strictObject({ kind: z.literal("run_tests"), ...planRun }),
+  // `previous` is the command's last run as the user saw it. Null says they saw none, and leaving it out says nothing.
+  z.strictObject({ kind: z.literal("run_tests"), ...planRun, previous: run.nullable().optional() }),
   z.strictObject({ kind: z.literal("stop_tests"), run }),
   z.strictObject({ kind: z.literal("start_service"), ...planRun }),
   z.strictObject({ kind: z.literal("stop_service"), run }),
@@ -180,6 +185,16 @@ const importBody = z.strictObject({
   verdicts: z.array(z.strictObject({ item: itemId, state: z.enum(["approved", "changes", "none"]), note: z.string().default("") })).default([]),
 });
 const hostIdentity = { pid: z.number(), startedAt: z.string() };
+/** What the computer's user asks of phone access, from Settings or from `review device`. */
+const deviceCommand = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("enable") }),
+  z.strictObject({ kind: z.literal("disable") }),
+  z.strictObject({ kind: z.literal("pair"), capabilities: z.array(z.enum(CAPABILITIES)).max(CAPABILITIES.length).optional() }),
+  z.strictObject({ kind: z.literal("answer"), allow: z.boolean(), code: z.string().regex(/^\d{6}$/) }),
+  z.strictObject({ kind: z.literal("cancel") }),
+  z.strictObject({ kind: z.literal("revoke"), device: z.string().regex(/^d_[A-Za-z0-9_-]{22}$/) }),
+]);
+const localDevicesBody = z.strictObject({ ...hostIdentity, command: z.union([z.strictObject({ kind: z.literal("status") }), deviceCommand]) });
 const attachBody = z.strictObject(hostIdentity);
 const shutdownBody = z.strictObject({ ...hostIdentity, force: z.boolean().optional() });
 const uiNewReviewBody = z.strictObject({
@@ -225,7 +240,7 @@ const workspaceMark = z.discriminatedUnion("kind", [
 const chainFrom: z.ZodType<ChainFrom> = z.strictObject({ about: chainAnchor, text: z.string(), seen });
 const operation = z.string().regex(OPERATION_ID);
 const words = { shared:z.array(z.number().int().positive()).optional(), surface:z.enum(["item","review","activity"]).optional(),revision:z.number().int().positive().optional(), operation:operation.optional(), now:z.boolean().optional(), text: z.string(), access: z.enum(["auto", "read-only", "change"]) };
-const conversation = z.union([
+export const conversation = z.union([
   z.strictObject({ ...words, about: chainAnchor, seen }),
   z.strictObject({ ...words, chain: chainN, seen }),
 ]);
@@ -292,8 +307,9 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN, expected: chainExpectation }),
   send_round: z.strictObject({ kind: z.literal("send_round"), operation:operation.optional(), plan: z.string().trim().min(1).max(8000).optional(), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN, expected: z.array(assignmentVersion).optional() }),
-  send_sync: z.strictObject({ kind: z.literal("send_sync") }),
-  send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
+  // `previous` is the review's last round of that kind as the user saw it. Null says they saw none, and leaving it out says nothing.
+  send_sync: z.strictObject({ kind: z.literal("send_sync"), previous: roundN.nullable().optional() }),
+  send_tighten: z.strictObject({ kind: z.literal("send_tighten"), previous: roundN.nullable().optional() }),
   ask_chain: z.strictObject({ kind: z.literal("ask_chain"), chain: chainN, text: z.string() }),
   retry_ask: z.strictObject({ kind: z.literal("retry_ask"), chain: chainN }),
 };
@@ -301,29 +317,75 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
 const isActionKind = (k: unknown): k is UserAction["kind"] => typeof k === "string" && Object.hasOwn(ACTIONS, k);
 
 /** With `strict`, a decision that doesn't say what the caller read is refused here. A device's listener asks for that. */
-function parseAction(raw: unknown, strict = false): Result<UserAction> {
+export function parseAction(raw: unknown, strict = false): Result<UserAction> {
   const kind = typeof raw === "object" && raw !== null ? (raw as { kind?: unknown }).kind : undefined;
   if (!isActionKind(kind)) return usage(`kind must be one of ${Object.keys(ACTIONS).join(", ")}`);
   const schema: z.ZodType<UserAction> = ACTIONS[kind];
   return said(parseBody(schema, raw), strict);
 }
 
-function parseMark(raw: unknown, strict = false): Result<WorkspaceMark> {
+export function parseMark(raw: unknown, strict = false): Result<WorkspaceMark> {
   return said(parseBody(workspaceMark, raw), strict);
 }
 
-const said = <T extends UserAction | WorkspaceMark>(parsed: Result<T>, strict: boolean): Result<T> =>
+/** A request about the review's checks. A `check` only reads them, so it has nothing to say it read. */
+export function parseVerification(raw: unknown, strict = false): Result<z.infer<typeof verificationRequest>> {
+  const parsed = parseBody(verificationRequest, raw);
+  return parsed.ok && parsed.data.kind !== "check" ? (said<VerificationAction>({ ok: true, data: parsed.data }, strict) as typeof parsed) : parsed;
+}
+
+const said = <T extends UserAction | WorkspaceMark | VerificationAction>(parsed: Result<T>, strict: boolean): Result<T> =>
   (strict && parsed.ok ? missingExpected(parsed.data) : null) ?? parsed;
 
-const usage = (message: string): { ok: false; error: Failure } => ({ ok: false, error: { code: "usage", message } });
+export const usage = (message: string): { ok: false; error: Failure } => ({ ok: false, error: { code: "usage", message } });
 
-function parseBody<T>(schema: z.ZodType<T>, raw: unknown): Result<T> {
+export function parseBody<T>(schema: z.ZodType<T>, raw: unknown): Result<T> {
   const parsed = schema.safeParse(raw);
   if (parsed.success) return { ok: true, data: parsed.data };
   return usage(parsed.error.issues.map((i) => `${i.path.length > 0 ? `${i.path.join(".")}: ` : ""}${i.message}`).join("; "));
 }
 
-const decodeSegment = (raw: string): string | null => {
+/** The bodies of routes that the listener for paired phones serves too, so both listeners read them the same way. */
+export const historyBody = z.strictObject({
+  path: sourcePath, file: sourcePath.optional(), since: historyRevision.optional(), commit: historyRevision.optional(),
+  reverse: z.boolean().optional(), full: z.boolean().optional(),
+});
+export const reassessBody = z.strictObject({ token: sourceVersion, reopen: z.array(itemId).max(20000) });
+export const fixPreviewBody = z.strictObject({ chain: chainN });
+export const finishBody = z.strictObject({ token: sourceVersion });
+const topicsBefore = z.strictObject({ at: z.string().max(80), id: z.string().max(80), priority: z.number().int().min(0).max(3).optional() }).optional();
+const topicReads = [
+  z.strictObject({ kind: z.literal("list"), recent: z.boolean().optional(), search: z.string().max(200).optional(), focus: chainN.optional(), before: topicsBefore }),
+  z.strictObject({ kind: z.literal("history"), chain: chainN, before: topicsBefore }),
+  z.strictObject({ kind: z.literal("revision"), item: itemId, revision: z.number().int().positive() }),
+] as const;
+const topicsBody = z.discriminatedUnion("kind", [
+  ...topicReads,
+  z.strictObject({ kind: z.literal("rename"), chain: chainN, expected: z.string().max(90), title: z.string().trim().min(1).max(90).regex(/^[^<>\r\n]+$/) }),
+]);
+/** The kinds of `topics` that read. A phone gets these and no rename. */
+export const deviceTopics = z.discriminatedUnion("kind", [...topicReads]);
+/** Where Apple or Google reach a phone: the token they gave it, or null to forget it. */
+export const pushTokenBody = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9+/=_:.-]{16,4096}$/).nullable() });
+
+/**
+ * What a session control asks: which session, and the answer to what it showed. Everything but an interrupt has to name
+ * the prompt it answers in `expected`, so an answer can't land on a prompt its sender never saw.
+ */
+export function controlOf(control: string, body: unknown): Result<{ readonly key: string | ThreadN; readonly action: import("../core/bridge/session").DisplayedControl }> {
+  const key = control.length === 64 ? control : parseThreadN(Number(control));
+  if (key === null) return usage("Invalid session.");
+  const parsed = parseBody(z.object({ expected: sourceVersion.optional() }).passthrough(), body);
+  if (!parsed.ok) return parsed;
+  const { expected, ...input } = parsed.data;
+  const action = parseBody(sessionControlShape, input);
+  if (!action.ok) return action;
+  if (action.data.action === "interrupt") return { ok: true, data: { key, action: action.data } };
+  if (!expected) return usage("Check the current prompt before responding.");
+  return { ok: true, data: { key, action: { ...action.data, expected } } };
+}
+
+export const decodeSegment = (raw: string): string | null => {
   try {
     return decodeURIComponent(raw);
   } catch {
@@ -332,7 +394,7 @@ const decodeSegment = (raw: string): string | null => {
 };
 
 /** An answer that is a file's bytes, not JSON. */
-type Bytes = { readonly bytes: Buffer; readonly mime: string };
+export type Bytes = { readonly bytes: Buffer; readonly mime: string };
 const isBytes = (v: Result<unknown> | Bytes): v is Bytes => "bytes" in v;
 
 type Input<P> = { readonly grant?: MutationGrant; readonly origin?: Origin; readonly params: P; readonly query: URLSearchParams; readonly body: unknown; readonly contentType: string };
@@ -384,6 +446,8 @@ export type HttpOptions = {
   readonly openEditor: OpenEditor;
   /** The installed app's updater, or one that says why there's none. */
   readonly updates: AppUpdates;
+  /** Phone access: the paired phones and the listener for them. */
+  readonly devices: DeviceAccess;
 };
 
 export function createHttpHandler(options: HttpOptions, port: () => number) {
@@ -393,6 +457,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
   const missingSource = { ok: false, error: { code: "invalid_action", message: "That v1 review is unavailable." } } as const;
   const streams = eventStreams(service, () => options.onUse?.());
   const unsubscribeUpdates = updates.subscribe((state) => streams.send("update", state));
+  // The news is only that phone access changed. The window reads it again, and a pairing secret never travels in an event.
+  const unsubscribeDevices = options.devices.subscribe(() => streams.send("devices", {}));
   let closing = false;
   /** Accepted requests whose handler hasn't settled or whose response hasn't closed. */
   let unfinished = 0;
@@ -505,9 +571,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const parsed = parseBody(chatAction, body);
         return parsed.ok ? service.chat(id, parsed.data) : parsed;
       }),
-      converse: withReview(async (id, { body }) => {
+      converse: withReview(async (id, { body, origin }) => {
         const parsed = parseBody(conversation, body);
-        return parsed.ok ? service.converse(id, parsed.data) : parsed;
+        return parsed.ok ? service.converse(id, parsed.data, origin) : parsed;
       }),
       openLearn: withReview(async (id, { body }) => {
         const parsed = parseBody(learnStart, body);
@@ -549,11 +615,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.changeAgent(id, parsed.data) : parsed;
       }),
       verify: withReview(async (id, { body, origin }) => {
-        const parsed = parseBody(verificationRequest, body);
+        const parsed = parseVerification(body);
         return parsed.ok ? service.verify(id, parsed.data.kind === "check" ? undefined : parsed.data, origin) : parsed;
       }),
       fixPreview: withReview(async (id, { body }) => {
-        const parsed = parseBody(z.strictObject({chain:chainN}), body);
+        const parsed = parseBody(fixPreviewBody, body);
         return parsed.ok ? service.fixPreview(id,parsed.data.chain) : parsed;
       }),
       advisory: withReview(async (id, { body }) => {
@@ -582,7 +648,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.suggestDraft(id, parsed.data.token) : parsed;
       }),
       finish: withReview(async (id, { body }) => {
-        const parsed = parseBody(z.strictObject({ token: sourceVersion }), body);
+        const parsed = parseBody(finishBody, body);
         return parsed.ok ? service.finish(id, parsed.data.token) : parsed;
       }),
       settleV1: withReview(async id => hasSource(id) ? service.settleV1(id) : missingSource),
@@ -599,10 +665,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.coordinate(id, parsed.data) : parsed;
       }),
       history: withReview(async (id, { body }) => {
-        const parsed = parseBody(z.strictObject({
-          path: sourcePath, file: sourcePath.optional(), since: historyRevision.optional(), commit: historyRevision.optional(),
-          reverse: z.boolean().optional(), full: z.boolean().optional(),
-        }), body);
+        const parsed = parseBody(historyBody, body);
         return parsed.ok ? service.history(id, parsed.data) : parsed;
       }),
       revert: withReview(async (id, { body }) => {
@@ -610,7 +673,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.revert(id, parsed.data) : parsed;
       }),
       reassess: withReview(async (id, { body, origin }) => {
-        const parsed = parseBody(z.strictObject({ token: sourceVersion, reopen: z.array(itemId).max(20000) }), body);
+        const parsed = parseBody(reassessBody, body);
         return parsed.ok ? service.reassess(id, parsed.data.token, parsed.data.reopen, origin) : parsed;
       }),
       imports: withReview(async (id, { body }) => {
@@ -637,26 +700,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
       }),
       session: withReview((id, { params }) => service.session(id, params.session)),
       control: withReview(async (id, { params, body }) => {
-        const control = params.control;
-        const key = control.length === 64 ? control : parseThreadN(Number(control));
-        if (key === null) return usage("Invalid session.");
-        const parsed=parseBody(z.object({expected:sourceVersion.optional()}).passthrough(),body);
-        if(!parsed.ok) return parsed;
-        const {expected,...input}=parsed.data;
-        const action=parseBody(sessionControlShape,input);
-        if(!action.ok) return action;
-        if(action.data.action==="interrupt") return service.control(id,key,action.data);
-        if(!expected) return usage("Check the current prompt before responding.");
-        return service.control(id,key,{...action.data,expected});
+        const control = controlOf(params.control, body);
+        return control.ok ? service.control(id, control.data.key, control.data.action) : control;
       }),
       topics: withReview(async(id,{body})=>{
-        const before=z.strictObject({at:z.string().max(80),id:z.string().max(80),priority:z.number().int().min(0).max(3).optional()}).optional();
-        const parsed=parseBody(z.discriminatedUnion("kind",[
-          z.strictObject({kind:z.literal("list"),recent:z.boolean().optional(),search:z.string().max(200).optional(),focus:chainN.optional(),before}),
-          z.strictObject({kind:z.literal("history"),chain:chainN,before}),
-          z.strictObject({kind:z.literal("revision"),item:itemId,revision:z.number().int().positive()}),
-          z.strictObject({kind:z.literal("rename"),chain:chainN,expected:z.string().max(90),title:z.string().trim().min(1).max(90).regex(/^[^<>\r\n]+$/)}),
-        ]),body);
+        const parsed=parseBody(topicsBody,body);
         return parsed.ok ? service.topics(id,parsed.data):parsed;
       }),
       journal: withReview(async (id, { query }) => {
@@ -696,9 +744,10 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.mark(id, parsed.data, origin) : parsed;
       }),
       positions: withReview(async (id) => service.positions(id, DESKTOP)),
+      // The window may leave out the number of its move. A listener for devices passes `true` here, and refuses that.
       savePosition: withReview(async (id, { body }) => {
-        const place = parsePlace(body);
-        return place === null ? usage("Send a place to read from: an item, or a file with its line and the item it was opened from.") : service.savePosition(id, DESKTOP, place);
+        const move = parseMove(body);
+        return move.ok ? service.savePosition(id, DESKTOP, move.data.place, move.data.order) : move;
       }),
       diff: withReview(async (id, { query }) => {
         const path = query.get("path");
@@ -763,6 +812,11 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         };
         return { ok: true, data: about };
       },
+      devices: async () => ({ ok: true, data: options.devices.view() }),
+      deviceCommand: async ({ body }) => {
+        const command = parseBody(deviceCommand, body);
+        return command.ok ? options.devices.handle(command.data) : command;
+      },
       update: async () => ({ ok: true, data: updates.state() }),
       installUpdate: async () =>
         updates.install()
@@ -804,6 +858,14 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         // The stop waits for this same close, and reports it if it fails.
         void service.close().catch(() => {});
         return { ok: true, data: { stopping: true } };
+      },
+      devices: async ({ body }) => {
+        const b = parseBody(localDevicesBody, body);
+        if (!b.ok) return b;
+        const other = meantForAnother(b.data);
+        if (other !== null) return other;
+        const { command } = b.data;
+        return command.kind === "status" ? { ok: true, data: options.devices.view() } : options.devices.handle(command);
       },
     }),
     ...register({ health }, {
@@ -874,6 +936,8 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
 
   const authorized = (req: IncomingMessage, auth: Exclude<Auth, "local">): boolean => {
     if (auth === "none") return true;
+    // A device route is served by the listener for paired phones alone. No token of this listener opens one.
+    if (auth === "device") return false;
     const header = req.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
     return sameToken(token, auth === "agent" ? options.agentToken : options.uiToken);
@@ -998,6 +1062,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
     closeStreams: () => {
       closing = true;
       unsubscribeUpdates();
+      unsubscribeDevices();
       streams.close();
     },
     /** True while an accepted request is unfinished, a local request's body is still arriving or an event stream is open. */
@@ -1032,9 +1097,9 @@ function sendPage(res: ServerResponse, type: string, body: Buffer, cache: string
   res.end(body);
 }
 
-class BodyError extends Error {}
+export class BodyError extends Error {}
 
-async function readBytes(req: IncomingMessage, max: number): Promise<Buffer | BodyError> {
+export async function readBytes(req: IncomingMessage, max: number): Promise<Buffer | BodyError> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {

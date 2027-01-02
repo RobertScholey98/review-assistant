@@ -1,7 +1,10 @@
 import { localSignature } from "../server/authoring";
 import { agent } from "../core/http/agent";
 import type { RequestFor } from "../core/http/route";
-import { connectHost, hostClosing, hostHealth, openDesktop, stopHost } from "../server/hostClient";
+import { connectHost, hostClosing, hostDevices, hostHealth, openDesktop, stopHost } from "../server/hostClient";
+import type { Capability } from "../core/devices/protocol";
+import type { DeviceCommand, DevicesView } from "../core/devices/types";
+import { deviceStatusLines, pairingLines } from "./deviceLines";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -49,12 +52,15 @@ const USAGE = `usage:
   review reply    <review> <chain> [--thread <id>] [--assignment <number>] [--outcome changed|unchanged|question] -- <text>
   review import   <guide.html> --project <path> [--base <ref>] [--tip <ref>] [--title <t>] [--verdicts <file.json>] [--allow-missing-images]
   review host     <status|start|stop> [--force]
+  review device   <status|on|off|pair|cancel> | <allow|deny> <code> | revoke <phone> [--read-only] [--no-direct]
 Use review handoff to start an independent writer. --context-file - reads stdin.
 review new creates an empty review outside an agent session. It cannot attach an external author.
 Every command takes --json. --project defaults to this folder. --out and --from default to .review/<review>.
 Writer commands use the session ID supplied by revdoc in $T3CODE_THREAD_ID.
 The host is revdoc running in the background with no window. Any command starts it.
-review host stop refuses while a writer, generation or test run is active, unless --force is given.`;
+review host stop refuses while a writer, generation or test run is active, unless --force is given.
+review device is phone access: pair shows a code for the revdoc app to scan, allow takes the six digits the phone then shows.
+--read-only pairs a phone that can read and decide nothing. --no-direct pairs one that can decide and can't direct the writer.`;
 
 type Output = { readonly result: Result<unknown>; readonly lines: readonly string[]; readonly exit?: number };
 
@@ -149,9 +155,9 @@ function writeHeaders(path: string, body: unknown): Result<Record<string, string
  * command. It is not a wall. The home's key is a file that any program on the machine can read, so a program that means
  * to stop the host can sign a shutdown itself.
  */
-function closedToWriter(action: "start" | "stop"): Failure | null {
+function closedToWriter(action: "start revdoc's host" | "stop revdoc's host" | "read or change phone access"): Failure | null {
   if (!process.env.REVIEW_MANAGED && !process.env.REVIEW_WRITER_TOKEN) return null;
-  return { code: "invalid_action", message: `A writer can't ${action} revdoc's host. Only the person running revdoc can.` };
+  return { code: "invalid_action", message: `A writer can't ${action}. Only the person running revdoc can.` };
 }
 
 async function call<T>({ method, path, body }: RequestFor<"agent", T>): Promise<Result<T>> {
@@ -685,7 +691,7 @@ const COMMANDS: Record<string, Command> = {
       const force = flags.force === true;
       if (force && action !== "stop") return failed(usage("--force only applies to review host stop"));
       // A writer is refused before the command looks for a host, so it asks no server anything, starts nothing and signs nothing.
-      const closed = action === "status" ? null : closedToWriter(action);
+      const closed = action === "status" ? null : closedToWriter(`${action} revdoc's host`);
       if (closed !== null) return failed(closed);
       // Every action looks before it starts anything, so status and stop never start a host only to report or stop it.
       const found = await connect(false);
@@ -715,6 +721,81 @@ const COMMANDS: Record<string, Command> = {
       const status: HostStatus = api !== null ? await hostStatus(home, api) : closing !== null ? { running: false, closing: true, home, pid: closing.pid } : { running: false, home };
       return { result: { ok: true, data: status }, lines: hostStatusLines(status) };
     },
+  },
+};
+
+// ---- phones ----
+
+const DEVICE_USAGE = "review device takes status, on, off, pair, cancel, allow <code>, deny <code> or revoke <phone>";
+
+/** What one `review device` command asks of the host, or why it can't be asked. */
+function deviceCommand(action: string | undefined, subject: string | undefined, flags: Flags): DeviceCommand | { readonly kind: "status" } | Failure {
+  const limited = flags["read-only"] === true || flags["no-direct"] === true;
+  if (limited && action !== "pair") return usage("--read-only and --no-direct only apply to review device pair");
+  const alone = (command: DeviceCommand | { readonly kind: "status" }) => (subject === undefined ? command : usage(`review device ${action} takes nothing after it`));
+  switch (action) {
+    case "status":
+      return alone({ kind: "status" });
+    case "on":
+      return alone({ kind: "enable" });
+    case "off":
+      return alone({ kind: "disable" });
+    case "cancel":
+      return alone({ kind: "cancel" });
+    case "pair": {
+      const capabilities: readonly Capability[] | undefined = flags["read-only"] === true ? ["read"] : flags["no-direct"] === true ? ["read", "review"] : undefined;
+      return alone({ kind: "pair", ...(capabilities && { capabilities }) });
+    }
+    case "allow":
+    case "deny":
+      // The code is what the user read off the phone. The host pairs nothing on a code that is not the waiting phone's.
+      return subject !== undefined && /^\d{6}$/.test(subject)
+        ? { kind: "answer", allow: action === "allow", code: subject }
+        : usage(`review device ${action} takes the six digits the phone shows`);
+    case "revoke":
+      return subject !== undefined ? { kind: "revoke", device: subject } : usage("review device revoke takes the phone's ID, which review device status lists");
+    default:
+      return usage(`${DEVICE_USAGE}, not "${action}"`);
+  }
+}
+
+/**
+ * Phone access as every command but `pair` prints it. The pairing link holds the secret that pairs a phone, and it is
+ * printed once, by the command that asked for it, to the person who will scan it.
+ */
+function withoutLink(view: DevicesView): Omit<DevicesView, "pairing"> & { readonly pairing: Omit<NonNullable<DevicesView["pairing"]>, "link"> | null } {
+  if (view.pairing === null) return { ...view, pairing: null };
+  const { link: _secret, ...pairing } = view.pairing;
+  return { ...view, pairing };
+}
+
+COMMANDS.device = {
+  options: { "read-only": { type: "boolean" }, "no-direct": { type: "boolean" } },
+  positionals: { names: "<status|on|off|pair|cancel|allow|deny|revoke> [<code>|<phone>]", min: 1, max: 2 },
+  async run({ flags, positionals }) {
+    const command = deviceCommand(positionals[0], positionals[1], flags);
+    // An answer carries a `code` of its own, so a failure is told by its message.
+    if ("message" in command) return failed(command);
+    // Which phones may reach this computer is for the person running revdoc. A writer is refused before a host is looked for.
+    const closed = closedToWriter("read or change phone access");
+    if (closed !== null) return failed(closed);
+    const api = await connect();
+    if ("code" in api) return failed(api);
+    const result = await hostDevices(reviewHome(), api, command);
+    if (!result.ok) {
+      const { error } = result;
+      return failed(error.message === "Turn phone access on first." ? { ...error, message: "Phone access is off. Run review device on first." } : error);
+    }
+    const view = result.data;
+    if (command.kind === "pair" && view.pairing !== null) {
+      // A camera reads dark on light, whatever the terminal's colours are. Piped output gets the plain blocks.
+      const colour = process.stdout.isTTY === true && !process.env.NO_COLOR;
+      return { result: { ok: true, data: view }, lines: pairingLines(view.pairing, colour) };
+    }
+    const said = command.kind === "answer" ? [command.allow ? "Paired." : "Refused. The phone was not paired."]
+      : command.kind === "revoke" ? ["Revoked. The phone's sessions have ended, and it can't sign in again."]
+      : command.kind === "cancel" ? ["The pairing code is withdrawn."] : [];
+    return { result: { ok: true, data: withoutLink(view) }, lines: [...said, ...deviceStatusLines(view)] };
   },
 };
 

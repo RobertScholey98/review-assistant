@@ -6,7 +6,7 @@ import type { ItemListing } from "../../core/types";
 import type { StatusProps } from "../ReviewStatus";
 import { useReading } from "../readingState";
 import { NoteDialog } from "../feedback/Promotion";
-import { savedNotes, type Note } from "../feedback/notes";
+import { savedNotes, type PickedNote } from "../feedback/notes";
 import { targetName } from "../feedback/conversation";
 import { comparisonLabel } from "../feedback/evidence";
 import { reminderLink, reminderStatus } from "../feedback/reminders";
@@ -23,7 +23,8 @@ export type RevisitProps = Pick<StatusProps, "noteHost" | "onOrigin" | "revisit"
  * NoteDialog can ever turn selected words into feedback for another person. */
 export function Revisit({ progress: p, items, noteHost, onOrigin, revisit }: RevisitProps) {
   const { parked, reminders, notes, noteSources } = useReading();
-  const [selected, setSelected] = useState<Note>();
+  // Kept by what names the note and not as the object drawn, which the next reading of the marks replaces.
+  const [selected, setSelected] = useState<PickedNote>();
   const [query, search] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -88,7 +89,7 @@ export function Revisit({ progress: p, items, noteHost, onOrigin, revisit }: Rev
             {"quote" in about && <blockquote className="line-clamp-2 text-xs whitespace-pre-wrap text-fg-muted">{about.quote}</blockquote>}
             <p className="whitespace-pre-wrap">{text}</p>
             <div className="flex flex-wrap gap-x-1">
-              {noteHost && <Button size="xs" variant="ghost" onClick={() => setSelected(note)} data-status-note-edit>
+              {noteHost && <Button size="xs" variant="ghost" onClick={() => setSelected({ note, at: index })} data-status-note-edit>
                 <Pencil aria-hidden />Edit note <span className="sr-only">{index + 1} on {title}</span>
               </Button>}
               {onOrigin && about.kind !== "item" && <Button size="xs" variant="ghost" onClick={() => onOrigin(note)} data-status-note-origin>
@@ -99,6 +100,6 @@ export function Revisit({ progress: p, items, noteHost, onOrigin, revisit }: Rev
         })}
       </div>
     ))}
-    {noteHost && selected && <NoteDialog host={noteHost} about={selected.about} selected={selected} close={() => setSelected(undefined)} />}
+    {noteHost && selected && <NoteDialog host={noteHost} about={selected.note.about} selected={selected} close={() => setSelected(undefined)} />}
   </section>;
 }

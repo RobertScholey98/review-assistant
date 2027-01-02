@@ -79,6 +79,8 @@ import { ReviewWriters } from "./review/writers";
 import { ChangePlanning } from "./review/planning";
 import { ReviewHistory } from "./review/history";
 import { Operations, type ActionKept } from "./sync/operations";
+import { Devices } from "./devices/devices";
+import { ephemeralHostKey, loadHostKey, type HostKey } from "./devices/hostKey";
 import { WorkspaceMarks } from "./review/workspace";
 import { ReviewPositions } from "./review/positions";
 import { ReviewFixes } from "./review/fixes";
@@ -122,6 +124,8 @@ export class Reviews {
   readonly #completion: ReviewCompletion;
   /** Runs each client's write once, however often it is sent. A listener puts every write that carries an ID through it. */
   readonly operations: Operations;
+  /** The paired phones, and how one proves itself. The listener for phones asks it about every request. */
+  readonly devices: Devices;
   readonly #history: ReviewHistory;
   readonly #workspace: WorkspaceMarks;
   readonly #positions: ReviewPositions;
@@ -144,6 +148,15 @@ export class Reviews {
     });
     this.#reads = new ReviewReadings(this.#ctx, coverage);
     this.operations = new Operations(store.operations, () => this.#ctx.at(), () => this.#ctx.closed);
+    // The key is read when a phone first needs it, so a home that no phone is ever paired with holds none.
+    let hostKey: HostKey | null = null;
+    this.devices = new Devices({
+      book: store.devices,
+      effect: (origin, change) => store.effect(origin, change),
+      key: () => (hostKey ??= options.deviceKey === undefined ? ephemeralHostKey() : loadHostKey(options.deviceKey)),
+      hostName: options.hostName ?? "this computer",
+      now: () => this.#ctx.now().getTime(),
+    });
     this.#settings = new ReviewSettings(this.#ctx, options.bridge);
     this.#projects = new ReviewProjects(this.#ctx, this.#settings, options.bridge);
     this.#blobs = new ReviewBlobs(this.#ctx, options.blobsDir);
@@ -431,8 +444,8 @@ export class Reviews {
   }
 
   /** The answer of an action that was made, from the review as it is now. See `ReviewActions.shown`. */
-  shown(id: ReviewId, action: ActionMade, kept?: ActionKept): Promise<Result<ReviewView>> {
-    return this.#actions.shown(id, action, kept);
+  shown(id: ReviewId, action: ActionMade, client: ClientId, kept?: ActionKept): Promise<Result<ReviewView>> {
+    return this.#actions.shown(id, action, client, kept);
   }
 
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>> {
@@ -509,8 +522,8 @@ export class Reviews {
     return this.#sessionActions.session(id, key);
   }
 
-  control(id: ReviewId, key: string | ThreadN, action: import("./bridge/session").DisplayedControl) {
-    return this.#sessionActions.control(id, key, action);
+  control(id: ReviewId, key: string | ThreadN, action: import("./bridge/session").DisplayedControl, shown?: "whole") {
+    return this.#sessionActions.control(id, key, action, shown);
   }
 
   topics(id:ReviewId, input:import("./requests/topics").TopicQuery) {
@@ -673,8 +686,8 @@ export class Reviews {
     return this.#completion.finish(id, token);
   }
 
-  history(id: ReviewId, query: HistoryQuery): Promise<Result<ChangeHistory>> {
-    return this.#history.history(id, query);
+  history(id: ReviewId, query: HistoryQuery, within?: "review"): Promise<Result<ChangeHistory>> {
+    return this.#history.history(id, query, within);
   }
 
   revert(id: ReviewId, input: { path: string; commit: string; token: string }): Promise<Result<{ sha: string }>> {
@@ -713,16 +726,16 @@ export class Reviews {
     return this.#positions.positions(id, client);
   }
 
-  savePosition(id: ReviewId, client: ClientId, place: ReadingPlace): Result<ReadingPosition[]> {
-    return this.#positions.savePosition(id, client, place);
+  savePosition(id: ReviewId, client: ClientId, place: ReadingPlace, order?: number | null): Result<ReadingPosition[]> {
+    return this.#positions.savePosition(id, client, place, order ?? null);
   }
 
   fixPreview(id: ReviewId, chain: ChainN): Promise<Result<FixPreview>> {
     return this.#fixes.fixPreview(id, chain);
   }
 
-  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN })): Promise<Result<Said>> {
-    return this.#feedback.converse(id, from);
+  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN }), origin?: Origin): Promise<Result<Said>> {
+    return this.#feedback.converse(id, from, origin);
   }
 
   chatFile(id: ReviewId, key: string): Result<string> {

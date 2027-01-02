@@ -16,7 +16,7 @@ import { learnHint } from "../learning/model";
 import { sendOnChord } from "../sendOnChord";
 import { useUnsaved } from "../closing";
 import { PendingComment, composerField, composerSurface } from "../feedback/Composer";
-import { converse, seenIn, type CommentIntent, type Context } from "../feedback/conversation";
+import { converse, seenIn, sendingOf, type CommentIntent, type Context, type Sending } from "../feedback/conversation";
 import { sectionAttr } from "../sections";
 import { Feedback, ReadingPreferences } from "./Preferences";
 import { exampleIndex } from "./content";
@@ -42,7 +42,8 @@ function editable({review}:Host) {
 function Proposal({ host, label, words, about }: {host: Host; label:string; words:string; about?:ChainAnchor}) {
   const editor = useRef<HTMLTextAreaElement>(null);
   const hint = useId();
-  const [draft, set] = useState<{text:string; from:string; seen:ReturnType<typeof seenIn>; revision:number}>();
+  // `sending` is the send the words last went out as, kept until it is answered, so the same words sent again are the same comment.
+  const [draft, set] = useState<{text:string; from:string; seen:ReturnType<typeof seenIn>; revision:number; sending?:Sending}>();
   const [error, fail] = useState("");
   const [busy, pending] = useState(false);
   // Against the words it opened with: the suggestion can change under an open draft.
@@ -54,9 +55,15 @@ function Proposal({ host, label, words, about }: {host: Host; label:string; word
       return fail("The item changed. Reopen the suggestion before sending.");
     pending(true);
     try {
-      const result = await converse(host,about ?? {kind:"item",item:host.item.id},draft.text.trim(),{...intent,seen:draft.seen});
-      if ("refused" in result) fail(result.refused.why);
-      else set(undefined);
+      const sending = sendingOf(draft.sending, draft.text.trim(), intent.access + (intent.now ? "/send" : "/save"));
+      set({...draft, sending});
+      const result = await converse(host,about ?? {kind:"item",item:host.item.id},sending.words,{...intent,seen:draft.seen,operation:sending.operation});
+      if (!("refused" in result)) set(undefined);
+      else {
+        // A refusal of the words as they stand is an answer, so sending them again is a new send.
+        if (result.refused.rejected) set(now => now && {...now, sending: undefined});
+        fail(result.refused.why);
+      }
     } finally { pending(false); }
   };
   return <>

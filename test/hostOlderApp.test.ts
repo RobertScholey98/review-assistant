@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { local } from "../src/core/http/local";
-import { apiFile } from "../src/server/appData";
+import { apiFile, dbFile } from "../src/server/appData";
 import { takeHostLock } from "../src/server/hostLock";
 import { disposeTemps, tempDir } from "./helpers";
 import { buildHost, ended, endHosts, found, healthOf, named, printed, root, signed, startHost, type Host } from "./hostHarness";
@@ -97,6 +98,17 @@ describe.skipIf(missing !== null)("an app from before the host split", () => {
   async function olderOutdated(home: string): Promise<void> {
     const files = [apiFile(home), join(home, "authoring.key"), join(home, "runtime-mode")];
     const before = files.map((file) => readFileSync(file));
+    // What the host left is at this build's version, with the client that version 23 gave each receipt and send.
+    const data = new DatabaseSync(dbFile(home), { readOnly: true });
+    try {
+      expect(data.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
+      const named = (table: string) => data.prepare("SELECT name FROM pragma_table_info(?)").all(table).map((column) => column.name);
+      expect([named("request_operation"), named("accepted_send"), named("reading_position")]).toEqual([
+        expect.arrayContaining(["client"]), expect.arrayContaining(["client"]), expect.arrayContaining(["client_order"]),
+      ]);
+    } finally {
+      data.close();
+    }
     const older = startOlder(home);
     expect(await ended(older)).toBe(1);
     expect(older.stderr).toMatch(NEWER_DATA);

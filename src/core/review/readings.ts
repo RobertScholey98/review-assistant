@@ -4,7 +4,7 @@ import { resolve, sep } from "node:path";
 import { type Coverage, decisionToken } from "../coverage";
 import { importIndex } from "../history/definitions";
 import type { ImportIndex } from "../history/types";
-import { digest, identityAt, metadataFor } from "../decisions/ranges";
+import { changeFor, digest, identityAt, metadataFor, type Comparison } from "../decisions/ranges";
 import type { ItemDecision, Recorded } from "../decisions/history";
 import { fingerprint } from "../git";
 import { scopeOf as approvalScope,scopeChange } from "../decisions/scope";
@@ -92,27 +92,46 @@ export const underWay = (thread: ThreadNow): boolean => thread.phase.kind === "s
  * The revisions of an item that an approval with no decision may have been given for. `revisions` and `decisions` are all
  * the item has, newest first.
  *
- * Every approval has stored a decision since decisions exist. So this one is older than the item's first decision, and was
- * given for the revision named there or an earlier one. Of those it was given for the one that was current at its time.
- * An import gives its approval and the first revision one time. Where two fit, both may be the one.
+ * Every approval has stored a decision since decisions exist, and one that comes with an import does now. So this one is
+ * older than the item's first decision, and was given for the revision named there or an earlier one. Of those it was given
+ * for the one that was current at its time. An earlier import gave its approval and the first revision one time, and
+ * stored no decision. Where two fit, both may be the one.
  *
  * The times are those of the hosts that wrote the rows, and a clock can have gone back. The order the rows were written in
- * is known without them: revisions are numbered, decisions have their sequence, and an approval names the revision it was
- * made on. An undo comes right after the approval it takes back, though it can name an earlier revision. Where the times
- * don't rise in that order, they don't say which revision was current, and any may be the one.
+ * is known without them: the review's own row comes before any revision of its items, revisions are numbered, decisions
+ * have their sequence, and an approval names the revision it was made on. An undo comes right after the approval it takes
+ * back, though it can name an earlier revision. Where the times don't rise in that order, they don't say which revision
+ * was current, and any may be the one. `madeAt` is when the review was made.
  */
-function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decisions: readonly { readonly revision: number; readonly at: string }[]): readonly number[] {
+function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decisions: readonly { readonly revision: number; readonly at: string }[], madeAt: string | undefined): readonly number[] {
   let n = 0;
   const decided = decisions.toReversed().map((d) => ({ n: (n = Math.max(n, d.revision)), at: d.at }));
   const [first] = decided;
-  const written = [...revisions.toReversed(), ...decided].sort((a, b) => a.n - b.n);
+  const written = [...(madeAt === undefined ? [] : [{ n: 0, at: madeAt }]), ...revisions.toReversed(), ...decided].sort((a, b) => a.n - b.n);
   const inOrder = written.every((row, i) => i === 0 || written[i - 1]!.at <= row.at) && (!first || at <= first.at);
   const possible = revisions.filter((r) => !first || r.n <= first.n);
   const current = inOrder ? possible.filter((r, i) => r.at <= at && (i === 0 || at <= possible[i - 1]!.at)) : [];
   return (current.length > 0 ? current : possible).map((r) => r.n);
 }
 
+/**
+ * Whether the fingerprint of these paths at the tip says what each file holds there. It has no blob for a path the tip
+ * lacks. So it says nothing of a file that the comparison carries under another name, unless that name is listed too.
+ * Nor of a path that neither side has: its file was deleted or was given another name, and the base has taken that in
+ * since. Nothing stored says which, so nothing says what such a file holds now.
+ */
+function fingerprintCovers(files: readonly string[], live: Comparison): boolean {
+  return files.every((path) => {
+    if (live.tipBlobs?.has(path)) return true;
+    const moved = changeFor(live, path);
+    return moved !== undefined && (moved.path === path || files.includes(moved.path));
+  });
+}
+
 export const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
+
+/** What a second look at a review's refs found. See `ReviewReadings.lookAgain`. */
+export type Look = "same" | "moved" | "unread";
 
 /** Owns live comparisons, revision caches and the Git watcher shared by review reads and writes. */
 export class ReviewReadings {
@@ -194,12 +213,12 @@ export class ReviewReadings {
     if (row.mode !== "worktree" || row.branch === null || live.git.kind !== "ok" || row.threadId === null) return null;
     const branch = row.branch;
     const sha = live.heads.get(branch);
-    if (sha === undefined) return { branch, state: "missing", ahead: 0, files: [] };
+    if (sha === undefined) return { branch, state: "missing", head: null, ahead: 0, files: [] };
     try {
       const ahead = await this.#ctx.git.ahead(repo, live.git.tipSha, sha);
-      if (ahead === 0) return { branch, state: row.startSha !== null && sha !== row.startSha ? "merged" : "empty", ahead: 0, files: [] };
+      if (ahead === 0) return { branch, state: row.startSha !== null && sha !== row.startSha ? "merged" : "empty", head: sha, ahead: 0, files: [] };
       const from = await this.#ctx.git.mergeBase(repo, live.git.tipSha, sha);
-      return { branch, state: "ahead", ahead, files: from === null ? [] : await this.#ctx.git.changes(repo, from, sha) };
+      return { branch, state: "ahead", head: sha, ahead, files: from === null ? [] : await this.#ctx.git.changes(repo, from, sha) };
     } catch {
       return null;
     }
@@ -305,6 +324,7 @@ export class ReviewReadings {
   async listings(id: ReviewId, repo: string, live: Live, items: readonly Loaded[], threads: readonly ThreadNow[], commented: ReadonlySet<ItemId>): Promise<ItemListing[]> {
     const verdicts = this.#ctx.store.verdicts(id);
     const decisions = this.#ctx.store.decisions.latest(id, "item");
+    const madeAt = this.#ctx.store.review(id)?.createdAt;
     const rows = threads.map((t) => t.row);
     const listings: ItemListing[] = [];
     for (const item of items) {
@@ -315,19 +335,32 @@ export class ReviewReadings {
       const decision = decisions.get(row.id);
       let description:string|undefined;
       if (verdict) {
-        // An approval holds for the words it was given for. A decision names them. One that came with an import, or
-        // from before decisions were stored, has none, also after an undo put it back. It was given for the words the
-        // item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
+        // An approval holds for the words it was given for. A decision names them. One from before decisions were
+        // stored, or from an import of that time, has none, also after an undo put it back. It was given for the words
+        // the item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
         const given=decision?.approved ? decision : undefined;
-        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,this.#ctx.store.revisions(id,row.id),
-          decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : []);
+        const written=given ? [] : this.#ctx.store.revisions(id,row.id);
+        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,written,
+          decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : [],madeAt);
+        const wordsOf=(revision:number)=>revision===row.revision ? content : this.#ctx.store.content(id,row.id,revision);
         const changed=(revision:number)=>{
-          const earlier=this.#ctx.store.content(id,row.id,revision);
+          const earlier=wordsOf(revision);
           return earlier ? scopeChange(approvalScope(earlier),content):"The previously approved explanation is unavailable.";
         };
         description=given?.scope ? scopeChange(given.scope,content) : revisions.filter(n=>n!==row.revision).map(changed).find(Boolean);
+        // An approval with no decision has only the fingerprint of its files at the tip to say which code it was given
+        // for. One stored while git could not be read has not even that. The words it was given for still name their
+        // code: each revision holds the fingerprint of its files as they were when it was written. So it stands while the
+        // code is as each revision it may have been given for described it, and never on the word of a later revision.
+        const tipBlobs=live.tipBlobs;
+        const asDescribed=(revision:number)=>{
+          const described=written.find(r=>r.n===revision)?.describedRev;
+          const earlier=wordsOf(revision);
+          return !!described && !!earlier && !!tipBlobs && fingerprint(earlier.files,tipBlobs)===described;
+        };
+        const sameCode=verdict.rev!==null ? approval.state==="approved" : tipBlobs===null || revisions.every(asDescribed);
         // The scope needs no git. The code does, so without git it is never called changed.
-        const valid = !given ? approval.state === "approved"
+        const valid = !given ? sameCode && (live.git.kind !== "ok" || fingerprintCovers(content.files, live))
           : live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, given, approval.state === "approved").catch(() => false);
         approval = { state: valid && !description ? "approved" : "stale", at: verdict.at };
       }
@@ -488,10 +521,13 @@ export class ReviewReadings {
             this.#ctx.git.fileObject(repo, live.git.tipSha, change.path),
           ])
           : null;
+        const after = objects?.[1];
+        const whole = full && text === null && !change.binary && after && /^100/.test(after.mode) ? await this.#ctx.git.text(repo, after.oid) : null;
         return ok({
           path: change.path, text, from: review.base, to: review.tip, revision: live.git.tipSha, fingerprint: proof.version,
           comparison: live.git,
           ...(objects && { objects: { before: objects[0], after: objects[1] } }),
+          ...(whole !== null && { whole }),
           metadata: metadataFor(change),
           annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval])), new Map(listings.map(l => [l.id, l.decisionToken]))),
           ...(changed ? { changedSinceApproval: true } : {}),
@@ -513,12 +549,10 @@ export class ReviewReadings {
     }
   }
 
-  /** Recheck checkout identity and the worktree refs used to read branches or infer merged phases. */
+  /** Recheck checkout identity. */
   async #sameCheckout(review: ReviewSummary, project: ProjectRow, live: Live): Promise<boolean> {
     if (live.git.kind !== "ok") return false;
     const pinned = review.tip === live.git.tipSha;
-    const branches = this.#ctx.store.threads(review.id).flatMap(t =>
-      t.mode === "worktree" && t.branch && t.state !== "closed" ? [t.branch] : []);
     // A checkout names its commit too, so one that lands on the tip after `stillCurrent` resolved it is seen here. A
     // branch that shares its name with a tag has no entry in `heads` under that name.
     const head = live.heads.get(review.tip);
@@ -528,22 +562,47 @@ export class ReviewReadings {
         const tree = trees.find(t => t.branch === review.tip);
         return (tree?.path ?? null) === live.tipCheckout && (!tree || head === undefined || tree.head === head);
       });
-    const [same, heads] = await Promise.all([checkout, branches.length ? this.#ctx.git.heads(project.repoPath) : live.heads]);
-    return same && branches.every(branch => heads.get(branch) === live.heads.get(branch));
+    return checkout;
   }
 
-  async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
-    const sameRefs = async () => {
-      const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip);
-      return live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase;
+  /** Whether each branch that carries work on this review is at the commit `live` read it at. */
+  async #sameBranches(review: ReviewSummary, project: ProjectRow, live: Live): Promise<boolean> {
+    const branches = this.#ctx.store.threads(review.id).flatMap(t =>
+      t.mode === "worktree" && t.branch && t.state !== "closed" ? [t.branch] : []);
+    const heads = branches.length ? await this.#ctx.git.heads(project.repoPath) : live.heads;
+    return branches.every(branch => heads.get(branch) === live.heads.get(branch));
+  }
+
+  /**
+   * Looks at the refs again, just before something decided on `live` is stored. `same` means git still names the commits
+   * that were read. `moved` means it names others now. `unread` means git could not say where the refs are: nothing is
+   * known to have moved then, and nothing may be stored either, since the code that was read may no longer be the code.
+   */
+  async lookAgain(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<Look> {
+    const refs = async (): Promise<Look> => {
+      // A git that throws has not answered, which is the same to a caller as one that says it can't read the repository.
+      const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip).catch(() => null);
+      if (now?.kind !== "ok") return "unread";
+      return live.git.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase ? "same" : "moved";
     };
-    const same = await Promise.all([sameRefs(), checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true]);
-    // Either ref can move while the checkout is still being looked up. What the caller stores next is bound to both, so
+    // The branches that carry work on an item say whether its words are behind or its phase is merged.
+    const all = async (): Promise<Look> => {
+      const [look, branches] = await Promise.all([refs(), checkCheckout ? this.#sameBranches(review, project, live).catch(() => false) : true]);
+      return look === "same" && !branches ? "moved" : look;
+    };
+    const [first, checkout] = await Promise.all([all(), checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true]);
+    // A ref can move while the checkout is still being looked up. What the caller stores next is bound to them all, so
     // they are the last thing read.
-    if (same.every(Boolean) && (!checkCheckout || await sameRefs())) return true;
+    const look = first !== "same" ? first : !checkout ? "moved" : checkCheckout ? await all() : "same";
+    if (look === "same") return look;
     this.#live.delete(review.id);
     this.#ctx.changed(review.id);
-    return false;
+    return look;
+  }
+
+  /** Whether a second look finds the commits that were read. False also when git can't be read, which `lookAgain` tells apart. */
+  async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
+    return (await this.lookAgain(review, project, live, checkCheckout)) === "same";
   }
 
   async tick(): Promise<void> {

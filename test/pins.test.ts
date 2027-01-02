@@ -3,37 +3,10 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync 
 import { devNull } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ChangeHistory } from "../src/core/history/types";
 import type { CommitResult, ImportResult, NewReviewResult, ReviewId } from "../src/core/types";
-import { commitFiles, git, sha256, tempDir, until, type TestRepo } from "./helpers";
-import { type Ctx, CONSTANTS, RENAME, act, agent, bad, good, itemJson, itemView, manifest, refresh, restarted, seeded, setup, stopServer, ui } from "./httpHarness";
-import { approve, decisions, owed, pin, pinCalls, pinName, pinned, published, reopen, said, stored, unpin } from "./pinsHarness";
-
-const APP = "src/app.ts";
-
-/**
- * Moves `main` on, rebases the reviewed branch onto it in `checkout`, changes a file the approved item names, and
- * collects garbage with nothing left in a reflog. The branch's old tip is then on no branch.
- */
-function rewrite(repo: TestRepo, checkout: string, beforeCollecting: () => void = () => {}): void {
-  commitFiles(repo, "main", repo.sha("main"), { "docs/more.md": "# More\n" });
-  git(checkout, "rebase", "-q", "main");
-  repo.write(APP, "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n", checkout);
-  repo.commit("b is 21 now", checkout);
-  beforeCollecting();
-  git(repo.root, "reflog", "expire", "--expire=now", "--all");
-  git(repo.root, "gc", "-q", "--prune=now");
-}
-
-/** What a newly opened service shows of the approval, since `Git` keeps answers by commit. */
-async function reread(ctx: Ctx, id: ReviewId, approvedTip: string) {
-  const again = await restarted(ctx);
-  await again.server.service.idle();
-  await refresh(again, id);
-  const item = await itemView(again, id, "app-constants");
-  const history = await ui<ChangeHistory>(again, "POST", `/v1/ui/reviews/${id}/history`, { path: APP, since: approvedTip });
-  return { again, item, history: history.result };
-}
+import { git, sha256, tempDir, until } from "./helpers";
+import { CONSTANTS, RENAME, act, agent, bad, good, itemJson, manifest, refresh, restarted, seeded, setup, stopServer, ui } from "./httpHarness";
+import { APP, approve, decisions, owed, pin, pinCalls, pinName, pinned, published, reopen, reread, rewrite, said, stored, unpin } from "./pinsHarness";
 
 describe("a pinned commit outlives its branch", () => {
   it("shows the approved version after a rebase and a garbage collection", async () => {
@@ -253,7 +226,10 @@ describe("what the user's repository sees of its pins", () => {
     git(root, "push", "-q", "--tags", "origin");
     // A push that names nothing, with no setting but the repository's: by the remote's push setting, and then
     // without one, by the branch's upstream.
-    const push = () => execFileSync("git", ["push", "-q"], { cwd: root, env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
+    // The user's own settings are an empty file, since git on Windows can't open the null device as one.
+    const settings = join(tempDir("review-settings-"), "gitconfig");
+    writeFileSync(settings, "");
+    const push = () => execFileSync("git", ["push", "-q"], { cwd: root, env: { ...process.env, GIT_CONFIG_GLOBAL: settings, GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
     ctx.repo.write("docs/notes.md", "# Notes\n\nMore.\n");
     const second = ctx.repo.commit("more notes");
     push();

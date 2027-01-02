@@ -213,6 +213,7 @@ function Editor({ api, review, state, finish, busy, suggest, recheck, refresh, h
     void api.navigation(review).then((r) => {
       if (!active) return;
       if (!r.ok) return setError(r.error.message);
+      memory.follow(r.data);
       const restored = restoreDraft({ ...r.data, ...memory.fields }, head, state.ownership);
       restore(restored);
       remember(restored.undo);

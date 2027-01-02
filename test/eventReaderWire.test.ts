@@ -59,7 +59,7 @@ it("lets the page carry on from where the server's stream stopped, and tells it 
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const send = fetch;
   vi.stubGlobal("fetch", (path: string, init: RequestInit) => send(origin + path, init));
-  const heard = { onOpen: vi.fn(), onReset: vi.fn(), onReview: vi.fn(), onPosition: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn() };
+  const heard = { onOpen: vi.fn(), onReset: vi.fn(), onReview: vi.fn(), onPosition: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn(), onDevices: vi.fn() };
   const page = new AbortController();
   const reading = eventReader(() => ({})).events(heard, page.signal);
   closers.push(() => {

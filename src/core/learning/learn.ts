@@ -38,7 +38,7 @@ import { T3Watch, type Watched } from "../watch";
 import { cite, fromDive, LEARN_MAX, leftBehind, nearQuotes, readEdits, readSuggestions, readWritten, revised, written, type At, type Change, type Draft, type Edit } from "./document";
 import { originOf, seenAt } from "./origin";
 import { digest } from "../decisions/ranges";
-import { CHAT_BYTES, CHAT_FILES, CHAT_IMAGE_BYTES, chatAnswer, chatWords, isChatImage, type ChatFile, type ChatUpload, type ChatMessage, type ChatAction, type ChatThread } from "./chat";
+import { CHAT_BYTES, CHAT_FILES, CHAT_IMAGE_BYTES, chatAnswer, chatWords, isChatImage, sameContent, sameMessage, type ChatFile, type ChatUpload, type ChatMessage, type ChatAction, type ChatThread } from "./chat";
 import { chatPrompt, learnPrompt, suggestPrompt, type LearnJob, type Refused, type Subject } from "./prompt";
 import { answerOf, deliveredOf, NO_ANSWER, runStand, sourceFor, startReadOnly, type Starter } from "./session";
 import type { LearnAction, LearnDocument, LearnN, LearnQuestion, LearnQuote, LearnRevision, LearnSource, LearnStart, LearnView, PrivateSessions, QuestionState, RevisionCause, Source, Suggestions } from "./types";
@@ -215,6 +215,42 @@ export class Learn {
     this.#setQuestion(id, row.n, turn, { chat: { ...question.chat!, comment } });
   }
 
+  /**
+   * The answer to a message whose key the review's chats already hold, or null when the key is new. A key stands for
+   * one message. The same one again is answered as sent and nothing is sent. Other parts, files or another model
+   * under it, or the same ones in another chat, are another message, which is refused and not sent.
+   */
+  sentBefore(id: ReviewId, action: Extract<ChatAction, { kind: "send" }>): Result<null> | null {
+    for (const row of this.#rows(id)) {
+      if (!row.chat) continue;
+      const sent = row.questions.find(q => q.chat?.key === action.key)?.chat;
+      if (!sent) continue;
+      const item = row.source.about.kind === "review" ? null : row.source.about.item;
+      return item === action.item && sameMessage(sent, action) ? ok(null)
+        : fail("invalid_action", "That message key was already used for a different message, so this one was not sent.");
+    }
+    return null;
+  }
+
+  /**
+   * What a file or its removal is answered when its ID was used before, or null when this is the first of either. The
+   * file's ID names both. The same file again is answered as attached and nothing is written. Another file under the
+   * ID, or the same one for another chat, is refused and the first stays. A removal is final for its ID: without that,
+   * an attach that arrives after it would store the file again with nothing left to remove it. Like a message sent
+   * again, each is looked for before anything that can have changed since, such as the review being settled.
+   */
+  fileBefore(id: ReviewId, action: Extract<ChatAction, { kind: "attach" | "detach" }>): Result<null> | null {
+    const { records } = this.#store;
+    if (action.kind === "detach") return records.get(id, "chat-removed", action.id) ? ok(null) : null;
+    const { data, ...file } = action.file;
+    const saved = records.get(id, "chat-file", file.id);
+    if (saved) {
+      return saved.item === action.item && sameContent(saved.file, file) && records.get(id, "chat-bytes", file.id) === data
+        ? ok(null) : fail("invalid_action", "That file ID was already used for another file. Choose the file again.");
+    }
+    return records.get(id, "chat-removed", file.id) ? fail("invalid_action", "This file was removed from the chat. Choose it again to attach it.") : null;
+  }
+
   chat(review: ReviewSummary, action: Exclude<ChatAction, { kind: "comment" }>): Result<null> {
     const { item } = action;
     const id = review.id;
@@ -225,7 +261,7 @@ export class Learn {
       if (item !== null && !this.#store.item(id, item)) return fail("not_found", "This review item no longer exists.");
       const image = isChatImage(file.mimeType);
       if (file.sizeBytes < 1 || file.sizeBytes > (image ? CHAT_IMAGE_BYTES : CHAT_BYTES) || image !== (file.type === "image") ||
-          Buffer.from(data, "base64").length !== file.sizeBytes || this.#store.records.get(id, "chat-file", file.id)) {
+          Buffer.from(data, "base64").length !== file.sizeBytes) {
         return fail("usage", "This file could not be attached. Choose it again.");
       }
       this.#store.transaction(() => {
@@ -236,10 +272,14 @@ export class Learn {
     }
     if (action.kind === "detach") {
       const saved = this.#store.records.get(id, "chat-file", action.id);
-      if (saved?.item === item && !found?.questions.some(q => q.chat?.files?.some(f => f.id === action.id))) {
+      // A file that a message carries stays with it, and so does one of another chat. Any other ID is marked removed,
+      // also one that holds no file yet: its attach may still be on its way.
+      const stays = saved ? saved.item !== item || this.#rows(id).some(row => row.questions.some(q => q.chat?.files?.some(f => f.id === action.id))) : false;
+      if (!stays) {
         this.#store.transaction(() => {
           this.#store.records.set(id, "chat-file", action.id, null);
           this.#store.records.set(id, "chat-bytes", action.id, null);
+          this.#store.records.set(id, "chat-removed", action.id, true);
         });
       }
       return ok(null);
@@ -249,7 +289,8 @@ export class Learn {
       if (action.turn !== found.questions.at(-1)?.n) return fail("invalid_action", "Only the latest message can be retried or stopped.");
       return this.act(review, found.n, { kind: action.kind, question: action.turn }, true);
     }
-    if (found?.questions.some(q => q.chat?.key === action.key)) return ok(null);
+    const before = this.sentBefore(id, action);
+    if (before !== null) return before;
     if (found?.questions.some(q => q.state.kind === "working" || q.state.kind === "waiting")) return fail("invalid_action", "Wait for the current answer or stop it first.");
     const files: ChatFile[] = [];
     for (const key of action.files ?? []) {

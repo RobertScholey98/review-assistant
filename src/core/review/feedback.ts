@@ -7,7 +7,9 @@ import type { LearnAction, LearnN, LearnStart, LearnView, Words } from "../learn
 import type { Chains } from "../chains";
 import { SETTLED_REFUSAL } from "../conversation";
 import type { Rounds } from "../rounds";
-import { fail, ok, type ChainFrom, type ChainN, type Result, type ReviewId } from "../types";
+import { clientOf, type Origin } from "../sync/client";
+import { unread } from "../sync/operations";
+import { fail, ok, reason, type ChainFrom, type ChainN, type Result, type ReviewId } from "../types";
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
 
@@ -16,7 +18,7 @@ type Host = {
   readonly rounds: Pick<Rounds, "noteRequests">;
   readonly asks: Pick<Asks, "deliver">;
   readonly chains: Pick<Chains, "start">;
-  readonly learn: Pick<Learn, "act" | "chat" | "chats" | "list" | "open" | "recordComment" | "view">;
+  readonly learn: Pick<Learn, "act" | "chat" | "chats" | "fileBefore" | "list" | "open" | "recordComment" | "sentBefore" | "view">;
   readonly conversations: Pick<Conversations, "say" | "start">;
 };
 
@@ -32,7 +34,12 @@ export class ReviewFeedback {
     this.#host = host;
   }
 
-  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN })): Promise<Result<Said>> {
+  /**
+   * `origin` says which client sent the words. The receipt kept under `from.operation` is that client's own, so the
+   * same ID from another client is another write.
+   */
+  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN }), origin?: Origin): Promise<Result<Said>> {
+    const client = clientOf(origin);
     return this.#ctx.inTurn(id, async () => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
@@ -42,7 +49,7 @@ export class ReviewFeedback {
       if (from.now && (from.access!=="change" || !from.operation))
         return fail("invalid_action","Send now needs an explicit change request and a submission ID.");
       if (from.operation) {
-        const previous=store.parts.replay<Said>(id,from.operation,from);
+        const previous=store.parts.replay<Said>(id,client,from.operation,from);
         if(previous===false) return fail("invalid_action","That submission ID was used for different words.");
         if(previous) return ok(previous);
       }
@@ -86,10 +93,10 @@ export class ReviewFeedback {
             oversized = new Error(problem);
             throw oversized;
           }
-          store.sends.accept(id,from.operation,receipt.entries,policy.data,{kind:"send_round",operation:from.operation,only:{chain,seq}},at);
+          store.sends.accept(id,client,from.operation,receipt.entries,policy.data,{kind:"send_round",operation:from.operation,only:{chain,seq}},at);
         }
         saved={...result,receipt};
-        store.parts.remember(id,receipt,from,at,saved);
+        store.parts.remember(id,client,receipt,from,at,saved);
       };
       let result: Result<Said>;
       try {
@@ -112,21 +119,38 @@ export class ReviewFeedback {
     return data ? ok(data) : fail("not_found", "This attachment is unavailable.");
   }
 
-  /** Chat has no write authority. Only a separate window action can create a pending request. */
+  /**
+   * Chat has no write authority. Only a separate window action can create a pending request.
+   *
+   * None of these writes is in the table of operations. Each names what makes it one write, and is applied once by
+   * that: a message by its key, a file and its removal by the file's ID, a comment by the answer it belongs to. One
+   * that was made is answered as made when it comes again, before anything that can have changed since is looked at.
+   * Other content under a name that was used is refused.
+   */
   chat(id: ReviewId, action: ChatAction): Promise<Result<null>> {
     return this.#ctx.inTurn(id, async () => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
       const { review, project } = found;
 
+      const thread = action.kind === "comment" ? this.#host.learn.chats(review).find(thread => thread.item === action.item) : undefined;
+      if (action.kind === "send") {
+        const before = this.#host.learn.sentBefore(id, action);
+        if (before !== null) return before;
+      } else if (action.kind === "attach" || action.kind === "detach") {
+        const before = this.#host.learn.fileBefore(id, action);
+        if (before !== null) return before;
+      } else if (action.kind === "comment") {
+        // The answer may no longer be the latest, and the review may be settled. The comment is on it all the same.
+        const made = thread?.turns.find(turn => turn.n === action.turn)?.comment;
+        if (made) return made.item === action.target && made.text === action.text ? ok(null) : fail("invalid_action", "That answer already has a comment.");
+      }
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       if (action.kind !== "comment") return this.#host.learn.chat(review, action);
       if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can request changes here.");
       const { item, target, text } = action;
-      const last = this.#host.learn.chats(review).find(thread => thread.item === item)?.turns.at(-1);
+      const last = thread?.turns.at(-1);
       if (!last?.answer || !last.promotion || last.promotion!==action.expected || last.n !== action.turn || (item !== null && item !== target)) return fail("invalid_action", "Check the latest answer before adding a comment.");
-      if (last.comment) return last.comment.item === target && last.comment.text === text
-        ? ok(null) : fail("invalid_action", "That answer already has a comment.");
       const live = await this.#reads.liveOf(review, project, true);
       const {git}=live;
       if (git.kind !== "ok" || git.tipSha !== last.read?.tip || git.mergeBase !== last.read.base ||
@@ -164,14 +188,25 @@ export class ReviewFeedback {
     const read = async (): Promise<Result<LearnView>> => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
-      if (action) {
-
-        if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
-        const result = this.#host.learn.act(found.review, n, action);
-        if (!result.ok) return result;
+      const shown = async (): Promise<Result<LearnView>> => {
+        const document = this.#host.learn.view(found.review, n, await this.#reads.liveUnlessSettled(found.review, found.project));
+        return document ? ok(document) : fail("not_found", "The learning document wasn’t found in this review.");
+      };
+      if (!action) return shown();
+      if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      const result = this.#host.learn.act(found.review, n, action);
+      if (!result.ok) return result;
+      // The action is made whether or not the document can be read now. A reading that fails must not answer as the
+      // action's failure, so the answer says it was done and how to see it.
+      let answer: Result<LearnView>;
+      try {
+        answer = await shown();
+      } catch (e) {
+        answer = fail("internal", reason(e));
       }
-      const document = this.#host.learn.view(found.review, n, await this.#reads.liveUnlessSettled(found.review, found.project));
-      return document ? ok(document) : fail("not_found", "The learning document wasn’t found in this review.");
+      if (answer.ok) return answer;
+      this.#ctx.log(`review ${id}: a Learn ${action.kind} was done, and the document couldn't be read afterwards: ${answer.error.message}`);
+      return unread("state");
     };
     return action ? this.#ctx.inTurn(id, read) : read();
   }

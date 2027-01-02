@@ -244,8 +244,12 @@ describe("a write with no ID", () => {
     const id = await seeded(ctx);
     const body = await approval(ctx, id, ITEM);
     expect(data(await send<ReviewView>(ctx, "POST", actions(id), body)).justApproved?.item).toBe(ITEM);
-    // Sent again, it is run again, and the service refuses what is behind.
-    expect((await send<ReviewView>(ctx, "POST", actions(id), body)).result.ok).toBe(false);
+    // Sent again, it is run again. The service finds the approval it asks for made already, by this client with this
+    // token, and answers it as made with nothing more stored.
+    expect((await send<ReviewView>(ctx, "POST", actions(id), body)).result.ok).toBe(true);
+    expect(rows(ctx, "SELECT scope, subject FROM review_decision")).toEqual([{ scope: "item", subject: ITEM }]);
+    // What is behind for another reason is still refused.
+    expect((await send<ReviewView>(ctx, "POST", actions(id), { ...body, expected: "a".repeat(64) })).result.ok).toBe(false);
     await good(ui(ctx, "POST", `${base(id)}/workspace`, { kind: "read", item: ITEM, value: true }));
 
     // A body's own operation is the service's receipt, as it was.

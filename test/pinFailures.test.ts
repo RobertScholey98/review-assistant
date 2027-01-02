@@ -314,13 +314,15 @@ describe("a pin that can't be written", () => {
     const { root } = ctx.repo;
     const { id, base, old } = await orphaned(ctx);
     const file = looseFile(root, old);
+    // Git writes the part of the path under its folder with slashes, on Windows too.
+    const named = `${join(root, ".git")}/objects/${old.slice(0, 2)}/${old.slice(2)}`;
     const whole = readFileSync(file);
     chmodSync(file, 0o644);
     writeFileSync(file, "");
 
     let again = await started(ctx);
     expect(stored(again, id)).toEqual({ [base]: "held", [old]: "failed" });
-    expect(said(again)).toEqual([`pins in ${join(root, ".git")}: 1 commit of review ${id} couldn't be pinned: git couldn't read the commit: error: object file ${file} is empty`]);
+    expect(said(again)).toEqual([`pins in ${join(root, ".git")}: 1 commit of review ${id} couldn't be pinned: git couldn't read the commit: error: object file ${named} is empty`]);
 
     writeFileSync(file, whole);
     again = await started(again);

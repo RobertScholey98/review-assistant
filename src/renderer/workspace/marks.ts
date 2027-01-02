@@ -1,7 +1,8 @@
-import type { ItemId, Result, ReviewId, ReviewView, WorkspaceMark } from "../../core/types";
+import type { ItemId, PrivateNote, Reminder, Result, ReviewId, ReviewView, WorkspaceMark } from "../../core/types";
 import { answered, type Api } from "../api";
 import { confirming, made, NO_ANSWER, noAnswer } from "../closing";
 import type { Notice } from "../notice";
+import { flat } from "./stored";
 
 type Marks = ReadonlyMap<string, WorkspaceMark>;
 /** `ready` once the saved marks have been read. A mark written before that shows before it. */
@@ -28,6 +29,33 @@ export function markAsk(id: ReviewId, mark: WorkspaceMark): string {
  * asks about them, since the user can leave the item or the review before they try again.
  */
 const removals = new Set<string>();
+
+/** A mark that says what the user saw, which the server holds against what is stored. */
+type Worded = Extract<WorkspaceMark, { kind: "note" | "park" }>;
+/** How a save says what the user saw of a note or of a park: the `previous` it names. */
+type Seen = { readonly previous: string; readonly previousNotes: readonly PrivateNote[] } | { readonly previous: Reminder | null | false };
+
+const worded = (mark: WorkspaceMark | undefined): mark is Worded => mark?.kind === "note" || mark?.kind === "park";
+
+/** What a save leaves stored, as a later save names it to say that the user saw it. */
+const leaves = (mark: Worded): Seen =>
+  mark.kind === "note" ? { previous: mark.value, previousNotes: mark.notes ?? [] } : { previous: mark.value ? mark.reminder ?? null : false };
+
+/**
+ * What this page asked to have stored in the saves of a note or a park that had no answer, by `markAsk`, oldest first.
+ * Any of them may be what is stored now, and then nobody else has changed the mark. So a later save that the server
+ * refuses, because its form opened before them, names each in turn as what the user saw, which it is: they wrote it.
+ * Kept for as long as the page is, like the question a close asks about such a save, and until a save of the same mark
+ * is answered as made.
+ */
+const unanswered = new Map<string, Seen[]>();
+/** The most of them a save goes on to name. A page that was long without a server then sends no run of requests. */
+const OWN_MAX = 4;
+
+function keepUnanswered(ask: string, stored: Seen): void {
+  const rest = (unanswered.get(ask) ?? []).filter((own) => flat(own) !== flat(stored));
+  unanswered.set(ask, [...rest, stored].slice(-OWN_MAX));
+}
 
 /** Whether a mark takes away a reminder. A plain Park has none to take away, and says that it saw an item not parked. */
 const removes = (mark: WorkspaceMark): boolean =>
@@ -131,11 +159,45 @@ export class ReviewMarks {
     this.#arrive();
   }
 
+  /**
+   * Whether what is stored of an item's note or park, as this page last read it, is what the page itself sent in a save
+   * that had no answer. A form that opened before that save can then tell its own words from a change made elsewhere.
+   */
+  readonly ownSave = (kind: Worded["kind"], item: ItemId): boolean => {
+    const held = this.#state.marks.get(`${kind}:${item}`);
+    const stored = flat(worded(held) ? leaves(held) : kind === "note" ? { previous: "", previousNotes: [] } : { previous: false });
+    const ask = markAsk(this.#id, kind === "note" ? { kind, item, value: "" } : { kind, item, value: true });
+    return (unanswered.get(ask) ?? []).some((own) => flat(own) === stored);
+  };
+
+  /**
+   * Sends a mark. A note or a park that is refused as it stands is sent again for each unanswered save of this page,
+   * newest first, naming that save as what the user saw. The server compares the name with what is stored in the same
+   * transaction as the write, so a save is taken only when what it writes over is what this page wrote. The refusal has
+   * one code for every reason, so a save that is refused for another reason is sent again too, and refused the same. A
+   * refused save wrote nothing, so this sends no write twice. `as` hears each form the mark is sent in.
+   */
+  async #send(mark: WorkspaceMark, ask: string, as: (sent: WorkspaceMark) => void): Promise<Result<WorkspaceMark>> {
+    let result = await this.#api.mark(this.#id, mark);
+    if (!worded(mark) || mark.previous === undefined) return result;
+    const named = new Set([flat({ previous: mark.previous, ...(mark.kind === "note" && { previousNotes: mark.previousNotes }) })]);
+    for (const own of [...(unanswered.get(ask) ?? [])].reverse()) {
+      if (result.ok || result.error.code !== "invalid_action") break;
+      if (named.has(flat(own))) continue;
+      named.add(flat(own));
+      const sent = { ...mark, ...own } as WorkspaceMark;
+      as(sent);
+      result = await this.#api.mark(this.#id, sent);
+    }
+    return result;
+  }
+
   readonly save = (mark: WorkspaceMark): Promise<boolean> => {
     const key = markKey(mark);
     const ask = markAsk(this.#id, mark);
     // A mark that threw on its way had no answer, like one the server never got.
-    const sent = this.#writes.then(() => this.#api.mark(this.#id, mark)).catch((): Result<WorkspaceMark> => NO_ANSWER);
+    let last = mark;
+    const sent = this.#writes.then(() => this.#send(mark, ask, (as) => { last = as; })).catch((): Result<WorkspaceMark> => NO_ANSWER);
     // Counted from here and not from its turn, or a close would pass a mark that waits behind another. The app marks an
     // item read by itself when it opens, which is nothing the user would miss.
     const request = mark.kind === "read" ? sent : confirming(ask, sent);
@@ -149,7 +211,12 @@ export class ReviewMarks {
       const overtaken = left <= 0 && this.#overtaken.delete(key);
       if (left <= 0 && this.#skipped.delete(key)) this.reload();
       if (made(r)) removals.delete(ask);
-      else if (removes(mark) && noAnswer(r)) removals.add(ask);
+      // By the form it was sent in last, which can name a reminder of this page's own as the one it takes away.
+      else if (removes(last) && noAnswer(r)) removals.add(ask);
+      if (worded(mark)) {
+        if (made(r)) unanswered.delete(ask);
+        else if (noAnswer(r)) keepUnanswered(ask, leaves(mark));
+      }
       if (!r.ok) {
         if (r.error.code !== "applied") {
           this.#notify({ review: this.#id, title: "Couldn't save your review progress", detail: r.error.message });

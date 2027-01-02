@@ -10,8 +10,10 @@ import { PREPARE_CLOSE, type Failure, type Result } from "../core/types";
  */
 const drains = new Set<() => Promise<boolean>>();
 const working = new Set<Promise<void>>();
-/** The writes the server never answered, by what they asked for. */
-const unanswered = new Set<string>();
+/** One write whose fate can be read later. `shown` says that the page has read what became of it. */
+export type Watched = { readonly shown: boolean };
+/** The writes the server never answered, by what they asked for. Two can have asked for the same. */
+const unanswered = new Map<string, Set<Watched>>();
 /** One entry for each field whose words are nowhere but on the page. */
 const unsaved = new Set<symbol>();
 /** How often a store has been given words, or a field has stopped counting and may have given it some. They are still to save then. */
@@ -107,15 +109,29 @@ export function finishing<T>(work: Promise<T>, done: (result: T) => boolean): Pr
 /**
  * The same for one write the user made. One the server never answered goes on counting until the same request succeeds:
  * nobody knows whether it was applied, and the notice that says so goes with the page. `key` is what it asked for.
+ *
+ * Some writes can be answered for by what the page reads afterwards: a Sync names the last sync round its user saw,
+ * and a review read later that shows a round after it says what became of the Sync. `watched` says whether the page
+ * has read that by the time the write ends with no answer. Such a write is not counted, and is not undone either.
  */
-export function confirming<R extends Result<unknown>>(key: string, write: Promise<R>): Promise<R> {
+export function confirming<R extends Result<unknown>>(key: string, write: Promise<R>, watched: Watched = { shown: false }): Promise<R> {
   // A write that threw had no answer either.
   void finishing(write.catch((): Result<unknown> => NO_ANSWER), (result) => {
+    // One that succeeds answers for each earlier one that asked for the same.
     if (made(result)) unanswered.delete(key);
-    else if (noAnswer(result)) unanswered.add(key);
-    return made(result);
+    else if (noAnswer(result) && !watched.shown) unanswered.set(key, (unanswered.get(key) ?? new Set()).add(watched));
+    return made(result) || (noAnswer(result) && watched.shown);
   });
   return write;
+}
+
+/**
+ * The page has read what became of one write the server never answered, so a close stops asking about it. Another that
+ * asked for the same is still unknown.
+ */
+export function answeredByReading(key: string, watched: Watched): void {
+  const left = unanswered.get(key);
+  if (left?.delete(watched) && left.size === 0) unanswered.delete(key);
 }
 
 /**

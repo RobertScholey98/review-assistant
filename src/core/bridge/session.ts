@@ -83,6 +83,8 @@ export type SessionRequest = {
   readonly answerable: boolean;
   /** What the agent wants to do, cut short and with credentials removed. Show it as plain text. */
   readonly summary: string | null;
+  /** `summary` is not all of what the agent wants to do: some of it was cut off, hidden or never said. */
+  readonly partial?: true;
   readonly reason: string | null;
   readonly questions: readonly SessionQuestion[];
 };
@@ -213,6 +215,17 @@ const REQUEST_KIND: Record<string, SessionRequest["kind"]> = {
   user_input: "question",
 };
 
+/**
+ * Whether the summary of a request is the whole of what would be done. An app's name is all there is to a request for
+ * it, and says nothing of a command. A question is answered and never allowed, and its words come whole beside it.
+ */
+function showsAll({ prompt, app, kind }: { readonly prompt: string | null; readonly app: string | null; readonly kind: string }): boolean {
+  const asks = REQUEST_KIND[kind];
+  if (asks === "question") return true;
+  if (prompt === null) return app !== null && asks === "permission";
+  return safeText(prompt) === prompt.replace(/\r\n/g, "\n").trim();
+}
+
 export function readActivity(shown: z.infer<typeof shownShape>): ControllableActivity {
   const { thread, messages, runs, events, requests } = shown;
   const activity: SessionActivity = {
@@ -239,6 +252,7 @@ export function readActivity(shown: z.infer<typeof shownShape>): ControllableAct
         answer: run.status === "completed" ? (messages.findLast((m) => m.role === "assistant" && m.runId === run.runId)?.text ?? null) : null,
       })),
       requests: requests.map((r) => ({
+        ...(showsAll(r) ? {} : { partial: true as const }),
         id: r.requestId,
         run: r.runId,
         kind: REQUEST_KIND[r.kind] ?? "other",

@@ -124,6 +124,32 @@ export class PlaceWriter {
   }
 }
 
+/**
+ * The number the desktop gives each write of its place. The host takes a write only when its number is higher than the
+ * last it took from this client in the review, so a write that arrives late or twice moves nothing back.
+ *
+ * The number is this machine's clock in milliseconds, raised above every number this page has sent and above the one
+ * the host says it holds. The clock makes a page that was loaded again go on above the page before it with nothing
+ * remembered, and puts two windows' writes in the order they were made. It is not trusted to do so: when it has gone
+ * back, the host's number is higher, every answer that lists the positions says which it is, and the next write goes
+ * on from there. A write made before the first such answer is passed over then, and the next move is written.
+ */
+export class MoveOrder {
+  #last = 0;
+
+  /** The number for the write about to be sent. */
+  next(): number {
+    this.#last = Math.max(this.#last + 1, Date.now());
+    return this.#last;
+  }
+
+  /** Takes the number the host holds for the desktop, from any answer that lists the positions. */
+  heard(positions: readonly ReadingPosition[]): void {
+    const held = positions.find((position) => position.mine)?.order;
+    if (held !== undefined && held > this.#last) this.#last = held;
+  }
+}
+
 /** How long after a wheel, a touch, a key or a click a scroll of the file is still the user's. */
 export const MOMENT_MS = 1000;
 

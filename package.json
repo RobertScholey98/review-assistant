@@ -76,6 +76,7 @@
     "esbuild": "0.28.2",
     "highlight.js": "11.13.0",
     "jsonc-parser": "3.3.1",
+    "jsqr": "1.4.0",
     "lowlight": "3.3.0",
     "lucide-react": "0.564.0",
     "playwright": "1.64.1",

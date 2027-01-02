@@ -5,6 +5,7 @@ import type { ModelCatalog } from "../bridge/models";
 import type { ControlAck, DisplayedControl } from "../bridge/session";
 import type { CoordinationAction, FileEffect, JournalEntry } from "../coordination/types";
 import type { FixPreview } from "../decisions/fixTypes";
+import type { DeviceCommand, DevicesView } from "../devices/types";
 import type { ChangeHistory, HistoryQuery, ImportIndex } from "../history/types";
 import type { HomeReviews } from "../home";
 import type { ChatAction } from "../learning/chat";
@@ -12,7 +13,7 @@ import type { LearnAction, LearnN, LearnStart, LearnView, Route as ConversationR
 import type { Plan, PlanInput } from "../planning/types";
 import type { UiPrefs, UiPrefsPatch } from "../prefs";
 import type { Advice, AdviceResult } from "../reading";
-import type { ReadingPlace, ReadingPosition } from "../sync/place";
+import type { PlaceWrite, ReadingPosition } from "../sync/place";
 import type {
   AgentChange, AgentChoice, ChainFrom, ChainN, FileDiff, ItemId, ItemView, NewReviewInput, PlannedReview,
   RepoInfo, ReviewId, ReviewListing, ReviewView, SessionActivity, ThreadN, UserAction, WorkspaceMark,
@@ -87,7 +88,7 @@ export const ui = {
   mark: post<WorkspaceMark, WorkspaceMark>()("/reviews/:review/workspace"),
   /** Where each client was last reading. A save writes the caller's own place and answers with all of them. */
   positions: get<ReadingPosition[]>()("/reviews/:review/positions"),
-  savePosition: post<ReadingPosition[], ReadingPlace>()("/reviews/:review/positions"),
+  savePosition: post<ReadingPosition[], PlaceWrite>()("/reviews/:review/positions"),
 
   repo: query<RepoInfo, PathInput>()("/repo"),
   pickFolder: emptyPost<{ readonly path: string | null }>()("/pick-folder"),
@@ -100,6 +101,9 @@ export const ui = {
   prefs: get<UiPrefs>()("/prefs"),
   setPrefs: post<UiPrefs, UiPrefsPatch>()("/prefs"),
   about: get<AppAbout>()("/about"),
+  /** Phone access: whether it is on, the paired phones, and a pairing in progress. docs/v2/devices.md. */
+  devices: get<DevicesView>()("/devices"),
+  deviceCommand: post<DevicesView, DeviceCommand>()("/devices"),
   update: get<AppUpdateState>()("/update"),
   checkUpdate: emptyPost<AppUpdateState>()("/update/check"),
   downloadUpdate: emptyPost<AppUpdateState>()("/update/download"),

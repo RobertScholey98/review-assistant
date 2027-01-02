@@ -2,11 +2,13 @@ import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { coordinationMigrations } from "../coordination/schema";
-import { VERIFICATION_SCHEMA } from "../verification/schema";
+import { numberRuns, VERIFICATION_SCHEMA } from "../verification/schema";
 import { REQUEST_SCHEMA } from "../requests/schema";
+import { CLIENT_SCHEMA } from "../sync/clientSchema";
 import { EVENT_SCHEMA } from "../sync/eventSchema";
 import { OPERATION_SCHEMA } from "../sync/operationSchema";
 import { RECORD_SCHEMA } from "../sync/recordSchema";
+import { DEVICE_SCHEMA } from "../devices/schema";
 import { reviewMigrations } from "./reviewSchema";
 import type { Migration } from "./step";
 
@@ -20,6 +22,10 @@ const updates: readonly Migration[] = [
   EVENT_SCHEMA,
   OPERATION_SCHEMA,
   RECORD_SCHEMA,
+  // 23. What was wrong with two clients: receipts and sends by client, the order of a client's moves, and a test run's number.
+  CLIENT_SCHEMA,
+  // 24. The paired phones, and whether the host listens for them (docs/v2/devices.md).
+  DEVICE_SCHEMA,
 ];
 const latest = reviewMigrations.length + updates.length;
 
@@ -50,11 +56,13 @@ function saveCopy(path: string, version: number): void {
   }
 }
 
-// Verification used to create these independently on first use, without a version counter.
+// Verification used to create these independently on first use, without a version counter. A build from while version 23
+// was being written made the run table at that version without its number, so the column is looked for as well.
 function hasVerification(db: DatabaseSync): boolean {
   return db.prepare(`SELECT count(*) AS n FROM sqlite_schema WHERE
     (type = 'table' AND name IN ('verification_run', 'verification_choice')) OR
-    (type = 'index' AND name = 'verification_run_by_review' AND tbl_name = 'verification_run')`).get()?.n === 3;
+    (type = 'index' AND name = 'verification_run_by_review' AND tbl_name = 'verification_run')`).get()?.n === 3
+    && db.prepare("SELECT 1 FROM pragma_table_info('verification_run') WHERE name = 'n'").get() !== undefined;
 }
 
 function apply(db: DatabaseSync, steps: readonly Migration[]): void {
@@ -112,6 +120,8 @@ function upgrade(db: DatabaseSync, path: string, verifyDispositions?: () => void
     }
     if (needsVerification) {
       db.exec(VERIFICATION_SCHEMA);
+      // A database at version 23 or later gets no step that numbers the runs of these tables.
+      numberRuns(db);
       if (!hasVerification(db)) throw new Error("Could not create the verification tables and index.");
     }
     apply(db, updates.slice(Math.max(0, version - reviewMigrations.length)));

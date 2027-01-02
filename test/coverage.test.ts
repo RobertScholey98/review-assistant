@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { Coverage, decisionToken } from "../src/core/coverage";
 import { locateEvidence } from "../src/core/evidence";
-import { DECISION_SCHEMA, DecisionHistory, type FileDecision, type ItemDecision, type ReviewedRevision } from "../src/core/decisions/history";
+import { DECISION_SCHEMA, DecisionHistory, type FileDecision, type FileMark, type ItemDecision, type ReviewedRevision } from "../src/core/decisions/history";
 import { RECORD_SCHEMA } from "../src/core/sync/recordSchema";
 import { openSource, commitSource } from "../src/core/decisions/editor";
 import { fileIdentity, mapChanges, verifiedBlocks, type Comparison } from "../src/core/decisions/ranges";
@@ -209,12 +209,12 @@ describe("evidence-backed coverage", () => {
     const next = await read(repo);
     const check = async () => (await coverage.files(repo.root, review, await read(repo), [entry], [])).get(path);
     expect(await check()).toMatchObject({ selection: [1, 2, 3], changed: true, approved: false, total: 4 });
-    expect(await coverage.stillApproved(repo.root, next, entry, decision, false)).toBe(true);
+    expect(await coverage.stillApproved(repo.root, next, entry, { ...decision, comparison: live.git }, false)).toBe(true);
     expect(decisionToken(live, entry.row)).not.toBe(decisionToken(next, entry.row));
     repo.write(path, text.replace("changed 1", "field 1"));
     repo.commit("remove the reviewed behaviour");
     expect(await check()).toMatchObject({ covered: 4, total: 4, changed: true, approved: false });
-    expect(await coverage.stillApproved(repo.root, await read(repo), entry, decision, false)).toBe(false);
+    expect(await coverage.stillApproved(repo.root, await read(repo), entry, { ...decision, comparison: live.git }, false)).toBe(false);
     const base = repo.worktree("main");
     repo.write(path, "new base\n", base);
     repo.commit("changed baseline", base);
@@ -226,6 +226,84 @@ describe("evidence-backed coverage", () => {
     repo.commit("repeat the same tip on another base");
     git(repo.root, "branch", "-f", "feature", "rewritten");
     expect(await check()).toMatchObject({ approved: false, changed: true, covered: 0 });
+  });
+
+  it("finds the changes a stored selection checked by what they say, never by their numbers alone, though the file is the same", async () => {
+    const { repo, history, coverage } = fixture();
+    const live = await read(repo);
+    const entry = item("one", pair(1));
+    const proof = await coverage.proof(repo.root, live, file);
+    const checked = coverage.manual(proof, [1])!;
+    const check = async () => (await coverage.files(repo.root, review, live, [entry], [])).get(path);
+    const marks = () => coverage.workspace(repo.root, review, live, []);
+    // The same file can be divided into changes in another way, by another version of Git for one. The second change is then the fourth.
+    record(history, live.git, "renumbered", { ...checked, value: [3] });
+    expect(await check()).toMatchObject({ selection: [1], covered: 1, total: 5, approved: false, changed: false });
+    expect(await marks()).toEqual([{ kind: "file", path, fingerprint: proof.version, value: [1] }]);
+    const toggle = (previous: number[], value: number[], block: number) => coverage.decide(review, proof, { kind: "file", path, fingerprint: proof.version, previous, value, block }, () => undefined);
+    expect(toggle([1], [1, 2], 2)).toMatchObject({ ok: true, decision: { value: [1, 2] } });
+    expect(toggle([], [3], 3)).toMatchObject({ ok: true, decision: { value: [1, 3] } });
+    expect(toggle([3], [], 3)).toEqual({ ok: false, why: "conflict" });
+    // Divided so that no change is the one that was checked, nothing stays checked.
+    record(history, live.git, "divided anew", { ...checked, value: [0], anchors: ["a change this file is no longer divided into"] });
+    expect(await check()).toMatchObject({ selection: [], covered: 0, approved: false });
+    expect(await marks()).toEqual([]);
+    expect((await coverage.approve(repo.root, review, live, entry)).files[0]!.value).toEqual([1]);
+    // All of a file is all of it, however it is divided.
+    record(history, live.git, "whole", { ...coverage.manual(proof, "all")!, anchors: [] });
+    expect(await check()).toMatchObject({ selection: "all", approved: true });
+  });
+
+  it("keeps no selection from before decisions were stored whose numbers the file no longer has, and still takes an approval", async () => {
+    const { repo, history, coverage } = fixture();
+    const live = await read(repo);
+    const entry = item("one", pair(1));
+    const proof = await coverage.proof(repo.root, live, file);
+    const kept = (...value: number[]): FileMark => ({ kind: "file", path, fingerprint: proof.version, value });
+    const standing = async (mark: FileMark) => (await coverage.files(repo.root, review, live, [entry], [mark])).get(path);
+    // Such a mark has only numbers, and the same file can be divided into fewer changes since.
+    const gone = kept(0, 1, 2, 3, 5);
+    expect(await standing(kept(0, 2))).toMatchObject({ selection: [0, 2], covered: 2, approved: false });
+    expect(await standing(gone)).toMatchObject({ selection: [], covered: 0, total: 5, approved: false });
+    expect(await coverage.workspace(repo.root, review, live, [kept(0, 2)])).toEqual([kept(0, 2)]);
+    expect(await coverage.workspace(repo.root, review, live, [gone])).toEqual([]);
+    const made = await coverage.approve(repo.root, review, live, entry, [gone]);
+    expect([made.files[0]!.value, made.kept.size]).toEqual([[1], 0]);
+    expect(coverage.decide(review, proof, { kind: "file", path, fingerprint: proof.version, previous: [], value: [2], block: 2 }, () => gone)).toMatchObject({ ok: true, decision: { value: [2] } });
+    // With no item about the file nothing else asks for its changes, and the numbers are held to them all the same.
+    expect((await coverage.files(repo.root, review, live, [], [gone])).get(path)).toMatchObject({ selection: [], covered: 0, approved: false });
+    expect((await coverage.files(repo.root, review, live, [], [kept(0, 2)])).get(path)).toMatchObject({ selection: [0, 2], covered: 2, approved: false });
+    expect(history.latest(review, "file").size).toBe(0);
+  });
+
+  it("holds a merged rename to the file that was approved, though Git no longer finds the rename in the comparison of that time", async () => {
+    const { repo, coverage } = fixture();
+    const names = ["first", "second"];
+    const text = (name: string) => Array.from({ length: 20 }, (_, n) => `${name} ${n}\n`).join("");
+    for (const name of names) repo.write(`${name}.ts`, text(name));
+    repo.commit("two files");
+    git(repo.root, "branch", "-f", "main", "feature");
+    for (const name of names) {
+      git(repo.root, "mv", `${name}.ts`, `moved-${name}.ts`);
+      repo.write(`moved-${name}.ts`, `${text(name)}extra\n`);
+    }
+    repo.commit("move and edit both");
+    const live = await read(repo);
+    expect(live.files.map((f) => f.from)).toEqual(["first.ts", "second.ts"]);
+    const entry = item("one");
+    entry.content.files = ["first.ts"];
+    const { decision } = await coverage.approve(repo.root, review, live, entry);
+    git(repo.root, "branch", "-f", "main", "feature");
+    const stands = async (reader: Coverage) => reader.stillApproved(repo.root, await read(repo), entry, { ...decision, comparison: live.git }, true);
+    expect(await stands(coverage)).toBe(true);
+    repo.write("moved-first.ts", "completely different\n");
+    repo.commit("replace the first file after the merge");
+    expect(await stands(coverage)).toBe(false);
+    // With a limit this low Git calls the two renames a deletion and an addition each, and the first file has no new name.
+    git(repo.root, "config", "diff.renameLimit", "1");
+    const restarted = new Git();
+    expect((await restarted.changes(repo.root, live.git.mergeBase, live.git.tipSha)).filter((f) => f.from)).toEqual([]);
+    expect(await stands(new Coverage(restarted, new DecisionHistory(new DatabaseSync(":memory:"))))).toBe(false);
   });
 
   it("retains inspected text but requires a file decision for a new executable bit", async () => {
@@ -242,7 +320,7 @@ describe("evidence-backed coverage", () => {
     const current = async () => (await coverage.files(repo.root, review, next, [entry], [])).get(path)!;
     expect(await current()).toMatchObject({ covered: 5, total: 6, selection: [0, 1, 2, 3, 4], approved: false, changed: true });
     expect((await current()).metadata?.join(" ")).toContain("Executable");
-    expect(await coverage.stillApproved(repo.root, next, entry, result.decision, true)).toBe(false);
+    expect(await coverage.stillApproved(repo.root, next, entry, { ...result.decision, comparison: before.git }, true)).toBe(false);
     const renewed = await coverage.approve(repo.root, review, next, entry);
     expect(renewed.files[0]!.value).toEqual([0, 1, 2, 3, 4]);
     record(history, next.git, "text", renewed.files[0]!);

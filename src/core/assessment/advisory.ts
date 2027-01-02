@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { digest } from "../decisions/ranges";
 import { holdsKey } from "../learning/sourceRules";
 import type { ReviewContext } from "../review/context";
+import { unread } from "../sync/operations";
 import { fail, ok, type Result, type ReviewId } from "../types";
 import { changes, permitted, snapshot, type Snapshot } from "./evidence";
 import { readGuide } from "./experiment";
@@ -196,7 +197,19 @@ export class Advisory implements AdvisoryService {
     return { data, guide, stamp, pin, items };
   }
 
+  /**
+   * A stop is stored before the run is read for the answer. Once it is, the stop is made whatever the reading does, so
+   * a reading that fails answers that it was done, never as the stop's own failure.
+   */
   async handle(id: ReviewId, action: AdvisoryAction): Promise<Result<AdvisoryView>> {
+    const made = { stop: false };
+    const answer = await this.#handle(id, action, made);
+    if (answer.ok || !made.stop || this.#ctx.closed) return answer;
+    this.#ctx.log(`review ${id}: an assessment was stopped, and it couldn't be read afterwards: ${answer.error.message}`);
+    return unread("state");
+  }
+
+  async #handle(id: ReviewId, action: AdvisoryAction, made: { stop: boolean }): Promise<Result<AdvisoryView>> {
     const ctx = this.#ctx;
     try {
       if (!this.#basis(id)) return fail("invalid_action", "Advisory is available on your open reviews only.");
@@ -263,6 +276,7 @@ export class Advisory implements AdvisoryService {
             reason: "Stopped. Requests already sent may count towards usage.",
           });
         });
+        made.stop = true;
         this.#active.get(id)?.abort();
       }
       const saved = this.#record(id);

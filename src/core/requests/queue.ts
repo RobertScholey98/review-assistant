@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { digest } from "../decisions/ranges";
+import type { ClientId } from "../sync/client";
 import type { AgentChoice, ChainN, ReviewId, RoundN } from "../types";
 import type { SendBatch } from "../coordination/orchestrator";
 import type { RequestBook } from "./book";
@@ -33,15 +34,16 @@ export class SendQueue {
     return { chain: address.chain, seq: address.seq, version };
   }
 
-  accept(review: ReviewId, operation: string, addresses: Address[], policy: Policy, action: SendBatch, at: string) {
+  /** Takes a send for planning. One client can have one under an ID in a review, and another client's is its own. */
+  accept(review: ReviewId, client: ClientId, operation: string, addresses: Address[], policy: Policy, action: SendBatch, at: string) {
     const entries = addresses.map((a) => this.version(review, a));
     const id = Number(
       this.db
         .prepare(
-          `INSERT INTO accepted_send(review_id,operation,state,selection_json,policy_json,plan,created_at)
-      VALUES(?,?,'queued',?,?,?,?)`,
+          `INSERT INTO accepted_send(review_id,client,operation,state,selection_json,policy_json,plan,created_at)
+      VALUES(?,?,?,'queued',?,?,?,?)`,
         )
-        .run(review, operation, JSON.stringify(entries), JSON.stringify(policy), JSON.stringify(action), at).lastInsertRowid,
+        .run(review, client, operation, JSON.stringify(entries), JSON.stringify(policy), JSON.stringify(action), at).lastInsertRowid,
     );
     const select = this.db.prepare("INSERT INTO selected_entry VALUES (?,?,?,?)");
     for (const e of entries) select.run(review, e.chain, e.seq, id);

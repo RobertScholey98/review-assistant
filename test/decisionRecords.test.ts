@@ -113,13 +113,24 @@ function asBeforeUpgrade(ctx: Ctx): void {
 }
 const UNREAD = { token: null, item_revision: null, content_hash: null, base_sha: null, merge_base: null, tip_sha: null };
 
-/** A review from an imported guide that says the item is approved, which leaves a verdict and no decision. */
-const imported = async (ctx: Ctx): Promise<ReviewId> =>
-  (await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
+/**
+ * A review from an imported guide that says the item is approved, as an import left it before it stored a decision: a
+ * verdict and no decision. `test/importedApprovals.test.ts` has what an import stores now.
+ */
+async function imported(ctx: Ctx): Promise<ReviewId> {
+  const id = (await good(agent<ImportResult>(ctx, "POST", "/v1/agent/import", {
     path: ctx.repo.root, title: "Feature Review Guide", base: "main", tip: "feature", describedAt: ctx.repo.sha("feature"),
     files: { "review.json": manifest("guide", [{ n: 1, title: "Core", blurb: "" }], [ITEM, "rename-helper"]), [`items/${ITEM}/item.json`]: itemJson(CONSTANTS), "items/rename-helper/item.json": itemJson(RENAME) },
     verdicts: [{ item: ITEM, state: "approved", note: "" }],
   }))).review.id;
+  const db = new DatabaseSync(dbFile(ctx.home));
+  try {
+    db.prepare("DELETE FROM review_decision WHERE review_id = ?").run(id);
+  } finally {
+    db.close();
+  }
+  return id;
+}
 
 /** The approval the `A` key sends, which goes on to the next item and can be undone at once. */
 const approveAndGoOn = async (ctx: Ctx, id: ReviewId, origin?: Origin) => (await press(ctx, id, { kind: "approve", item: ITEM, advance: true }, origin)).shown.justApproved!;
@@ -384,6 +395,51 @@ describe("a decision that came over the window's own routes", () => {
   });
 });
 
+describe("approving an item that is approved already", () => {
+  it("keeps the check of the writer's questions that the first approval confirmed, so the item still reads approved", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx, { [ITEM]: { ...SHOWN, open: ["Is twenty the right limit?"] }, "rename-helper": RENAME });
+    const listed = async () => (await view(ctx, id)).items.find((row) => row.id === ITEM)!;
+    const asked = await listed();
+    const check = asked.reviewCheck!.token;
+    expect(check).toMatch(/^[a-f0-9]{64}$/);
+    // The user reads the question and approves. The item then has nothing left to check.
+    await good(ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: ITEM, expected: asked.decisionToken, confirmed: check }));
+    const approved = await listed();
+    expect([approved.approval.state, approved.reviewCheck]).toEqual(["approved", undefined]);
+
+    // The same item approved again, as a second window or a key pressed twice sends it: with nothing to confirm, since
+    // nothing is asked.
+    await good(ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: ITEM, expected: approved.decisionToken }));
+    const again = await listed();
+    expect([again.approval.state, again.reviewCheck]).toEqual(["approved", undefined]);
+    const stored = decisions(ctx, id).filter((row) => row.scope === "item");
+    expect(stored.map((row) => [row.record.approved, row.record.confirmed])).toEqual([[true, check], [true, check]]);
+  });
+
+  it("keeps no check for an approval that had none, and none from an approval that was withdrawn since", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx, { [ITEM]: { ...SHOWN, open: ["Is twenty the right limit?"] }, "rename-helper": RENAME });
+    const listed = async () => (await view(ctx, id)).items.find((row) => row.id === ITEM)!;
+    const confirmed = () => decisions(ctx, id).filter((row) => row.scope === "item").map((row) => [row.subject, row.record.approved, row.record.confirmed ?? null]);
+    // An item with no question is approved twice, and neither approval says anything was checked.
+    await act(ctx, id, { kind: "approve", item: "rename-helper" as ItemId });
+    await act(ctx, id, { kind: "approve", item: "rename-helper" as ItemId });
+    expect(confirmed()).toEqual([["rename-helper", true, null], ["rename-helper", true, null]]);
+
+    // The item with the question is approved and reopened. Its question is asked again, and an approval that does not
+    // confirm it is refused, whatever the withdrawn approval had confirmed.
+    const asked = await listed();
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    await act(ctx, id, { kind: "unapprove", item: ITEM });
+    const reopened = await listed();
+    expect(reopened.reviewCheck?.token).toMatch(/^[a-f0-9]{64}$/);
+    const refusal = await ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: ITEM, expected: reopened.decisionToken });
+    expect(refusal).toMatchObject({ status: 409, result: { ok: false, error: { code: "stale", reason: "check_needed" } } });
+    expect(confirmed().slice(2)).toEqual([[ITEM, true, asked.reviewCheck!.token], [ITEM, false, null]]);
+  });
+});
+
 describe("reopening an approval that has no decision", () => {
   it("stores one for an approval that came with an imported guide, bound to what is on screen, and the item can be approved again", async () => {
     const ctx = await setup();
@@ -502,6 +558,31 @@ describe("the quick undo of an approval", () => {
     expect(file!.record).toMatchObject({ via: "block", value: [1] });
     expect(made(file!)).toEqual({ client: TABLET, operation: "undo-1", token: fingerprint, item_revision: null, content_hash: fingerprint, ...commits(ctx), restores: mark!.seq });
     expect((await view(ctx, id)).files.find((f) => f.path === PATH)?.coverage).toMatchObject({ selection: [1], approved: false });
+  });
+
+  it("adds to a file's mark kept from before decisions were stored, and puts that mark back, with nothing said of what was read for it", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx);
+    const fingerprint = await fingerprintOf(ctx, id);
+    // The app kept a file's mark with its other marks then. The user had checked the new `d`.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.prepare("INSERT INTO ui_pref(key, value_json) VALUES (?, ?)").run(`workspace:${id}:file:${PATH}`, JSON.stringify({ kind: "file", path: PATH, fingerprint, value: [1] }));
+    } finally {
+      db.close();
+    }
+    const coverage = async () => (await view(ctx, id)).files.find((f) => f.path === PATH)?.coverage;
+    expect(await coverage()).toMatchObject({ selection: [1], approved: false });
+
+    const approved = await approveAndGoOn(ctx, id, from(PHONE, "approve-1"));
+    expect(decisions(ctx, id).map((d) => [d.scope, d.record.value])).toEqual([["item", undefined], ["file", "all"]]);
+    expect(await coverage()).toMatchObject({ selection: "all", approved: true });
+
+    await undo(ctx, id, approved, from(TABLET, "undo-1"));
+    const file = decisions(ctx, id).at(-1)!;
+    expect(file.record).toMatchObject({ via: "block", value: [1], fingerprint });
+    expect(made(file)).toEqual({ ...UNREAD, client: TABLET, operation: "undo-1", restores: null });
+    expect(await coverage()).toMatchObject({ selection: [1], approved: false });
   });
 });
 
@@ -859,7 +940,7 @@ describe("an approval and a later revision of its item", () => {
     const ctx = await setup();
     const id = await imported(ctx);
     commitFile(ctx, FILE_CHANGED);
-    // As a verdict from before decisions were stored, which names no code and so never reads as changed.
+    // As a verdict that an earlier build stored while git could not be read, which names no code. It is held to the code its words described.
     const db = new DatabaseSync(dbFile(ctx.home));
     try {
       db.exec("UPDATE verdict SET rev = NULL");
@@ -873,7 +954,7 @@ describe("an approval and a later revision of its item", () => {
       return { state: approval.state, freshness, check };
     };
     const before = await asked();
-    expect(before).toEqual({ state: "stale", freshness: "behind", check: { tip: ctx.repo.sha("feature"), questions: [], outdated: true, changed: false, files: CONSTANTS.files } });
+    expect(before).toEqual({ state: "stale", freshness: "behind", check: { tip: ctx.repo.sha("feature"), questions: [], outdated: true, changed: true, files: CONSTANTS.files } });
 
     const approved = await approveAndGoOn(ctx, id);
     expect(await asked()).toEqual({ state: "approved", freshness: "behind", check: {} });

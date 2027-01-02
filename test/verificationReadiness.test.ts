@@ -18,7 +18,7 @@ const run = (over: Partial<TestRun> = {}): TestRun => ({
   id: "run", plan: "test", steps: [], revision: { folder: "/repo", branch: "main", head: HEAD, inputs: "clean", uncommitted: 0 },
   outcome: "passed", exitCode: 0, detail: null, changedDuringRun: false, startedAt: "", finishedAt: "", log: "", ...over,
 });
-const standing = (over: Partial<TestStanding> = {}): TestStanding => ({ plan: "test", offered: true, required: true, requiredBy: "project", failure: null, run: run(), stale: [], ...over });
+const standing = (over: Partial<TestStanding> = {}): TestStanding => ({ plan: "test", offered: true, required: true, requiredBy: "project", failure: null, run: run(), stale: [], last: "run", ...over });
 const optional = (over: Partial<TestStanding> = {}): TestStanding => standing({ plan: "test:unit", required: false, requiredBy: null, run: null, ...over });
 const chosen = (over: Partial<TestStanding> = {}): TestStanding => standing({ plan: "test:e2e", requiredBy: "reviewer", ...over });
 const broke = { run: "old", outcome: "failed", detail: "exit 1", head: "c".repeat(40), finishedAt: "" } as const;

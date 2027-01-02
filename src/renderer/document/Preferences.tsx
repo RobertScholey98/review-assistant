@@ -13,6 +13,7 @@ import { Prose } from "../page";
 import { composerField, composerSurface } from "../feedback/Composer";
 import { useAdvice } from "./advice";
 import { useUnsaved } from "../closing";
+import { pickedAt, type Picked } from "../workspace/stored";
 
 type Preferences = { settings: AppSettings; save: (patch: Partial<AppSettings>) => Promise<boolean> };
 export const ReadingPreferences = createContext<Preferences | null>(null);
@@ -29,21 +30,23 @@ function SavedText({ text }: { text: string }) {
 }
 
 export function Remembered({ entries, update }: { entries: readonly Insight[]; update: (entries: Insight[]) => void }) {
-  const [editing, edit] = useState<Insight>();
+  const [editing, edit] = useState<Picked<Insight>>();
   const [words, write] = useState("");
-  // The field shows only while its entry is still in the list.
-  useUnsaved(editing !== undefined && entries.includes(editing) && words !== editing.text);
+  // The field shows only while its entry is still in the list. A save of any entry brings the list back from the host
+  // as new objects, so the entry is found by what it says.
+  const at = editing ? pickedAt(entries, editing) : -1;
+  useUnsaved(at !== -1 && words !== entries[at]!.text);
   return <div className="mt-3 grid gap-3">
     {entries.length === 0 && <p className="text-sm text-fg-muted">Select text in a review to give feedback.</p>}
-    {entries.toReversed().map((entry, i) => <div key={i} className="grid gap-1 border-t border-border pt-3">
+    {entries.map((entry, n) => <div key={entries.length - 1 - n} className="grid gap-1 border-t border-border pt-3">
       <span className="text-xs text-fg-muted wrap-anywhere">{entry.scope === "project" ? "Project knowledge" : "Writing preference"} · {entry.source}</span>
-      {editing === entry ? <><Textarea autoFocus maxLength={600} aria-label="Correction" value={words} onChange={e => write(e.target.value)} />
-        <div><Button size="xs" disabled={!words.trim()} onClick={() => {update(entries.map(x => x === entry ? {...entry, at: Date.now(), text: words.trim()} : x)); edit(undefined);}}>Save</Button>
+      {n === at ? <><Textarea autoFocus maxLength={600} aria-label="Correction" value={words} onChange={e => write(e.target.value)} />
+        <div><Button size="xs" disabled={!words.trim()} onClick={() => {update(entries.map((x, m) => m === n ? {...entry, at: Date.now(), text: words.trim()} : x)); edit(undefined);}}>Save</Button>
         <Button size="xs" variant="ghost" onClick={() => edit(undefined)}>Cancel</Button></div></>
         : <><p className="text-sm wrap-anywhere"><SavedText text={entry.text} /></p><div>
-        <Button size="xs" variant="ghost" onClick={() => {edit(entry); write(entry.text);}}>Edit</Button>
-        <Button size="xs" variant="ghost" onClick={() => update(entries.filter(x => x !== entry))}>Forget</Button></div></>}
-    </div>)}
+        <Button size="xs" variant="ghost" onClick={() => {edit({ value: entry, at: n }); write(entry.text);}}>Edit</Button>
+        <Button size="xs" variant="ghost" onClick={() => update(entries.filter((_x, m) => m !== n))}>Forget</Button></div></>}
+    </div>).toReversed()}
   </div>;
 }
 

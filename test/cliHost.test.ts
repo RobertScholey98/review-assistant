@@ -452,7 +452,7 @@ describe("a host of another build", () => {
 });
 
 /** The commands `review --help` lists, in its order. `npm run lint:skill` reads the same lines. */
-const LISTED = ["handoff", "new", "list", "context", "pull", "validate", "commit", "remove", "reply", "import", "host"];
+const LISTED = ["handoff", "new", "list", "context", "pull", "validate", "commit", "remove", "reply", "import", "host", "device"];
 
 // `npm run lint:skill` runs `review --help` against the user's real home, so help must answer before anything reads
 // the home, asks a server or starts a host.

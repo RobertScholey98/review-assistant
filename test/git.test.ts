@@ -91,6 +91,35 @@ describe("Git", () => {
     expect(await git.diff(repo.root, from, to, "src/new-name.ts", "src/old-name.ts")).toBeNull();
   });
 
+  it("draws a file's patch the same way whatever the user's Git settings say, one file at a time and in a batch", async () => {
+    const own = makeRepo();
+    const before = "A\nB\nB\nC\n\nD\nE\n";
+    own.write("order.txt", before);
+    own.write("other.txt", before);
+    own.commit("before");
+    own.write("order.txt", "B\nB\nA\nC\n\nD\nF\n");
+    own.write("other.txt", "B\nB\nA\nC\n\nD\nF\n");
+    own.commit("after");
+    const [from, to] = [own.sha("main~1"), own.sha("main")];
+    const drawn = async () => {
+      // A new reader each time, so nothing is kept from the settings before.
+      const reader = new Git();
+      const files = await reader.changes(own.root, from, to);
+      const batch = await reader.diffBatch(own.root, from, to, files, await reader.blobs(own.root, from), await reader.blobs(own.root, to));
+      return [files, await reader.diff(own.root, from, to, "order.txt", null), await reader.diff(own.root, from, to, "order.txt", null, true), batch];
+    };
+    const plain = await drawn();
+    for (const [name, value] of [["diff.algorithm", "patience"], ["diff.algorithm", "minimal"], ["diff.indentHeuristic", "false"], ["diff.suppressBlankEmpty", "true"], ["diff.interHunkContext", "9"], ["diff.context", "1"]] as const) {
+      run(own.root, "config", name, value);
+      expect(await drawn(), `${name}=${value}`).toEqual(plain);
+      run(own.root, "config", "--unset", name);
+    }
+    // A driver named in the repository's attributes can choose an algorithm of its own.
+    own.write(".git/info/attributes", "*.txt diff=words\n");
+    run(own.root, "config", "diff.words.algorithm", "patience");
+    expect(await drawn(), "diff.words.algorithm=patience").toEqual(plain);
+  });
+
   it("matches batched file evidence to exact paths and object ids, never to output order", async () => {
     const repo = makeReviewedRepo();
     const from = repo.sha("main");

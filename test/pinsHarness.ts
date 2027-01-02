@@ -2,9 +2,10 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dbFile } from "../src/server/appData";
+import type { ChangeHistory } from "../src/core/history/types";
 import type { CommitResult, NewReviewResult, ReviewId } from "../src/core/types";
-import { git, tempDir } from "./helpers";
-import { type Ctx, CONSTANTS, PR, RENAME, act, agent, good, itemJson, manifest, rows } from "./httpHarness";
+import { commitFiles, git, tempDir, type TestRepo } from "./helpers";
+import { type Ctx, CONSTANTS, PR, RENAME, act, agent, good, itemJson, itemView, manifest, refresh, restarted, rows, ui } from "./httpHarness";
 
 /** The state stored for each commit a review needs kept. */
 export const stored = (ctx: Ctx, id: ReviewId): Record<string, string> =>
@@ -41,6 +42,33 @@ export async function published(ctx: Ctx, path = ctx.repo.root, tip = "feature")
     }),
   );
   return id;
+}
+
+/** The file of the approved item that `rewrite` changes. */
+export const APP = "src/app.ts";
+
+/**
+ * Moves `main` on, rebases the reviewed branch onto it in `checkout`, changes a file the approved item names, and
+ * collects garbage with nothing left in a reflog. The branch's old tip is then on no branch.
+ */
+export function rewrite(repo: TestRepo, checkout: string, beforeCollecting: () => void = () => {}): void {
+  commitFiles(repo, "main", repo.sha("main"), { "docs/more.md": "# More\n" });
+  git(checkout, "rebase", "-q", "main");
+  repo.write(APP, "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n", checkout);
+  repo.commit("b is 21 now", checkout);
+  beforeCollecting();
+  git(repo.root, "reflog", "expire", "--expire=now", "--all");
+  git(repo.root, "gc", "-q", "--prune=now");
+}
+
+/** What a newly opened service shows of the approval, since `Git` keeps answers by commit. */
+export async function reread(ctx: Ctx, id: ReviewId, approvedTip: string) {
+  const again = await restarted(ctx);
+  await again.server.service.idle();
+  await refresh(again, id);
+  const item = await itemView(again, id, "app-constants");
+  const history = await ui<ChangeHistory>(again, "POST", `/v1/ui/reviews/${id}/history`, { path: APP, since: approvedTip });
+  return { again, item, history: history.result };
 }
 
 export const approve = (ctx: Ctx, id: ReviewId) => act(ctx, id, { kind: "approve", item: "app-constants" as never });

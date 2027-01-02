@@ -166,14 +166,20 @@ export type FailureCode =
  * `read_again` is the one reason that says nothing moved. The token is the kind revdoc gave before decision tokens had
  * parts, and it is that old token for the item exactly as it stands now. It came from a page that was loaded before
  * revdoc was updated, and the item has to be read again in the updated one.
+ *
+ * Two reasons are not about a decision. `round_sent` refuses a Sync or a Tighten, and `tests_run` a run of a test
+ * command, that names the last round or run its user saw when more than one has come after it. Exactly one after it is
+ * what the request asks for, and is answered as made.
  */
-export type StaleReason = "item_rewritten" | "code_changed" | "decided_elsewhere" | "check_needed" | "read_again";
+export type StaleReason = "item_rewritten" | "code_changed" | "decided_elsewhere" | "check_needed" | "read_again" | "round_sent" | "tests_run";
 
 /**
  * A refused decision, with where things stand now, so a client can show what changed and ask again.
  * `revision` is the item's current revision, or null when the decision is not about one item.
  * `token` is what `expected` would have to be now, or null when nothing can be decided at all, such as a file that left
  * the comparison. `check` is what `confirmed` would have to be now, where the item has something to check.
+ * `round` comes with `round_sent` and `run` with `tests_run`: the last round of that kind, or the last run of that
+ * command, as the host has it now, which is what `previous` would have to be.
  */
 export type Stale = {
   readonly code: "stale";
@@ -182,6 +188,8 @@ export type Stale = {
   readonly revision: number | null;
   readonly token: string | null;
   readonly check?: string;
+  readonly round?: RoundN;
+  readonly run?: string;
 };
 
 export type Failure =
@@ -666,6 +674,11 @@ export type FileDiff = {
   /** Committed tree entries for a non-text comparison. A missing side is an addition or deletion. */
   readonly objects?: { readonly before: FileObject | null; readonly after: FileObject | null };
   readonly metadata?: readonly string[];
+  /**
+   * The file's text at the tip, when the whole file was asked for and its change has no line to show: it was only
+   * renamed, or only its mode changed. Absent for a file that is no text, and for one larger than 1 MB.
+   */
+  readonly whole?: string;
   /** An unchanged source from this revision. There is no approval or editing authority. `fingerprint` names its content, and no decision is made with it. */
   readonly plain?: { text: string; revision: string; fingerprint: string };
   readonly annotations?: readonly ChangeAnnotation[];
@@ -744,6 +757,11 @@ export type OpenThreadPhase = Exclude<ThreadPhaseKind, "merged" | "closed">;
 export type BranchWork = {
   readonly branch: string;
   readonly state: "empty" | "ahead" | "merged" | "missing";
+  /**
+   * The commit the branch is at, or null for a branch git no longer has. It names what the branch holds, which `ahead`
+   * does not: a branch that is amended or rebased is as far ahead as before, at another commit.
+   */
+  readonly head: string | null;
   /** Commits on the branch that the tip lacks. */
   readonly ahead: number;
   /** What those commits change, against the tip. */

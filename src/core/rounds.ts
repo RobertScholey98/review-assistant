@@ -130,6 +130,15 @@ export type RoundsHost = {
 
 type RoundAction = Extract<UserAction, { readonly kind: "send_round" | "retry_round" | "send_sync" | "send_tighten" }>;
 
+/**
+ * How a Sync or a Tighten stands against `previous`, the last round of its kind its user saw.
+ * - `next`: that is still the last, so this asks for a new round.
+ * - `made`: exactly one round of the kind came after it, which is what this asks for.
+ * - `moved`: more than one came after it. `last` is the newest.
+ * - `unknown`: the review has no round of the kind with that number.
+ */
+export type ChoreSince = { readonly kind: "next" | "made" | "unknown" } | { readonly kind: "moved"; readonly last: RoundN };
+
 /** What `roundStatus` reads of a round's row, with how many of a changes round's requests no reply follows. */
 const factsOf = (round: RoundRow, chains: readonly ChainFacts[]): RoundFacts =>
   round.kind === "changes" ? { kind: "changes", delivery: round.delivery, unanswered: unanswered(chains, round.n) } : { kind: round.kind, delivery: round.delivery, overAt: round.overAt };
@@ -210,6 +219,20 @@ export class Rounds {
     if (latest === undefined || (latest.delivery.state === "sent" && !choreOwed(latest, all))) return null;
     const status = roundStatus(factsOf(latest, []), latest.author === null ? null : this.#watch.reading(keyOf(review.id, latest.author)), review.settledAt !== null);
     return status.kind === "answered" ? null : { n: latest.n, status };
+  }
+
+  /** The number of the review's last round of a kind, over or not, or null when it has had none. */
+  last(review: ReviewId, kind: Exclude<RoundKind, "changes">): RoundN | null {
+    return this.#store.rounds(review).findLast((round) => round.kind === kind)?.n ?? null;
+  }
+
+  /** How a Sync or a Tighten that names `previous` stands. It reads the rounds and writes nothing. */
+  since(review: ReviewId, kind: Exclude<RoundKind, "changes">, previous: RoundN | null): ChoreSince {
+    const ofKind = this.#store.rounds(review).filter((round) => round.kind === kind);
+    if (previous !== null && !ofKind.some((round) => round.n === previous)) return { kind: "unknown" };
+    const after = ofKind.filter((round) => previous === null || round.n > previous);
+    if (after.length === 0) return { kind: "next" };
+    return after.length === 1 ? { kind: "made" } : { kind: "moved", last: after.at(-1)!.n };
   }
 
   /**
@@ -487,9 +510,17 @@ export class Rounds {
     return this.#delivery.act(review, project, action);
   }
 
-  /** Stores the commit the open round's requests were written against. `Reviews` calls it after each new request. */
+  /**
+   * Stores the commit the open round's requests were written against. `Reviews` calls it after each new request, which
+   * is stored by then. So a failure here is never the request's: it goes to the log and the request is answered as
+   * made. A request left without its commit gets one at the next call, or from the branch's reflog when it is sent.
+   */
   async noteRequests(review: ReviewSummary, project: ProjectRow): Promise<void> {
-    await this.#delivery.noteRequests(review, project);
+    try {
+      await this.#delivery.noteRequests(review, project);
+    } catch (e) {
+      this.#host.log(`review ${review.id}: the commit a new request was written against could not be noted: ${reason(e)}`);
+    }
   }
 
   /** Makes a thread the review's author and the round's, inside the caller's transaction. A round's next group may go to another thread. */

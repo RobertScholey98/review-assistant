@@ -43,6 +43,24 @@ export type ChatAction = { item: ItemId | null } & (
   | { kind: "comment"; expected:string; revision:number; turn: number; target: ItemId; text: string }
 );
 
+/** A value with its objects' keys in order and no field that is undefined, so two that say the same read the same. */
+const inOrder = (value: unknown): unknown =>
+  Array.isArray(value) ? value.map(inOrder)
+  : typeof value === "object" && value !== null
+    ? Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, field]) => [name, inOrder(field)]))
+    : value;
+
+/** Whether two values hold the same content, whatever order their fields are in. */
+export const sameContent = (a: unknown, b: unknown): boolean => JSON.stringify(inOrder(a)) === JSON.stringify(inOrder(b));
+
+/**
+ * Whether a send is the message that was stored under its key: the same parts in the same order, the same files and
+ * the same model. A key stands for one message, as an operation ID stands for one request.
+ */
+export function sameMessage(stored: ChatMessage, sent: Extract<ChatAction, { kind: "send" }>): boolean {
+  return sameContent([stored.parts, stored.model ?? null, (stored.files ?? []).map((file) => file.id)], [sent.parts, sent.model ?? null, sent.files ?? []]);
+}
+
 export function chatWords(parts: ChatPart[]): string {
   return parts.map(p => "text" in p ? p.text : [
     "", "Quoted from " + (p.file ?? p.source) + (p.line ? ":" + p.line : "") + (p.tip ? " at " + p.tip : ""),

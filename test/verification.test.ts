@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readiness, VERIFICATION_SCHEMA, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
+import { numberRuns, readiness, VERIFICATION_SCHEMA, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
 import { Group } from "../src/core/verification/group";
 import { RunHistory } from "../src/core/verification/history";
 import { previewTarget } from "../src/core/verification/projects";
@@ -39,6 +39,7 @@ function database(path = ":memory:"): DatabaseSync {
   const made = new DatabaseSync(path);
   made.exec("PRAGMA foreign_keys = ON; CREATE TABLE IF NOT EXISTS review(id TEXT PRIMARY KEY)");
   made.exec(VERIFICATION_SCHEMA);
+  numberRuns(made);
   for (const id of [ID, OTHER]) made.prepare("INSERT OR IGNORE INTO review(id) VALUES (?)").run(id);
   return made;
 }
@@ -621,6 +622,8 @@ ${SERVER}`);
     if (action.kind !== "start_service") throw new Error();
     await accepted(v, action);
     const first = await serviceIn(v, "ready");
+    if (first.state.kind !== "ready") throw new Error();
+    const { origin } = first.state;
     const pid = await pidIn("server.pid");
     const restart = { kind: "restart_service", run: first.run, plan: "dev", token: action.token } as const;
 
@@ -633,7 +636,10 @@ ${SERVER}`);
     expect(both.map((r) => r.ok).sort()).toEqual([false, true]);
     const second = await serviceIn(v, "ready");
     expect(second.run).not.toBe(first.run);
-    expect(running(pid)).toBe(false);
+    // The first application is gone. By now Windows may have given its pid to another program, so its address is asked
+    // too, where at most the second answers.
+    if (posix) expect(running(pid)).toBe(false);
+    expect(await fetch(origin + ROUTE).then((res) => res.text(), () => "nothing")).not.toBe("telematics");
     expect(second).toMatchObject({ stale: [], revision: { uncommitted: 1 } });
     if (second.state.kind === "ready") expect(await (await fetch(second.state.printed!)).text()).toBe("second");
     expect(await refusal(v, { kind: "stop_service", run: first.run })).toMatch(/no longer running/);
@@ -1044,8 +1050,32 @@ run();`);
       repo.write("changed.txt", "");
       return ended;
     });
-    expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token })).toMatch(/changed since it was shown/);
+    // The one refusal that can't be known before the stop, and it says what became of the application.
+    expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token })).toMatch(/changed since it was shown.* The application was stopped and not started again\.$/);
     expect((await v.view(target())).service).toMatchObject({ run, state: { kind: "stopped" } });
+    // Its place was given back, so it starts again once the user has looked at the code as it is.
+    await start(v);
+    expect((await ready(v)).run).not.toBe(run);
+  });
+
+  it("leaves the application running when a restart is refused for the checkout it would start in", async () => {
+    const v = service();
+    await start(v);
+    const { run } = await ready(v);
+    const pid = await pidIn("server.pid");
+    // The review's branch is checked out in a second folder too, and another review's application runs from there.
+    const clone = join(tempDir("review-clone-"), "clone");
+    git(repo.root, "clone", "-q", repo.root, clone);
+    const there = (id: ReviewId) => target({ id, folder: clone });
+    await accepted(v, await consent(v, "start_service", "dev", there(OTHER)), there(OTHER));
+    const theirs = await serviceIn(v, "ready", there(OTHER));
+
+    // The restart names the second folder, where the place is taken. Nothing of that depends on stopping the first.
+    const token = (await v.view(there(ID))).plans.find((p) => p.id === "dev")!.token!;
+    expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token }, there(ID))).toMatch(/already running from this checkout/);
+    expect(running(pid)).toBe(true);
+    expect((await v.view(target())).service).toMatchObject({ run, state: { kind: "ready" } });
+    expect((await v.view(there(OTHER))).service).toMatchObject({ run: theirs.run, state: { kind: "ready" } });
   });
 });
 

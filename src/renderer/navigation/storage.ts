@@ -42,14 +42,29 @@ export class ReviewMemory {
   /** Each write on its way, with the fields it carries. */
   readonly #inFlight = new Map<Promise<void>, Fields>();
   #lastEdit = 0;
+  /** The highest stamp the host is known to hold for the review. */
+  #held = 0;
   #closed = false;
   #cleanups: (() => void)[] = [];
 
+  /** `fields` is what the host answered. `_writtenAt` in it is no field of the review: see `follow`. */
   constructor(api: Partial<NavigationApi>, id: ReviewId, fields: Fields, failed: () => void) {
+    const { _writtenAt: _held, ...saved } = fields;
     this.#api = api;
     this.id = id;
-    this.fields = { ...fields };
+    this.fields = saved;
     this.#failed = failed;
+    this.follow(fields);
+  }
+
+  /**
+   * Takes the highest stamp the host holds for the review, which it answers as `_writtenAt` beside the fields. Every
+   * edit from now on is stamped above it, so this page's saves are the newer ones whatever its clock says: the page
+   * before it may have saved while the clock was ahead of where it is now.
+   */
+  follow(answered: Fields) {
+    const held = answered._writtenAt;
+    if (typeof held === "number" && Number.isFinite(held) && held > this.#held) this.#held = held;
   }
 
   onClose(cleanup: () => void) {
@@ -64,7 +79,9 @@ export class ReviewMemory {
 
   patch(fields: Fields) {
     if (this.#closed) return;
-    const stamp = Math.max(this.#lastEdit + 0.001, performance.timeOrigin + performance.now());
+    // Every edit gets a stamp above the last, and a save carries the stamp of its newest edit. So two saves that differ
+    // never share a stamp, which the host relies on: it takes a field only from a stamp above the one it holds.
+    const stamp = Math.max(Math.max(this.#lastEdit, this.#held) + 0.001, performance.timeOrigin + performance.now());
     for (const [name, value] of Object.entries(fields)) {
       if (this.fields[name] === value) continue;
       this.fields[name] = value;
@@ -77,7 +94,8 @@ export class ReviewMemory {
   }
 
   // The last keepalive must start synchronously on pagehide, even when another save hasn't answered.
-  // The service compares _writtenAt per field. A retry of an old value keeps its original stamp.
+  // The service compares _writtenAt per field. A retry of an old value keeps its original stamp, so it changes nothing
+  // where the host has it already or has a newer one.
   flush(final = false) {
     clearTimeout(this.#timer);
     this.#timer = undefined;

@@ -44,6 +44,14 @@ function page() {
       write.answer(result ?? ok(write.mark));
       await turn();
     },
+    /** Answers every write that waits, and each one the answers bring, with the same result. */
+    wroteAll: async (result: Result<WorkspaceMark>) => {
+      await turn();
+      while (written < writes.length) {
+        writes[written++]!.answer(result);
+        await turn();
+      }
+    },
     shown: () => [...marks.state().marks.values()],
   };
 }
@@ -343,10 +351,12 @@ it("lays the review's file coverage over the marks, and keeps it over what a lat
 it("remembers a reminder's removal that had no answer until a write of that item has one, also after the review is left", async () => {
   const reminder = { reason: "later", text: "Ask about the timeout." } as const;
   const removal: WorkspaceMark = { kind: "park", item: pencil, value: true, previous: reminder };
-  const { marks, wrote } = await opened([{ ...park(true), reminder } as WorkspaceMark]);
+  const { marks, wrote, wroteAll } = await opened([{ ...park(true), reminder } as WorkspaceMark]);
   const send = async (mark: WorkspaceMark, result?: Result<WorkspaceMark>) => {
     void marks.save(mark);
-    await wrote(result);
+    // A refused save goes on to name each of the page's own unanswered saves, and the server refuses those too.
+    if (result === refused) await wroteAll(result);
+    else await wrote(result);
     return removalUnsettled(review, pencil);
   };
   // None of these had a reminder to take away, whatever became of them.
@@ -404,4 +414,122 @@ it("settles a reminder's removal with a mark the server saved and could not read
   void marks.save(removal);
   await wrote(applied);
   expect(removalUnsettled(review, pencil)).toBe(false);
+});
+
+/** A note as a form saves it: the words, and the words it opened with. */
+const worded = (item: ItemId, value: string, previous: string): WorkspaceMark => ({ kind: "note", item, value, previous, previousNotes: [] });
+const elsewhere: Result<never> = { ok: false, error: { code: "invalid_action", message: "Your notes changed in another window." } };
+
+it("names its own unanswered save as what was read when a later save is refused as it stands, and raises no notice", async () => {
+  const item = "eraser" as ItemId;
+  const { marks, notify, writes, wrote, shown } = await opened();
+  void marks.save(worded(item, "One.", ""));
+  await wrote(NO_ANSWER);
+  notify.mockClear();
+  expect(marks.ownSave("note", item)).toBe(false);
+
+  const saved = marks.save(worded(item, "One, two.", ""));
+  await wrote(elsewhere);
+  await wrote();
+  expect(await saved).toBe(true);
+  expect(writes.map(({ mark }) => mark)).toEqual([
+    worded(item, "One.", ""), worded(item, "One, two.", ""),
+    { kind: "note", item, value: "One, two.", previous: "One.", previousNotes: [] },
+  ]);
+  expect(notify).not.toHaveBeenCalled();
+  expect(shown()).toEqual([{ kind: "note", item, value: "One, two.", previous: "One.", previousNotes: [] }]);
+});
+
+it("names each of its unanswered saves in turn, the newest first, and says what the server says when none is what is stored", async () => {
+  const item = "ruler" as ItemId;
+  const { marks, notify, writes, wrote, wroteAll } = await opened();
+  for (const words of ["One.", "Two."]) {
+    void marks.save(worded(item, words, ""));
+    await wrote(NO_ANSWER);
+  }
+  notify.mockClear();
+  const saved = marks.save(worded(item, "Three.", ""));
+  await wroteAll(elsewhere);
+  expect(await saved).toBe(false);
+  expect(writes.slice(2).map(({ mark }) => (mark as { previous?: string }).previous)).toEqual(["", "Two.", "One."]);
+  expect(notify).toHaveBeenCalledExactlyOnceWith({ review, title: "Couldn't save your review progress", detail: "Your notes changed in another window." });
+});
+
+it("sends a refused save once when no save of its own went unanswered, and when it says nothing of what was read", async () => {
+  const item = "stapler" as ItemId;
+  const { marks, writes, wrote } = await opened();
+  const first = marks.save(worded(item, "One.", ""));
+  await wrote(elsewhere);
+  expect(await first).toBe(false);
+  expect(writes).toHaveLength(1);
+
+  void marks.save(worded(item, "One.", ""));
+  await wrote(NO_ANSWER);
+  // A save that names no `previous` is compared with nothing, so a refusal of it is about something else.
+  const bare = marks.save(note("Two.", item));
+  await wrote(elsewhere);
+  expect(await bare).toBe(false);
+  expect(writes).toHaveLength(3);
+});
+
+it("names its own save for a refusal of the save as it stands only, and not when the item has gone or nothing answered", async () => {
+  const item = "compass" as ItemId;
+  const { marks, writes, wrote } = await opened();
+  void marks.save(worded(item, "One.", ""));
+  await wrote(NO_ANSWER);
+  for (const answer of [{ ok: false, error: { code: "not_found", message: "This item is no longer in the review." } } as Result<never>, gone, NO_ANSWER]) {
+    const saved = marks.save(worded(item, "Two.", ""));
+    await wrote(answer);
+    expect(await saved).toBe(false);
+  }
+  expect(writes).toHaveLength(4);
+});
+
+it("forgets its unanswered saves once a save of the same mark is answered as made", async () => {
+  const item = "protractor" as ItemId;
+  const { marks, writes, wrote } = await opened();
+  void marks.save(worded(item, "One.", ""));
+  await wrote(NO_ANSWER);
+  void marks.save(worded(item, "One.", ""));
+  await wrote();
+  const later = marks.save(worded(item, "Two.", ""));
+  await wrote(elsewhere);
+  expect(await later).toBe(false);
+  expect(writes).toHaveLength(3);
+});
+
+it("names no more than four of its unanswered saves, the newest ones", async () => {
+  const item = "sharpener" as ItemId;
+  const { marks, writes, wrote, wroteAll } = await opened();
+  for (const words of ["One.", "Two.", "Three.", "Four.", "Five.", "Six."]) {
+    void marks.save(worded(item, words, ""));
+    await wrote(NO_ANSWER);
+  }
+  void marks.save(worded(item, "Seven.", ""));
+  await wroteAll(elsewhere);
+  expect(writes.slice(6).map(({ mark }) => (mark as { previous?: string }).previous)).toEqual(["", "Six.", "Five.", "Four.", "Three."]);
+});
+
+it("tells that what it last read as stored is its own unanswered save, for a note and for a park", async () => {
+  const item = "crayon" as ItemId;
+  const reminder = { reason: "later", text: "Ask first." } as const;
+  const { marks, wrote, answer } = await opened([note("Old.", item)]);
+  void marks.save(worded(item, "Mine.", "Old."));
+  await wrote(NO_ANSWER);
+  void marks.save({ kind: "park", item, value: true, reminder, previous: false });
+  await wrote(NO_ANSWER);
+  // Until the marks are read again, what is held is what was read before.
+  expect(marks.ownSave("note", item)).toBe(false);
+  expect(marks.ownSave("park", item)).toBe(false);
+  // The server's event has them read. It holds the fields in another order than the page sent them.
+  marks.reload();
+  await answer([{ kind: "note", item, value: "Mine." }, { item, reminder: { text: "Ask first.", reason: "later" }, value: true, kind: "park" }]);
+  expect(marks.ownSave("note", item)).toBe(true);
+  expect(marks.ownSave("park", item)).toBe(true);
+  expect(marks.ownSave("note", pen)).toBe(false);
+  // Another window writes other words, and they are read.
+  marks.reload();
+  await answer([{ kind: "note", item, value: "Theirs." }, { kind: "park", item, value: true }]);
+  expect(marks.ownSave("note", item)).toBe(false);
+  expect(marks.ownSave("park", item)).toBe(false);
 });

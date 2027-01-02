@@ -311,6 +311,18 @@ describe("an effect that is committed before the answer fails", () => {
     expect(calls.run).toBe(1);
   });
 
+  it("records a handler's own answer that the write was made as a success, though the row was never marked", async () => {
+    const b = bench();
+    // The handler made its write, could not read what it changed, and said so. Nothing marked the row on the way.
+    const { write, calls } = counted({ rebuild: () => ok({ n: 42 }) }, () => fail("applied", "This was done, but what it changed couldn't be read afterwards."));
+    const runner = b.host();
+    expect(await runner.run(write)).toMatchObject({ ok: false, error: { code: "applied" } });
+    expect(rowOf(b, write)).toMatchObject({ state: "done", outcome: { ok: true } });
+    expect(await runner.run(write)).toEqual({ ok: true, data: { n: 42 } });
+    expect(await b.host().run(write)).toEqual({ ok: true, data: { n: 42 } });
+    expect(calls.run).toBe(1);
+  });
+
   it("keeps what the effect's transaction kept, whatever the answer was", async () => {
     for (const answer of [() => fail("unavailable", "This review is still changing."), () => ok({ n: 7 })]) {
       const b = bench();
@@ -334,7 +346,7 @@ describe("an effect that is committed before the answer fails", () => {
     let failing = true;
     const { write, calls } = counted({ kind: "receipt", review }, () => {
       // The service's own receipt makes the second run of the handler change nothing.
-      if (!b.store.operations.receipted(review, "operation-1")) b.store.parts.remember(review, { operation: "operation-1", entries: [] }, {}, b.at());
+      if (!b.store.operations.receipted(review, DESKTOP, "operation-1")) b.store.parts.remember(review, DESKTOP, { operation: "operation-1", entries: [] }, {}, b.at());
       return failing ? fail("unavailable", "This review is still changing. Refresh to see the latest version.") : ok({ n: 1 });
     });
     const runner = b.host();

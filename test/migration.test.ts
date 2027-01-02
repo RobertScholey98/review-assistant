@@ -5,6 +5,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { Reviews } from "../src/core/reviews";
 import { reviewMigrations } from "../src/core/storage/reviewSchema";
 import { Store } from "../src/core/store";
+import { CLIENT_SCHEMA } from "../src/core/sync/clientSchema";
+import { DEVICE_SCHEMA } from "../src/core/devices/schema";
 import { RECORD_SCHEMA } from "../src/core/sync/recordSchema";
 import type { ItemId, ReviewId, ThreadN } from "../src/core/types";
 import { checkReviewHome, dbFile, reviewHome } from "../src/server/appData";
@@ -12,6 +14,7 @@ import { readV1Archive } from "../src/server/v1";
 import { startServer } from "../src/server/index";
 import { FakeRuntime } from "./fakeRuntime";
 import { disposeTemps, makeReviewedRepo, tempDir } from "./helpers";
+import { backToVersion22 } from "./olderData";
 
 afterAll(disposeTemps);
 
@@ -486,7 +489,7 @@ describe("a database from v0.1", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(db.prepare("SELECT name FROM pragma_table_info('thread') ORDER BY cid").all().map((c) => c.name)).toEqual([
       "review_id",
       "n",
@@ -525,6 +528,8 @@ describe("a database from v0.1", () => {
       "coordination_operation",
       "coordination_request",
       "coordination_version",
+      "device",
+      "device_access",
       "disposable",
       "dive",
       "dive_turn",
@@ -640,7 +645,7 @@ describe("a database from v0.1", () => {
     copy.close();
     expect(readdirSync(home).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     db.close();
   });
 
@@ -779,7 +784,7 @@ describe("a database from before reviews were settled", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual(["id", "project_id", "title", "base", "tip", "created_at", "settled_at", "path_json", "author_n", "pr_json"]);
     expect(db.prepare("SELECT id, title, settled_at FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Put away in January", settled_at: LATER },
@@ -885,7 +890,7 @@ describe("a database from before reviews had a reading order", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(db.prepare(REVIEW_COLUMNS).all().map((c) => c.name)).toEqual([...V3_COLUMNS, "path_json", "author_n", "pr_json"]);
     expect(db.prepare("SELECT id, title, settled_at, path_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, title: "Settled in January", settled_at: LATER, path_json: null },
@@ -995,7 +1000,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(columns(db, "dive")).toEqual([
       "review_id",
       "n",
@@ -1161,7 +1166,7 @@ describe("a database from before dives", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(columns(db, "dive").at(-1)).toBe("diff_json");
     expect(db.prepare("SELECT n, diff_json FROM dive").all()).toEqual([{ n: 1, diff_json: null }]);
     db.close();
@@ -1188,7 +1193,7 @@ describe("a database from before Update all", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(columns(db, "thread").at(-1)).toBe("settles");
     expect(db.prepare("SELECT * FROM thread").all()).toEqual([{ ...ITEM_THREAD, link: null, settles: 0 }]);
     db.close();
@@ -1226,7 +1231,7 @@ describe("a database from before comment chains", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect([db.prepare("SELECT * FROM item_revision").all(), db.prepare("SELECT * FROM verdict").all(), db.prepare("SELECT * FROM thread WHERE review_id = ?").all(REVIEW)]).toEqual([
       [REVISION],
       [VERDICT],
@@ -1348,7 +1353,7 @@ describe("a database from before rounds", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(db.prepare("SELECT id, author_n FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, author_n: null },
       { id: REVIEW, author_n: 2 },
@@ -1418,7 +1423,7 @@ describe("a database from before Asks", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect([
       db.prepare("SELECT n, item_id, ask_thread_id, ask_link, ask_start_error FROM chain").all(),
       db.prepare("SELECT seq, kind, text, sent_at, send_error FROM chain_entry ORDER BY seq").all(),
@@ -1497,7 +1502,7 @@ describe("a database from before disposable threads", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect([
       db.prepare("SELECT n, ask_thread_id, ask_link, approved_at FROM chain ORDER BY n").all(),
       db.prepare("SELECT chain_n, seq, who, kind, text, sent_at FROM chain_entry ORDER BY chain_n, seq").all(),
@@ -1634,7 +1639,7 @@ describe("a database from before drafts became comments", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'draft'").all()).toEqual([]);
     const chains = db.prepare("SELECT n, item_id, section, quote, diff_json, approved_at, created_at FROM chain WHERE review_id = ? ORDER BY n").all(REVIEW);
     expect(chains.map(({ created_at, ...chain }) => chain)).toEqual([
@@ -1684,7 +1689,7 @@ describe("a database from before sync and tighten rounds", () => {
     open(home).close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     // No round knew the author's latest run, so each is read as the app reads a round sent before a restart it saw nothing of.
     expect(db.prepare("SELECT n, author_n, sent_at, send_error, kind, over_at, prior_known, prior_run, ran_at FROM round WHERE review_id = ? ORDER BY n").all(REVIEW)).toEqual([
       { n: 1, author_n: 8, sent_at: AT, send_error: null, kind: "changes", over_at: null, prior_known: 0, prior_run: null, ran_at: null },
@@ -1765,7 +1770,7 @@ describe("a database from before PR descriptions", () => {
     service.close();
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(db.prepare("SELECT id, pr_json FROM review ORDER BY id").all()).toEqual([
       { id: SHELVED, pr_json: null },
       { id: REVIEW, pr_json: JSON.stringify(PR) },
@@ -1836,7 +1841,7 @@ describe("a database from before decisions said what was read", () => {
     upgrade(dbPath);
 
     const db = new DatabaseSync(dbPath);
-    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
     expect(db.prepare("SELECT id, settled_at FROM review ORDER BY id").all()).toEqual([{ id: SHELVED, settled_at: LATER }, { id: REVIEW, settled_at: null }]);
     expect(db.prepare(DECISIONS).all()).toEqual(STORED);
     const empty = Object.fromEntries(READ.map((column) => [column, null]));
@@ -1864,6 +1869,201 @@ describe("a database from before decisions said what was read", () => {
     expect(once[1]).toEqual(LISTED.map((pin) => (pin.sha === TIP && pin.review_id === REVIEW ? { ...pin, state: "held" } : pin.sha === LONG_TIP ? { ...pin, state: "gone" } : pin)));
     RECORD_SCHEMA(db);
     expect(all()).toEqual(once);
+    db.close();
+  });
+});
+
+describe("a database from before receipts named their client", () => {
+  const RECEIPTS = "SELECT review_id, operation, digest, receipt_json, created_at FROM request_operation ORDER BY review_id, operation";
+  const SENDS = "SELECT id, review_id, operation, state, selection_json, policy_json, plan, job, round_n, problem, created_at FROM accepted_send ORDER BY id";
+  const CHOSEN = "SELECT review_id, chain_n, seq, batch FROM selected_entry ORDER BY review_id, chain_n, seq";
+  const PLACES = "SELECT review_id, client, place_json, at FROM reading_position ORDER BY review_id, client";
+  const RUNS = "SELECT seq, id, review_id, plan, outcome, started_at, finished_at FROM verification_run ORDER BY seq";
+  const SHAPES = "SELECT name, sql FROM sqlite_master WHERE tbl_name IN ('request_operation', 'accepted_send', 'selected_entry', 'reading_position', 'verification_run') ORDER BY name";
+  const columns = (db: DatabaseSync, table: string) => db.prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid").all(table).map((c) => c.name);
+  const all = (db: DatabaseSync) => [RECEIPTS, SENDS, CHOSEN, PLACES, RUNS].map((sql) => db.prepare(sql).all());
+
+  /**
+   * A home at version 22 with rows in each table the step changes: receipts of two reviews under one ID, a report's
+   * receipt, a send that is being planned with the two entries chosen for it, a send that is over, and a position. And
+   * runs of two test commands in one review and of one of them in the other, as they are once older runs were deleted.
+   */
+  function before(): { home: string; dbPath: string } {
+    const made = v4Home();
+    open(made.home).close();
+    backToVersion22(made.dbPath);
+    const old = new DatabaseSync(made.dbPath);
+    old.exec(`
+      INSERT INTO chain(review_id, n, created_at) VALUES ('${REVIEW}', 1, '${AT}'), ('${SHELVED}', 1, '${AT}');
+      INSERT INTO chain_entry(review_id, chain_n, seq, who, kind, text, created_at) VALUES
+        ('${REVIEW}', 1, 1, 'user', 'request', 'Round the corners', '${AT}'),
+        ('${REVIEW}', 1, 2, 'user', 'request', 'Darken the background', '${AT}'),
+        ('${SHELVED}', 1, 1, 'user', 'request', 'Name the helper', '${AT}');
+      INSERT INTO request_operation(review_id, operation, digest, receipt_json, created_at) VALUES
+        ('${REVIEW}', 'operation-1', 'digest-1', '{"operation":"operation-1","entries":[{"chain":1,"seq":1}]}', '${AT}'),
+        ('${SHELVED}', 'operation-1', 'digest-2', '{"operation":"operation-1","entries":[{"chain":1,"seq":1}]}', '${LATER}'),
+        ('${REVIEW}', 'report/3/1', 'digest-3', '{"chain":1,"warnings":[],"left":{"kind":"finished"}}', '${LATER}');
+      INSERT INTO accepted_send(id, review_id, operation, state, selection_json, policy_json, plan, job, round_n, problem, created_at) VALUES
+        (3, '${REVIEW}', 'operation-1', 'planning', '[{"chain":1,"seq":1,"version":"v"},{"chain":1,"seq":2,"version":"w"}]', '{"scope":"s"}', '{"kind":"send_round"}', NULL, NULL, NULL, '${AT}'),
+        (7, '${SHELVED}', 'operation-1', 'failed', '[]', '{}', '{"kind":"send_round"}', NULL, NULL, 'A selected request was withdrawn.', '${LATER}');
+      INSERT INTO selected_entry(review_id, chain_n, seq, batch) VALUES ('${REVIEW}', 1, 1, 3), ('${REVIEW}', 1, 2, 3);
+      INSERT INTO reading_position(review_id, client, place_json, at) VALUES ('${REVIEW}', 'desktop', '{"kind":"item","item":"${ITEM}"}', '${AT}');
+      INSERT INTO verification_run(seq, id, review_id, plan, command, steps_json, folder, branch, head, inputs, uncommitted, outcome, started_at, finished_at) VALUES
+        (4, 'run-4', '${REVIEW}', 'test', 'c', '[]', '', '', '', '', 0, 'failed', '${AT}', '${AT}'),
+        (5, 'run-5', '${SHELVED}', 'test', 'c', '[]', '', '', '', '', 0, 'passed', '${AT}', '${AT}'),
+        (9, 'run-9', '${REVIEW}', 'lint', 'c', '[]', '', '', '', '', 0, 'passed', '${AT}', '${AT}'),
+        (12, 'run-12', '${REVIEW}', 'test', 'c', '[]', '', '', '', '', 0, 'passed', '${LATER}', '${LATER}');
+    `);
+    old.close();
+    return made;
+  }
+  const upgrade = (dbPath: string) => new Store(dbPath).close();
+
+  it("comes up from version 22 with every receipt, send, chosen entry, position and test run as it was, each receipt and send the desktop's, each run numbered among its command's, and a copy taken first", () => {
+    const { home, dbPath } = before();
+    const old = new DatabaseSync(dbPath, { readOnly: true });
+    const stored = all(old);
+    expect(stored.map((rows) => rows.length)).toEqual([3, 2, 2, 1, 4]);
+    expect([columns(old, "request_operation"), columns(old, "accepted_send"), columns(old, "reading_position")].flat()).not.toEqual(expect.arrayContaining(["client_order"]));
+    old.close();
+
+    upgrade(dbPath);
+
+    const db = new DatabaseSync(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
+    expect(all(db)).toEqual(stored);
+    expect(db.prepare("SELECT DISTINCT client FROM request_operation").all()).toEqual([{ client: "desktop" }]);
+    expect(db.prepare("SELECT DISTINCT client FROM accepted_send").all()).toEqual([{ client: "desktop" }]);
+    expect(db.prepare("SELECT client_order FROM reading_position").all()).toEqual([{ client_order: null }]);
+    expect(db.prepare("SELECT id, n FROM verification_run ORDER BY seq").all()).toEqual([{ id: "run-4", n: 1 }, { id: "run-5", n: 1 }, { id: "run-9", n: 1 }, { id: "run-12", n: 2 }]);
+    expect(columns(db, "request_operation")).toEqual(["review_id", "client", "operation", "digest", "receipt_json", "created_at"]);
+    expect(columns(db, "accepted_send")).toEqual(["id", "review_id", "client", "operation", "state", "selection_json", "policy_json", "plan", "job", "round_n", "problem", "created_at"]);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'send_queue'").all()).toHaveLength(1);
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+    // Another client can now hold the same ID in the same review, and one client still cannot hold it twice.
+    const receipt = db.prepare("INSERT INTO request_operation(review_id, client, operation, digest, receipt_json, created_at) VALUES (?, ?, 'operation-1', 'd', '{}', ?)");
+    const send = db.prepare("INSERT INTO accepted_send(review_id, client, operation, state, selection_json, policy_json, created_at) VALUES (?, ?, 'operation-1', 'queued', '[]', '{}', ?)");
+    receipt.run(REVIEW, "device-1", LATER);
+    expect(() => receipt.run(REVIEW, "desktop", LATER)).toThrow(/UNIQUE|PRIMARY/i);
+    // A new send is numbered after the ones that were there.
+    expect(send.run(REVIEW, "device-1", LATER).lastInsertRowid).toBe(8);
+    expect(() => send.run(REVIEW, "desktop", LATER)).toThrow(/UNIQUE/i);
+    // The entries chosen for a send still go with it, and a send that isn't there can still be chosen for nothing.
+    expect(() => db.prepare("INSERT INTO selected_entry(review_id, chain_n, seq, batch) VALUES (?, 1, 1, 99)").run(SHELVED)).toThrow(/FOREIGN KEY/i);
+    db.prepare("DELETE FROM accepted_send WHERE id = 3").run();
+    expect(db.prepare(CHOSEN).all()).toEqual([]);
+    db.close();
+
+    const copy = new DatabaseSync(join(home, "review.v22.db"), { readOnly: true });
+    expect([copy.prepare("PRAGMA user_version").get(), ...all(copy)]).toEqual([{ user_version: 22 }, ...stored]);
+    expect(columns(copy, "request_operation")).toEqual(["review_id", "operation", "digest", "receipt_json", "created_at"]);
+    copy.close();
+  });
+
+  it("is as it was when the step runs on it again", () => {
+    const { dbPath } = before();
+    upgrade(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.prepare("UPDATE reading_position SET client_order = 12").run();
+    db.prepare("UPDATE verification_run SET n = 40 WHERE id = 'run-12'").run();
+    db.prepare("INSERT INTO request_operation(review_id, client, operation, digest, receipt_json, created_at) VALUES (?, 'device-1', 'operation-1', 'd', '{}', ?)").run(REVIEW, LATER);
+    const state = () => [db.prepare("SELECT * FROM request_operation ORDER BY review_id, client, operation").all(), db.prepare("SELECT * FROM accepted_send ORDER BY id").all(),
+      db.prepare(CHOSEN).all(), db.prepare("SELECT * FROM reading_position").all(), db.prepare("SELECT * FROM verification_run ORDER BY seq").all(), db.prepare(SHAPES).all()];
+    const once = state();
+    expect(once[0]).toHaveLength(4);
+    db.exec("BEGIN");
+    CLIENT_SCHEMA(db);
+    db.exec("COMMIT");
+    expect(state()).toEqual(once);
+    db.close();
+  });
+
+  it("numbers the test runs of a database whose verification tables are made again after the step", () => {
+    const { dbPath } = before();
+    upgrade(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.exec("DROP TABLE verification_run");
+    upgrade(dbPath);
+    expect(columns(db, "verification_run")).toContain("n");
+    db.close();
+  });
+
+  it("is left at version 22, as it was, when the step fails part-way", () => {
+    const { dbPath } = before();
+    const old = new DatabaseSync(dbPath);
+    const stored = all(old);
+    const shapes = old.prepare(SHAPES).all();
+    // The step makes a table of this name, so one that is there already stops it after the receipts were moved.
+    old.exec("CREATE TABLE accepted_send_by_client(id INTEGER PRIMARY KEY)");
+    old.close();
+    expect(() => new Store(dbPath)).toThrow(/accepted_send_by_client/);
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 22 });
+    expect(all(db)).toEqual(stored);
+    expect(db.prepare(SHAPES).all()).toEqual(shapes);
+    db.close();
+  });
+});
+
+describe("a database from before phones could be paired", () => {
+  const DEVICES = ["id", "name", "platform", "public_key", "login", "capabilities", "push_token", "paired_at", "last_seen_at", "revoked_at"];
+  const columns = (db: DatabaseSync, table: string) => db.prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid").all(table).map((c) => c.name);
+
+  /** A home at version 23, which has neither of the two tables. */
+  function before(): { home: string; dbPath: string } {
+    const made = v4Home();
+    open(made.home).close();
+    const old = new DatabaseSync(made.dbPath);
+    old.exec("DROP TABLE device; DROP TABLE device_access; PRAGMA user_version = 23;");
+    old.close();
+    return made;
+  }
+
+  it("comes up from version 23 with phone access off, no phone paired and a copy taken first", () => {
+    const { home, dbPath } = before();
+    const store = new Store(dbPath);
+    expect(store.devices.access()).toEqual({ enabled: false, host: null });
+    expect(store.devices.all()).toEqual([]);
+    store.close();
+
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
+    expect(columns(db, "device")).toEqual(DEVICES);
+    expect(db.prepare("SELECT id FROM review ORDER BY id").all()).toEqual([{ id: SHELVED }, { id: REVIEW }]);
+    db.close();
+    const copy = new DatabaseSync(join(home, "review.v23.db"), { readOnly: true });
+    expect([copy.prepare("PRAGMA user_version").get(), columns(copy, "device")]).toEqual([{ user_version: 23 }, []]);
+    copy.close();
+  });
+
+  it("has its test runs numbered when a build made it before version 23 gave each run a number", () => {
+    const { dbPath } = before();
+    const old = new DatabaseSync(dbPath);
+    const run = old.prepare(`INSERT INTO verification_run(id, review_id, plan, command, steps_json, folder, branch, head, inputs, uncommitted, outcome, started_at, finished_at)
+      VALUES (?, ?, ?, 'npm test', '[]', '/home/project', 'feature', 'a', 'b', 0, 'passed', ?, ?)`);
+    for (const [id, plan] of [["v_1", "unit"], ["v_2", "unit"], ["v_3", "lint"]] as const) run.run(id, REVIEW, plan, AT, AT);
+    old.exec("ALTER TABLE verification_run DROP COLUMN n");
+    old.close();
+    new Store(dbPath).close();
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
+    expect(db.prepare("SELECT plan, n FROM verification_run ORDER BY seq").all()).toEqual([{ plan: "unit", n: 1 }, { plan: "unit", n: 2 }, { plan: "lint", n: 1 }]);
+    db.close();
+  });
+
+  it("is as it was when the step runs on it again, with the phones that were paired since still paired", () => {
+    const { dbPath } = before();
+    new Store(dbPath).close();
+    const db = new DatabaseSync(dbPath);
+    db.prepare("INSERT INTO device(id, name, platform, public_key, login, capabilities, paired_at) VALUES ('d_1', 'Phone', 'ios', 'k', 'owner@example.com', '[\"read\"]', ?)").run(AT);
+    db.exec("INSERT INTO device_access(only_row, enabled, host) VALUES (1, 1, 'host.example.ts.net:7443')");
+    const all = () => [db.prepare("SELECT * FROM device").all(), db.prepare("SELECT * FROM device_access").all()];
+    const once = all();
+    db.exec(DEVICE_SCHEMA as string);
+    expect(all()).toEqual(once);
+    // One key is one phone: a key that was revoked can't be paired again under another ID.
+    expect(() => db.prepare("INSERT INTO device(id, name, platform, public_key, login, capabilities, paired_at) VALUES ('d_2', 'Phone', 'ios', 'k', 'owner@example.com', '[]', ?)").run(AT)).toThrow(/UNIQUE/i);
     db.close();
   });
 });

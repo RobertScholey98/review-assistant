@@ -1,13 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ui } from "../../src/core/http/ui";
 import type { LearnN } from "../../src/core/learning/types";
-import { PREPARE_CLOSE, type BlobHash, type ChainN, type ItemId, type ReviewId } from "../../src/core/types";
+import { PREPARE_CLOSE, type BlobHash, type ChainN, type ItemId, type ReviewId, type RoundN } from "../../src/core/types";
 import { answered, createApi, followAddress, writeKey, type Asked } from "../../src/renderer/api";
 
 const id = "r_example1" as ReviewId;
 const base = "/v1/ui/reviews/" + id;
 
-const listeners = () => ({ onReview: vi.fn(), onPosition: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn(), onOpen: vi.fn(), onReset: vi.fn() });
+const listeners = () => ({ onReview: vi.fn(), onPosition: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn(), onDevices: vi.fn(), onOpen: vi.fn(), onReset: vi.fn() });
 const sent = (calls: [string, RequestInit][]) => calls.map(([path, init]) => [path, (init.headers as Record<string, string>).authorization]);
 
 /** The window's address as the page sees it. `go` is the window changing the hash, which is how a token is handed over. */
@@ -54,6 +54,24 @@ it("exposes the UI routes through the window facade, including Learn and model v
     ["POST", base + "/navigation", '{"active":"overview"}', true],
     ["DELETE", base, undefined, false],
   ]);
+  for (const [, init] of send.mock.calls) expect(init.headers).toMatchObject({ authorization: "Bearer window" });
+});
+
+it("reads phone access, and sends what the user asks of it with an operation ID of its own", async () => {
+  const send = vi.fn(async (_path: string, _options: RequestInit) => Response.json({ ok: true, data: null }));
+  vi.stubGlobal("fetch", send);
+  const api = createApi(() => "window");
+  await api.devices();
+  await api.deviceCommand({ kind: "pair", capabilities: ["read", "review"] });
+  await api.deviceCommand({ kind: "answer", allow: true, code: "042917" });
+  expect(send.mock.calls.map(([path, init]) => [init.method, path, init.body])).toEqual([
+    ["GET", "/v1/ui/devices", undefined],
+    ["POST", "/v1/ui/devices", '{"kind":"pair","capabilities":["read","review"]}'],
+    ["POST", "/v1/ui/devices", '{"kind":"answer","allow":true,"code":"042917"}'],
+  ]);
+  const ids = send.mock.calls.map(([, init]) => (init.headers as Record<string, string>)["x-review-operation"]);
+  expect(ids[0]).toBeUndefined();
+  expect(new Set(ids.slice(1)).size).toBe(2);
   for (const [, init] of send.mock.calls) expect(init.headers).toMatchObject({ authorization: "Bearer window" });
 });
 
@@ -226,6 +244,27 @@ it("tells apart what an event is about, and takes a part of a review it doesn't 
   expect(heard.onReset).toHaveBeenCalledTimes(1);
   await streams[0]!.end();
   expect(streams[1]!.offered).toBe("next.2");
+  await stop();
+});
+
+it("hears that phone access may have changed, which says nothing more and is never sent again", async () => {
+  const { heard, streams, stop } = streaming();
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n" + "event: devices\ndata: {}\n\n");
+  expect(heard.onDevices.mock.calls).toEqual([[]]);
+  expect(Object.values(heard).filter((listener) => listener !== heard.onOpen && listener !== heard.onDevices).flatMap((listener) => listener.mock.calls)).toEqual([]);
+  // It has no id, so the stream stands where it stood.
+  await streams[0]!.end();
+  expect(streams[1]!.offered).toBe("run.4");
+  await stop();
+});
+
+it("has everything read again when phone access couldn't be read, as for any read an event asks for", async () => {
+  const { api, heard, stop } = streaming((path) => (path === "/v1/ui/devices" ? failure("internal") : { ok: true, data: null }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await api.devices()).ok).toBe(false);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(heard.onReset).toHaveBeenCalledTimes(1);
   await stop();
 });
 
@@ -483,6 +522,11 @@ it("gives the same key to a write made again, and its own to each thing written"
   same(ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "two" }));
   apart(ui.act(id, { kind: "send_round", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", batchToken: "b", operation: "two" }));
   same(ui.finish(id, { token: "a" }), ui.finish(id, { token: "b" }));
+  // The last round or run its user saw is what they were looking at, so the click made again after a read is the same write.
+  same(ui.act(id, { kind: "send_sync", previous: null }), ui.act(id, { kind: "send_sync", previous: 2 as RoundN }));
+  apart(ui.act(id, { kind: "send_sync", previous: null }), ui.act(id, { kind: "send_tighten", previous: null }));
+  same(ui.verify(id, { kind: "run_tests", plan: "unit", token: "a", previous: null }), ui.verify(id, { kind: "run_tests", plan: "unit", token: "b", previous: "r1" }));
+  apart(ui.verify(id, { kind: "run_tests", plan: "unit", token: "a", previous: null }), ui.verify(id, { kind: "run_tests", plan: "lint", token: "a", previous: null }));
 
   // A part's key names the part, and what the user was comparing is only what they saw.
   const part = (key: string, comparison: string) => ui.act(id, { kind: "part", action: "resolve", key, comparison, operation: comparison, expected: comparison });
@@ -555,6 +599,114 @@ it("has a close go on asking about a batch the server never answered when a diff
   expect(await close()).toBe(true);
 });
 
+/** As much of a review as says which rounds it has had, and as much of its checks as says which run of a command was the last. */
+const rounds = (sync: number | null, tighten: number | null = null) => ({ ok: true, data: { lastRound: { sync, tighten } } });
+const runs = (last: Record<string, string | null>) => ({ ok: true, data: { verification: { tests: Object.entries(last).map(([plan, run]) => ({ plan, last: run })) } } });
+
+it.each([
+  ["Sync", "send_sync", rounds(1), rounds(2), rounds(1, 2)],
+  ["Tighten", "send_tighten", rounds(null, 1), rounds(null, 2), rounds(2, 1)],
+] as const)("stops a close asking about a %s the server never answered once the review it reads shows a round of that kind after the one it named", async (_name, kind, same, later, other) => {
+  let shows: unknown = same;
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind === undefined ? shows : offline()));
+  expect(await api.act(id, { kind, previous: 1 as RoundN })).toBe(NO_ANSWER);
+  expect(await close()).toBe(false);
+  // The review as it was says nothing of the click, and neither does a round of the other kind.
+  await api.view(id);
+  expect(await close()).toBe(false);
+  shows = other;
+  await api.view(id);
+  expect(await close()).toBe(false);
+  // The round after the one the click named is the one it sent, or one sent in its place. The page shows it either way.
+  shows = later;
+  await api.view(id);
+  expect(await close()).toBe(true);
+});
+
+it("stops a close asking about a run of the tests the server never answered once the checks it reads show a run of that command after the one it named", async () => {
+  let shows: unknown = runs({ unit: "r1", lint: "r0" });
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind === "check" ? shows : offline()));
+  expect(await api.verify(id, { kind: "run_tests", plan: "unit", token: "t", previous: "r1" })).toBe(NO_ANSWER);
+  expect(await close()).toBe(false);
+  await api.verify(id);
+  expect(await close()).toBe(false);
+  // Another command's run is not this one's.
+  shows = runs({ unit: "r1", lint: "r2" });
+  await api.verify(id);
+  expect(await close()).toBe(false);
+  shows = runs({ unit: "r2", lint: "r2" });
+  await api.verify(id);
+  expect(await close()).toBe(true);
+});
+
+it("asks nothing about a Sync whose round the page read while its answer was still awaited", async () => {
+  let drop!: () => void;
+  const lost = new Promise<never>((_resolve, reject) => { drop = () => reject(new TypeError("fetch failed")); });
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind === undefined ? rounds(1) : lost));
+  const write = api.act(id, { kind: "send_sync", previous: null });
+  await api.view(id);
+  drop();
+  expect(await write).toBe(NO_ANSWER);
+  expect(await close()).toBe(true);
+});
+
+it.each([
+  ["Sync", { kind: "send_sync", previous: 2 as RoundN }, rounds(1), rounds(3)],
+  // A round after the one the click named, read before the click was made, is not the click's.
+  ["Sync that names an older round", { kind: "send_sync", previous: 1 as RoundN }, rounds(2), rounds(3)],
+  ["Tighten", { kind: "send_tighten", previous: 2 as RoundN }, rounds(null, null), rounds(null, 3)],
+] as const)("goes on asking about a %s when a review that was asked for before the click arrives after it", async (_name, action, older, later) => {
+  let arrives!: (answer: unknown) => void;
+  const late = new Promise((resolve) => { arrives = resolve; });
+  let reads = 0;
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind !== undefined ? offline() : reads++ === 0 ? late : later));
+  const read = api.view(id);
+  expect(await api.act(id, action)).toBe(NO_ANSWER);
+  arrives(older);
+  await read;
+  expect(await close()).toBe(false);
+  await api.view(id);
+  expect(await close()).toBe(true);
+});
+
+it("goes on asking about a second Sync the server never answered when what was read says only what became of the first", async () => {
+  const arrives: ((answer: unknown) => void)[] = [];
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind !== undefined ? offline() : new Promise((resolve) => { arrives.push(resolve); })));
+  expect(await api.act(id, { kind: "send_sync", previous: 1 as RoundN })).toBe(NO_ANSWER);
+  const between = api.view(id);
+  // The two clicks ask for the same thing, and the page keeps one name for both.
+  expect(await api.act(id, { kind: "send_sync", previous: 2 as RoundN })).toBe(NO_ANSWER);
+  arrives[0]!(rounds(2));
+  await between;
+  expect(await close()).toBe(false);
+  const after = api.view(id);
+  arrives[1]!(rounds(3));
+  await after;
+  expect(await close()).toBe(true);
+});
+
+it("goes on asking about a run of the tests when checks that were asked for before the click arrive after it", async () => {
+  let arrives!: (answer: unknown) => void;
+  const late = new Promise((resolve) => { arrives = resolve; });
+  let reads = 0;
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind !== "check" ? offline() : reads++ === 0 ? late : runs({ unit: "r3" })));
+  const read = api.verify(id);
+  expect(await api.verify(id, { kind: "run_tests", plan: "unit", token: "t", previous: "r2" })).toBe(NO_ANSWER);
+  arrives(runs({ unit: "r1" }));
+  await read;
+  expect(await close()).toBe(false);
+  await api.verify(id);
+  expect(await close()).toBe(true);
+});
+
+it("goes on asking about a Sync that names no round it saw, whatever the review reads afterwards", async () => {
+  // A caller that sends no `previous` has told nobody what it was looking at, so nothing read can say what became of its click.
+  const { api, close } = await open((_path, body) => (body.kind === undefined ? rounds(1) : offline()));
+  await api.act(id, { kind: "send_sync" });
+  await api.view(id);
+  expect(await close()).toBe(false);
+});
+
 it("holds a close for a write on its way, and asks when it is refused meanwhile", async () => {
   let answer!: () => void;
   const waiting = new Promise<void>((resolve) => { answer = resolve; });
@@ -591,6 +743,13 @@ it("counts neither what the app sends by itself nor a read, on the routes that a
   await api.advice(id, { kind: "plan", batch: "b" });
   await api.advice(id, { key: "opinion-1" });
   expect(send).toHaveBeenCalledTimes(16);
+  expect(await close()).toBe(true);
+});
+
+it("holds no close for what was asked of phone access, which the page reads from the host again", async () => {
+  const { api, close } = await open(offline);
+  await api.deviceCommand({ kind: "enable" });
+  await api.deviceCommand({ kind: "answer", allow: true, code: "042917" });
   expect(await close()).toBe(true);
 });
 

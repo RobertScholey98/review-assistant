@@ -4,6 +4,7 @@ import { ReaderJournal } from "./requests/journal";
 import { SendQueue } from "./requests/queue";
 import { RequestBook } from "./requests/book";
 import { OperationBook } from "./sync/operations";
+import { DeviceBook } from "./devices/book";
 /** SQL only. The `Reviews` service is the one caller; nothing here knows a rule. */
 import { projectEnvironment } from "./verification/projects";
 import { ReviewRecords } from "./storage/records";
@@ -353,6 +354,7 @@ export class Store {
   readonly inbox:Inbox;
   readonly parts: RequestBook;
   readonly operations: OperationBook;
+  readonly devices: DeviceBook;
   readonly sends: SendQueue;
   readonly readers: ReaderJournal;
   readonly #db: DatabaseSync;
@@ -377,6 +379,7 @@ export class Store {
       if (sharedCase) this.#db.exec("PRAGMA busy_timeout = 2000");
       this.parts = new RequestBook(this.#db);
       this.operations = new OperationBook(this.#db);
+      this.devices = new DeviceBook(this.#db);
       this.inbox=new Inbox(this.#db,this.parts);
       this.sends = new SendQueue(this.#db,this.parts);
       this.readers = new ReaderJournal(this.#db);
@@ -1255,11 +1258,21 @@ export class Store {
     return Object.fromEntries(this.#all("SELECT field, value_json FROM review_navigation WHERE review_id = ?", id)
       .map((row) => [str(row.field), JSON.parse(str(row.value_json))]));
   }
+  /** The highest stamp any saved field of the review carries, or null when nothing is saved. */
+  navigationStamp(id: ReviewId): number | null {
+    const row = this.#db.prepare("SELECT max(saved_at) AS at FROM review_navigation WHERE review_id = ?").get(id);
+    return row?.at == null ? null : Number(row.at);
+  }
+  /**
+   * Saves each field whose stamp is higher than the one held. A save with the stamp that is held is the same save
+   * again, or one of two that were given one stamp, and what is held stays. So any save sent again changes nothing,
+   * and no order of arrival lets an older value replace a newer one.
+   */
   saveNavigation(id: ReviewId, patch: Record<string, unknown>, at: number): void {
     this.transaction(() => {
       const save = this.#db.prepare(`INSERT INTO review_navigation(review_id, field, saved_at, value_json) VALUES (?, ?, ?, ?)
         ON CONFLICT(review_id, field) DO UPDATE SET saved_at = excluded.saved_at, value_json = excluded.value_json
-        WHERE excluded.saved_at >= review_navigation.saved_at`);
+        WHERE excluded.saved_at > review_navigation.saved_at`);
       for (const [field, value] of Object.entries(patch)) {
         if (field !== "_writtenAt") save.run(id, field, at, JSON.stringify(value));
       }

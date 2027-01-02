@@ -8,6 +8,8 @@ export type Comparison = {
   readonly baseBlobs: ReadonlyMap<string, string>;
   readonly tipBlobs: ReadonlyMap<string, string> | null;
 };
+/** What a file's identity is made from: a comparison without how its branches stand. */
+type Trees = Omit<Comparison, "git">;
 
 export function digest(parts: unknown): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -30,7 +32,7 @@ export function metadataFor(file: FileChange): readonly string[] | undefined {
   return changes.length ? changes : undefined;
 }
 
-export function fileIdentity(file: FileChange, live: Comparison): string {
+export function fileIdentity(file: FileChange, live: Trees): string {
   const before = file.from ?? file.path;
   const mode = treeChange(file);
   return digest([before, live.baseBlobs.get(before), file.path, live.tipBlobs?.get(file.path), file.status, ...(mode ? [mode] : [])]);
@@ -39,7 +41,7 @@ export function fileIdentity(file: FileChange, live: Comparison): string {
 // Git returns an immutable change list per comparison. Keep exact paths ahead of old names
 // when an old path has been reused by another file.
 const byPath = new WeakMap<Comparison["files"], Map<string, FileChange>>();
-export function changeFor(live: Comparison, path: string): FileChange | undefined {
+export function changeFor(live: Pick<Comparison, "files">, path: string): FileChange | undefined {
   let index = byPath.get(live.files);
   if (!index) {
     index = new Map();
@@ -51,7 +53,7 @@ export function changeFor(live: Comparison, path: string): FileChange | undefine
 }
 
 /** Recognise a renamed path or an unchanged dependency too. */
-export function identityAt(path: string, live: Comparison): string {
+export function identityAt(path: string, live: Trees): string {
   const file = changeFor(live, path);
   return file ? fileIdentity(file, live) : digest([path, live.baseBlobs.get(path), live.tipBlobs?.get(path)]);
 }

@@ -23,6 +23,7 @@ import {
   type RoundStatus,
   type RoundView,
   type SectionId,
+  type UserAction,
 } from "../core/types";
 import { plainProse } from "../core/voice";
 import { line, quoteLine, waitClock, type PhaseLine } from "./divePage";
@@ -529,6 +530,13 @@ export function retryBlocked(kind: RoundKind, tip: string, tipCheckout: string |
   }
 }
 
+/**
+ * A Sync or a Tighten as the window sends it. It names the review's last round of that kind as the review on screen
+ * shows it, so the server can tell a click made again, which starts nothing more, from one made after that round was seen.
+ */
+export const choreAction = (kind: Exclude<RoundKind, "changes">, shown: Pick<ReviewView, "lastRound">): Extract<UserAction, { readonly kind: "send_sync" | "send_tighten" }> =>
+  ({ kind: kind === "sync" ? "send_sync" : "send_tighten", previous: shown.lastRound[kind] });
+
 /** Whether the author is on a sync or tighten round: it is being sent, or the author works on it. A send of its kind waits until it is not. */
 const atWork = (round: ChoreRound | null): boolean => round !== null && (round.status.kind === "sending" || round.status.kind === "working");
 
@@ -587,7 +595,11 @@ const TIGHTEN_PR_WHY = {
   warned: "The PR description runs past its limits or uses words the review's writing rules ban. Tighten asks the author to rewrite it.",
 } as const;
 const TIGHTEN_AT_WORK = "The author is tightening this review";
-const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+/**
+ * What a tighten leaves as it was. An approval is for an item's claim and its evidence, so new words for the same files
+ * are a new claim, and the approval given for the old ones does not cover them. A new title or place changes neither.
+ */
+const TIGHTEN_KEEPS = "It changes no code. An item it rewrites asks for your approval again, and one it only retitles or moves keeps it.";
 const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
 
 /**
