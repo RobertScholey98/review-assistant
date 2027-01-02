@@ -8,7 +8,7 @@ import { answeredByReading, confirming, noAnswer, NO_ANSWER } from "./closing";
 import { eventReader } from "./eventReader";
 
 type Client = ReturnType<typeof createApi>;
-type Optional = "positions" | "savePosition" | "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory";
+type Optional = "positions" | "savePosition" | "models" | "adaptWriting" | "dismissAdaptation" | "advice" | "advisory" | "devices" | "deviceCommand";
 export type Api = Omit<Client, Optional> & Partial<Pick<Client, Optional>>;
 
 const RECONNECT_MS = 1000;
@@ -374,6 +374,11 @@ export function createApi(token: () => string) {
     setPrefs: write(ui.setPrefs),
     settleV1: own((id: ReviewId) => ui.settleV1(id, {})),
     about: bind(ui.about),
+    // Read while the Phones page of Settings shows, and on each `devices` event. docs/v2/devices.md.
+    devices: read(ui.devices),
+    // A close never waits for it: what the page shows of phone access is read from the host again, so nothing is lost
+    // with the page. A command's answer can hold a pairing link, so nothing here keeps or logs an answer.
+    deviceCommand: write(ui.deviceCommand),
     update: bind(ui.update),
     checkUpdate: bind(ui.checkUpdate),
     downloadUpdate: bind(ui.downloadUpdate),

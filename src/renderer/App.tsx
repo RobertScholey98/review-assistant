@@ -1,5 +1,5 @@
 import { ReadingPreferences } from "./document/Preferences";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { Toast, ToastStack } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -33,6 +33,7 @@ import { useWindowShortcuts } from "./navigation/useWindowShortcuts";
 import type { SidebarTab } from "./ReviewSidebar";
 import { ReviewWorkspace } from "./ReviewWorkspace";
 import { SettingsDialog, type SettingsPage } from "./Settings";
+import { phoneAccess } from "./phones/access";
 import { DeleteDialog, SettleDialog } from "./SettleReview";
 import { AppSidebar } from "./Sidebar";
 import { Mark } from "./Mark";
@@ -396,14 +397,19 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
 
   const { changed } = news;
   const [update, setUpdate] = useState<AppUpdateState | null>(null);
+  const phones = useMemo(() => {
+    const { devices, deviceCommand } = api;
+    return devices && deviceCommand ? phoneAccess({ devices, deviceCommand }) : undefined;
+  }, [api]);
   // After events were missed: the list, the open review with its marks, where it is being read, and what the other
   // live reviews have to notify of.
   const readAll = useCallback(() => {
     void refreshList();
+    phones?.heard();
     if (current.current !== null) openEvents.heard(null);
     setPositionsTurn((t) => t + 1);
     for (const row of lastList.current ?? []) if (row.settledAt === null) changed(row.id);
-  }, [refreshList, changed, openEvents]);
+  }, [refreshList, changed, openEvents, phones]);
   // The stream carries only what changed, and sends again what a dropped connection missed.
   useEffect(() => {
     const controller = new AbortController();
@@ -426,19 +432,23 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
         onReviews: () => void refreshList(),
         onUpdate: setUpdate,
         onWorktree: (thread) => setStanding((all) => [...all, worktreeNotice(thread)]),
+        onDevices: () => phones?.heard(),
         onOpen: (resumed) => {
           store.flush();
           void api.update().then((r) => r.ok && setUpdate(r.data));
           // The list is read each time: what it shows of git is not announced for a review that nobody has open.
-          if (resumed) void refreshList();
-          else readAll();
+          if (resumed) {
+            void refreshList();
+            // The stream never sends a `devices` event again, so one may have been missed.
+            phones?.heard();
+          } else readAll();
         },
         onReset: readAll,
       },
       controller.signal,
     );
     return () => controller.abort();
-  }, [api, refreshList, changed, store, openEvents, readAll]);
+  }, [api, refreshList, changed, store, openEvents, readAll, phones]);
   const updateCall = useCallback(async (call: () => Promise<Result<AppUpdateState>>, failed: "update" | "check" | "download") => {
     const result = await call();
     if (result.ok) setUpdate(result.data);

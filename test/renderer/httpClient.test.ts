@@ -7,7 +7,7 @@ import { answered, createApi, followAddress, writeKey, type Asked } from "../../
 const id = "r_example1" as ReviewId;
 const base = "/v1/ui/reviews/" + id;
 
-const listeners = () => ({ onReview: vi.fn(), onPosition: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn(), onOpen: vi.fn(), onReset: vi.fn() });
+const listeners = () => ({ onReview: vi.fn(), onPosition: vi.fn(), onReviews: vi.fn(), onUpdate: vi.fn(), onWorktree: vi.fn(), onDevices: vi.fn(), onOpen: vi.fn(), onReset: vi.fn() });
 const sent = (calls: [string, RequestInit][]) => calls.map(([path, init]) => [path, (init.headers as Record<string, string>).authorization]);
 
 /** The window's address as the page sees it. `go` is the window changing the hash, which is how a token is handed over. */
@@ -54,6 +54,24 @@ it("exposes the UI routes through the window facade, including Learn and model v
     ["POST", base + "/navigation", '{"active":"overview"}', true],
     ["DELETE", base, undefined, false],
   ]);
+  for (const [, init] of send.mock.calls) expect(init.headers).toMatchObject({ authorization: "Bearer window" });
+});
+
+it("reads phone access, and sends what the user asks of it with an operation ID of its own", async () => {
+  const send = vi.fn(async (_path: string, _options: RequestInit) => Response.json({ ok: true, data: null }));
+  vi.stubGlobal("fetch", send);
+  const api = createApi(() => "window");
+  await api.devices();
+  await api.deviceCommand({ kind: "pair", capabilities: ["read", "review"] });
+  await api.deviceCommand({ kind: "answer", allow: true, code: "042917" });
+  expect(send.mock.calls.map(([path, init]) => [init.method, path, init.body])).toEqual([
+    ["GET", "/v1/ui/devices", undefined],
+    ["POST", "/v1/ui/devices", '{"kind":"pair","capabilities":["read","review"]}'],
+    ["POST", "/v1/ui/devices", '{"kind":"answer","allow":true,"code":"042917"}'],
+  ]);
+  const ids = send.mock.calls.map(([, init]) => (init.headers as Record<string, string>)["x-review-operation"]);
+  expect(ids[0]).toBeUndefined();
+  expect(new Set(ids.slice(1)).size).toBe(2);
   for (const [, init] of send.mock.calls) expect(init.headers).toMatchObject({ authorization: "Bearer window" });
 });
 
@@ -226,6 +244,27 @@ it("tells apart what an event is about, and takes a part of a review it doesn't 
   expect(heard.onReset).toHaveBeenCalledTimes(1);
   await streams[0]!.end();
   expect(streams[1]!.offered).toBe("next.2");
+  await stop();
+});
+
+it("hears that phone access may have changed, which says nothing more and is never sent again", async () => {
+  const { heard, streams, stop } = streaming();
+  await vi.advanceTimersByTimeAsync(0);
+  await streams[0]!.send(": connected\nid: run.4\n\n" + "event: devices\ndata: {}\n\n");
+  expect(heard.onDevices.mock.calls).toEqual([[]]);
+  expect(Object.values(heard).filter((listener) => listener !== heard.onOpen && listener !== heard.onDevices).flatMap((listener) => listener.mock.calls)).toEqual([]);
+  // It has no id, so the stream stands where it stood.
+  await streams[0]!.end();
+  expect(streams[1]!.offered).toBe("run.4");
+  await stop();
+});
+
+it("has everything read again when phone access couldn't be read, as for any read an event asks for", async () => {
+  const { api, heard, stop } = streaming((path) => (path === "/v1/ui/devices" ? failure("internal") : { ok: true, data: null }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await api.devices()).ok).toBe(false);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(heard.onReset).toHaveBeenCalledTimes(1);
   await stop();
 });
 
@@ -688,6 +727,13 @@ it("counts neither what the app sends by itself nor a read, on the routes that a
   await api.advice(id, { kind: "plan", batch: "b" });
   await api.advice(id, { key: "opinion-1" });
   expect(send).toHaveBeenCalledTimes(16);
+  expect(await close()).toBe(true);
+});
+
+it("holds no close for what was asked of phone access, which the page reads from the host again", async () => {
+  const { api, close } = await open(offline);
+  await api.deviceCommand({ kind: "enable" });
+  await api.deviceCommand({ kind: "answer", allow: true, code: "042917" });
   expect(await close()).toBe(true);
 });
 

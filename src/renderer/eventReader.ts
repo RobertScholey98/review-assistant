@@ -13,6 +13,8 @@ export type EventListeners = {
   onReviews: () => void;
   onUpdate: (state: AppUpdateState) => void;
   onWorktree: (thread: UnaskedThread) => void;
+  /** Phone access may have changed. The event says nothing more, and is never sent again to a stream that missed it. */
+  onDevices: () => void;
 };
 
 const RECONNECT_MS = 1000;
@@ -47,6 +49,7 @@ function hear(frame: string, on: EventListeners): void {
   else if (kind === "reset") on.onReset();
   else if (kind === "update") on.onUpdate(JSON.parse(data) as AppUpdateState);
   else if (kind === "worktree") on.onWorktree((JSON.parse(data) as { thread: UnaskedThread }).thread);
+  else if (kind === "devices") on.onDevices();
 }
 
 /**
