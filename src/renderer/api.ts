@@ -209,7 +209,7 @@ export function createApi(token: () => string) {
     for (const write of naming) {
       if (write.review !== review || write.shown || write.sent > since || !write.later(seen)) continue;
       write.shown = true;
-      answeredByReading(write.key);
+      answeredByReading(write.key, write);
       if (write.over) naming.delete(write);
     }
   }
@@ -238,7 +238,7 @@ export function createApi(token: () => string) {
     if (later === null) return confirming(writeKey(request), once(request));
     const write = { key: writeKey(request), review: id, sent: ++asked, later, shown: false, over: false };
     naming.add(write);
-    const sent = confirming(write.key, once(request), () => write.shown);
+    const sent = confirming(write.key, once(request), write);
     void sent.then((result) => {
       write.over = true;
       if (write.shown || !noAnswer(result)) naming.delete(write);

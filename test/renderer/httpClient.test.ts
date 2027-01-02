@@ -669,6 +669,22 @@ it.each([
   expect(await close()).toBe(true);
 });
 
+it("goes on asking about a second Sync the server never answered when what was read says only what became of the first", async () => {
+  const arrives: ((answer: unknown) => void)[] = [];
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind !== undefined ? offline() : new Promise((resolve) => { arrives.push(resolve); })));
+  expect(await api.act(id, { kind: "send_sync", previous: 1 as RoundN })).toBe(NO_ANSWER);
+  const between = api.view(id);
+  // The two clicks ask for the same thing, and the page keeps one name for both.
+  expect(await api.act(id, { kind: "send_sync", previous: 2 as RoundN })).toBe(NO_ANSWER);
+  arrives[0]!(rounds(2));
+  await between;
+  expect(await close()).toBe(false);
+  const after = api.view(id);
+  arrives[1]!(rounds(3));
+  await after;
+  expect(await close()).toBe(true);
+});
+
 it("goes on asking about a run of the tests when checks that were asked for before the click arrive after it", async () => {
   let arrives!: (answer: unknown) => void;
   const late = new Promise((resolve) => { arrives = resolve; });
