@@ -116,11 +116,20 @@ function matched(proof: FileProof, item: Item): Map<number, string> {
   return blocks;
 }
 
+/**
+ * What a mark from before decisions were stored checks of the same file as it is divided now. It holds numbers and
+ * nothing of what the changes say. A number the file has no change for shows that the file was divided in another way
+ * then, and the other numbers are no more the changes they were.
+ */
+function legacySelection({ blocks }: Pick<ChangeMap, "blocks">, value: Selected): Selected {
+  return value === "all" || value.every((n) => n < blocks.length) ? value : [];
+}
+
 /** How a file stands by the newest of its decisions, or by the mark kept from before decisions were stored. */
 function standing(proof: FileProof, prior: Previous, legacy: () => FileMark | undefined): Selected {
   if (prior) return selection(proof, prior);
   const old = legacy();
-  return old?.fingerprint === proof.version ? old.value : [];
+  return old?.fingerprint === proof.version ? legacySelection(proof.map, old.value) : [];
 }
 
 const sameSelection = (a: "all" | readonly number[], b: Selected): boolean =>
@@ -211,15 +220,21 @@ export class Coverage {
    * Whether a file whose change is no longer in the comparison is as it was when an item that lists it was approved.
    * `sameTipFiles` says that for a file the tip has under the name the item lists. A file the tip doesn't have under that
    * name was deleted then, or the reviewed branch gave it another name. The name it got is in the comparison the
-   * approval was made on, so that is read again, and the file under it must be the one approved.
+   * approval was made on, so that is read again, and the file under it must be the one approved, with the mode it had.
+   *
+   * Git can read that comparison another way now: a lower rename limit in the user's settings makes a rename a deletion
+   * and an addition. So what is read must give the fingerprint the approval was stored with, or it says nothing.
    */
-  async #asApproved(repo: string, live: Comparison, path: string, on: ReviewedRevision): Promise<boolean> {
+  async #asApproved(repo: string, live: Comparison, { path, fingerprint }: ItemDecision["bindings"][number], on: ReviewedRevision): Promise<boolean> {
+    if (live.git.kind !== "ok") return false;
     if (live.tipBlobs?.has(path)) return true;
-    const changes = await this.#git.changes(repo, on.mergeBase, on.tipSha);
-    const moved = changes.some((file) => file.path === path) ? undefined : changes.find((file) => file.from === path);
-    if (!moved) return true;
-    const then = (await this.#git.blobs(repo, on.tipSha)).get(moved.path);
-    return then !== undefined && live.tipBlobs?.get(moved.path) === then;
+    const [files, baseBlobs, tipBlobs] = await Promise.all([this.#git.changes(repo, on.mergeBase, on.tipSha), this.#git.blobs(repo, on.mergeBase), this.#git.blobs(repo, on.tipSha)]);
+    const then = { files, baseBlobs, tipBlobs };
+    if (identityAt(path, then) !== fingerprint) return false;
+    const moved = changeFor(then, path);
+    if (moved?.from !== path) return true;
+    const [approved, now] = await Promise.all([this.#git.fileObject(repo, on.tipSha, moved.path), this.#git.fileObject(repo, live.git.tipSha, moved.path)]);
+    return approved !== null && now !== null && approved.oid === now.oid && approved.mode === now.mode;
   }
 
   /** Throws when the comparison the approval was made on can't be read and is needed. Nothing then says it still holds. */
@@ -232,7 +247,7 @@ export class Coverage {
       if (identityAt(binding.path, live) === binding.fingerprint) continue;
       // Merging the reviewed commit into the base removes its diff. The reviewed blobs still exist.
       if (sameTipFiles && !changeFor(live, binding.path)) {
-        if (await this.#asApproved(repo, live, binding.path, previous.comparison)) continue;
+        if (await this.#asApproved(repo, live, binding, previous.comparison)) continue;
         return false;
       }
       if (!binding.anchors.length) return false;
@@ -386,11 +401,13 @@ export class Coverage {
       const marked = prior ?? previous.get(file.path);
       const changed = !!marked && marked.value.length > 0 && marked.fingerprint !== version;
       // Some of a file's changes are found by what they say, so the file has to be read for them even when it is the same.
-      const some = !!prior && !(prior.value === "all" && prior.fingerprint === version) && prior.anchors.length > 0;
+      // A mark from before decisions were stored has only their numbers, which are held to the changes the file has.
+      const some = prior ? !(prior.value === "all" && prior.fingerprint === version) && prior.anchors.length > 0
+        : marked?.fingerprint === version && marked.value !== "all" && marked.value.length > 0;
       const evidence = claims.get(file.path) ?? [];
       const finish = (summary?: Evidence, failed = false) => {
         let selected: Selected = !failed && marked?.fingerprint === version ? marked.value : [];
-        if (prior && selected !== "all") selected = summary ? retainedBlocks(summary, prior.anchors) : [];
+        if (selected !== "all") selected = !summary ? [] : prior ? retainedBlocks(summary, prior.anchors) : legacySelection(summary, selected);
         const total = summary?.total ?? (!failed && prior?.fingerprint === version ? Math.max(1, prior.count) : null);
         const covered = selected === "all" ? total ?? 1 : selected.length;
         // Even a removed change invalidates a whole-file decision. Retain only surviving ranges.
@@ -447,7 +464,13 @@ export class Coverage {
 
   async workspace(repo: string, id: ReviewId, live: Comparison, original: readonly WorkspaceMark[]): Promise<WorkspaceMark[]> {
     const latest = this.#history.latest(id, "file");
-    const legacy = original.filter((mark) => mark.kind !== "file" || !latest.has(mark.path));
+    const legacy = await bounded(original.filter((mark) => mark.kind !== "file" || !latest.has(mark.path)), async (mark): Promise<WorkspaceMark | null> => {
+      if (mark.kind !== "file" || mark.value === "all" || !mark.value.length) return mark;
+      const file = changeFor(live, mark.path);
+      if (file?.path !== mark.path || fileIdentity(file, live) !== mark.fingerprint) return mark;
+      const proof = await this.proof(repo, live, file).catch(() => null);
+      return proof && legacySelection(proof.map, mark.value).length ? mark : null;
+    });
     const files = await bounded([...latest.values()].filter((entry) => entry.value.length), async (entry): Promise<FileMark | null> => {
       const { path, value, fingerprint } = entry;
       const file = changeFor(live, path);
@@ -461,6 +484,6 @@ export class Coverage {
       }
       return { kind: "file", path, fingerprint, value };
     });
-    return [...legacy, ...files.filter((mark) => mark !== null)];
+    return [...legacy, ...files].filter((mark) => mark !== null);
   }
 }

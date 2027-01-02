@@ -89,6 +89,17 @@ describe("an approval that came with an imported guide", () => {
     expect(await standing(ctx, id)).toBe("stale");
   });
 
+  it("reads stale once a file it lists under its old name becomes executable after the rename was merged", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx, OLD_NAME);
+    git(ctx.repo.root, "branch", "-f", "main", "feature");
+    expect(await standing(ctx, id)).toBe("approved");
+    git(ctx.repo.root, "update-index", "--chmod=+x", "src/new-name.ts");
+    git(ctx.repo.root, "commit", "-q", "-m", "The helper can be run");
+    expect((await refresh(ctx, id)).files.find((f) => f.path === "src/new-name.ts")).toMatchObject({ oldMode: "100644", newMode: "100755" });
+    expect(await standing(ctx, id)).toBe("stale");
+  });
+
   it("still stands when a commit lands that touches none of its files, and when the base takes the branch in whole", async () => {
     const ctx = await setup();
     const id = await imported(ctx, QUOTED("export const b = 2;", "export const b = 20;"));
