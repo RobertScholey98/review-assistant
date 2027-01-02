@@ -119,7 +119,15 @@ describe("an approval the build of schema 14 stored on an item that was rewritte
   const rewritten = [{ words: CONSTANTS, at: minutes(1) }, { words: CLAIM, at: minutes(2) }];
   const after = (tipRev: string): Verdict => ({ rev: tipRev, at: minutes(3) });
 
-  it("stands when every time is in the order the rows were written, which places it after the rewrite", async () => {
+  /**
+   * A known limit, and not a reading to rely on. Three histories leave these same rows. In one the user approved the
+   * rewritten words, and the approval is sound. In another they approved the first words while the clock ran fast, so the
+   * approval is dated after a rewrite that came later. In the third that build read the item, was still reading git when
+   * the rewrite was published, and then stored the approval with the time git answered. A verdict holds a fingerprint and
+   * a time and not the revision that was on screen, which is what a decision stores now. To read all three as stale, every
+   * approval from before decisions would have to read stale on any item whose claim or evidence was ever rewritten.
+   */
+  it("stands when every time is in the order the rows were written, which places it after the rewrite, though the rows can't say it was not given for the words before", async () => {
     const ctx = await homeOfSchema14(rewritten, after, minutes(0));
     expect(await standing(ctx)).toBe("approved");
   });
