@@ -8,6 +8,7 @@ import type { Comparison } from "../src/core/decisions/ranges";
 import { QUIET_POLLS } from "../src/core/machines";
 import { Git } from "../src/core/git";
 import { ReviewReadings } from "../src/core/review/readings";
+import type { ClientId } from "../src/core/sync/client";
 import { itemToken, missingExpected, stale, whatMoved } from "../src/core/sync/stale";
 import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, GitState, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
 import { dbFile } from "../src/server/appData";
@@ -286,9 +287,12 @@ describe("an approval refused because something moved says what moved", () => {
 
   it("names the decision when another client decided first", async () => {
     const ctx = await setup(), id = await seeded(ctx);
-    // Two clients read the same item.
+    // Two clients read the same item, and the other one approves it. The window did not make that decision, so its own
+    // approval with the same token is not taken for a click made again.
     const [one, two] = [listed(await view(ctx, id)), listed(await view(ctx, id))];
-    const approved = listed(await act(ctx, id, { kind: "approve", item: ITEM, expected: one.decisionToken }));
+    const first = await ctx.server.service.act(id, { kind: "approve", item: ITEM, expected: one.decisionToken }, { client: "phone-1" as ClientId, operation: "phone:approve-1" });
+    if (!first.ok) throw new Error(first.error.message);
+    const approved = listed(first.data);
     const before = decisions(ctx);
     expect(before).toHaveLength(1);
 
@@ -603,11 +607,12 @@ describe("a file approval refused because something moved says what moved", () =
     expect(await good(mark(ctx, id, { fingerprint, block: 0, previous: [], value: [0] }))).toMatchObject({ value: [0] });
   });
 
-  it("names the decision, and not a mistake, when a well-formed selection meets one another window made first", async () => {
+  it("names the decision, and not a mistake, when a well-formed selection meets one another client made first", async () => {
     const ctx = await setup(), id = await seeded(ctx);
     const { fingerprint } = fileOf(await view(ctx, id));
-    // Two windows show nothing checked. One checks the second change, and the other then checks it too.
-    await good(mark(ctx, id, { fingerprint, block: 1, previous: [], value: [1] }));
+    // Two clients show nothing checked. One checks the second change, and the window then checks it too.
+    const first = await ctx.server.service.mark(id, { kind: "file", path: PATH, fingerprint: fingerprint!, block: 1, previous: [], value: [1] }, { client: "phone-1" as ClientId, operation: "phone:mark-1" });
+    expect(first.ok).toBe(true);
     const before = decisions(ctx);
     expect((await staleOf(mark(ctx, id, { fingerprint, block: 1, previous: [], value: [1] }))).reason).toBe("decided_elsewhere");
     // A malformed selection is the caller's mistake whatever stands, so it is not told that a decision was made.

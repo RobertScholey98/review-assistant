@@ -57,7 +57,7 @@ export class ReviewApprovals {
       const reason = action.expected === undefined ? null : whatMoved(action.expected, token, { git: live.git, item: row, sequence, feedback: this.#ctx.store.parts.decisionBasis(id,row.id) });
       // The words and the code are as the request read them, and a decision was made since. When that decision is the
       // approval this same request made, the request is answered as made. Nothing is stored and nobody is told.
-      const again = reason === "decided_elsewhere" ? this.#repeated(id, row, action, comparison, origin) : undefined;
+      const again = reason === "decided_elsewhere" ? this.#approvedAlready(id, row, action, comparison, origin) : undefined;
       if (again !== undefined) return ok(again);
       this.#ctx.changed(id);
       if (reason === null) return fail("invalid_action", "The item or its code changed. Review the current version before approving.");
@@ -137,8 +137,13 @@ export class ReviewApprovals {
     const sequence = this.#ctx.store.decisions.sequence(id, "item", action.item);
     const token = row && decisionToken(live, row, sequence,this.#ctx.store.parts.decisionBasis(id,row.id));
     if (!row || live.git.kind !== "ok" || !action.expected || action.expected !== token) {
-      this.#ctx.changed(id);
       const reason = row && action.expected ? whatMoved(action.expected, token, { git: live.git, item: row, sequence, feedback: this.#ctx.store.parts.decisionBasis(id,row.id) }) : null;
+      // A reopening that meets its own decision is answered as made, as an approval is: the newest decision is the
+      // withdrawal this request stored, and the item has no approval. A quick undo is not taken this way. What it put
+      // back is stored as the earlier decision, which says nothing of the click that restored it.
+      if (row && live.git.kind === "ok" && reason === "decided_elsewhere" && !action.restore
+        && this.#ownDecision(id, row, action.expected, live.git, origin)?.approved === false && !this.#ctx.store.verdicts(id).has(row.id)) return ok(null);
+      this.#ctx.changed(id);
       if (row && reason && token) return stale(reason, { revision: row.revision, token }, "changed");
       return fail("invalid_action", "This decision or the code has changed. Check the current item before reopening it.");
     }
@@ -172,26 +177,33 @@ export class ReviewApprovals {
   }
 
   /**
-   * Whether an approval that meets a later decision is the request that made that decision, sent again. An approval
-   * can be stored although its answer is lost on the way back, and the user then approves again with the token they
-   * read before the first click. It is the same request when the newest decision on the item is an approval that this
-   * client sent with this token, made on the words and the commits that stand now, and no undo put it there. Anything
-   * else is a decision the request did not make: another client's, a reopening, a later approval, or an earlier one
-   * that an undo put back.
-   *
-   * Undefined when it is not the same request. Otherwise the review's quick undo when it is this approval's and was
-   * asked for, or null. Whoever answers still offers it only while `holdsUndo` says it is live. It changes nothing.
+   * The newest decision on an item, when the request that meets it is the one that made it, sent again. An approval or
+   * a reopening can be stored although its answer is lost on the way back, and the user then makes the same click with
+   * the token they read before the first one. It is the same request when the newest decision is one this client sent
+   * with this token, made on the words and the commits that stand now, and no undo put it there. Anything else is a
+   * decision the request did not make: another client's, a later one, or an earlier one that an undo put back.
+   * Undefined when it is not the same request. It changes nothing.
    */
-  #repeated(id: ReviewId, row: ItemRow, action: Extract<UserAction, { kind: "approve" }>, comparison: Extract<GitState, { kind: "ok" }>, origin: Origin | undefined): ApprovalUndo | null | undefined {
-    if (!origin) return undefined;
+  #ownDecision(id: ReviewId, row: ItemRow, expected: string | undefined, comparison: Extract<GitState, { kind: "ok" }>, origin: Origin | undefined) {
+    if (!origin || expected === undefined) return undefined;
     const [newest] = this.#ctx.store.decisions.newest(id, "item", row.id, 1);
-    if (!newest?.approved || newest.made.restores !== null || newest.made.origin?.client !== origin.client) return undefined;
+    if (!newest || newest.made.restores !== null || newest.made.origin?.client !== origin.client) return undefined;
     const read = newest.made.read;
-    if (read === null || read.token !== action.expected || read.revision !== row.revision || read.hash !== row.hash) return undefined;
+    if (read === null || read.token !== expected || read.revision !== row.revision || read.hash !== row.hash) return undefined;
     if (read.comparison.baseSha !== comparison.baseSha || read.comparison.mergeBase !== comparison.mergeBase || read.comparison.tipSha !== comparison.tipSha) return undefined;
+    return newest;
+  }
+
+  /**
+   * Whether an approval that meets a later decision made that decision itself: the newest decision is its own, it is an
+   * approval, and the item still has it. Undefined when not. Otherwise the review's quick undo when it is this
+   * approval's and was asked for, or null. Whoever answers still offers it only while `holdsUndo` says it is live.
+   */
+  #approvedAlready(id: ReviewId, row: ItemRow, action: Extract<UserAction, { kind: "approve" }>, comparison: Extract<GitState, { kind: "ok" }>, origin: Origin | undefined): ApprovalUndo | null | undefined {
+    const own = this.#ownDecision(id, row, action.expected, comparison, origin);
+    if (!own?.approved || !this.#ctx.store.verdicts(id).has(row.id)) return undefined;
     // A request that confirms another check than the approval stored is not the one that made it.
-    if (action.confirmed !== undefined && action.confirmed !== newest.confirmed) return undefined;
-    if (!this.#ctx.store.verdicts(id).has(row.id)) return undefined;
+    if (action.confirmed !== undefined && action.confirmed !== own.confirmed) return undefined;
     const undo = this.#recentApprovals.get(id);
     return action.advance && undo?.item === row.id && undo.holds() ? undo : null;
   }

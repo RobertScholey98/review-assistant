@@ -20,7 +20,7 @@ import { act, agent, CONSTANTS, gate, good, itemJson, manifest, PR, refresh, REN
  * counting twice is in its body. The first group of cases runs a second time with the IDs taken off the requests, which
  * is the desktop as it was before there were IDs, and each case ends the same both ways.
  *
- * An approval and a file mark are answered as made when the newest decision is the one the first click made. The second
+ * An approval, a reopening and a file mark are answered as made when the newest decision is the one the first click made. The second
  * group holds what that rule must not take in: another client's request, a token that differs for another reason, and
  * an undo that is no longer live.
  */
@@ -229,6 +229,28 @@ describe.each([
     expect(decisions(ctx)).toEqual([{ scope: "item", subject: ITEM }]);
     expect(page.kept()).toEqual(bare ? null : ["approve made", "approve made"]);
     // The same request succeeded, so the first approval has its answer and a close asks no more.
+    expect(await page.close()).toBe(true);
+  });
+
+  it("answers a reopening as made, since the newest decision is the one its first click made, and keeps the one reopening", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    // What the page held when the user reopened the item, and still holds when they reopen it again.
+    const reopening = { kind: "unapprove", item: ITEM, expected: itemOf(await view(ctx, id)).decisionToken } as const;
+    const page = await pageOver(ctx, bare);
+
+    page.lose();
+    expect(page.noAnswer(await page.api.act(id, reopening))).toBe(true);
+    expect(await page.last()).toMatchObject({ ok: true });
+    expect(await page.close()).toBe(false);
+
+    const again = await page.api.act(id, reopening);
+    if (!again.ok) throw new Error(again.error.message);
+    expect(itemOf(again.data).approval.state).toBe("none");
+    // The approval, and the one reopening.
+    expect(decisions(ctx)).toEqual([{ scope: "item", subject: ITEM }, { scope: "item", subject: ITEM }]);
+    expect(page.kept()).toEqual(bare ? null : ["unapprove made", "unapprove made"]);
     expect(await page.close()).toBe(true);
   });
 
@@ -472,7 +494,7 @@ describe.each([
   });
 });
 
-describe("an approval or a file mark sent again is answered as made only when the newest decision is that request's own", () => {
+describe("an approval, a reopening or a file mark sent again is answered as made only when the newest decision is that request's own", () => {
   const PHONE = "phone-1" as ClientId;
   const OTHER = "rename-helper" as ItemId;
   const PATH = "src/app.ts";
@@ -640,6 +662,43 @@ describe("an approval or a file mark sent again is answered as made only when th
     expect(newest!.restores).not.toBeNull();
     const before = await written(ctx);
     expect(said(await approve(ctx, id, approval))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+  });
+
+  it("stores nothing and tells nobody when it answers a reopening as made, and refuses the same reopening from another client", async () => {
+    const ctx = await setup();
+    const { id } = await approvedOnce(ctx, false);
+    const reopening = { kind: "unapprove", item: ITEM, expected: listed(await view(ctx, id)).decisionToken };
+    expect(said(await approve(ctx, id, reopening))).toBe("made");
+    const before = await written(ctx);
+    expect(listed(shown(await approve(ctx, id, reopening))).approval.state).toBe("none");
+    expect(await written(ctx)).toEqual(before);
+    expect(said(await ctx.server.service.act(id, reopening as UserAction, { client: PHONE, operation: "phone:reopen-1" }))).toBe("decided_elsewhere");
+    expect(said(await ctx.server.service.act(id, reopening as UserAction))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+  });
+
+  it("refuses a reopening sent again once the item was approved again since, and leaves that approval", async () => {
+    const ctx = await setup();
+    const { id } = await approvedOnce(ctx, false);
+    const reopening = { kind: "unapprove", item: ITEM, expected: listed(await view(ctx, id)).decisionToken };
+    expect(said(await approve(ctx, id, reopening))).toBe("made");
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    const before = await written(ctx);
+    expect(said(await approve(ctx, id, reopening))).toBe("decided_elsewhere");
+    expect(listed(await view(ctx, id)).approval.state).toBe("approved");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+  });
+
+  it("still refuses a quick undo sent again, and leaves the item as the first undo left it", async () => {
+    const ctx = await setup();
+    const { id, first } = await approvedOnce(ctx);
+    const undo = { kind: "unapprove", ...first.justApproved, restore: true };
+    expect(listed(shown(await approve(ctx, id, undo))).approval.state).toBe("none");
+    const before = await written(ctx);
+    // What an undo stores is the earlier decision put back, which does not say that this click stored it.
+    expect(said(await approve(ctx, id, undo))).toBe("decided_elsewhere");
+    expect(listed(await view(ctx, id)).approval.state).toBe("none");
     expect((await written(ctx)).decisions).toEqual(before.decisions);
   });
 

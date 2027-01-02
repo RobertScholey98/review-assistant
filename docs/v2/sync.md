@@ -244,11 +244,12 @@ What the ID still does on the desktop:
 - **It makes one request apply once.** A request under way when the host dies is believed to be sent again by Chromium, with the same headers.
 - **It lets `applied` stand for one request.**
 
-What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID in the header for each click and with no header at all. The two end the same. Both run on today's host, so the test does not show what the desktop did before there were IDs. It has no case for a reminder, a park or a part. An independent comparison with the build before this work found the same outcomes in every row but one: a note saved again was refused then and is answered as saved now. One note is stored either way. An approval and a file mark clicked again were refused by that build and by this work at first, and are answered as made since. One decision is stored either way.
+What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID in the header for each click and with no header at all. The two end the same. Both run on today's host, so the test does not show what the desktop did before there were IDs. It has no case for a reminder, a park or a part. An independent comparison with the build before this work found the same outcomes in every row but one: a note saved again was refused then and is answered as saved now. One note is stored either way. An approval, a reopening and a file mark clicked again were refused by that build and by this work at first, and are answered as made since. One decision is stored either way.
 
 | The click made again | What the host does |
 | --- | --- |
 | An approval | Answers it as made. Its `expected` is from before the first click's approval, and that approval is the newest decision on the item, made by this client with this token. One approval is stored. See [A decision that was already made](#a-decision-that-was-already-made). |
+| A reopening | Answers it as made, by the same rule. One reopening is stored. |
 | A file mark | Answers it as made, by the same rule. The one decision stands. |
 | A note, a reminder, a park | Answers it as saved, since it already stands as asked. |
 | A comment, a part | Answers from the receipt, by the `operation` in the body, where the page keeps one with the draft. The standard comment box does. The preview of a comment (`feedback/Promotion.tsx`) and `document/Story.tsx` do not, so a comment sent again from there is a second comment. |
@@ -262,7 +263,7 @@ A write whose body says nothing of what the user read runs again when it is clic
 
 A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself.
 
-The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made. An approval or a file mark clicked again is answered as made when the first click made it, so that click ends the asking.
+The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made. An approval, a reopening or a file mark clicked again is answered as made when the first click made it, so that click ends the asking.
 
 An `applied` answer is shown as what it is, by every caller of a write. The caller clears up as after a success, says "Done, but the review couldn't be read again" without a failure's heading or tone, and reads again what the answer would have brought. Where the success needs something only the answer carries, such as a new conversation's number, the caller does the rest and reads again.
 
@@ -320,17 +321,20 @@ These stay `invalid_action`, because nothing moved or the host cannot tell what 
 
 ### A decision that was already made
 
-An approval or a file mark can be stored although its answer is lost. The user then makes the same click, with what they read before the first one. That is no longer current, and only because of the first click's own decision. The host answers such a request as made. It stores nothing, tells no client and pins nothing, as it does for a note, a reminder and a park that already stand as asked.
+An approval, a reopening or a file mark can be stored although its answer is lost. The user then makes the same click, with what they read before the first one. That is no longer current, and only because of the first click's own decision. The host answers such a request as made. It stores nothing, tells no client and pins nothing, as it does for a note, a reminder and a park that already stand as asked.
 
 Each decision's row says which client sent it and with which token. A request is the one that made the newest decision on its item or file when all of these hold:
 
 - **The same client.** The row's `client` is the caller's. A caller with no client is never taken for it.
-- **The same token.** The row's `token` is what the request carries: `expected` for an approval, the fingerprint for a file mark.
+- **The same token.** The row's `token` is what the request carries: `expected` for an approval or a reopening, the fingerprint for a file mark.
 - **No undo.** `restores` is empty. An approval that an undo put back holds the earlier approval's token, and the click did not make it.
 - **An approval** is an approval of the item's current revision, on the commits the comparison has now, and the item still has it. A `confirmed` that the request sends is the one stored.
+- **A reopening** is a withdrawal made on the item's current revision and the commits the comparison has now, and the item has no approval.
 - **A file mark** was made by a mark, not by an approval or a fix, and the request would have made exactly that decision from how the file stood before it. For a block only that block is compared, as for any block mark.
 
 Everything else is refused as before. Another client that sends the same token is refused as `decided_elsewhere`, since it did not make the decision. So is a request for an item that was reopened or approved again since, and a mark of a file that was decided again since. A token that differs in the item's words is `item_rewritten`, and one that differs in the commits is `code_changed`. Two windows of the desktop are one client, so a second window that read the same token is answered as made too.
+
+A quick undo sent again is not answered this way and is refused as `decided_elsewhere`. What it stores is the earlier decision put back, with that decision's token, and nothing in the row says which click stored it.
 
 The answer to an approval offers the quick undo by the rule of a first answer: only when the request asked for it with `advance`, and only while `ReviewApprovals.holdsUndo` says the review's one undo is this approval's and can still be done. A later host knows the click by its decision and has no undo to offer.
 

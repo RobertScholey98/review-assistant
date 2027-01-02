@@ -132,9 +132,10 @@ describe("versioned review decisions", () => {
     // A stale undo would silently withdraw someone else's work. File-wide decisions compare all ranges.
     expect((await bad(save({ block: 0, previous: [0], value: [] }))).code).toBe("stale");
     expect((await bad(save({ previous: [], value: "all" }))).code).toBe("stale");
-    // A selection that could not have been shown is refused the same way: the service cannot tell it from an old one.
-    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("stale");
-    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("stale");
+    // A selection that no window could have sent is the caller's mistake, whatever stands: checking a change never
+    // empties a selection that has another, and the file has no third change.
+    expect((await bad(save({ previous: [1], block: 0, value: [] }))).code).toBe("usage");
+    expect((await bad(save({ previous: [1], block: 2, value: "all" }))).code).toBe("usage");
     // With no selection to compare, nothing is known to have moved.
     expect((await bad(save({ block: 0, value: "all" }))).code).toBe("invalid_action");
     expect((await good(save({ previous: [1], block: 0, value: "all" })))).toEqual({ ...mark, value: "all" });
