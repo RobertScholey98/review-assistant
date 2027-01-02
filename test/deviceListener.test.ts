@@ -397,7 +397,7 @@ describe("a device's event stream", () => {
     await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/positions`, { kind: "item", item: "app-constants" }));
     const heard = await stream.next(2);
     expect(heard.map((event) => event.event)).toEqual(["review", "position"]);
-    expect(heard[0]).toMatchObject({ data: { review: id, only: "marks" }, id: expect.stringMatching(/^\w+\.\d+$/) });
+    expect(heard[0]).toMatchObject({ data: { review: id, only: "marks" }, id: expect.stringMatching(/^[\w-]+\.\d+$/) });
     // Nothing else came: no settings, and no news of phone access either.
     await command(ctx, { kind: "pair" });
     await new Promise((done) => setTimeout(done, 50));
