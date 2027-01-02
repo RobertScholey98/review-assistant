@@ -16,14 +16,16 @@ import { act, gate, good, refresh, rows, seeded, setup, ui, view, type Ctx } fro
  * thing again.
  *
  * The page gives every click a new operation ID, so the host takes the second click as a new write. What keeps it from
- * counting twice is in its body. The first group of cases runs a second time with the IDs taken off the requests, which
- * is the desktop as it was before there were IDs, and each case ends the same both ways.
+ * counting twice is in its body: what the user had on screen when they clicked. The first group of cases runs a second
+ * time with the IDs taken off the requests, and each case ends the same both ways.
+ *
+ * A click is made from what the page shows. So each click here is built from a review or from checks that the page
+ * has read, and a second click is built from the same ones unless the test has the page read again in between.
  */
 
 const ITEM = "app-constants" as ItemId;
 const WORDS = "Change the colour";
 const HEADER = "x-review-operation";
-const SYNC = { kind: "send_sync" } as const;
 const send = fetch;
 
 /**
@@ -52,6 +54,7 @@ type Page = {
   readonly closing: { noAnswer(result: Result<unknown>): boolean };
   readonly chainPage: {
     syncRow(shown: { settled: boolean; items: number; sync: ReviewView["sync"]; tip: string; tipCheckout: string | null }): { readonly label: string; readonly off: string | null } | null;
+    choreAction(kind: "sync" | "tighten", shown: Pick<ReviewView, "lastRound">): Extract<UserAction, { kind: "send_sync" | "send_tighten" }>;
   };
   readonly marks: {
     readonly ReviewMarks: new (api: Pick<Api, "workspace" | "mark">, id: ReviewId, notify: (notice: unknown) => void) => {
@@ -103,9 +106,11 @@ async function pageOver(ctx: Ctx, bare = false) {
   const load = async <K extends keyof Page>(name: K) => (await import(PAGE[name])) as Page[K];
   const { createApi } = await load("api");
   const { noAnswer } = await load("closing");
-  const { syncRow } = await load("chainPage");
+  const { syncRow, choreAction } = await load("chainPage");
   const api = createApi(() => ctx.server.uiToken);
   const close = async (): Promise<boolean> => {
+    // Whatever just ended has been counted once the page has had a turn.
+    await new Promise((turn) => setTimeout(turn, 0));
     const waits: Promise<boolean>[] = [];
     window.dispatchEvent(new CustomEvent(PREPARE_CLOSE, { detail: waits }));
     return (await Promise.all(waits)).every((safe) => safe);
@@ -129,8 +134,10 @@ async function pageOver(ctx: Ctx, bare = false) {
     const said = (row: Record<string, unknown>) => (row.state !== "done" ? row.state : row.ok === 1 ? "made" : "refused");
     return bare ? null : ids.map((id) => all.filter((row) => row.operation === id).map((row) => `${row.kind} ${said(row)}`).join());
   };
+  /** A click on Sync or Tighten, as the button sends it from the review it was drawn from. */
+  const chore = (id: ReviewId, kind: "sync" | "tighten", shown: ReviewView) => api.act(id, choreAction(kind, shown));
   return {
-    api, ids, answers, close, sync, marks, kept, load, noAnswer,
+    api, ids, answers, close, sync, chore, marks, kept, load, noAnswer,
     lose: (early = false) => void (losing = early ? "early" : "answered"),
     /** The host's answer to the request the page sent last. */
     last: () => answers.at(-1)!,
@@ -178,9 +185,15 @@ async function testable(ctx: Ctx) {
   const plan = (await good(ui<Completion>(ctx, "POST", `/v1/ui/reviews/${id}/verify`, { kind: "check" }))).verification!.plans.find((one) => one.purpose === "test")!;
   if (plan.token === null) throw new Error("The test command can't be run as the checkout stands.");
   const runs = () => rows(ctx, "SELECT outcome FROM verification_run ORDER BY seq").map((row) => row.outcome);
+  const token = plan.token;
   return {
     id,
-    run: { kind: "run_tests", plan: plan.id, token: plan.token } as const,
+    plan: plan.id,
+    token,
+    /** Run or Rerun, as the button sends it from the checks the dialog shows: the command, and its last run there. */
+    run: (shown: Completion) => ({ kind: "run_tests", plan: plan.id, token, previous: shown.verification!.tests.find((test) => test.plan === plan.id)!.last }) as const,
+    /** The checks as the dialog reads them when it opens. */
+    checks: () => good(ui<Completion>(ctx, "POST", `/v1/ui/reviews/${id}/verify`, { kind: "check" })),
     runs,
     started: () => (existsSync(ran) ? readFileSync(ran, "utf8").split("\n").length - 1 : 0),
     letEnd: () => writeFileSync(go, ""),
@@ -193,6 +206,8 @@ const decisions = (ctx: Ctx) => rows(ctx, "SELECT scope, subject FROM review_dec
 const itemOf = (shown: ReviewView) => shown.items.find((one) => one.id === ITEM)!;
 /** Sync and Tighten, by the action that sends each and the kind of round it starts. */
 const CHORES = [["Sync", "send_sync", "sync"], ["Tighten", "send_tighten", "tighten"]] as const;
+/** Every session the runtime was asked to start and every message it was given. A round sent twice would show here. */
+const dispatched = (ctx: Ctx) => [ctx.bridge.started.length, ctx.bridge.sent.length];
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -332,76 +347,165 @@ describe.each([
     await ctx.server.service.idle();
   });
 
-  it.each(CHORES)("refuses a %s while the round it sent is still at work", async (_name, kind, round) => {
+  it.each(CHORES)("answers a %s as made while the round it sent is still at work, and sends nothing more", async (_name, kind, round) => {
     const ctx = await setup();
     const { id } = await behind(ctx);
     const page = await pageOver(ctx, bare);
+    // What the page shows when the user clicks, and still shows when they click again.
+    const shown = await view(ctx, id);
+    expect(shown.lastRound[round]).toBeNull();
 
     page.lose();
-    expect(page.noAnswer(await page.api.act(id, { kind }))).toBe(true);
+    expect(page.noAnswer(await page.chore(id, round, shown))).toBe(true);
     expect(await page.last()).toMatchObject({ ok: true });
     await ctx.server.service.idle();
     expect(await page.close()).toBe(false);
+    const sent = dispatched(ctx);
 
-    expect(await page.api.act(id, { kind })).toMatchObject({ ok: false, error: { code: "invalid_action", message: expect.stringMatching(/still being sent or worked on/) } });
+    // The click names no round, and one round of this kind has been sent since. That is the round it asks for.
+    expect(await page.chore(id, round, shown)).toMatchObject({ ok: true, data: { lastRound: { [round]: 1 } } });
+    await ctx.server.service.idle();
     expect(rounds(ctx)).toEqual([{ n: 1, kind: round, over: 0 }]);
-    expect(page.kept()).toEqual(bare ? null : [`${kind} made`, `${kind} refused`]);
-    expect(await page.close()).toBe(false);
+    expect(dispatched(ctx)).toEqual(sent);
+    expect(page.kept()).toEqual(bare ? null : [`${kind} made`, `${kind} made`]);
+    // The second click is an answer for the first, so a close stops asking.
+    expect(await page.close()).toBe(true);
   });
 
-  it.each(CHORES)("starts a second round for a %s once the round it sent is over", async (_name, kind, round) => {
+  it.each(CHORES)("answers a %s as made once the round it sent is over, when the page has not shown that round, and starts no second round", async (_name, kind, round) => {
+    const ctx = await setup();
+    const { id, over } = await behind(ctx);
+    const page = await pageOver(ctx, bare);
+    const shown = await view(ctx, id);
+
+    page.lose();
+    expect(page.noAnswer(await page.chore(id, round, shown))).toBe(true);
+    expect(await page.last()).toMatchObject({ ok: true });
+    await over();
+    expect(rounds(ctx)).toEqual([{ n: 1, kind: round, over: 1 }]);
+    expect(await page.close()).toBe(false);
+    const sent = dispatched(ctx);
+
+    // The review still has work of this kind, and the host would send a round for it. The click says its user never
+    // saw round 1, so it is the click that sent round 1, made again.
+    expect(await page.chore(id, round, shown)).toMatchObject({ ok: true, data: { lastRound: { [round]: 1 } } });
+    await ctx.server.service.idle();
+    expect(rounds(ctx)).toEqual([{ n: 1, kind: round, over: 1 }]);
+    expect(dispatched(ctx)).toEqual(sent);
+    expect(page.kept()).toEqual(bare ? null : [`${kind} made`, `${kind} made`]);
+    expect(await page.close()).toBe(true);
+  });
+
+  it.each(CHORES)("starts a second round for a %s made after the page showed the first round over", async (_name, kind, round) => {
     const ctx = await setup();
     const { id, over } = await behind(ctx);
     const page = await pageOver(ctx, bare);
 
     page.lose();
-    expect(page.noAnswer(await page.api.act(id, { kind }))).toBe(true);
+    expect(page.noAnswer(await page.chore(id, round, await view(ctx, id)))).toBe(true);
     expect(await page.last()).toMatchObject({ ok: true });
     await over();
-    expect(rounds(ctx)).toEqual([{ n: 1, kind: round, over: 1 }]);
     expect(await page.close()).toBe(false);
 
-    // Nothing in the request says which round the user saw, and the review still has work of this kind. The host cannot
-    // tell this click from one made on purpose after the first round, so it runs.
-    expect((await page.api.act(id, { kind })).ok).toBe(true);
+    // The page reads the review: round 1 was sent and is over. Its reading answers for the click whose answer was lost.
+    const read = await page.api.view(id);
+    if (!read.ok) throw new Error(read.error.message);
+    expect(read.data.lastRound[round]).toBe(1);
+    expect(await page.close()).toBe(true);
+
+    // A click made now names round 1, which is still the last, so it asks for another.
+    expect((await page.chore(id, round, read.data)).ok).toBe(true);
     await ctx.server.service.idle();
     expect(rounds(ctx)).toEqual([{ n: 1, kind: round, over: 1 }, { n: 2, kind: round, over: 0 }]);
     expect(page.kept()).toEqual(bare ? null : [`${kind} made`, `${kind} made`]);
     expect(await page.close()).toBe(true);
   });
 
-  it("refuses a Rerun of the tests while the run it started is still going, and starts nothing", async () => {
+  it.each(CHORES)("stops a close asking about a %s whose answer was lost once the page reads the review and shows its round", async (_name, _kind, round) => {
     const ctx = await setup();
-    const tests = await testable(ctx);
+    const { id } = await behind(ctx);
     const page = await pageOver(ctx, bare);
 
     page.lose();
-    expect(page.noAnswer(await page.api.verify(tests.id, tests.run))).toBe(true);
+    expect(page.noAnswer(await page.chore(id, round, await view(ctx, id)))).toBe(true);
+    await ctx.server.service.idle();
+    expect(await page.close()).toBe(false);
+
+    // The button is off while the round is at work, so no second click can answer for the first. What the page reads does.
+    const read = await page.api.view(id);
+    if (!read.ok) throw new Error(read.error.message);
+    expect(read.data.lastRound[round]).toBe(1);
+    expect(await page.close()).toBe(true);
+    expect(rounds(ctx)).toEqual([{ n: 1, kind: round, over: 0 }]);
+  });
+
+  it("answers a Rerun of the tests as made while the run it started is still going, and starts nothing", async () => {
+    const ctx = await setup();
+    const tests = await testable(ctx);
+    const page = await pageOver(ctx, bare);
+    // What the dialog shows when the user clicks, and still shows when they click again.
+    const shown = await tests.checks();
+
+    page.lose();
+    expect(page.noAnswer(await page.api.verify(tests.id, tests.run(shown)))).toBe(true);
     expect(await page.last()).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(tests.started()).toBe(1), { timeout: 15_000, interval: 50 });
     expect(await page.close()).toBe(false);
 
-    expect(await page.api.verify(tests.id, tests.run)).toMatchObject({ ok: false, error: { code: "invalid_action", message: expect.stringMatching(/already running/) } });
+    const again = await page.api.verify(tests.id, tests.run(shown));
+    if (!again.ok) throw new Error(again.error.message);
+    expect(again.data.verification!.tests[0]!.run!.outcome).toBe("running");
+    expect(tests.runs()).toEqual(["running"]);
+    expect(page.kept()).toEqual(bare ? null : ["run_tests made", "run_tests made"]);
+    expect(await page.close()).toBe(true);
     tests.letEnd();
     await tests.ended(["passed"]);
     expect(tests.started()).toBe(1);
-    expect(page.kept()).toEqual(bare ? null : ["run_tests made", "run_tests refused"]);
-    expect(await page.close()).toBe(false);
   });
 
-  it("runs the tests again for a Rerun once the run it started has ended", async () => {
+  it("answers a Rerun as made once the run it started has ended, when the dialog has not shown that run, and runs nothing", async () => {
     const ctx = await setup();
     const tests = await testable(ctx);
     const page = await pageOver(ctx, bare);
+    const shown = await tests.checks();
     tests.letEnd();
 
     page.lose();
-    expect(page.noAnswer(await page.api.verify(tests.id, tests.run))).toBe(true);
+    expect(page.noAnswer(await page.api.verify(tests.id, tests.run(shown)))).toBe(true);
     expect(await page.last()).toMatchObject({ ok: true });
     await tests.ended(["passed"]);
     expect(await page.close()).toBe(false);
 
-    expect((await page.api.verify(tests.id, tests.run)).ok).toBe(true);
+    // The command would fail if it ran again. The click says its user saw no run, so it is the first click made again.
+    const again = await page.api.verify(tests.id, tests.run(shown));
+    if (!again.ok) throw new Error(again.error.message);
+    expect(again.data.verification!.tests[0]!.run!.outcome).toBe("passed");
+    expect(tests.runs()).toEqual(["passed"]);
+    expect(tests.started()).toBe(1);
+    expect(page.kept()).toEqual(bare ? null : ["run_tests made", "run_tests made"]);
+    expect(await page.close()).toBe(true);
+  });
+
+  it("runs the tests again for a Rerun made after the dialog showed the first run, and stops a close asking once it shows it", async () => {
+    const ctx = await setup();
+    const tests = await testable(ctx);
+    const page = await pageOver(ctx, bare);
+    const shown = await tests.checks();
+    tests.letEnd();
+
+    page.lose();
+    expect(page.noAnswer(await page.api.verify(tests.id, tests.run(shown)))).toBe(true);
+    expect(await page.last()).toMatchObject({ ok: true });
+    await tests.ended(["passed"]);
+    expect(await page.close()).toBe(false);
+
+    // The dialog reads the checks and shows the pass. Its reading answers for the click whose answer was lost.
+    const read = await page.api.verify(tests.id);
+    if (!read.ok) throw new Error(read.error.message);
+    expect(read.data.verification!.tests[0]!.last).not.toBeNull();
+    expect(await page.close()).toBe(true);
+
+    expect((await page.api.verify(tests.id, tests.run(read.data))).ok).toBe(true);
     await tests.ended(["passed", "failed"]);
     expect(tests.started()).toBe(2);
     expect(page.kept()).toEqual(bare ? null : ["run_tests made", "run_tests made"]);
@@ -480,11 +584,12 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     const ctx = await setup();
     const { id, over, commit } = await behind(ctx);
     const page = await pageOver(ctx);
-    expect(page.sync(await refresh(ctx, id))).toMatchObject({ label: "Sync", off: null });
+    const first = await refresh(ctx, id);
+    expect(page.sync(first)).toMatchObject({ label: "Sync", off: null });
 
     // The host sends the round, and its answer never reaches the page.
     page.lose();
-    expect(page.noAnswer(await page.api.act(id, SYNC))).toBe(true);
+    expect(page.noAnswer(await page.chore(id, "sync", first))).toBe(true);
     expect(await page.last()).toMatchObject({ ok: true });
     expect(await page.close()).toBe(false);
 
@@ -496,11 +601,12 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     const fresh = await page.api.act(id, { kind: "check" });
     if (!fresh.ok) throw new Error(fresh.error.message);
     expect(fresh.data.sync.round).toBeNull();
+    expect(fresh.data.lastRound.sync).toBe(1);
     expect(page.sync(fresh.data)).toMatchObject({ label: "Sync", off: null });
-    // The first Sync still has no answer of its own, so a close goes on asking.
-    expect(await page.close()).toBe(false);
+    // The review it read shows the round the first Sync sent, so a close has nothing left to ask.
+    expect(await page.close()).toBe(true);
 
-    expect((await page.api.act(id, SYNC)).ok).toBe(true);
+    expect((await page.chore(id, "sync", fresh.data)).ok).toBe(true);
     await ctx.server.service.idle();
     expect(rounds(ctx)).toEqual([{ n: 1, kind: "sync", over: 1 }, { n: 2, kind: "sync", over: 0 }]);
     expect(page.kept()).toEqual(["send_sync made", "send_sync made"]);
@@ -511,10 +617,11 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     const ctx = await setup();
     const tests = await testable(ctx);
     const page = await pageOver(ctx);
+    const before = await tests.checks();
     tests.letEnd();
 
     page.lose();
-    expect(page.noAnswer(await page.api.verify(tests.id, tests.run))).toBe(true);
+    expect(page.noAnswer(await page.api.verify(tests.id, tests.run(before)))).toBe(true);
     expect(await page.last()).toMatchObject({ ok: true });
     await tests.ended(["passed"]);
 
@@ -523,9 +630,9 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     if (!shown.ok) throw new Error(shown.error.message);
     const passed = shown.data.verification!.tests[0]!.run!;
     expect(passed.outcome).toBe("passed");
-    expect(shown.data.verification!.plans.find((plan) => plan.id === tests.run.plan)!.token).toBe(tests.run.token);
+    expect(shown.data.verification!.plans.find((plan) => plan.id === tests.plan)!.token).toBe(tests.token);
 
-    const rerun = await page.api.verify(tests.id, tests.run);
+    const rerun = await page.api.verify(tests.id, tests.run(shown.data));
     if (!rerun.ok) throw new Error(rerun.error.message);
     // Another run, where the first rule answered the pass again and ran nothing.
     expect(rerun.data.verification!.tests[0]!.run!.id).not.toBe(passed.id);
@@ -538,11 +645,12 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     const ctx = await setup();
     const { id, over, commit } = await behind(ctx);
     const page = await pageOver(ctx);
+    const before = await view(ctx, id);
     const held = holdView();
     try {
       // The page stops waiting. The host has written the round, and is reading the review to answer.
       page.lose(true);
-      expect(page.noAnswer(await page.api.act(id, { kind }))).toBe(true);
+      expect(page.noAnswer(await page.chore(id, round, before))).toBe(true);
       const first = page.last();
       await held.asked;
       await over();
@@ -555,7 +663,7 @@ describe("the sequences in which two reviews found the page's earlier rules wron
       if (kind === "send_sync") expect(page.sync(shown.data)).toMatchObject({ label: "Sync", off: null });
       else expect(shown.data.tighten).toBeNull();
 
-      expect((await page.api.act(id, { kind })).ok).toBe(true);
+      expect((await page.chore(id, round, shown.data)).ok).toBe(true);
       await ctx.server.service.idle();
       expect(rounds(ctx)).toEqual([{ n: 1, kind: round, over: 1 }, { n: 2, kind: round, over: 0 }]);
       held.letGo();
@@ -571,17 +679,20 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     const ctx = await setup();
     const { id, over, commit } = await behind(ctx);
     const page = await pageOver(ctx);
+    const before = await view(ctx, id);
     const held = holdView();
+    let shown: ReviewView;
     try {
       page.lose(true);
-      expect(page.noAnswer(await page.api.act(id, SYNC))).toBe(true);
+      expect(page.noAnswer(await page.chore(id, "sync", before))).toBe(true);
       const first = page.last();
       await held.asked;
       await over();
       commit();
-      const shown = await page.api.act(id, { kind: "check" });
-      if (!shown.ok) throw new Error(shown.error.message);
-      expect(page.sync(shown.data)).toMatchObject({ label: "Sync", off: null });
+      const read = await page.api.act(id, { kind: "check" });
+      if (!read.ok) throw new Error(read.error.message);
+      shown = read.data;
+      expect(page.sync(shown)).toMatchObject({ label: "Sync", off: null });
       held.letGo();
       expect(await first).toMatchObject({ ok: true });
     } finally {
@@ -595,18 +706,19 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     // Another window settles the review, and this page still offers Sync.
     await act(ctx, id, { kind: "settle", settled: true });
 
-    // With the first Sync's ID the host answered for the first one, which it had made.
-    expect(await page.api.act(id, SYNC)).toEqual({ ok: false, error: { code: "invalid_action", message: SETTLED_REFUSAL } });
+    // The click names round 1, which the page showed, so it asks for a new round, and a settled review takes none.
+    expect(await page.chore(id, "sync", shown)).toEqual({ ok: false, error: { code: "invalid_action", message: SETTLED_REFUSAL } });
     expect(rounds(ctx)).toEqual([{ n: 1, kind: "sync", over: 1 }]);
     expect(page.kept()).toEqual(["send_sync made", "send_sync refused"]);
-    expect(await page.close()).toBe(false);
+    // The first Sync is no longer unknown, since the page read its round. The refusal is on the page.
+    expect(await page.close()).toBe(true);
   });
 
   /**
-   * The second rule gave up the ID at a read, so whether this click ran twice turned on what the page had read. Now it
-   * always runs, as it did before there were IDs: a plain write clicked again runs again. The round the first click
-   * sent is over, the author changed nothing, and the review is as far behind the code as it was, so the host has the
-   * same work to send and nothing to tell this click from a Sync the user means.
+   * Whether this click runs a second time turns on what the page had read, and the click now says what that was. The
+   * round the first click sent is over, the author changed nothing, and the review is as far behind the code as it
+   * was. A page that has read that round sends a Sync that names it, which starts another. A page that has not sends
+   * the first click again, which starts nothing: the case "answers a Sync as made once the round it sent is over".
    */
   it.each([
     ["the review", (api: Api, id: ReviewId) => api.view(id)],
@@ -617,12 +729,13 @@ describe("the sequences in which two reviews found the page's earlier rules wron
     const page = await pageOver(ctx);
 
     page.lose();
-    expect(page.noAnswer(await page.api.act(id, SYNC))).toBe(true);
+    expect(page.noAnswer(await page.chore(id, "sync", await view(ctx, id)))).toBe(true);
     expect(await page.last()).toMatchObject({ ok: true });
     await over();
-    expect((await read(page.api, id)).ok).toBe(true);
+    const shown = await read(page.api, id);
+    if (!shown.ok) throw new Error(shown.error.message);
 
-    expect((await page.api.act(id, SYNC)).ok).toBe(true);
+    expect((await page.chore(id, "sync", shown.data)).ok).toBe(true);
     await ctx.server.service.idle();
     expect(rounds(ctx)).toEqual([{ n: 1, kind: "sync", over: 1 }, { n: 2, kind: "sync", over: 0 }]);
     expect(page.kept()).toEqual(["send_sync made", "send_sync made"]);

@@ -9,6 +9,7 @@ import {
   chainName,
   chainRoundLine,
   chainSection,
+  choreAction,
   chordOf,
   CONFIRM,
   conversationOf,
@@ -776,6 +777,15 @@ describe("syncCount", () => {
       "4 changed files have no item",
       null,
     ]);
+  });
+});
+
+describe("choreAction", () => {
+  it("names the last round of its own kind that the page shows, and null when it shows none", () => {
+    // The host tells a click made again from a new one by this number, so it is the shown review's and no other's.
+    const shown = { lastRound: { sync: 4 as RoundN, tighten: null } };
+    expect(choreAction("sync", shown)).toEqual({ kind: "send_sync", previous: 4 });
+    expect(choreAction("tighten", shown)).toEqual({ kind: "send_tighten", previous: null });
   });
 });
 

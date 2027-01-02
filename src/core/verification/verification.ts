@@ -213,6 +213,23 @@ export class Verification {
     return this.#services.has(id) || this.#history.runs(id).length > 0;
   }
 
+  /**
+   * How a run of a test command stands against `previous`, the command's last run its user saw, null for none. It reads
+   * the stored runs and starts nothing.
+   * - `next`: that is still the last, so this asks for a new run.
+   * - `made`: exactly one run of the command came after it, which is what this asks for.
+   * - `moved`: more than one came after it. `last` is the newest.
+   * - `unknown`: no stored run of the command has that id. Old runs are deleted, and the id may never have been one.
+   */
+  since(id: ReviewId, plan: string, previous: string | null): { readonly kind: "next" | "made" | "unknown" } | { readonly kind: "moved"; readonly last: string } {
+    // Newest first.
+    const runs = this.#history.runs(id).filter((run) => run.plan === plan);
+    const after = previous === null ? runs.length : runs.findIndex((run) => run.id === previous);
+    if (after === -1) return { kind: "unknown" };
+    if (after === 0) return { kind: "next" };
+    return after === 1 ? { kind: "made" } : { kind: "moved", last: runs[0]!.id };
+  }
+
   async stopFor(id: ReviewId): Promise<void> {
     const service = this.#services.get(id);
     if (service) await this.#end(service);
@@ -294,6 +311,7 @@ export class Verification {
         failure: failure !== null && !commands.has(name) && choice?.setAside === failure.run ? null : failure,
         run: best === undefined ? null : this.#shown(best.run),
         stale: best?.stale ?? [],
+        last: own[0]?.id ?? null,
       };
     });
   }

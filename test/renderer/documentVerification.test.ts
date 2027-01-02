@@ -7,7 +7,7 @@ const run: TestRun = {
   id: "run", plan: "unit", steps: [], revision: { head: git.tipSha, inputs: "", folder: "", branch: "feature", uncommitted: 0 },
   outcome: "passed", exitCode: 0, detail: null, changedDuringRun: false, startedAt: "", finishedAt: "", log: "",
 };
-const suite: TestStanding = { plan: run.plan, run, offered: true, required: true, requiredBy: "project", failure: null, stale: [] };
+const suite: TestStanding = { plan: run.plan, run, offered: true, required: true, requiredBy: "project", failure: null, stale: [], last: run.id };
 const summary = (patch: Partial<TestStanding>) => suiteEvidence({ git, tests: [{ ...suite, ...patch }] });
 
 describe("verification next to cited tests", () => {

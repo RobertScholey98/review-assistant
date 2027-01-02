@@ -16,7 +16,7 @@ const verification: VerificationView = {
   target: { id, ...revision }, checkout: { kind: "ok", revision, reason: null }, planProblem: null, service: null,
   plans: [{ id: "test", purpose: "test", primary: true, steps, folder: revision.folder, inherits: [], sets: {},
     token: "consent", source: { kind: "built-in", testFiles: 1 } }],
-  tests: [{ plan: "test", required: true, requiredBy: "project", offered: true, stale: [], failure: null, run: {
+  tests: [{ plan: "test", required: true, requiredBy: "project", offered: true, stale: [], failure: null, last: "run", run: {
     plan: "test", id: "run", steps, revision, outcome: "passed", startedAt: "", finishedAt: "",
     changedDuringRun: false, detail: null, exitCode: 0, log: "ok 1 - passed",
   } }],

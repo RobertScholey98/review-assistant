@@ -26,13 +26,14 @@ import type { ReviewContext } from "./context";
 import type { ReviewSettings } from "./settings";
 import type { Origin } from "../sync/client";
 import { unread } from "../sync/operations";
+import { stale } from "../sync/stale";
 
 export type ShareAttempt = { token: string; thread: ThreadId; model: string; effort?: string; result?: DraftSuggestion };
 
 type Host = {
   readonly settings: Pick<ReviewSettings, "textAgent">;
   readonly sessions: Pick<ReviewSessions, "key" | "result" | "start">;
-  readonly verification: Pick<Verification, "act" | "hasRuns" | "view">;
+  readonly verification: Pick<Verification, "act" | "hasRuns" | "since" | "view">;
   readonly views: Pick<ReviewViews, "view" | "readView">;
   readonly forgetApproval: (id: ReviewId) => void;
 };
@@ -59,15 +60,22 @@ export class ReviewCompletion {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
       const { review, project } = found;
-      if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
-      const live = await this.#reads.liveOf(review, project, true);
-      if ((!(live.tipCheckout || live.pinnedCheckout) || live.git.kind !== "ok") && action.kind !== "stop_service" && action.kind !== "stop_tests")
-        return fail("invalid_action", "Check out the reviewed branch or exact commit before running a command.");
-      const result = await this.#host.verification.act(verificationTarget(review, live, project), action);
-      if (!result.ok) return result;
+      // A run that was started is answered as made before anything that can have changed since is checked: whether the
+      // review is settled, where the checkout stands, what the command is now. Those hold a new run only.
+      const ran = this.#ranSince(id, action);
+      if (ran !== null && !ran.ok) return ran;
+      if (ran === null) {
+        if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+        const live = await this.#reads.liveOf(review, project, true);
+        if ((!(live.tipCheckout || live.pinnedCheckout) || live.git.kind !== "ok") && action.kind !== "stop_service" && action.kind !== "stop_tests")
+          return fail("invalid_action", "Check out the reviewed branch or exact commit before running a command.");
+        const result = await this.#host.verification.act(verificationTarget(review, live, project), action);
+        if (!result.ok) return result;
+      }
       // The command was accepted, so its row says so now, before any reading that can fail.
       if (origin) this.#ctx.store.operations.applied(origin);
-      this.#ctx.changed(id);
+      // A run answered as made started nothing, so nobody is told.
+      if (ran === null) this.#ctx.changed(id);
       // A reading that fails must not answer as the command's failure, so the answer says it was done and how to see it.
       let answer: Result<Completion>;
       try {
@@ -80,6 +88,28 @@ export class ReviewCompletion {
       this.#ctx.log(`review ${id}: ${action.kind} was done, and the review's checks couldn't be read afterwards: ${answer.error.message}`);
       return unread();
     });
+  }
+
+  /**
+   * The answer to a run of a test command that comes after the run it names as the last one its user saw, or null when
+   * that run is still the last and this asks for a new one. Exactly one run of the command after that one is the run
+   * this asks for, whoever started it, so it is answered as made and nothing runs. More than one is refused, since the
+   * tests have moved further than one click. A request that names no run is not held to any, as the window's listener
+   * allows.
+   */
+  #ranSince(id: ReviewId, action: VerificationAction): Result<null> | null {
+    if (action.kind !== "run_tests" || action.previous === undefined) return null;
+    const since = this.#host.verification.since(id, action.plan, action.previous);
+    switch (since.kind) {
+      case "next":
+        return null;
+      case "made":
+        return ok(null);
+      case "moved":
+        return stale("tests_run", { revision: null, token: null, run: since.last }, "run");
+      case "unknown":
+        return fail("invalid_action", `This review has no such run of "${action.plan}". Read the checks again, then run the tests.`);
+    }
   }
 
   #completion(id: ReviewId): Promise<Result<Completion>> {

@@ -29,7 +29,7 @@ describe("verification evidence", () => {
 describe("moving between blocked suites", () => {
   const tests: TestStanding[] = ["test", "passed", "optional", "removed"].map(plan => ({
     plan, offered: plan !== "removed", required: plan === "test", requiredBy: plan === "test" ? "project" : null,
-    stale: [], failure: null, run: null,
+    stale: [], failure: null, run: null, last: null,
   }));
   const blockers: Blocker[] = ["missing", "removed", "test", "optional"].map(plan => ({
     key: plan, code: "tests_failed", plan, message: "Check suite",

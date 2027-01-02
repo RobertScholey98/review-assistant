@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ui } from "../../src/core/http/ui";
 import type { LearnN } from "../../src/core/learning/types";
-import { PREPARE_CLOSE, type BlobHash, type ChainN, type ItemId, type ReviewId } from "../../src/core/types";
+import { PREPARE_CLOSE, type BlobHash, type ChainN, type ItemId, type ReviewId, type RoundN } from "../../src/core/types";
 import { answered, createApi, followAddress, writeKey, type Asked } from "../../src/renderer/api";
 
 const id = "r_example1" as ReviewId;
@@ -483,6 +483,11 @@ it("gives the same key to a write made again, and its own to each thing written"
   same(ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", plan: "Tests first.", batchToken: "a", operation: "two" }));
   apart(ui.act(id, { kind: "send_round", batchToken: "a", operation: "one" }), ui.act(id, { kind: "send_round", batchToken: "b", operation: "two" }));
   same(ui.finish(id, { token: "a" }), ui.finish(id, { token: "b" }));
+  // The last round or run its user saw is what they were looking at, so the click made again after a read is the same write.
+  same(ui.act(id, { kind: "send_sync", previous: null }), ui.act(id, { kind: "send_sync", previous: 2 as RoundN }));
+  apart(ui.act(id, { kind: "send_sync", previous: null }), ui.act(id, { kind: "send_tighten", previous: null }));
+  same(ui.verify(id, { kind: "run_tests", plan: "unit", token: "a", previous: null }), ui.verify(id, { kind: "run_tests", plan: "unit", token: "b", previous: "r1" }));
+  apart(ui.verify(id, { kind: "run_tests", plan: "unit", token: "a", previous: null }), ui.verify(id, { kind: "run_tests", plan: "lint", token: "a", previous: null }));
 
   // A part's key names the part, and what the user was comparing is only what they saw.
   const part = (key: string, comparison: string) => ui.act(id, { kind: "part", action: "resolve", key, comparison, operation: comparison, expected: comparison });
@@ -553,6 +558,65 @@ it("has a close go on asking about a batch the server never answered when a diff
   expect(await close()).toBe(false);
   await api.act(id, batch("Fix the lock."));
   expect(await close()).toBe(true);
+});
+
+/** As much of a review as says which rounds it has had, and as much of its checks as says which run of a command was the last. */
+const rounds = (sync: number | null, tighten: number | null = null) => ({ ok: true, data: { lastRound: { sync, tighten } } });
+const runs = (last: Record<string, string | null>) => ({ ok: true, data: { verification: { tests: Object.entries(last).map(([plan, run]) => ({ plan, last: run })) } } });
+
+it.each([
+  ["Sync", "send_sync", rounds(1), rounds(2), rounds(1, 2)],
+  ["Tighten", "send_tighten", rounds(null, 1), rounds(null, 2), rounds(2, 1)],
+] as const)("stops a close asking about a %s the server never answered once the review it reads shows a round of that kind after the one it named", async (_name, kind, same, later, other) => {
+  let shows: unknown = same;
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind === undefined ? shows : offline()));
+  expect(await api.act(id, { kind, previous: 1 as RoundN })).toBe(NO_ANSWER);
+  expect(await close()).toBe(false);
+  // The review as it was says nothing of the click, and neither does a round of the other kind.
+  await api.view(id);
+  expect(await close()).toBe(false);
+  shows = other;
+  await api.view(id);
+  expect(await close()).toBe(false);
+  // The round after the one the click named is the one it sent, or one sent in its place. The page shows it either way.
+  shows = later;
+  await api.view(id);
+  expect(await close()).toBe(true);
+});
+
+it("stops a close asking about a run of the tests the server never answered once the checks it reads show a run of that command after the one it named", async () => {
+  let shows: unknown = runs({ unit: "r1", lint: "r0" });
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind === "check" ? shows : offline()));
+  expect(await api.verify(id, { kind: "run_tests", plan: "unit", token: "t", previous: "r1" })).toBe(NO_ANSWER);
+  expect(await close()).toBe(false);
+  await api.verify(id);
+  expect(await close()).toBe(false);
+  // Another command's run is not this one's.
+  shows = runs({ unit: "r1", lint: "r2" });
+  await api.verify(id);
+  expect(await close()).toBe(false);
+  shows = runs({ unit: "r2", lint: "r2" });
+  await api.verify(id);
+  expect(await close()).toBe(true);
+});
+
+it("asks nothing about a Sync whose round the page read while its answer was still awaited", async () => {
+  let drop!: () => void;
+  const lost = new Promise<never>((_resolve, reject) => { drop = () => reject(new TypeError("fetch failed")); });
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind === undefined ? rounds(1) : lost));
+  const write = api.act(id, { kind: "send_sync", previous: null });
+  await api.view(id);
+  drop();
+  expect(await write).toBe(NO_ANSWER);
+  expect(await close()).toBe(true);
+});
+
+it("goes on asking about a Sync that names no round it saw, whatever the review reads afterwards", async () => {
+  // A caller that sends no `previous` has told nobody what it was looking at, so nothing read can say what became of its click.
+  const { api, close } = await open((_path, body) => (body.kind === undefined ? rounds(1) : offline()));
+  await api.act(id, { kind: "send_sync" });
+  await api.view(id);
+  expect(await close()).toBe(false);
 });
 
 it("holds a close for a write on its way, and asks when it is refused meanwhile", async () => {

@@ -144,6 +144,11 @@ export type ReviewView = {
   readonly sync: { readonly behind: number; readonly uncovered: number; readonly round: ChoreRound | null };
   /** The review's latest tighten round while it is not over, with how it stands. `needsTightening` says what one would ask for. */
   readonly tighten: ChoreRound | null;
+  /**
+   * The number of the review's last sync round and of its last tighten round, over or not, and null for a kind it has
+   * had none of. A Sync or a Tighten sends its kind's number back as `previous`, to say which round its user saw last.
+   */
+  readonly lastRound: { readonly sync: RoundN | null; readonly tighten: RoundN | null };
 };
 
 /** One writing of an item's words. */
@@ -220,7 +225,12 @@ export type UserAction =
   | { readonly kind: "send_round"; readonly operation?: string; readonly plan?: string; readonly batchToken?: string; readonly only?: { readonly chain: ChainN; readonly seq: number } }
   /** Sends a round of any kind that is unsent, stopped, failed or lost again. */
   | { readonly kind: "retry_round"; readonly round: RoundN; readonly expected?: readonly string[] }
-  /** Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists. */
-  | { readonly kind: "send_sync" }
+  /**
+   * Sends the author a sync round: bring each item behind the code up to date, and cover each changed file no item lists.
+   * `previous` is the review's last sync round as the user saw it, over or not, and null when they saw none
+   * (`lastRound` in the view). With it, a Sync made again after its round was sent starts no second round.
+   */
+  | { readonly kind: "send_sync"; readonly previous?: RoundN | null }
   /** Sends the author a tighten round: rewrite each item whose words draw a warning, and write or complete the reading order. */
-  | { readonly kind: "send_tighten" };
+  /** `previous` is the review's last tighten round as the user saw it, as for a sync. */
+  | { readonly kind: "send_tighten"; readonly previous?: RoundN | null };

@@ -107,7 +107,7 @@ function InOrderSwitch({ path, inOrder, onInOrder }: { path: ReviewView["path"];
 }
 
 /** Sync has its own focus target beside the progress popover. */
-function SyncButton({ review, onSync }: { review: ReviewView; onSync: () => Promise<boolean> }) {
+function SyncButton({ review, onSync }: { review: ReviewView; onSync: (shown: ReviewView) => Promise<boolean> }) {
   const why = useId();
   const [sending, run] = useBusy();
   const [say, live] = useSay("data-sync-live");
@@ -136,7 +136,8 @@ function SyncButton({ review, onSync }: { review: ReviewView; onSync: () => Prom
   const off = sync.off !== null || sending;
   const press = () =>
     void run(async () => {
-      if (!(await onSync())) return;
+      // The review this button was drawn from says which sync round the user saw last.
+      if (!(await onSync(review))) return;
       say("A sync was sent to the author.");
       keep.current = true;
     });
@@ -226,7 +227,7 @@ export function ReviewPanel({
   onChangeVisit?: (target: Target) => void;
   onItem: (item: ItemId) => void;
   /** Sends the author a sync. True when the server took it. */
-  onSync: () => Promise<boolean>;
+  onSync: (shown: ReviewView) => Promise<boolean>;
 }) {
   const { parked, read, notes, noteSources, reminders, ready, decisions } = useReading();
   const files = useMemo(() => tab === "files" && review?.git.kind === "ok"

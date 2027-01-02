@@ -1,5 +1,6 @@
 import { digest } from "../decisions/ranges";
-import { fail, type Failure, type GitState, type ItemId, type Stale, type StaleReason, type UserAction, type WorkspaceMark } from "../types";
+import { fail, type Failure, type GitState, type ItemId, type RoundN, type Stale, type StaleReason, type UserAction, type WorkspaceMark } from "../types";
+import type { VerificationAction } from "../verification/types";
 
 type Refusal<E extends Failure = Failure> = { readonly ok: false; readonly error: E };
 
@@ -66,16 +67,19 @@ const SAYS: Record<StaleReason, string> = {
   decided_elsewhere: "A decision here was made or undone after you read it. Check how it stands now, then decide again.",
   check_needed: "The questions, requests or code to check on this item changed, or were not checked. Check them as they are now, then decide again.",
   read_again: "You read this before revdoc was updated. Read it as it is now, then decide again.",
+  round_sent: "More than one round of this kind was sent after the one you saw. Check how the review stands now, then send it again if it is still needed.",
+  tests_run: "These tests were run more than once after the run you saw. Check the latest result, then run them again if it is still needed.",
 };
 
 /**
  * Refuses a decision because what it rested on moved, and says where things stand now. `nothing` is what the caller
- * asked for and did not get: an approval, or any other change, such as a reopening.
+ * asked for and did not get: an approval, or any other change, such as a reopening, a round that was not sent or a
+ * command that was not run.
  */
 export function stale(
   reason: StaleReason,
-  now: { readonly revision: number | null; readonly token: string | null; readonly check?: string | undefined },
-  nothing: "approved" | "changed" = "approved",
+  now: { readonly revision: number | null; readonly token: string | null; readonly check?: string | undefined; readonly round?: RoundN; readonly run?: string },
+  nothing: "approved" | "changed" | "sent" | "run" = "approved",
 ): Refusal<Stale> {
   return {
     ok: false,
@@ -86,6 +90,8 @@ export function stale(
       revision: now.revision,
       token: now.token,
       ...(now.check !== undefined && { check: now.check }),
+      ...(now.round !== undefined && { round: now.round }),
+      ...(now.run !== undefined && { run: now.run }),
     },
   };
 }
@@ -99,8 +105,11 @@ export function stale(
  *
  * A note and a reminder are no decisions, but they are words, and they are compared with `previous` only when it is
  * sent. One sent without it would be written over words its user never saw, so it is asked for too.
+ *
+ * A Sync, a Tighten and a run of a test command decide nothing either, and each starts work. One sent again without
+ * `previous` starts that work a second time once the first is over, so it is asked for too.
  */
-export function missingExpected(action: UserAction | WorkspaceMark): Refusal | null {
+export function missingExpected(action: UserAction | WorkspaceMark | VerificationAction): Refusal | null {
   if (action.kind === "approve" && action.expected === undefined)
     return fail("usage", "an approval is sent with `expected`, the decision token read with the item");
   if (action.kind === "unapprove" && action.expected === undefined)
@@ -111,5 +120,9 @@ export function missingExpected(action: UserAction | WorkspaceMark): Refusal | n
     return fail("usage", "a note is sent with `previous`, the note's text as it was read, which is empty when there was none");
   if (action.kind === "park" && action.previous === undefined)
     return fail("usage", "a reminder is sent with `previous`, the reminder as it was read: null when the item was parked without one, false when it was not parked");
+  if ((action.kind === "send_sync" || action.kind === "send_tighten") && action.previous === undefined)
+    return fail("usage", "a sync or a tighten is sent with `previous`, the number of the review's last round of that kind as it was read, which is null when it had none");
+  if (action.kind === "run_tests" && action.previous === undefined)
+    return fail("usage", "a test run is sent with `previous`, the id of the command's last run as it was read, which is null when it had none");
   return null;
 }
