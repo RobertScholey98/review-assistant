@@ -611,6 +611,39 @@ it("asks nothing about a Sync whose round the page read while its answer was sti
   expect(await close()).toBe(true);
 });
 
+it.each([
+  ["Sync", { kind: "send_sync", previous: 2 as RoundN }, rounds(1), rounds(3)],
+  // A round after the one the click named, read before the click was made, is not the click's.
+  ["Sync that names an older round", { kind: "send_sync", previous: 1 as RoundN }, rounds(2), rounds(3)],
+  ["Tighten", { kind: "send_tighten", previous: 2 as RoundN }, rounds(null, null), rounds(null, 3)],
+] as const)("goes on asking about a %s when a review that was asked for before the click arrives after it", async (_name, action, older, later) => {
+  let arrives!: (answer: unknown) => void;
+  const late = new Promise((resolve) => { arrives = resolve; });
+  let reads = 0;
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind !== undefined ? offline() : reads++ === 0 ? late : later));
+  const read = api.view(id);
+  expect(await api.act(id, action)).toBe(NO_ANSWER);
+  arrives(older);
+  await read;
+  expect(await close()).toBe(false);
+  await api.view(id);
+  expect(await close()).toBe(true);
+});
+
+it("goes on asking about a run of the tests when checks that were asked for before the click arrive after it", async () => {
+  let arrives!: (answer: unknown) => void;
+  const late = new Promise((resolve) => { arrives = resolve; });
+  let reads = 0;
+  const { api, close, NO_ANSWER } = await open((_path, body) => (body.kind !== "check" ? offline() : reads++ === 0 ? late : runs({ unit: "r3" })));
+  const read = api.verify(id);
+  expect(await api.verify(id, { kind: "run_tests", plan: "unit", token: "t", previous: "r2" })).toBe(NO_ANSWER);
+  arrives(runs({ unit: "r1" }));
+  await read;
+  expect(await close()).toBe(false);
+  await api.verify(id);
+  expect(await close()).toBe(true);
+});
+
 it("goes on asking about a Sync that names no round it saw, whatever the review reads afterwards", async () => {
   // A caller that sends no `previous` has told nobody what it was looking at, so nothing read can say what became of its click.
   const { api, close } = await open((_path, body) => (body.kind === undefined ? rounds(1) : offline()));

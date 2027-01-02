@@ -85,18 +85,19 @@ const ANEW = new Set(["expected", "token", "comparison", "seen", "advance", "pre
 type Seen = { readonly lastRound?: ReviewView["lastRound"]; readonly tests?: readonly TestStanding[] };
 
 /**
- * For a write that names the last round or run its user saw, whether something read later shows one after it. That is
- * the round or run the write asked for, or one that came instead of it, and either way the page now shows how things
- * stand. Null for any other write, which nothing read later answers for.
+ * For a write that names the last round or run its user saw, whether something asked for after it shows one that came
+ * after it. That is the round or run the write asked for, or one that came instead of it, and either way the page now
+ * shows how things stand. Null for any other write, which nothing read later answers for.
  */
 function laterThan(action: UserAction | VerificationAction): ((seen: Seen) => boolean) | null {
-  const { previous } = action as { readonly previous?: unknown };
-  if (previous === undefined) return null;
   if (action.kind === "send_sync" || action.kind === "send_tighten") {
+    const { previous } = action;
+    if (previous === undefined) return null;
     const kind = action.kind === "send_sync" ? "sync" : "tighten";
-    return ({ lastRound }) => lastRound?.[kind] !== undefined && lastRound[kind] !== previous;
+    return ({ lastRound }) => (lastRound?.[kind] ?? 0) > (previous ?? 0);
   }
-  if (action.kind !== "run_tests") return null;
+  if (action.kind !== "run_tests" || action.previous === undefined) return null;
+  const { previous } = action;
   return ({ tests }) => {
     const standing = tests?.find((test) => test.plan === action.plan);
     return standing?.last !== undefined && standing.last !== previous;
@@ -196,36 +197,46 @@ export function createApi(token: () => string) {
   /**
    * The writes that named the last round or run their user saw, each until it is answered or something read shows
    * what became of it. A close asks about one the server never answered. Once the page has read a round or run after
-   * the one it named, nothing about it is unknown, and the close stops asking.
+   * the one it named, nothing about it is unknown, and the close stops asking. Only what was asked for after the write
+   * can say so. An answer that was on its way when the click was made shows the review from before it.
    */
-  const naming = new Set<{ readonly key: string; readonly review: ReviewId; readonly later: (seen: Seen) => boolean; shown: boolean; over: boolean }>();
+  const naming = new Set<{ readonly key: string; readonly review: ReviewId; readonly sent: number; readonly later: (seen: Seen) => boolean; shown: boolean; over: boolean }>();
+  /** Counts what is asked of the server, to say which of two was asked first. */
+  let asked = 0;
 
-  /** Hears everything read of a review, and settles the writes it answers for. */
-  function saw(review: ReviewId, seen: Seen): void {
+  /** Hears everything read of a review, and settles the writes it answers for. `since` is when it was asked for. */
+  function saw(review: ReviewId, seen: Seen, since: number): void {
     for (const write of naming) {
-      if (write.review !== review || write.shown || !write.later(seen)) continue;
+      if (write.review !== review || write.shown || write.sent > since || !write.later(seen)) continue;
       write.shown = true;
       answeredByReading(write.key);
       if (write.over) naming.delete(write);
     }
   }
   // An answer is read for what it says and for no more: one with no review or no checks in it settles nothing.
-  const sawView = (id: ReviewId) => (result: Result<ReviewView>) => {
-    const shown: ReviewView | null = result.ok ? result.data : null;
-    if (shown) saw(id, shown);
-    return result;
+  // Each is made in the turn its request is sent in, and notes when that was.
+  const sawView = (id: ReviewId) => {
+    const since = ++asked;
+    return (result: Result<ReviewView>) => {
+      const shown: ReviewView | null = result.ok ? result.data : null;
+      if (shown) saw(id, shown, since);
+      return result;
+    };
   };
-  const sawChecks = (id: ReviewId) => (result: Result<Completion>) => {
-    const shown: Completion | null = result.ok ? result.data : null;
-    if (shown?.verification) saw(id, shown.verification);
-    return result;
+  const sawChecks = (id: ReviewId) => {
+    const since = ++asked;
+    return (result: Result<Completion>) => {
+      const shown: Completion | null = result.ok ? result.data : null;
+      if (shown?.verification) saw(id, shown.verification, since);
+      return result;
+    };
   };
 
   /** A write the user made on a review, which a close counts. One that names what its user saw is watched for in what is read. */
   function named<T>(id: ReviewId, request: RequestFor<"ui", T>, action: UserAction | VerificationAction): Promise<Result<T>> {
     const later = laterThan(action);
     if (later === null) return confirming(writeKey(request), once(request));
-    const write = { key: writeKey(request), review: id, later, shown: false, over: false };
+    const write = { key: writeKey(request), review: id, sent: ++asked, later, shown: false, over: false };
     naming.add(write);
     const sent = confirming(write.key, once(request), () => write.shown);
     void sent.then((result) => {
