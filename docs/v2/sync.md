@@ -222,7 +222,7 @@ These are not operations:
 
 - **Reads and polling.** `inspectPlan`, `fixPreview`, `history`, `imports`, `source`, `startModels`, the action `check`, `verify` with `check`, `coordinate` with `check`, `advisory` with `status` or `preview`, `advice` by key, and `topics` other than a rename.
 - **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`. See [Chat writes](#chat-writes). An attachment is up to 32 MB and is never digested.
-- **`saveNavigation`.** A patch of up to 24 MB that the page stamps with its own time. The store keeps the newer of two values, so a patch sent again changes nothing.
+- **`saveNavigation`.** A patch of up to 24 MB that the page stamps, as `_writtenAt`. The store takes a field only from a stamp above the one it holds, so a patch that is sent again, or that arrives after a later one, changes nothing. See [The saved layout](#the-saved-layout).
 - **`savePosition`.** Where a client is reading. The client numbers its moves and the host takes none whose number is not higher than the last, so a write that is sent again or arrives late changes nothing. See [The order of a client's moves](#the-order-of-a-clients-moves). An ID on it is ignored, since it would stop only the second copy of one request. A write with no number is still taken every time.
 - **Nothing in the database.** `openEditor`, `pickFolder` and the three update routes.
 
@@ -240,6 +240,17 @@ A chat write names what makes it one write, in its body. The service applies it 
 A removal is final for the file's ID. The ID is marked removed (`chat-removed` in the review's private records), also when it held no file yet, so an attach that arrives after its removal stores nothing and is refused. The page makes a new ID each time a file is chosen. A file that a message carries is not removed, and neither is one of another chat.
 
 A `send` or an `attach` that was refused took nothing, so its key or ID is still free, as with a receipt. A key is the review's, not one client's: two clients that use the same key for different messages get one message and one refusal, and the refused client makes a new key.
+
+### The saved layout
+
+`review_navigation` holds the layout and the drafts of a review field by field, each with the stamp of the save that set it. Only the window writes it. No device route reads or writes it, since it holds desktop drafts.
+
+- **The host takes a field only from a higher stamp.** A save with the stamp that is held changes nothing, whatever it carries. It is the same save again, or one of two that were given one stamp. So any save sent again changes nothing, and no order of arrival puts an older value over a newer one.
+- **One page never gives two different saves the same stamp.** Each edit is stamped above the last, by at least a thousandth of a millisecond, and a save carries the stamp of its newest edit (`ReviewMemory` in `src/renderer/navigation/storage.ts`). A save that failed is sent again with its own stamp and only the fields that were not edited since.
+- **A page starts above what the host holds.** The read of the layout answers `_writtenAt` beside the fields: the highest stamp of any of them. The page stamps every edit above it. The stamp is the page's clock where that is higher, so two windows order their saves by when they were made. Where the clock has gone back since the page before saved, the stamps go on from the host's, and the new page's text is still the newer value.
+- **A stamp far ahead is refused.** A save stamped more than a minute ahead of both the host's clock and the highest stamp it holds is a `usage` failure, since it would hold its fields against every later save.
+
+Two windows on one review can give two saves of one field the same stamp, to the thousandth of a millisecond. The save that arrives first then stays, in both orders of arrival, and the other window is not told.
 
 ### Passing the ID on to a receipt
 

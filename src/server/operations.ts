@@ -207,8 +207,8 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
   // A read.
   source: none,
   saveSource: whole(),
-  // A patch of up to 24 MB that the page stamps with its own time and saves over and over. It is never digested or
-  // recorded. The store keeps the newer of two values by that stamp, so a patch sent again changes nothing.
+  // A patch of up to 24 MB that the page stamps and saves over and over. It is never digested or recorded. The store
+  // takes a field only from a stamp above the one it holds, so a patch sent again changes nothing.
   saveNavigation: none,
   // Where this client is reading. The client numbers its moves, and the host takes none whose number is not higher
   // than the last, so one that is sent again or arrives late changes nothing. An operation ID adds nothing to that.
