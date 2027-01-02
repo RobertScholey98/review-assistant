@@ -539,7 +539,14 @@ export class ReviewPublication {
             at,
           });
         }
-        for (const r of restamped) this.#ctx.store.restamp(id, r.item, r.n, r.rev);
+        for (const r of restamped) {
+          // A verdict with no fingerprint and no approving decision is held to the code its words described, and the
+          // stamp overwrites that in place. It was given for the code before, so it is withdrawn here. Left standing,
+          // it would read as approved for the new code.
+          if (this.#ctx.store.verdicts(id).get(r.item)?.rev === null && !this.#ctx.store.decisions.item(id, r.item)?.approved)
+            this.#ctx.store.clearVerdict(id, r.item);
+          this.#ctx.store.restamp(id, r.item, r.n, r.rev);
+        }
         if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#ctx.store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
         if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#ctx.store.updateThread(id, thread.n, { activeAt: at });
         // An earlier version's Update all started such a thread to rewrite its item, and nobody reads it, so the commit that writes the item is its end.

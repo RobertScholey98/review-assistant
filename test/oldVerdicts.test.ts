@@ -3,12 +3,12 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { fingerprint, Git } from "../src/core/git";
 import { reviewMigrations } from "../src/core/storage/reviewSchema";
-import type { CommitResult, ItemContent, ItemId, PullResult, ReviewId, StoredImage, WireFile } from "../src/core/types";
+import type { CommitResult, ItemContent, ItemId, PullResult, ReviewId, StoredImage, ThreadId, WireFile } from "../src/core/types";
 import { parseWorkingCopy } from "../src/core/workingCopy";
 import { checkReviewHome, dbFile } from "../src/server/appData";
 import { FakeRuntime } from "./fakeRuntime";
 import { makeReviewedRepo, tempDir } from "./helpers";
-import { agent, CONSTANTS, good, itemJson, manifest, refresh, rows, serve, type Ctx } from "./httpHarness";
+import { act, agent, CONSTANTS, good, itemJson, manifest, refresh, rows, seeded, serve, setup, type Ctx } from "./httpHarness";
 
 const REVIEW = "r_8f2k3a" as ReviewId;
 const ITEM = "app-constants" as ItemId;
@@ -141,5 +141,40 @@ describe("an approval the build of schema 14 stored on an item that was rewritte
   it("stands in such a review while no revision changed the claim or the evidence", async () => {
     const ctx = await homeOfSchema14([{ words: CONSTANTS, at: minutes(1) }, { words: { ...CONSTANTS, title: "A fourth constant" }, at: minutes(2) }], after, minutes(5));
     expect(await standing(ctx)).toBe("approved");
+  });
+});
+
+describe("an approval with no fingerprint and no decision, on an item whose words its author stamps again", () => {
+  /** The first thread the fake T3 starts, which writes the review. */
+  const AUTHOR = "f0000000-0000-4000-8000-000000000001" as ThreadId;
+  const described = (ctx: Ctx) => rows(ctx, `SELECT n, described_rev FROM item_revision WHERE item_id = '${ITEM}'`);
+
+  it("is withdrawn by the stamp, which overwrites the only record of the code it was given for", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx, AUTHOR);
+    const state = async () => (await refresh(ctx, id)).items.find((i) => i.id === ITEM)!.approval.state;
+    // The row is made by hand, in the shape the tests above bring up from a database of schema 14, which has no author's session.
+    const db = new DatabaseSync(dbFile(ctx.home));
+    try {
+      db.prepare("INSERT INTO verdict(review_id, item_id, rev, at) VALUES (?, ?, NULL, ?)").run(id, ITEM, new Date().toISOString());
+    } finally {
+      db.close();
+    }
+    expect(await state()).toBe("approved");
+    changeCode(ctx);
+    expect(await state()).toBe("stale");
+    const before = described(ctx);
+
+    // In a sync round the author pulls the one item and commits it as it is, which says its words hold for the code as it is now.
+    await act(ctx, id, { kind: "send_sync" });
+    await ctx.server.service.idle();
+    const root = `/v1/agent/reviews/${id}`;
+    const { files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=${ITEM}`));
+    expect(await good(agent<CommitResult>(ctx, "POST", `${root}/commit`, { thread: AUTHOR, files }))).toMatchObject({ changed: [], unchanged: 1 });
+    // The same revision now names the new code, and nothing is left that names the old.
+    expect(described(ctx).map((row) => row.n)).toEqual(before.map((row) => row.n));
+    expect(described(ctx)).not.toEqual(before);
+    expect(await state()).toBe("none");
+    expect(rows(ctx, "SELECT count(*) AS n FROM verdict")).toEqual([{ n: 0 }]);
   });
 });
