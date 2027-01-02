@@ -431,8 +431,8 @@ export class Reviews {
   }
 
   /** The answer of an action that was made, from the review as it is now. See `ReviewActions.shown`. */
-  shown(id: ReviewId, action: ActionMade, kept?: ActionKept): Promise<Result<ReviewView>> {
-    return this.#actions.shown(id, action, kept);
+  shown(id: ReviewId, action: ActionMade, client: ClientId, kept?: ActionKept): Promise<Result<ReviewView>> {
+    return this.#actions.shown(id, action, client, kept);
   }
 
   deleteReview(id: ReviewId): Promise<Result<{ readonly deleted: ReviewId }>> {
@@ -721,8 +721,8 @@ export class Reviews {
     return this.#fixes.fixPreview(id, chain);
   }
 
-  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN })): Promise<Result<Said>> {
-    return this.#feedback.converse(id, from);
+  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN }), origin?: Origin): Promise<Result<Said>> {
+    return this.#feedback.converse(id, from, origin);
   }
 
   chatFile(id: ReviewId, key: string): Result<string> {

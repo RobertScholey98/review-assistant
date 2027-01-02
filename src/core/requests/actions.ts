@@ -1,5 +1,6 @@
 import { digest } from "../decisions/ranges";
 import type { Store } from "../store";
+import type { ClientId } from "../sync/client";
 import { fail, ok, type GitState, type Result, type ReviewId } from "../types";
 import { requestState } from "../review/requests";
 import { partition, type PartAction } from "./types";
@@ -9,8 +10,8 @@ const stopped = new Set(["done", "cancelled", "legacy", "failed", "attention", "
 
 /** No dispatch side effects. Follow up records a new message. Reopening a
  * decision never tells a writer to run. The caller has looked for the action's
- * receipt and found none, so this is a new action. */
-export function actOnPart(store: Store, id: ReviewId, action: PartAction, git: GitState, at: string): Result<null> {
+ * receipt and found none, so this is a new action. Its receipt is kept for `client`. */
+export function actOnPart(store: Store, id: ReviewId, client: ClientId, action: PartAction, git: GitState, at: string): Result<null> {
   const book = store.parts;
   if (action.comparison !== digest(git)) return stale();
   const p = book.get(id, action.key);
@@ -137,6 +138,6 @@ export function actOnPart(store: Store, id: ReviewId, action: PartAction, git: G
   const complete = approve && !after.open.length && !after.outstanding && !row.facts.entries.some((e) => e.kind === "ask" && e.seq > p.seq);
   store.setChainApproved(id, p.chain, complete ? at : null);
   if (complete) store.records.set(id, "disposition", String(p.chain), after.disposition);
-  book.remember(id, { operation: action.operation, entries }, action, at);
+  book.remember(id, client, { operation: action.operation, entries }, action, at);
   return ok(null);
 }

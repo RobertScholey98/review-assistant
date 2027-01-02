@@ -38,7 +38,7 @@ import type { ChangePlanning } from "./planning";
 import type { ReviewFixes } from "./fixes";
 import type { ReviewViews } from "./views";
 import type { ReviewApprovals } from "./approvals";
-import type { Origin } from "../sync/client";
+import { clientOf, type ClientId, type Origin } from "../sync/client";
 import { unread, type ActionKept } from "../sync/operations";
 import { stale } from "../sync/stale";
 import type { Receipt } from "../requests/types";
@@ -114,13 +114,13 @@ export class ReviewActions {
     const done = await (check ? run() : this.#ctx.inTurn(id, run));
     if (!done.ok) return done;
     // A check wrote nothing, so a reading that fails after it says so itself.
-    if (check) return this.shown(id, action);
+    if (check) return this.shown(id, action, clientOf(origin));
     const beside: Beside = done.data === null ? {} : "restored" in done.data ? { fixAccepted: done.data } : { justApproved: done.data };
     // The write stands whether or not the review can be read now. A reading that fails must not answer as the write's
     // failure, so the answer says the write was done and how to see it.
     let answer: Result<ReviewView>;
     try {
-      answer = await this.shown(id, action, beside);
+      answer = await this.shown(id, action, clientOf(origin), beside);
     } catch (e) {
       answer = fail("internal", reason(e));
     }
@@ -133,17 +133,18 @@ export class ReviewActions {
   /**
    * The answer of an action that was made: the view as it is now, with what the action says of itself. It writes
    * nothing, so the first answer and the answer to the same request sent again are both built here. `beside` is what
-   * the action's handler answered, or what the operation's row kept of that.
+   * the action's handler answered, or what the operation's row kept of that. `client` is who made the action, whose
+   * receipt a send's answer carries.
    */
-  async shown(id: ReviewId, action: ActionMade, beside: Beside = {}): Promise<Result<ReviewView>> {
+  async shown(id: ReviewId, action: ActionMade, client: ClientId, beside: Beside = {}): Promise<Result<ReviewView>> {
     const view = await this.#host.views.view(id);
     if (!view.ok) return view;
     const { fixAccepted: fix, justApproved: undo } = beside;
     const standing = (item: ItemId) => view.data.items.find((row) => row.id === item);
     const fixed = fix?.restored ? (standing(fix.item)?.approval.state ?? "none") : "approved";
-    // A send's receipt is in the review's own receipts, under the ID its header or its body gave. The action was made,
-    // so the receipt under its ID is its own.
-    const receipt = action.kind === "send_round" && typeof action.operation === "string" ? this.#ctx.store.operations.receipt<Receipt>(id, action.operation) : null;
+    // A send's receipt is in the review's own receipts, under its client and the ID its header or its body gave. The
+    // action was made, so the receipt its client has under its ID is its own.
+    const receipt = action.kind === "send_round" && typeof action.operation === "string" ? this.#ctx.store.operations.receipt<Receipt>(id, client, action.operation) : null;
     return ok({
       ...view.data,
       ...(receipt !== null && { receipt }),
@@ -157,12 +158,13 @@ export class ReviewActions {
   }
 
   /**
-   * The answer to an action whose receipt the review already holds, or null when it holds none under that ID. The same
-   * action is answered as made. Another action under the same ID is refused.
+   * The answer to an action whose receipt the review already holds for its client, or null when it holds none under
+   * that ID. The same action is answered as made. Another action of that client under the same ID is refused. What
+   * another client did under the same ID is not looked at.
    */
-  #receipted(id: ReviewId, action: UserAction): Result<null> | null {
+  #receipted(id: ReviewId, action: UserAction, client: ClientId): Result<null> | null {
     if ((action.kind !== "part" && action.kind !== "treatment" && action.kind !== "send_round") || typeof action.operation !== "string") return null;
-    const receipt = this.#ctx.store.parts.replay(id, action.operation, action);
+    const receipt = this.#ctx.store.parts.replay(id, client, action.operation, action);
     return receipt === null ? null : receipt === false ? fail("invalid_action", RECEIPT_USED[action.kind]) : ok(null);
   }
 
@@ -171,7 +173,7 @@ export class ReviewActions {
     if (!Object.hasOwn(this.#handlers, action.kind)) return fail("invalid_action", "Unknown review action.");
     // A write that was made is answered as made before anything that can have changed since is checked: whether the
     // review is settled, whose it is, where git stands. Those hold a new write only.
-    const receipted = this.#receipted(id, action);
+    const receipted = this.#receipted(id, action, clientOf(origin));
     if (receipted !== null) return receipted;
     if (review.settledAt !== null && !ALLOWED_WHEN_SETTLED[action.kind]) return fail("invalid_action", SETTLED_REFUSAL);
     if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") {
@@ -248,7 +250,7 @@ export class ReviewActions {
       return ok(null);
     },
 
-    treatment:async(review,project,action)=>{
+    treatment:async(review,project,action,origin)=>{
       const {id}=review,{store}=this.#ctx;
       const live=await this.#reads.liveOf(review,project,true);
       const viewed=await this.#host.views.view(id);
@@ -274,13 +276,13 @@ export class ReviewActions {
         store.records.set(id,"direct",gap.key,action.decision==="undo"?null:{
           path:file.path,blocks:gap.blocks,metadata:gap.metadata,at,kind:action.decision,reason:action.reason,
         });
-        store.parts.remember(id,{operation:action.operation,entries:[]},action,at);
+        store.parts.remember(id,clientOf(origin),{operation:action.operation,entries:[]},action,at);
         store.advanceDecision(id);
       });
       this.#ctx.changed(id);
       return ok(null);
     },
-    part: async (review,project,action) => {
+    part: async (review,project,action,origin) => {
       const live = await this.#reads.liveOf(review,project,true);
       if(live.git.kind==="ok" && !await this.#reads.stillCurrent(review,project,live))
         return stale("code_changed",{revision:null,token:null},"changed");
@@ -289,7 +291,7 @@ export class ReviewActions {
         return stale("code_changed",{revision:null,token:digest(live.git)},"changed");
       const result = store.transaction(() => {
         const previous=store.parts.get(review.id,action.key);
-        const result=actOnPart(store,review.id,action,live.git,this.#ctx.at());
+        const result=actOnPart(store,review.id,clientOf(origin),action,live.git,this.#ctx.at());
         const next=store.parts.get(review.id,action.key);
         if(result.ok && next && next.version!==previous?.version) this.#reads.reconciliation.resolved(review.id,next,live);
         return result;
@@ -338,7 +340,7 @@ export class ReviewActions {
     withdraw_chain: (review, _, action) => this.#host.chains.act(review, action),
     ask_chain: (review, _, action) => this.#host.asks.act(review, action),
     retry_ask: (review, _, action) => this.#host.asks.act(review, action),
-    send_round: (review, project, action) => this.#host.planning.planBatch(review, project, action),
+    send_round: (review, project, action, origin) => this.#host.planning.planBatch(review, project, action, clientOf(origin)),
     retry_round: (review, project, action) => {
       const tasks = this.#ctx.store.coordination.assignments(review.id, action.round);
       if (tasks.length && digest(tasks.flatMap(a => a.expected ?? [])) !== digest(action.expected ?? []))

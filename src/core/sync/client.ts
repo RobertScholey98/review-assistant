@@ -10,3 +10,6 @@ export const DESKTOP = "desktop" as ClientId;
 
 /** Where one write came from: the client, and the ID that client gave the write, if it gave one. */
 export type Origin = { readonly client: ClientId; readonly operation: string | null };
+
+/** The client a write came from. A caller that said nothing of where it came from is on this machine, so it is the desktop. */
+export const clientOf = (origin: Origin | undefined): ClientId => origin?.client ?? DESKTOP;

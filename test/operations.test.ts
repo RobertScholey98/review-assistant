@@ -334,7 +334,7 @@ describe("an effect that is committed before the answer fails", () => {
     let failing = true;
     const { write, calls } = counted({ kind: "receipt", review }, () => {
       // The service's own receipt makes the second run of the handler change nothing.
-      if (!b.store.operations.receipted(review, "operation-1")) b.store.parts.remember(review, { operation: "operation-1", entries: [] }, {}, b.at());
+      if (!b.store.operations.receipted(review, DESKTOP, "operation-1")) b.store.parts.remember(review, DESKTOP, { operation: "operation-1", entries: [] }, {}, b.at());
       return failing ? fail("unavailable", "This review is still changing. Refresh to see the latest version.") : ok({ n: 1 });
     });
     const runner = b.host();

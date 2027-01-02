@@ -7,7 +7,7 @@ import { REQUEST_SCHEMA } from "../src/core/requests/schema";
 import { reviewMigrations } from "../src/core/storage/reviewSchema";
 import type { Migration } from "../src/core/storage/step";
 import { Store } from "../src/core/store";
-import { DESKTOP } from "../src/core/sync/client";
+import { DESKTOP, type ClientId } from "../src/core/sync/client";
 import { EVENT_SCHEMA } from "../src/core/sync/eventSchema";
 import { VERIFICATION_SCHEMA } from "../src/core/verification/schema";
 import type { ProjectId, ReviewId } from "../src/core/types";
@@ -67,7 +67,7 @@ describe("the table of client operations", () => {
   it("is in a new database, with its index", () => {
     const path = join(tempDir("review-new-"), "review.db");
     new Store(path).close();
-    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([22, COLUMNS, ["client_operation_started"]]);
+    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([23, COLUMNS, ["client_operation_started"]]);
     expect(copies(path)).toEqual([]);
   });
 
@@ -78,7 +78,9 @@ describe("the table of client operations", () => {
     try {
       expect(store.review(id)).toMatchObject({ id, title: "Review", base: "main", tip: "feature" });
       expect(store.project("project" as ProjectId)).toMatchObject({ name: "Demo" });
-      expect(store.operations.receipted(id, "operation-1")).toBe(true);
+      // The receipt from before receipts named their client is the desktop's.
+      expect(store.operations.receipted(id, DESKTOP, "operation-1")).toBe(true);
+      expect(store.operations.receipted(id, "device-1" as ClientId, "operation-1")).toBe(false);
       expect(store.prefRows()).toEqual([{ key: "kept", json: "true" }]);
       // The new table takes a row at once.
       store.operations.begin({ client: DESKTOP, operation: "operation-2", digest: "d", method: "POST", path: "/v1/ui/prefs", kind: null }, "now");
@@ -86,7 +88,7 @@ describe("the table of client operations", () => {
     } finally {
       store.close();
     }
-    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([22, COLUMNS, ["client_operation_started"]]);
+    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([23, COLUMNS, ["client_operation_started"]]);
     // The copy is the database as it was, and opening again makes no other.
     new Store(path).close();
     expect(copies(path)).toEqual(["review.v20.db"]);

@@ -14,6 +14,7 @@ import { parseRouting, routingPrompt, type PlanningInput, type SendBatch } from 
 import { textAgent } from "../verification/drafts";
 import type { Rounds } from "../rounds";
 import type { ProjectRow } from "../store";
+import type { ClientId } from "../sync/client";
 import {
   fail,
   reason,
@@ -99,7 +100,8 @@ export class ChangePlanning {
       return "This batch is too large to plan. Send fewer requests together or wait for earlier work to finish.";
   }
 
-  async planBatch(review:ReviewSummary,project:ProjectRow,action:SendBatch):Promise<Result<null>> {
+  /** `client` is who sent the batch. The send and its receipt are kept under that client and the batch's ID. */
+  async planBatch(review:ReviewSummary,project:ProjectRow,action:SendBatch,client:ClientId):Promise<Result<null>> {
     const {id}=review, {store}=this.#ctx;
     const operation=action.operation;
     if(!operation || !action.batchToken) return fail("invalid_action","The pending requests changed or their selection is missing. Refresh the pending list before sending.");
@@ -121,8 +123,8 @@ export class ChangePlanning {
     if (problem) return fail("invalid_action", problem);
     const at=this.#ctx.at();
     store.transaction(()=>{
-      store.sends.accept(id,operation,entries,policy.data,{...action,operation,batchToken:token},at);
-      store.parts.remember(id,{operation,entries},action,at);
+      store.sends.accept(id,client,operation,entries,policy.data,{...action,operation,batchToken:token},at);
+      store.parts.remember(id,client,{operation,entries},action,at);
     });
     this.wake(id);
     return ok(null);

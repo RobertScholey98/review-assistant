@@ -7,6 +7,7 @@ import type { LearnAction, LearnN, LearnStart, LearnView, Words } from "../learn
 import type { Chains } from "../chains";
 import { SETTLED_REFUSAL } from "../conversation";
 import type { Rounds } from "../rounds";
+import { clientOf, type Origin } from "../sync/client";
 import { fail, ok, type ChainFrom, type ChainN, type Result, type ReviewId } from "../types";
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
@@ -32,7 +33,12 @@ export class ReviewFeedback {
     this.#host = host;
   }
 
-  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN })): Promise<Result<Said>> {
+  /**
+   * `origin` says which client sent the words. The receipt kept under `from.operation` is that client's own, so the
+   * same ID from another client is another write.
+   */
+  converse(id: ReviewId, from: Words & (ChainFrom | { chain: ChainN }), origin?: Origin): Promise<Result<Said>> {
+    const client = clientOf(origin);
     return this.#ctx.inTurn(id, async () => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
@@ -42,7 +48,7 @@ export class ReviewFeedback {
       if (from.now && (from.access!=="change" || !from.operation))
         return fail("invalid_action","Send now needs an explicit change request and a submission ID.");
       if (from.operation) {
-        const previous=store.parts.replay<Said>(id,from.operation,from);
+        const previous=store.parts.replay<Said>(id,client,from.operation,from);
         if(previous===false) return fail("invalid_action","That submission ID was used for different words.");
         if(previous) return ok(previous);
       }
@@ -86,10 +92,10 @@ export class ReviewFeedback {
             oversized = new Error(problem);
             throw oversized;
           }
-          store.sends.accept(id,from.operation,receipt.entries,policy.data,{kind:"send_round",operation:from.operation,only:{chain,seq}},at);
+          store.sends.accept(id,client,from.operation,receipt.entries,policy.data,{kind:"send_round",operation:from.operation,only:{chain,seq}},at);
         }
         saved={...result,receipt};
-        store.parts.remember(id,receipt,from,at,saved);
+        store.parts.remember(id,client,receipt,from,at,saved);
       };
       let result: Result<Said>;
       try {

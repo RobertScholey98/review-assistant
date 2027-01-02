@@ -18,19 +18,22 @@ No device listener or pairing exists yet. Everything here runs on the UI listene
 
 A `ClientId` names who is calling. The desktop app and the CLI on this machine are one client, `DESKTOP`. Each paired device will be one more. The host works the client out from how the caller proved itself, never from a field in the request.
 
-An `Origin` is the client and the operation ID it gave a write, if it gave one. The listener builds it for every write and passes it to `act`, `mark` and `reassess`. It ends up in the decision's row and marks the operation applied.
+An `Origin` is the client and the operation ID it gave a write, if it gave one. The listener builds it for every write and passes it to `act`, `mark`, `reassess`, `verify` and `converse`. It ends up in the decision's row, marks the operation applied, and says whose receipt a write keeps. A caller that passes no `Origin` is the desktop (`clientOf` in `src/core/sync/client.ts`): the agent's CLI and the service's own work are on this machine.
 
 ## The database
 
-Three steps bring `review.db` from version 19 to 22. Each lives beside the code that owns it, and `src/core/storage/migrate.ts` runs them in one transaction with the copy it saves first.
+Four steps bring `review.db` from version 19 to 23. Each lives beside the code that owns it, and `src/core/storage/migrate.ts` runs them in one transaction with the copy it saves first.
 
 | Version | File | Adds |
 | --- | --- | --- |
 | 20 | `src/core/sync/eventSchema.ts` | `host_event`, `reading_position` |
 | 21 | `src/core/sync/operationSchema.ts` | `client_operation` |
 | 22 | `src/core/sync/recordSchema.ts` | The columns of `review_decision` that say what was read, `review_pin`, `review_pin_release` |
+| 23 | `src/core/sync/clientSchema.ts` | `client` in `request_operation` and `accepted_send`, which are now keyed by review, client and ID. `client_order` in `reading_position` |
 
-A build from before these steps refuses the database once it is at version 22. That includes an app from before the host, which gives up with "was written by a newer revdoc" and writes nothing.
+A build from before one of these steps refuses the database once that step has run. That includes an app from before the host, which gives up with "was written by a newer revdoc" and writes nothing.
+
+Step 23 cannot change a table's key in place, so it makes `request_operation` and `accepted_send` again and copies their rows. Every row that was there becomes the desktop's, and a send keeps its number, so the entries chosen for it still name it. Running the step again changes nothing.
 
 ## Events
 
@@ -179,7 +182,7 @@ Why the read failed goes to `server.log`, not to the client.
 | Kind | Which | After a host dies in the middle |
 | --- | --- | --- |
 | `atomic` | `approve`, `unapprove` without quick undo, `approve_chain` with a `fix`, `reassess`, `mark` | The service marks the row `applied` in the same transaction as the decision (`Store.effect`). A row marked `applied` is answered from the current state and nothing runs. A row still `running` never took effect, so the write runs. Either way it is applied once. |
-| `receipt` | `converse`, and the actions `send_round`, `part` and `treatment` | The service already keeps a receipt in `request_operation`, committed with the write. The host passes the ID on to it and runs the handler again, and the receipt answers when the write had been made. |
+| `receipt` | `converse`, and the actions `send_round`, `part` and `treatment` | The service already keeps a receipt in `request_operation` for the client, committed with the write. The host passes the ID on to it and runs the handler again, and the receipt answers when the write had been made. |
 | `plain` | Every other write | Nothing is recorded until the write has been made, so nobody can say whether a row left `running` was applied. The row becomes `interrupted` and answers `invalid_action` for good: revdoc stopped while it was doing this, and the user should look at the review before asking again. The write never runs a second time, so a retry cannot dispatch a writer twice. |
 | Not an operation | See below | It runs every time and no row is written, with or without an ID. |
 
@@ -202,6 +205,8 @@ These are not operations:
 The receipt is looked for first. For `send_round`, `part` and `treatment`, `ReviewActions` looks once the review is found, and before anything that can have changed since the write was made: whether the review is settled, whose it is, and where git stands. An exact receipt is answered as made. The same ID with another payload is refused. Only a request with no receipt is held to how the review stands now. This is so for an ID in the header and for one in the body alone. `converse` looks as early.
 
 A receipt remembers only a write that was accepted. A request with an ID in its body and no header can therefore be sent again with a changed body after a refusal, and the desktop does this when a batch changes under a send. A request with the header follows the stricter rule above.
+
+A receipt belongs to the client that sent the write. `request_operation` is keyed by review, client and ID, and so is `accepted_send`, which holds a send that waits for its plan. The client is the one in the `Origin`, never a field of the body. So two clients that give different writes the same ID each have their write made once, and each is answered from its own receipt when it sends again. One client that gives another payload the ID it used before is refused, as it was. The receipts from before step 23 are the desktop's and answer the same IDs. A writer's report is kept there too, under `report/<assignment>/<attempt>`, as the desktop's.
 
 ### What a replay answers
 

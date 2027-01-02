@@ -505,9 +505,9 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         const parsed = parseBody(chatAction, body);
         return parsed.ok ? service.chat(id, parsed.data) : parsed;
       }),
-      converse: withReview(async (id, { body }) => {
+      converse: withReview(async (id, { body, origin }) => {
         const parsed = parseBody(conversation, body);
-        return parsed.ok ? service.converse(id, parsed.data) : parsed;
+        return parsed.ok ? service.converse(id, parsed.data, origin) : parsed;
       }),
       openLearn: withReview(async (id, { body }) => {
         const parsed = parseBody(learnStart, body);
