@@ -449,7 +449,11 @@ Each row of `review_decision` says what the user had on screen, in columns of it
 
 A guide's approval is not brought over when the comparison can't be read at the import, because nothing would say which code it was given for. The item keeps the note that it was approved in the guide.
 
-**Approvals with no decision.** An approval imported before this, or made by a host from before decisions were stored, has no row. All it says of its code is the fingerprint of the item's files at the tip, which is `rev` in `verdict`. That fingerprint holds nothing of the base side, so such an approval still stands when only the base side of a file changes. It also holds no blob for a path the tip lacks. So the approval reads stale while a file it lists has another name at the tip and the item does not list that name too. Reopening such an approval stores a decision, with the comparison on screen in both places, also when an undo had put the approval back.
+**Approvals with no decision.** An approval imported before this, or made by a host from before decisions were stored, has no row. All it says of its code is the fingerprint of the item's files at the tip, which is `rev` in `verdict`. That fingerprint holds nothing of the base side, so such an approval still stands when only the base side of a file changes. It also holds no blob for a path the tip lacks. So the approval reads stale while a file it lists has another name at the tip and the item does not list that name too.
+
+An earlier host stored an approval with no fingerprint at all when git could not be read at that moment. Such an approval is held to the code its words described: each revision of an item keeps the fingerprint of its files as they were when it was written. The approval stands while the files are as each revision it may have been given for described them. A later revision written on newer code says nothing for it, so a new title does not make changed code read as approved. Where the revision it was given for names no code either, it reads stale. Without git it reads approved, as every approval does, because code is never called changed unread.
+
+Reopening an approval with no decision stores a decision, with the comparison on screen in both places, also when an undo had put the approval back.
 
 Rows from before this change have these columns empty, and so has an undo that puts such a row back, apart from `restores` and its origin. `client` and `operation` are also empty when the caller sent no origin.
 

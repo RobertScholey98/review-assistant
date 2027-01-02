@@ -870,7 +870,7 @@ describe("an approval and a later revision of its item", () => {
     const ctx = await setup();
     const id = await imported(ctx);
     commitFile(ctx, FILE_CHANGED);
-    // As a verdict from before decisions were stored, which names no code and so never reads as changed.
+    // As a verdict that an earlier build stored while git could not be read, which names no code. It is held to the code its words described.
     const db = new DatabaseSync(dbFile(ctx.home));
     try {
       db.exec("UPDATE verdict SET rev = NULL");
@@ -884,7 +884,7 @@ describe("an approval and a later revision of its item", () => {
       return { state: approval.state, freshness, check };
     };
     const before = await asked();
-    expect(before).toEqual({ state: "stale", freshness: "behind", check: { tip: ctx.repo.sha("feature"), questions: [], outdated: true, changed: false, files: CONSTANTS.files } });
+    expect(before).toEqual({ state: "stale", freshness: "behind", check: { tip: ctx.repo.sha("feature"), questions: [], outdated: true, changed: true, files: CONSTANTS.files } });
 
     const approved = await approveAndGoOn(ctx, id);
     expect(await asked()).toEqual({ state: "approved", freshness: "behind", check: {} });

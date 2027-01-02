@@ -332,16 +332,28 @@ export class ReviewReadings {
         // stored, or from an import of that time, has none, also after an undo put it back. It was given for the words
         // the item had at that time. Where the rows can't say which words those were, it stands only if it would for each.
         const given=decision?.approved ? decision : undefined;
-        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,this.#ctx.store.revisions(id,row.id),
+        const written=given ? [] : this.#ctx.store.revisions(id,row.id);
+        const revisions=given ? [given.revision] : revisionsApproved(verdict.at,written,
           decision ? this.#ctx.store.decisions.history(id,"item",row.id) as Recorded<ItemDecision>[] : []);
+        const wordsOf=(revision:number)=>revision===row.revision ? content : this.#ctx.store.content(id,row.id,revision);
         const changed=(revision:number)=>{
-          const earlier=this.#ctx.store.content(id,row.id,revision);
+          const earlier=wordsOf(revision);
           return earlier ? scopeChange(approvalScope(earlier),content):"The previously approved explanation is unavailable.";
         };
         description=given?.scope ? scopeChange(given.scope,content) : revisions.filter(n=>n!==row.revision).map(changed).find(Boolean);
+        // An approval with no decision has only the fingerprint of its files at the tip to say which code it was given
+        // for. One stored while git could not be read has not even that. The words it was given for still name their
+        // code: each revision holds the fingerprint of its files as they were when it was written. So it stands while the
+        // code is as each revision it may have been given for described it, and never on the word of a later revision.
+        const tipBlobs=live.tipBlobs;
+        const asDescribed=(revision:number)=>{
+          const described=written.find(r=>r.n===revision)?.describedRev;
+          const earlier=wordsOf(revision);
+          return !!described && !!earlier && !!tipBlobs && fingerprint(earlier.files,tipBlobs)===described;
+        };
+        const sameCode=verdict.rev!==null ? approval.state==="approved" : tipBlobs===null || revisions.every(asDescribed);
         // The scope needs no git. The code does, so without git it is never called changed.
-        // An approval with no decision has only the fingerprint of its files at the tip to say which code it was given for.
-        const valid = !given ? approval.state === "approved" && (live.git.kind !== "ok" || fingerprintCovers(content.files, live))
+        const valid = !given ? sameCode && (live.git.kind !== "ok" || fingerprintCovers(content.files, live))
           : live.git.kind !== "ok" || await this.#coverage.stillApproved(repo, live, item, given, approval.state === "approved").catch(() => false);
         approval = { state: valid && !description ? "approved" : "stale", at: verdict.at };
       }
