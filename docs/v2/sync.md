@@ -409,7 +409,7 @@ revdoc removes only refs it has stored the names of, wherever they point by then
 
 ### Reviews from before this change
 
-The upgrade lists the commits of every stored decision as `wanted`, for open and settled reviews. The first start pins those that are still whole and marks the missing ones `gone`. A review with no decision, and an approval that was imported or made before decisions were stored, names no commit. The next publication or decision pins the comparison it is made on.
+The upgrade lists the commits of every stored decision as `wanted`, for open and settled reviews. The first start pins those that are still whole and marks the missing ones `gone`. A review with no decision, and an approval that was made before decisions were stored or imported before an import stored one, names no commit. The next publication or decision pins the comparison it is made on.
 
 ### What the user's repository sees
 
@@ -433,6 +433,20 @@ Checked with Git 2.54:
 Git before 2.38 also prints the ref's name beside a pinned commit in `git log`.
 
 A mirror remote that is added after a review was pinned does push the pins that are there. So does a push setting that applies only while some branch is checked out. revdoc doesn't change the user's Git settings to prevent it.
+
+### Kinds of repository
+
+`test/pinKinds.test.ts` publishes and approves a review in each of these, rebases the branch, collects the garbage and reads the approved commit again.
+
+| Repository | What differs |
+| --- | --- |
+| Objects named by SHA-256 | The commit ID in the pin's name is 64 characters long |
+| Refs stored in a reftable | A pin is no file under `refs/` |
+| Bare, with a linked worktree | The pins are in the bare repository, and stay when the worktree is removed |
+| Shallow clone | Nothing. The history that was cut off is below the base |
+| With a submodule | The outer repository and the submodule each hold the pins of their own reviews. A review made in the submodule's folder pins in `.git/modules/` |
+
+A kind that the installed Git cannot make is skipped. A clone that leaves out file contents until they are needed, and a repository of 20,000 commits, were pinned once by hand and have no test.
 
 ### How many there are
 
@@ -467,13 +481,25 @@ Each row of `review_decision` says what the user had on screen, in columns of it
 
 `comparison` in the row's JSON is the comparison a decision is bound to. For an approval and a file decision it is the same as the columns. For the reopening of an item, the JSON keeps the comparison, the revision and the files of the approval that was withdrawn, and the columns say what the user saw when they reopened it.
 
-**Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen. It does so too when it brings back an approval that came with an imported guide, because that approval has no row. The newest row then says withdrawn while the item shows as approved. Such an approval is treated as the imported one it was: a revision that changes the item's claim or evidence clears it, and one that changes only its title or place leaves it, though the item asks for a check while its words are behind the code. An approval with no decision holds for the words the item had when it was given. So one that an earlier version left on a rewritten item reads as stale.
+**Undo.** The quick undo of an approval puts the earlier decision back as a new row. The row copies what was read from that earlier decision, because the restored approval holds for that version and not for the one on screen. `client` and `operation` are those of the undo. An undo with no earlier decision to put back stores a withdrawal, with what was on screen. It does so too when it brings back an approval that has no row, which is one made before decisions were stored or imported before an import stored one. The newest row then says withdrawn while the item shows as approved. Such an approval is treated as the one without a decision it was: a revision that changes the item's claim or evidence clears it, and one that changes only its title or place leaves it, though the item asks for a check while its words are behind the code. An approval with no decision holds for the words the item had when it was given. So one that an earlier version left on a rewritten item reads as stale.
 
 **Marks on files.** A mark names the file's version by its fingerprint and says nothing of the comparison. When another file changed between reading and marking, the columns hold the newer comparison, in which this file is the same.
 
 **Selections.** A file decision holds the file's whole selection after it, blocks from earlier decisions included.
 
-**Imported approvals.** An approval that came with an imported guide has no decision row. Reopening it now stores one, with the comparison on screen in both places, also when an undo had put the approval back.
+**Imported approvals.** An approval that comes with an imported guide is stored as a decision of the item's first revision. Its `comparison` is the one the guide was checked against at the import: the review's base and the commit the guide was written against. It holds a binding for each file the item lists, as an approval in the app does, so it reads stale when either side of a file changes, and when a file it lists under its old name changes under its new one. It stands while the files are as they were, also once the base has taken the branch in. The columns that say what was on screen are empty, since nobody read the item in the app, and so are `client` and `operation`.
+
+A guide's approval is not brought over when the comparison can't be read at the import, because nothing would say which code it was given for. The item keeps the note that it was approved in the guide.
+
+**Approvals with no decision.** An approval imported before this, or made by a host from before decisions were stored, has no row. All it says of its code is the fingerprint of the item's files at the tip, which is `rev` in `verdict`. That fingerprint holds nothing of the base side, so such an approval still stands when only the base side of a file changes. It also holds no blob for a path the tip lacks. So the approval reads stale while a file it lists has another name at the tip and the item does not list that name too.
+
+An earlier host stored an approval with no fingerprint at all when git could not be read at that moment. Such an approval is held to the code its words described: each revision of an item keeps the fingerprint of its files as they were when it was written. The approval stands while the files are as each revision it may have been given for described them. A later revision written on newer code says nothing for it, so a new title does not make changed code read as approved. Where the revision it was given for names no code either, it reads stale. When a writer commits the item unchanged to say that its words hold for newer code, the revision's fingerprint is replaced, and nothing would be left to name the code the approval was given for. That commit withdraws the approval. Without git it reads approved, as every approval does, because code is never called changed unread.
+
+Nothing names the words such an approval was given for, so the times on the rows have to. It was given for the revision that was current at its time, among those up to the first decision on the item. The times are trusted only while they rise in the order the rows were written: the review's own row, then each revision and each decision on the item. A review dated later than its own first revision shows that the clock changed, like a revision dated before the one it replaced. When the times are out of that order, or fit more than one revision, the approval stands only if it would for every revision it may have been given for.
+
+An approval imported before an import stored a decision is placed the same way, because its rows do not say that it came with an import. So when a later revision has the same or an earlier time and the guide's words then come back, it reads stale though it is still right. An approval imported now names its revision and its words in its decision, and no time is asked.
+
+Reopening an approval with no decision stores a decision, with the comparison on screen in both places, also when an undo had put the approval back.
 
 Rows from before this change have these columns empty, and so has an undo that puts such a row back, apart from `restores` and its origin. `client` and `operation` are also empty when the caller sent no origin.
 

@@ -72,10 +72,15 @@ export function disposeTemps(): void {
   }
 }
 
-/** An empty repo on `main` whose commits need no global git identity and never sign. */
-export function makeRepo(): TestRepo {
+/** An empty repo on `main` whose commits need no global git identity and never sign. `init` is passed to `git init`, for a repository of another kind. */
+export function makeRepo(...init: string[]): TestRepo {
   const root = tempDir("review-repo-");
-  git(root, "init", "-q", "-b", "main");
+  git(root, "init", "-q", "-b", "main", ...init);
+  return testRepo(root);
+}
+
+/** A repository that is already there, set up so that its commits need no global git identity and never sign. */
+export function testRepo(root: string): TestRepo {
   git(root, "config", "user.name", "Test");
   git(root, "config", "user.email", "test@example.invalid");
   git(root, "config", "commit.gpgsign", "false");
@@ -107,10 +112,14 @@ export function makeRepo(): TestRepo {
 
 /**
  * The repo most tests review: `main` with four files, and `feature` (checked out) that modifies one, adds one, deletes
- * one and renames one.
+ * one and renames one. `init` is passed to `git init`.
  */
-export function makeReviewedRepo(): TestRepo {
-  const repo = makeRepo();
+export function makeReviewedRepo(...init: string[]): TestRepo {
+  return reviewedIn(makeRepo(...init));
+}
+
+/** Commits what `makeReviewedRepo` holds to a repository on `main`, which may have commits already. */
+export function reviewedIn(repo: TestRepo): TestRepo {
   repo.write("src/app.ts", "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n");
   repo.write("src/old-name.ts", "export function helper() {\n  return 'help';\n}\n// one\n// two\n// three\n");
   repo.write("docs/notes.md", "# Notes\n");

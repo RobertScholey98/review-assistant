@@ -11,12 +11,13 @@ import type { Chains } from "../chains";
 import type { ReplyOutcome } from "../coordination/types";
 import { scopeChange,scopeOf as approvedScope } from "../decisions/scope";
 import { digest } from "../decisions/ranges";
+import type { ItemDecision, ReviewedRevision } from "../decisions/history";
 import { commitsOf } from "../storage/pinRows";
 import { WORDS_MAX } from "../conversation";
 import { fingerprint } from "../git";
 import { callRefusal, commitStamp, contextTurn, readingPath, type AgentCommand } from "../machines";
 import type { Rounds } from "../rounds";
-import type { ChainRow, ThreadRow } from "../store";
+import type { ChainRow, ProjectRow, ThreadRow } from "../store";
 import {
   fail,
   issue,
@@ -43,7 +44,7 @@ import {
 } from "../types";
 import { prStanding } from "../voice";
 import { emitWorkingCopy, guideIssues, itemChecks, MANIFEST_FILE, parseWorkingCopy, type ParsedCopy, type ParsedItem } from "../workingCopy";
-import { type Loaded, syncOf, contentsOf, scopeOf, type ReviewReadings } from "./readings";
+import { type Live, type Loaded, syncOf, contentsOf, scopeOf, type ReviewReadings } from "./readings";
 import { newReviewId, type ReviewProjects } from "./projects";
 import type { ReviewContext } from "./context";
 import type { ReviewBlobs } from "./blobs";
@@ -323,6 +324,17 @@ export class ReviewPublication {
     return issues;
   }
 
+  /**
+   * The last thing read before a writer's publication or removal is stored. A writer's session is asked about over the
+   * network, after the look at git, and a commit can land while T3 answers. What is stored is bound to the two refs, so
+   * they are read once more. A run that takes over during this read is still refused: the transaction checks the
+   * writer's credential and the stored session where it writes. The local author's session is not asked about, so
+   * nothing waits after its look at git.
+   */
+  async #refsAfterSession(review: ReviewSummary, project: ProjectRow, live: Live, grant: MutationGrant): Promise<boolean> {
+    return grant.thread === null || this.#reads.stillCurrent(review, project, live);
+  }
+
   async #commit(id: ReviewId, input: CommitInput, write: boolean, grant?: MutationGrant): Promise<Result<CommitResult>> {
     const found = this.#ctx.found(id);
     if (found === null) return this.#ctx.missing(id);
@@ -489,6 +501,7 @@ export class ReviewPublication {
       if (!await this.#reads.stillCurrent(current.review, current.project, fresh, true)) return fail("invalid_action", staleDraft(id));
       // Bracket the Git read. A queued run can take over without a session poll.
       if (!await this.#host.active(grant)) return fail("invalid_action", denied);
+      if (!await this.#refsAfterSession(current.review, current.project, fresh, grant)) return fail("invalid_action", staleDraft(id));
       const comparison = fresh.git;
       const done = this.#ctx.store.transaction(() => {
         if (!currentBasis(this.#ctx.store, id, fresh, input.basis)) return fail("invalid_action", staleDraft(id));
@@ -508,7 +521,7 @@ export class ReviewPublication {
         for (const item of copy.items) {
           if (!created.includes(item.id) && !changed.includes(item.id)) continue;
           // A verdict whose item's latest decision is no approval has no
-          // stored scope for the listing to check. It came with an import,
+          // stored scope for the listing to check. It came with an earlier import,
           // predates decision history or was put back by an undo. Never
           // transfer one to new claims just because the blobs still match.
           const prior=byId.get(item.id);
@@ -526,7 +539,14 @@ export class ReviewPublication {
             at,
           });
         }
-        for (const r of restamped) this.#ctx.store.restamp(id, r.item, r.n, r.rev);
+        for (const r of restamped) {
+          // A verdict with no fingerprint and no approving decision is held to the code its words described, and the
+          // stamp overwrites that in place. It was given for the code before, so it is withdrawn here. Left standing,
+          // it would read as approved for the new code.
+          if (this.#ctx.store.verdicts(id).get(r.item)?.rev === null && !this.#ctx.store.decisions.item(id, r.item)?.approved)
+            this.#ctx.store.clearVerdict(id, r.item);
+          this.#ctx.store.restamp(id, r.item, r.n, r.rev);
+        }
         if (reorder) for (const i of existing) if (position.get(i.row.id) !== i.row.position) this.#ctx.store.setPosition(id, i.row.id, position.get(i.row.id) ?? i.row.position);
         if (thread !== null && (created.length > 0 || changed.length > 0 || restamped.length > 0)) this.#ctx.store.updateThread(id, thread.n, { activeAt: at });
         // An earlier version's Update all started such a thread to rewrite its item, and nobody reads it, so the commit that writes the item is its end.
@@ -565,6 +585,7 @@ export class ReviewPublication {
       if (!grant || !await this.#host.active(grant)) return fail("invalid_action", denied);
       if (!await this.#reads.stillCurrent(current.review, current.project, live, true)) return fail("invalid_action", staleDraft(id));
       if (!await this.#host.active(grant)) return fail("invalid_action", denied);
+      if (!await this.#refsAfterSession(current.review, current.project, live, grant)) return fail("invalid_action", staleDraft(id));
       const removed = this.#ctx.store.transaction(() => {
         if (!currentBasis(this.#ctx.store, id, live, input.basis)) return fail("invalid_action", staleDraft(id));
         const refusal = publicationRefusal(this.#ctx.store, id, input.thread, grant, "remove", live.git);
@@ -597,7 +618,8 @@ export class ReviewPublication {
 
   /**
    * A whole review from a guide published before the app existed. It only ever makes a new review. An approval comes
-   * over with the fingerprint of the commit the guide was written against, so code that has moved since shows as changed.
+   * over as a decision bound to the comparison the guide is checked against here, so code that has moved since on either
+   * side shows as changed.
    */
   async importReview(input: ImportInput): Promise<Result<ImportResult>> {
     // The refs needn't resolve: a guide is worth reading even where its branches have gone.
@@ -635,10 +657,14 @@ export class ReviewPublication {
     const warnings = [...copy.warnings];
     const unverified = new Set<ItemId>();
     const quoted = copy.items.filter(i => i.content.excerpts.length);
+    const approvedThere = copy.items.filter(i => input.verdicts.some(v => v.item === i.id && v.state === "approved"));
+    // An approval comes over as a decision, which holds both sides of each file as the guide was checked against them.
+    // The fingerprint of the files at the tip alone can't say that the base side moved, or what a renamed file held.
+    const given = new Map<ItemId, { readonly decision: ItemDecision; readonly comparison: ReviewedRevision }>();
     if (!commit || !blobsAt) {
       for (const item of copy.items) unverified.add(item.id);
       warnings.push(issue("unverified_import", "The guide's original revision is unavailable. Review its items again before approving.", { severity: "warning" }));
-    } else if (quoted.length) {
+    } else if (quoted.length || approvedThere.length) {
       const source = await this.#reads.readLive({ ...review, tip: commit }, project);
       if (source.git.kind === "ok") {
         const evidence = await evidenceIssues(this.#ctx.git, this.#host.coverage, repo, source, quoted);
@@ -650,9 +676,19 @@ export class ReviewPublication {
             warnings.push({ ...problem, code: "unverified_import", severity: "warning", message: problem.message + " Review this item again before approving." });
           }
         }
+        for (const item of approvedThere) {
+          if (unverified.has(item.id)) continue;
+          const made = await this.#host.coverage.approve(repo, review.id, source, { row: { id: item.id, revision: 1, hash: item.hash }, content: item.content }).catch(() => null);
+          if (made) given.set(item.id, { decision: made.decision, comparison: source.git });
+        }
       } else {
         for (const item of quoted) unverified.add(item.id);
         warnings.push(issue("unverified_import", "The original comparison is unavailable. Review items with excerpts again before approving.", { severity: "warning" }));
+      }
+      // Without the comparison nothing says what an approval was given for, so it stays in the guide.
+      for (const item of approvedThere) {
+        if (given.has(item.id) || unverified.has(item.id)) continue;
+        warnings.push(issue("unverified_import", `The comparison ${item.id} was approved on can't be read. Review this item again before approving.`, { file: `items/${item.id}/item.json`, severity: "warning" }));
       }
     }
     // The delete of a review in that wait may have removed an image this guide names, when only that review's words
@@ -683,16 +719,18 @@ export class ReviewPublication {
           content: item.content,
           describedRev: blobsAt && !unverified.has(item.id) ? fingerprint(item.content.files, blobsAt) : null,
           threadN: null,
-          note: unverified.has(item.id) && input.verdicts.some(v => v.item === item.id && v.state === "approved")
+          note: !given.has(item.id) && approvedThere.includes(item)
             ? "Approved in the imported guide. Original evidence unverified."
             : "Imported from the published guide",
           at,
         });
       }
-      for (const verdict of input.verdicts) {
-        const itemFiles = files.get(verdict.item);
-        if (!blobsAt || itemFiles === undefined || verdict.state !== "approved" || unverified.has(verdict.item)) continue;
-        this.#ctx.store.setVerdict(review.id, verdict.item, fingerprint(itemFiles, blobsAt), at);
+      for (const [item, { decision, comparison }] of given) {
+        const itemFiles = files.get(item);
+        if (!blobsAt || itemFiles === undefined) continue;
+        this.#ctx.store.setVerdict(review.id, item, fingerprint(itemFiles, blobsAt), at);
+        // Nobody read it in the app, so the row names no client and nothing on screen.
+        this.#ctx.store.decisions.record(review.id, comparison, at, decision, { read: null, origin: undefined });
         approved += 1;
       }
       for (const note of notes) this.#ctx.store.insertChain(review.id, { kind: "item", item: note.item }, { kind: note.kind, text: note.text }, at);

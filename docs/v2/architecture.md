@@ -302,6 +302,8 @@ Use file identity, base and tip content, explicit changed ranges and reviewed ev
 | Approve a block | Cover that range on this revision |
 | Approve a file | Cover every change in it. Keep unconsidered behaviours open |
 | Approve an item | Approve the behaviour and all verified implementation ranges. Resolve answered questions only |
+| Import a guide that says an item is approved | Store the approval as a decision on the comparison the guide is checked against, with the same bindings as an approval in the app. Mark no file. Bring no approval over when that comparison can't be read |
+| An approval with no stored decision | Hold it to what its rows do say: the fingerprint of its files at the tip, or the code its words described when it has no fingerprint. Read it as stale where those can't speak for the code or the words. [What a decision records](sync.md#what-a-decision-records) has the rules |
 | All ranges covered | Mark the file complete. Retain any independent item decisions |
 | File edits, including manual saves | Revoke file approval. Reopen directly affected blocks and items. Preserve demonstrably unchanged blocks |
 | Indirect dependency changes | Group possible impact by reason, let the reviewer reopen selected consumers. Do not invalidate unchanged consumers automatically |
