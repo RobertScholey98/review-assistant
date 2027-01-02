@@ -546,12 +546,10 @@ export class ReviewReadings {
     }
   }
 
-  /** Recheck checkout identity and the worktree refs used to read branches or infer merged phases. */
+  /** Recheck checkout identity. */
   async #sameCheckout(review: ReviewSummary, project: ProjectRow, live: Live): Promise<boolean> {
     if (live.git.kind !== "ok") return false;
     const pinned = review.tip === live.git.tipSha;
-    const branches = this.#ctx.store.threads(review.id).flatMap(t =>
-      t.mode === "worktree" && t.branch && t.state !== "closed" ? [t.branch] : []);
     // A checkout names its commit too, so one that lands on the tip after `stillCurrent` resolved it is seen here. A
     // branch that shares its name with a tag has no entry in `heads` under that name.
     const head = live.heads.get(review.tip);
@@ -561,8 +559,15 @@ export class ReviewReadings {
         const tree = trees.find(t => t.branch === review.tip);
         return (tree?.path ?? null) === live.tipCheckout && (!tree || head === undefined || tree.head === head);
       });
-    const [same, heads] = await Promise.all([checkout, branches.length ? this.#ctx.git.heads(project.repoPath) : live.heads]);
-    return same && branches.every(branch => heads.get(branch) === live.heads.get(branch));
+    return checkout;
+  }
+
+  /** Whether each branch that carries work on this review is at the commit `live` read it at. */
+  async #sameBranches(review: ReviewSummary, project: ProjectRow, live: Live): Promise<boolean> {
+    const branches = this.#ctx.store.threads(review.id).flatMap(t =>
+      t.mode === "worktree" && t.branch && t.state !== "closed" ? [t.branch] : []);
+    const heads = branches.length ? await this.#ctx.git.heads(project.repoPath) : live.heads;
+    return branches.every(branch => heads.get(branch) === live.heads.get(branch));
   }
 
   /**
@@ -577,10 +582,15 @@ export class ReviewReadings {
       if (now?.kind !== "ok") return "unread";
       return live.git.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase ? "same" : "moved";
     };
-    const [first, checkout] = await Promise.all([refs(), checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true]);
-    // Either ref can move while the checkout is still being looked up. What the caller stores next is bound to both, so
+    // The branches that carry work on an item say whether its words are behind or its phase is merged.
+    const all = async (): Promise<Look> => {
+      const [look, branches] = await Promise.all([refs(), checkCheckout ? this.#sameBranches(review, project, live).catch(() => false) : true]);
+      return look === "same" && !branches ? "moved" : look;
+    };
+    const [first, checkout] = await Promise.all([all(), checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true]);
+    // A ref can move while the checkout is still being looked up. What the caller stores next is bound to them all, so
     // they are the last thing read.
-    const look = first !== "same" ? first : !checkout ? "moved" : checkCheckout ? await refs() : "same";
+    const look = first !== "same" ? first : !checkout ? "moved" : checkCheckout ? await all() : "same";
     if (look === "same") return look;
     this.#live.delete(review.id);
     this.#ctx.changed(review.id);

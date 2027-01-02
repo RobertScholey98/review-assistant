@@ -327,13 +327,13 @@ export class ReviewPublication {
 
   /**
    * The last thing read before a writer's publication or removal is stored. A writer's session is asked about over the
-   * network, after the look at git, and a commit can land while T3 answers. What is stored is bound to the two refs, so
-   * they are read once more. A run that takes over during this read is still refused: the transaction checks the
+   * network, after the look at git, and a commit can land while T3 answers. What is stored is bound to the two refs, the
+   * checkout and the branches that carry work on an item, as its basis names them, so they are all read once more. A run that takes over during this read is still refused: the transaction checks the
    * writer's credential and the stored session where it writes. The local author's session is not asked about, so
    * nothing waits after its look at git.
    */
   async #refsAfterSession(review: ReviewSummary, project: ProjectRow, live: Live, grant: MutationGrant): Promise<boolean> {
-    return grant.thread === null || this.#reads.stillCurrent(review, project, live);
+    return grant.thread === null || this.#reads.stillCurrent(review, project, live, true);
   }
 
   async #commit(id: ReviewId, input: CommitInput, write: boolean, grant?: MutationGrant): Promise<Result<CommitResult>> {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { CommitResult, PullResult, ReviewId, ThreadId } from "../src/core/types";
+import type { CommitResult, ItemId, PullResult, ReviewId, ThreadId } from "../src/core/types";
 import { commitFiles, git } from "./helpers";
-import { agent, bad, CONSTANTS, good, itemJson, manifest, PR, RENAME, rows, setup, writerReview, type Ctx } from "./httpHarness";
+import { agent, bad, CONSTANTS, good, itemJson, manifest, oldThread, PR, RENAME, rows, setup, writerReview, type Ctx } from "./httpHarness";
 
 /** A review whose writer is still at work and has published two items. */
 async function written(ctx: Ctx): Promise<{ id: ReviewId; thread: ThreadId }> {
@@ -37,6 +37,12 @@ const MOVES = [
   ["the base moves to the reviewed branch", (ctx: Ctx) => void git(ctx.repo.root, "branch", "-f", "main", "feature")],
 ] as const;
 
+/** The branch of a thread that works on an item in a worktree of its own. What it holds says whether the item's words are behind. */
+async function branchOfWork(ctx: Ctx, id: ReviewId): Promise<string> {
+  const { threads } = await oldThread(ctx, id, { scope: { kind: "item", item: "app-constants" as ItemId }, message: "Look at this.", mode: "worktree" });
+  return threads.find((one) => one.work)!.work!.branch;
+}
+
 describe("a writer's publication", () => {
   // The listener asks T3 about the writer's session once, and the publication asks before and after its look at git.
   const LAST = 3;
@@ -50,6 +56,21 @@ describe("a writer's publication", () => {
     const { basis, files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=rename-helper`));
     const session = moveAtSessionCheck(ctx, LAST, () => move(ctx));
     const sent = { thread, basis, files: { ...files, "items/rename-helper/item.json": itemJson({ ...RENAME, summary: "Said otherwise." }) } };
+    expect(await bad(agent(ctx, "POST", `${root}/commit`, sent))).toMatchObject({ status: 409, code: "invalid_action" });
+    expect(session.asked).toBe(LAST);
+    expect(kept()).toEqual(before);
+  });
+
+  it("stores nothing when a branch that carries work on an item gains a commit while its session is asked about for the last time", async () => {
+    const ctx = await setup();
+    const { id, thread } = await written(ctx);
+    const branch = await branchOfWork(ctx, id);
+    const root = `/v1/agent/reviews/${id}`;
+    const kept = () => rows(ctx, "SELECT item_id, n, described_rev FROM item_revision ORDER BY item_id, n");
+    const before = kept();
+    const { basis, files } = await good(agent<PullResult>(ctx, "GET", `${root}/pull?item=app-constants`));
+    const session = moveAtSessionCheck(ctx, LAST, () => commitFiles(ctx.repo, branch, branch, { "src/app.ts": "export const b = 99;\n" }));
+    const sent = { thread, basis, files: { ...files, "items/app-constants/item.json": itemJson({ ...CONSTANTS, summary: "Said otherwise." }) } };
     expect(await bad(agent(ctx, "POST", `${root}/commit`, sent))).toMatchObject({ status: 409, code: "invalid_action" });
     expect(session.asked).toBe(LAST);
     expect(kept()).toEqual(before);
@@ -79,5 +100,17 @@ describe("a writer's removal of an item", () => {
     expect(await bad(agent(ctx, "POST", `${root}/remove`, { thread, basis, items: ["rename-helper"] }))).toMatchObject({ status: 409, code: "invalid_action" });
     expect(session.asked).toBe(3);
     expect(kept()).toEqual(before);
+  });
+
+  it("removes nothing when a branch that carries work on an item gains a commit while its session is asked about for the last time", async () => {
+    const ctx = await setup();
+    const { id, thread } = await written(ctx);
+    const branch = await branchOfWork(ctx, id);
+    const root = `/v1/agent/reviews/${id}`;
+    const { basis } = await good(agent<PullResult>(ctx, "GET", `${root}/pull`));
+    const session = moveAtSessionCheck(ctx, 3, () => commitFiles(ctx.repo, branch, branch, { "src/app.ts": "export const b = 99;\n" }));
+    expect(await bad(agent(ctx, "POST", `${root}/remove`, { thread, basis, items: ["rename-helper"] }))).toMatchObject({ status: 409, code: "invalid_action" });
+    expect(session.asked).toBe(3);
+    expect(rows(ctx, "SELECT id FROM item ORDER BY id").map((row) => row.id)).toEqual(["app-constants", "rename-helper"]);
   });
 });
