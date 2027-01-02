@@ -24,6 +24,8 @@ review commit "$review_id" --from ./fresh
 
 Omit `--item` for the whole review. Quote unique, complete lines from the correct side of the comparison, including indentation. Context can help explain a decision. A `context_only` warning means that the excerpt covers no complete change block. A wording-only Tighten can preserve unchanged excerpts and their original code version. Before Sync can mark an item current, correct any outdated or partial-line quotes, even where the prose still holds. If Git cannot verify the comparison, keep the draft until the comparison is available again.
 
+A commit or a removal is stored only against the comparison it was checked on. The server looks at Git again in its turn to write, and a writer's session is asked about before and after that look. The two refs are then read once more, because a commit can land while the session is asked about. If either ref has moved, the write is refused as stale and nothing is stored. Pull again and reapply the edits.
+
 ## Upgrade and writer access
 
 On upgrade, existing Finish receipts remain in history. Recheck Finish on open reviews. An older approval that could have hidden unanswered work may require explicit resolution after inspection. Settled history stays as recorded. Release B also checks the meaning and evidence of previously approved items. An older approval can require a fresh decision when the explanation changed. An older write setting whose origin cannot be established follows the current project access policy. A reviewer can explicitly choose access in the review’s writer settings.
