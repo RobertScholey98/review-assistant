@@ -221,10 +221,25 @@ The quick undo of an approval is `plain`, because the next host does not remembe
 These are not operations:
 
 - **Reads and polling.** `inspectPlan`, `fixPreview`, `history`, `imports`, `source`, `startModels`, the action `check`, `verify` with `check`, `coordinate` with `check`, `advisory` with `status` or `preview`, `advice` by key, and `topics` other than a rename.
-- **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`, which go by the file's own ID, the key of the click or the answer they belong to. An attachment is up to 32 MB and is never digested.
+- **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`. See [Chat writes](#chat-writes). An attachment is up to 32 MB and is never digested.
 - **`saveNavigation`.** A patch of up to 24 MB that the page stamps with its own time. The store keeps the newer of two values, so a patch sent again changes nothing.
 - **`savePosition`.** Where a client is reading. The client numbers its moves and the host takes none whose number is not higher than the last, so a write that is sent again or arrives late changes nothing. See [The order of a client's moves](#the-order-of-a-clients-moves). An ID on it is ignored, since it would stop only the second copy of one request. A write with no number is still taken every time.
 - **Nothing in the database.** `openEditor`, `pickFolder` and the three update routes.
+
+### Chat writes
+
+A chat write names what makes it one write, in its body. The service applies it once by that name, and no row is written for it in `client_operation`, with or without an ID in the header. The name is looked for first: a write that was made is answered as made before anything that can have changed since is checked.
+
+| Write | Its name | The same again | Other content under the name |
+| --- | --- | --- | --- |
+| `send` | The message's `key`, in the review | Answered as sent. It is one turn and one session. | Refused with `invalid_action`, and nothing is sent. Other content is other parts, files or model, or another chat of the review. Parts are compared in their order, and the order of an object's fields does not matter. |
+| `attach` | The file's `id`, in the review | Answered as attached. Nothing is written. | Refused with `invalid_action`, and the first file stays. Other content is other bytes, another name, type or size, or another chat. |
+| `detach` | The file's `id` | Answered as removed. | |
+| `comment` | The answer it is made from: the chat and its `turn` | Answered as made, also when the chat has gone on or the review was settled since. It is one request. | Refused with `invalid_action`: the answer already has a comment. |
+
+A removal is final for the file's ID. The ID is marked removed (`chat-removed` in the review's private records), also when it held no file yet, so an attach that arrives after its removal stores nothing and is refused. The page makes a new ID each time a file is chosen. A file that a message carries is not removed, and neither is one of another chat.
+
+A `send` or an `attach` that was refused took nothing, so its key or ID is still free, as with a receipt. A key is the review's, not one client's: two clients that use the same key for different messages get one message and one refusal, and the refused client makes a new key.
 
 ### Passing the ID on to a receipt
 

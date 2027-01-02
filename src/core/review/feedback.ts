@@ -17,7 +17,7 @@ type Host = {
   readonly rounds: Pick<Rounds, "noteRequests">;
   readonly asks: Pick<Asks, "deliver">;
   readonly chains: Pick<Chains, "start">;
-  readonly learn: Pick<Learn, "act" | "chat" | "chats" | "list" | "open" | "recordComment" | "view">;
+  readonly learn: Pick<Learn, "act" | "chat" | "chats" | "list" | "open" | "recordComment" | "sentBefore" | "view">;
   readonly conversations: Pick<Conversations, "say" | "start">;
 };
 
@@ -118,21 +118,35 @@ export class ReviewFeedback {
     return data ? ok(data) : fail("not_found", "This attachment is unavailable.");
   }
 
-  /** Chat has no write authority. Only a separate window action can create a pending request. */
+  /**
+   * Chat has no write authority. Only a separate window action can create a pending request.
+   *
+   * None of these writes is in the table of operations. Each names what makes it one write, and is applied once by
+   * that: a message by its key, a file and its removal by the file's ID, a comment by the answer it belongs to. One
+   * that was made is answered as made when it comes again, before anything that can have changed since is looked at.
+   * Other content under a name that was used is refused.
+   */
   chat(id: ReviewId, action: ChatAction): Promise<Result<null>> {
     return this.#ctx.inTurn(id, async () => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
       const { review, project } = found;
 
+      const thread = action.kind === "comment" ? this.#host.learn.chats(review).find(thread => thread.item === action.item) : undefined;
+      if (action.kind === "send") {
+        const before = this.#host.learn.sentBefore(id, action);
+        if (before !== null) return before;
+      } else if (action.kind === "comment") {
+        // The answer may no longer be the latest, and the review may be settled. The comment is on it all the same.
+        const made = thread?.turns.find(turn => turn.n === action.turn)?.comment;
+        if (made) return made.item === action.target && made.text === action.text ? ok(null) : fail("invalid_action", "That answer already has a comment.");
+      }
       if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
       if (action.kind !== "comment") return this.#host.learn.chat(review, action);
       if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") return fail("invalid_action", "Only the author can request changes here.");
       const { item, target, text } = action;
-      const last = this.#host.learn.chats(review).find(thread => thread.item === item)?.turns.at(-1);
+      const last = thread?.turns.at(-1);
       if (!last?.answer || !last.promotion || last.promotion!==action.expected || last.n !== action.turn || (item !== null && item !== target)) return fail("invalid_action", "Check the latest answer before adding a comment.");
-      if (last.comment) return last.comment.item === target && last.comment.text === text
-        ? ok(null) : fail("invalid_action", "That answer already has a comment.");
       const live = await this.#reads.liveOf(review, project, true);
       const {git}=live;
       if (git.kind !== "ok" || git.tipSha !== last.read?.tip || git.mergeBase !== last.read.base ||
