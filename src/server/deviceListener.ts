@@ -9,7 +9,7 @@ import type { Reviews } from "../core/reviews";
 import type { Origin } from "../core/sync/client";
 import { OPERATION_HEADER, readOperation } from "../core/sync/operations";
 import { parseMove } from "../core/sync/place";
-import { fail, ok, parseBlobHash, parseItemId, parseReviewId, type FailureCode, type Result, type ReviewId } from "../core/types";
+import { fail, ok, parseBlobHash, parseItemId, parseReviewId, type Failure, type FailureCode, type Result, type ReviewId } from "../core/types";
 import {
   BodyError, STATUS, controlOf, conversation, decodeSegment, deviceTopics, finishBody, fixPreviewBody, historyBody, parseAction, parseBody, parseMark, parseVerification,
   pushTokenBody, readBytes, reassessBody, usage, type Bytes,
@@ -69,11 +69,16 @@ type Served = { readonly handle: Handler; readonly write?: (body: unknown) => De
 const isBytes = (answer: Answer): answer is Bytes => "bytes" in answer;
 const kindOf = (body: unknown): unknown => (typeof body === "object" && body !== null ? (body as { kind?: unknown }).kind : undefined);
 
-/** One header's value, when it was sent once. Node joins a header sent twice with a comma, which then equals nothing it is compared with. */
+/** One header's value, when it was sent once. Of some headers sent twice, `Host` among them, `headers` keeps the first and says nothing. */
 const header = (req: IncomingMessage, name: string): string | undefined => {
-  const value = req.headers[name];
-  return typeof value === "string" ? value : undefined;
+  const values = req.headersDistinct[name];
+  return values?.length === 1 ? values[0] : undefined;
 };
+
+/** A path of this computer inside a message: two folders or more from the root, or a Windows drive. */
+const FOLDER = /(?:^|[\s"'`“‘(=:])\/[^\s/:"']+\/[^\s/:"']|\b[A-Za-z]:\\/;
+/** Whether a refusal says what went wrong inside the host instead of what the caller can do. */
+const fromInside = ({ code, message }: Failure): boolean => code === "internal" || code === "git_unavailable" || FOLDER.test(message);
 
 const NEEDS: Record<Capability, string> = {
   read: "This phone may not read reviews.",
@@ -278,6 +283,20 @@ export function createDeviceHandler(options: DeviceListenerOptions) {
     res.end(bytes);
   };
 
+  let lastSaid = "";
+  /** An answer as a phone may have it. What git or the host itself said can name folders, so it goes to the log instead. */
+  const outward = (route: string, result: Result<unknown>): Result<unknown> => {
+    if (result.ok || !fromInside(result.error)) return result;
+    const { code, message } = result.error;
+    const line = `device listener: ${route} was refused: ${code}: ${message}`;
+    // A phone that reads again and again while git is away says the same each time.
+    if (line !== lastSaid) options.log?.(line);
+    lastSaid = line;
+    return fail(code === "stale" || code === "validation_failed" ? "internal" : code, code === "git_unavailable"
+      ? "The computer couldn't read the repository. Its log says why."
+      : "revdoc could not do this. Its log on the computer says why.");
+  };
+
   /** Counts an accepted request as in use until its handler has settled and its response has closed. */
   const track = (res: ServerResponse): (() => void) => {
     unfinished += 1;
@@ -416,7 +435,7 @@ export function createDeviceHandler(options: DeviceListenerOptions) {
           ? await handle(input)
           : await runWrite({ service, name: writes, client: who.device.id, header: req.headers[OPERATION_HEADER], required: true, method: route.method, path: url.pathname, input, handle: async (given) => handle(given) });
         if (isBytes(result)) return sendBytes(res, result);
-        return send(res, result);
+        return send(res, outward(name, result));
       }
       // The same answer whether a path is another listener's or nobody's, so this one says nothing of what else exists.
       refuse(res, "usage", `no route ${req.method} ${url.pathname}`);

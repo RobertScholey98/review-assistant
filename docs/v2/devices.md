@@ -58,7 +58,7 @@ While no phone was paired nothing held the port and nobody looked at Serve. So s
 
 In this order, and refused at the first that fails:
 
-1. **`Host`.** It must equal the machine's tailnet name and port exactly, such as `<name>.ts.net:7443`. Serve passes on whatever `Host` it was sent, so this check is the only one there is.
+1. **`Host`.** It must be sent once and equal the machine's tailnet name and port exactly, such as `<name>.ts.net:7443`. Serve passes on whatever `Host` it was sent, so this check is the only one there is.
 2. **No `Origin`.** Only a browser sends one, and no page has any business here.
 3. **The route.** One of the device routes.
 4. **The session token,** for every route but pairing and signing in. Its device must not be revoked.
@@ -69,7 +69,7 @@ In this order, and refused at the first that fails:
 
 A body is 1 MB at most. A caller that takes more than 10 seconds over its headers or 30 over its request is dropped. Upgrades are refused.
 
-What went wrong inside the host is written to `server.log`. A phone is told only that something did.
+What went wrong inside the host is written to `server.log`. A phone is told only that something did. The same goes for what git said when it can't read the repository, and for any refusal that names a folder of the computer.
 
 ## Pairing
 
@@ -138,7 +138,7 @@ revdoc-device-v1 request
 <time in milliseconds>
 ```
 
-The host refuses a time more than five minutes from its own clock. Inside that window a copy of the request changes nothing, because the signature covers the operation ID and the host applies a write with that ID once, then answers every later copy from its record ([sync.md](sync.md#client-operations)). `test/deviceListener.test.ts` holds that every route that needs a signature is such a write.
+The host refuses a time more than five minutes from its own clock. Inside that window a copy of the request changes nothing, because the signature covers the operation ID and the host applies a write with that ID once, then answers every later copy from its record ([sync.md](sync.md#client-operations)). A request the host turned away before it began, over the allowance or with a token that had run out, has no record, so a copy of it can still be carried out once, with a live token. `test/deviceListener.test.ts` holds that every route that needs a signature is such a write.
 
 Every text a phone or the host signs starts with a line that says what it is for, so a signature made for one purpose is none for another. A field that held a line break could make one text read as another, so it is refused.
 
@@ -217,8 +217,8 @@ Only `pair` prints the link. `status` and the JSON of every other command leave 
 | Run | Covers |
 | --- | --- |
 | `npx vitest run test/deviceProtocol.test.ts test/devices.test.ts` | The pairing link, the signed texts, pairing, signing in, tokens, signatures and revoking, with a clock the test moves |
-| `npx vitest run test/deviceListener.test.ts test/deviceRoutes.test.ts` | A real host with both listeners: the route list, a forged `Host`, an `Origin`, another login, the window's tokens, a signature sent again or changed, the capabilities, the excluded actions, the allowance, and a revocation that ends a live stream |
-| `npx vitest run test/deviceAccess.test.ts test/tailscale.test.ts` | When the listener is open, what is asked of Tailscale Serve, and what a start finds of it |
+| `npx vitest run test/deviceListener.test.ts test/deviceRoutes.test.ts` | A real host with both listeners: the route list, a forged or doubled `Host`, an `Origin`, another login, the window's tokens, a signature sent again or changed, the capabilities, the excluded actions, the files of a history, a command shown in part, what is said when git can't be read, the allowance, and a revocation that ends a live stream |
+| `npx vitest run test/deviceAccess.test.ts test/tailscale.test.ts` | When the listener is open and on which address, what is asked of Tailscale Serve, what a start finds of it, revoking and turning off while it is slow, and a caller that is slow |
 | `npx vitest run test/devicesUi.test.ts test/cliDevice.test.ts` | Settings and `review device` against a real host: pairing to the end, who is refused, the `devices` event, and that no log or answer holds a secret |
 | `npx vitest run test/clientReceipts.test.ts test/migration.test.ts` | A phone and the desktop that use one operation ID, and the upgrade to version 24 |
 | `npx vitest run test/renderer/phoneAccess.test.ts test/renderer/phonesPage.test.ts` | The Phones page: what it shows in each state, what each press asks of the host, and that it reads again on the `devices` event |

@@ -1,12 +1,15 @@
+import { renameSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { connect } from "node:net";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { OPERATION_HEADER } from "../src/core/sync/operations";
 import { capabilityFor, device, DEVICE_ACTIONS, DEVICE_VERIFY, type DeviceAbout, type DeviceListing } from "../src/core/http/device";
 import { SIGNATURE_WINDOW_MS, type PairReply } from "../src/core/devices/protocol";
 import type { ReadingPosition } from "../src/core/sync/place";
-import type { FileDiff, ItemView, ReviewView, WorkspaceMark } from "../src/core/types";
+import type { ChangeHistory } from "../src/core/history/types";
+import type { FileDiff, ItemView, ReviewId, ReviewView, SessionActivity, WorkspaceMark } from "../src/core/types";
 import { isOperation } from "../src/server/operations";
-import { testPhone } from "./deviceClient";
+import { phoneRandom, testPhone } from "./deviceClient";
 import { command, DEVICE_HOST, deviceSetup, deviceStream, LOGIN, operationId, pairPhone, send, showCode, signIn, type DeviceCtx, type PairedPhone } from "./deviceHarness";
 import { TAILNET_NAME } from "./fakeTailscale";
 import { disposeTemps, git, until } from "./helpers";
@@ -82,12 +85,26 @@ describe("the device listener", () => {
     expect((await phone.get("/v1/device/about")).status).toBe(200);
   });
 
+  it("refuses a request with two `Host` headers, the right one first", async () => {
+    const { ctx, phone } = await paired();
+    const answer = await new Promise<string>((done, failed) => {
+      const socket = connect(ctx.server.devices.port, "127.0.0.1", () =>
+        socket.write(`GET /v1/device/about HTTP/1.1\r\nHost: ${DEVICE_HOST}\r\nHost: other.example.ts.net\r\nTailscale-User-Login: ${LOGIN}\r\nAuthorization: Bearer ${phone.token}\r\nConnection: close\r\n\r\n`));
+      let said = "";
+      socket.on("data", (chunk) => (said += String(chunk)));
+      socket.on("error", failed);
+      socket.on("close", () => done(said));
+    });
+    expect(answer).toMatch(/^HTTP\/1\.1 40[01] /);
+    expect(answer).not.toContain(phone.device);
+  });
+
   it("refuses any request that carries an Origin, as a browser's does", async () => {
     const { ctx, phone, id } = await paired();
     for (const origin of [`https://${DEVICE_HOST}`, `http://${DEVICE_HOST}`, "https://evil.example.com", "null", ""]) {
       for (const [path, sent] of [
         [`/v1/device/reviews/${id}`, { token: phone.token }],
-        ["/v1/device/session/challenge", { body: { device: phone.device } }],
+        ["/v1/device/session/challenge", { body: { device: phone.device, random: phoneRandom() } }],
         ["/v1/device/events", { token: phone.token }],
       ] as const) {
         const answer = await send(ctx, path, { ...sent, headers: { origin } });
@@ -177,6 +194,21 @@ describe("the device listener", () => {
     const answer = await phone.get(`/v1/device/reviews/${id}`);
     expect(refused(answer)).toEqual({ status: 500, code: "internal", message: "revdoc could not do this. Its log on the computer says why." });
     expect(ctx.logged.join("\n")).toContain("SQLITE_BUSY");
+  });
+
+  it("says nothing of a folder when git can't be read, and writes what git said to the log once", async () => {
+    const { ctx, phone, id } = await paired(["read"]);
+    const before = ctx.logged.length;
+    renameSync(`${ctx.repo.root}/.git`, `${ctx.repo.root}/away`);
+    const answers = [
+      await phone.post(`/v1/device/reviews/${id}/history`, { path: "src/app.ts" }), await phone.post(`/v1/device/reviews/${id}/history`, { path: "src/app.ts" }),
+      await phone.get(`/v1/device/reviews/${id}/diff?path=src%2Fapp.ts`),
+    ];
+    renameSync(`${ctx.repo.root}/away`, `${ctx.repo.root}/.git`);
+    for (const answer of answers) expect(refused(answer)).toMatchObject({ code: "git_unavailable", message: "The computer couldn't read the repository. Its log says why." });
+    const said = ctx.logged.slice(before);
+    expect(said.filter((line) => line.startsWith("device listener: history was refused: git_unavailable: "))).toHaveLength(1);
+    expect(said.join("\n")).toContain("device listener: diff was refused: git_unavailable: ");
   });
 });
 
