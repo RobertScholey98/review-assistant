@@ -122,7 +122,7 @@ The client is worked out from how the caller authenticated. On this listener it 
 
 A place (`src/core/sync/place.ts`) is an item, or a file with a line and the item it was opened from. It holds no scroll offset, since screens wrap differently. The line is one of the file at the tip. It can be off if the branch has moved since.
 
-The host stamps `at`. No two positions in a review share a time, and a later write is always the newer one, even after the clock went back. Writing the same place again while it is the newest changes nothing. So `at` says when the place last changed, not when the client was last there: it is no sign that someone is still reading.
+The host stamps `at`. No two positions in a review share a time, and a later write is always the newer one, even after the clock went back. Writing the same place again while it is the newest changes nothing. So `at` says when the place last changed, not when the client was last there: it is no sign that someone is still reading. Neither is the number of a move, below, which a client raises only when it moves.
 
 A position whose item has gone is answered with `place: null` and keeps its time. If it were left out, an older position would look like the newest.
 
