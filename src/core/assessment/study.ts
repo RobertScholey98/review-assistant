@@ -5,7 +5,7 @@ import { ok, fail } from "../types";
 import { digest } from "../decisions/ranges";
 import { Observation, type ScriptedRuntime } from "./observation";
 import { permitted } from "./evidence";
-import { labels, score, show, type Labels, type Adjudication } from "./retrospective";
+import { advisories, labels, score, show, type Labels, type Adjudication } from "./retrospective";
 import type { Inventory } from "./contract";
 
 const name = z.string().trim().min(1).max(150);
@@ -326,6 +326,7 @@ export class Study {
       this.#save({ ...saved, revealed: true });
       return {
         ...show(result),
+        advisory: advisories(result),
         origins: accounts.origins,
         git: accounts.snapshot.git,
         evidence: accounts.snapshot.files.map(({ path, blocks, source, metadata }) => ({ path, blocks, source: source?.id, metadata })),
