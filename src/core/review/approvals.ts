@@ -8,7 +8,7 @@ import type { ItemRow, ProjectRow } from "../store";
 import type { ReviewContext } from "./context";
 import type { Live, ReviewReadings } from "./readings";
 import type { Origin } from "../sync/client";
-import { stale, whatMoved } from "../sync/stale";
+import { gitUnread, stale, whatMoved } from "../sync/stale";
 import type { Read } from "../decisions/history";
 
 type Host = {
@@ -183,15 +183,21 @@ export class ReviewApprovals {
    * reopening or a quick undo after the comparison was. Null when nothing moved meanwhile, and then nothing is awaited
    * after the look. Otherwise the refusal says what moved, with the item's revision and token as they are now, read
    * again after the comparison is: that reading can reopen a request on the item, and the token covers it. `nothing` is
-   * what the caller asked for. Only an approval's refusal says what there is to check.
+   * what the caller asked for. Only an approval's refusal says what there is to check. When git can't be read at the
+   * look, the refusal is `git_unavailable` and claims nothing moved.
    */
   async #movedSince(review: ReviewSummary, project: ProjectRow, live: Live, row: ItemRow, sequence: number, expected: string, nothing: "approved" | "changed" = "approved"): Promise<{ readonly ok: false; readonly error: Failure } | null> {
     const id = review.id;
-    const current = await this.#reads.stillCurrent(review, project, live);
+    const look = await this.#reads.lookAgain(review, project, live);
+    const current = look === "same";
     const decided = () => this.#ctx.store.decisions.sequence(id, "item", row.id);
     const basis = () => this.#ctx.store.parts.decisionBasis(id, row.id);
+    const rewritten = this.#ctx.store.item(id, row.id)?.revision !== row.revision;
+    // A git that can't be read says nothing of the code, so the refusal doesn't either. New words are known to be new
+    // whatever became of the code, and are named first as in every stale refusal.
+    if (look === "unread" && !rewritten) return gitUnread(nothing);
     // In the order every stale refusal names what moved: the item's words before the code, the code before a decision.
-    const reason: StaleReason | null = this.#ctx.store.item(id, row.id)?.revision !== row.revision ? "item_rewritten" : !current ? "code_changed"
+    const reason: StaleReason | null = rewritten ? "item_rewritten" : !current ? "code_changed"
       : decided() !== sequence ? "decided_elsewhere" : whatMoved(expected, decisionToken(live, row, sequence, basis()));
     if (reason === null) return null;
     const now = current ? live : await this.#reads.liveOf(review, project, true);

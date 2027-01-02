@@ -6,7 +6,7 @@ import { fail, ok, type WorkspaceMark, type Result, type ReviewId } from "../typ
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
 import type { Origin } from "../sync/client";
-import { stale } from "../sync/stale";
+import { lookedAgain, stale } from "../sync/stale";
 
 /** Stores navigation and validates reading marks against the current comparison. */
 export class WorkspaceMarks {
@@ -93,7 +93,8 @@ export class WorkspaceMarks {
       }
       const proof = await this.#coverage.proof(project.repoPath, live, file).catch(() => null);
       if (!proof) return fail("git_unavailable", "Couldn't verify this file. Refresh the comparison and try again.");
-      if (!await this.#reads.stillCurrent(review, project, live)) return stale("code_changed", { revision: null, token: null }, "changed");
+      const look = await this.#reads.lookAgain(review, project, live);
+      if (look !== "same") return lookedAgain(look);
       const comparison = live.git;
       const decision = this.#ctx.store.effect(origin, () => {
         const next = this.#coverage.decide(id, proof, mark, () =>

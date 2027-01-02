@@ -114,6 +114,9 @@ function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decis
 
 export const scopeOf = (row: ThreadRow): ThreadScope => (row.item !== null ? { kind: "item", item: row.item } : { kind: "review", purpose: row.purpose ?? "general" });
 
+/** What a second look at a review's refs found. See `ReviewReadings.lookAgain`. */
+export type Look = "same" | "moved" | "unread";
+
 /** Owns live comparisons, revision caches and the Git watcher shared by review reads and writes. */
 export class ReviewReadings {
   readonly reconciliation:Reconciliation;
@@ -532,18 +535,31 @@ export class ReviewReadings {
     return same && branches.every(branch => heads.get(branch) === live.heads.get(branch));
   }
 
-  async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
-    const sameRefs = async () => {
-      const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip);
-      return live.git.kind === "ok" && now.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase;
+  /**
+   * Looks at the refs again, just before something decided on `live` is stored. `same` means git still names the commits
+   * that were read. `moved` means it names others now. `unread` means git could not say where the refs are: nothing is
+   * known to have moved then, and nothing may be stored either, since the code that was read may no longer be the code.
+   */
+  async lookAgain(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<Look> {
+    const refs = async (): Promise<Look> => {
+      // A git that throws has not answered, which is the same to a caller as one that says it can't read the repository.
+      const now = await this.#ctx.git.state(project.repoPath, review.base, review.tip).catch(() => null);
+      if (now?.kind !== "ok") return "unread";
+      return live.git.kind === "ok" && live.git.tipSha === now.tipSha && live.git.baseSha === now.baseSha && live.git.mergeBase === now.mergeBase ? "same" : "moved";
     };
-    const same = await Promise.all([sameRefs(), checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true]);
+    const [first, checkout] = await Promise.all([refs(), checkCheckout ? this.#sameCheckout(review, project, live).catch(() => false) : true]);
     // Either ref can move while the checkout is still being looked up. What the caller stores next is bound to both, so
     // they are the last thing read.
-    if (same.every(Boolean) && (!checkCheckout || await sameRefs())) return true;
+    const look = first !== "same" ? first : !checkout ? "moved" : checkCheckout ? await refs() : "same";
+    if (look === "same") return look;
     this.#live.delete(review.id);
     this.#ctx.changed(review.id);
-    return false;
+    return look;
+  }
+
+  /** Whether a second look finds the commits that were read. False also when git can't be read, which `lookAgain` tells apart. */
+  async stillCurrent(review: ReviewSummary, project: ProjectRow, live: Live, checkCheckout = false): Promise<boolean> {
+    return (await this.lookAgain(review, project, live, checkCheckout)) === "same";
   }
 
   async tick(): Promise<void> {

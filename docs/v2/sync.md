@@ -304,6 +304,8 @@ When more than one thing moved, the reason is the first in that order. `read_aga
 
 `withdraw_chain` is not held to the comparison. It takes back words that were never sent, which says nothing about the code.
 
+Each of these writes looks at the refs a second time just before it stores anything (`ReviewReadings.lookAgain`). When git names other commits at that look, the refusal is `code_changed`. When git can't be read at that look, nothing is known to have moved, so the write is not refused as `stale`. It answers `git_unavailable`, status 409, with the sentence "Git couldn't be read just now, so it isn't known whether the code changed. Refresh the comparison and try again." and what was not done. Nothing is decided, and the same request can be sent again with what the user read, once git answers. An item that was rewritten between the two looks is still refused as `item_rewritten`, because that is known whatever became of the code.
+
 When git can't be read at first, `approve_chain` answers `git_unavailable`. A conversation with no open request is still resolved when it was read in that same state, so a question can be closed after its repository is gone.
 
 An approval's refusal carries `check` whenever the item has something to check now, because an item whose code moved usually gains something. A reopening's carries none.
