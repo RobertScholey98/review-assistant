@@ -232,6 +232,25 @@ export class Learn {
     return null;
   }
 
+  /**
+   * What a file or its removal is answered when its ID was used before, or null when this is the first of either. The
+   * file's ID names both. The same file again is answered as attached and nothing is written. Another file under the
+   * ID, or the same one for another chat, is refused and the first stays. A removal is final for its ID: without that,
+   * an attach that arrives after it would store the file again with nothing left to remove it. Like a message sent
+   * again, each is looked for before anything that can have changed since, such as the review being settled.
+   */
+  fileBefore(id: ReviewId, action: Extract<ChatAction, { kind: "attach" | "detach" }>): Result<null> | null {
+    const { records } = this.#store;
+    if (action.kind === "detach") return records.get(id, "chat-removed", action.id) ? ok(null) : null;
+    const { data, ...file } = action.file;
+    const saved = records.get(id, "chat-file", file.id);
+    if (saved) {
+      return saved.item === action.item && sameContent(saved.file, file) && records.get(id, "chat-bytes", file.id) === data
+        ? ok(null) : fail("invalid_action", "That file ID was already used for another file. Choose the file again.");
+    }
+    return records.get(id, "chat-removed", file.id) ? fail("invalid_action", "This file was removed from the chat. Choose it again to attach it.") : null;
+  }
+
   chat(review: ReviewSummary, action: Exclude<ChatAction, { kind: "comment" }>): Result<null> {
     const { item } = action;
     const id = review.id;
@@ -240,16 +259,6 @@ export class Learn {
     if (action.kind === "attach") {
       const { data, ...file } = action.file;
       if (item !== null && !this.#store.item(id, item)) return fail("not_found", "This review item no longer exists.");
-      // The file's ID names this write. The same file again is answered as attached and nothing is written. Another
-      // file under the ID, or the same one for another chat, is refused and the first stays.
-      const saved = this.#store.records.get(id, "chat-file", file.id);
-      if (saved) {
-        return saved.item === item && sameContent(saved.file, file) && this.#store.records.get(id, "chat-bytes", file.id) === data
-          ? ok(null) : fail("invalid_action", "That file ID was already used for another file. Choose the file again.");
-      }
-      // A removal is final for its ID. Without this, an attach that arrives after it would store the file again with
-      // nothing left to remove it.
-      if (this.#store.records.get(id, "chat-removed", file.id)) return fail("invalid_action", "This file was removed from the chat. Choose it again to attach it.");
       const image = isChatImage(file.mimeType);
       if (file.sizeBytes < 1 || file.sizeBytes > (image ? CHAT_IMAGE_BYTES : CHAT_BYTES) || image !== (file.type === "image") ||
           Buffer.from(data, "base64").length !== file.sizeBytes) {

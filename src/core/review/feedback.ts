@@ -18,7 +18,7 @@ type Host = {
   readonly rounds: Pick<Rounds, "noteRequests">;
   readonly asks: Pick<Asks, "deliver">;
   readonly chains: Pick<Chains, "start">;
-  readonly learn: Pick<Learn, "act" | "chat" | "chats" | "list" | "open" | "recordComment" | "sentBefore" | "view">;
+  readonly learn: Pick<Learn, "act" | "chat" | "chats" | "fileBefore" | "list" | "open" | "recordComment" | "sentBefore" | "view">;
   readonly conversations: Pick<Conversations, "say" | "start">;
 };
 
@@ -136,6 +136,9 @@ export class ReviewFeedback {
       const thread = action.kind === "comment" ? this.#host.learn.chats(review).find(thread => thread.item === action.item) : undefined;
       if (action.kind === "send") {
         const before = this.#host.learn.sentBefore(id, action);
+        if (before !== null) return before;
+      } else if (action.kind === "attach" || action.kind === "detach") {
+        const before = this.#host.learn.fileBefore(id, action);
         if (before !== null) return before;
       } else if (action.kind === "comment") {
         // The answer may no longer be the latest, and the review may be settled. The comment is on it all the same.

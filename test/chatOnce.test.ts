@@ -163,6 +163,39 @@ describe("a chat file", () => {
   });
 });
 
+describe("a file's attachment and its removal, sent again once the review is settled", () => {
+  const SETTLED = { status: 409, code: "invalid_action" };
+  const settle = (ctx: Ctx, id: ReviewId) => good(ui(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "settle", settled: true }));
+
+  it("are answered as made when they were, and nothing is written", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const [file, gone] = [upload("count"), upload("sum", "sum.csv")];
+    await good(chat(ctx, id, { kind: "attach", file }));
+    await good(chat(ctx, id, { kind: "attach", file: gone }));
+    await good(chat(ctx, id, { kind: "detach", id: gone.id }));
+    await settle(ctx, id);
+    const before = rows(ctx, "SELECT * FROM review_private ORDER BY namespace, name");
+    await good(chat(ctx, id, { kind: "attach", file }));
+    await good(chat(ctx, id, { kind: "detach", id: gone.id }));
+    // Another file under the ID, and one that was removed, are refused for what they are.
+    expect(await bad(chat(ctx, id, { kind: "attach", file: { ...file, name: "other.csv" } }))).toMatchObject({ message: "That file ID was already used for another file. Choose the file again." });
+    expect(await bad(chat(ctx, id, { kind: "attach", file: gone }))).toMatchObject({ message: "This file was removed from the chat. Choose it again to attach it." });
+    expect(rows(ctx, "SELECT * FROM review_private ORDER BY namespace, name")).toEqual(before);
+  });
+
+  it("are refused when they were not made before", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const file = upload("count");
+    await good(chat(ctx, id, { kind: "attach", file }));
+    await settle(ctx, id);
+    expect(await bad(chat(ctx, id, { kind: "attach", file: upload("sum") }))).toMatchObject(SETTLED);
+    expect(await bad(chat(ctx, id, { kind: "detach", id: file.id }))).toMatchObject(SETTLED);
+    expect(kept(ctx, "chat-file")).toEqual([file.id]);
+  });
+});
+
 describe("a comment made from a chat answer", () => {
   async function suggested(): Promise<{ ctx: Ctx; id: ReviewId; comment: Record<string, unknown> }> {
     const ctx = await setup();
