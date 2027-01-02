@@ -125,22 +125,27 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
     }
   }
 
+  /** Opens the listener unless it is open. When it can't be, `problem` says why. */
+  async function opened(): Promise<boolean> {
+    if (server !== null) return true;
+    try {
+      await openListener();
+      if (problem?.startsWith("Port ")) problem = null;
+      return true;
+    } catch (e) {
+      problem = `Port ${port} on this computer could not be opened for phones: ${reason(e)}`;
+      log(`device listener: ${problem}`);
+      return false;
+    }
+  }
+
   async function match(): Promise<void> {
     if (pairingTimer !== null) clearTimeout(pairingTimer);
     pairingTimer = null;
     const access = devices.access();
     const wanted = !closed && access.enabled && access.host !== null && devices.wanted();
     if (!wanted) return closeListener();
-    if (server === null) {
-      try {
-        await openListener();
-        if (problem?.startsWith("Port ")) problem = null;
-      } catch (e) {
-        problem = `Port ${port} on this computer could not be opened for phones: ${reason(e)}`;
-        log(`device listener: ${problem}`);
-        return;
-      }
-    }
+    if (!(await opened())) return;
     // A pairing that nobody finishes must not keep the listener open. When it runs out, look again.
     const ends = devices.pairingEnds();
     if (ends !== null) {
@@ -190,6 +195,20 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
     return ok(null);
   }
 
+  /**
+   * Shows a code for a new phone. The way to this computer is looked at first. Nothing was listening while no phone was
+   * paired, so the port may have been taken and Serve may have been cleared since phone access was turned on, and a
+   * code is only worth scanning when the phone can then connect.
+   */
+  async function pair(capabilities: Extract<DeviceCommand, { kind: "pair" }>["capabilities"]): Promise<Result<unknown>> {
+    const { enabled, host } = devices.access();
+    if (!enabled || host === null) return fail("invalid_action", "Turn phone access on first.");
+    if (await opened()) await confirm();
+    if (closed) return fail("unavailable", "revdoc is closing.");
+    if (problem !== null) return fail("unavailable", problem);
+    return devices.offer(`https://${host}`, capabilities);
+  }
+
   async function handle(command: DeviceCommand): Promise<Result<DevicesView>> {
     if (closed) return fail("unavailable", "revdoc is closing.");
     let done: Result<unknown>;
@@ -200,14 +219,10 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
       case "disable":
         done = await disable();
         break;
-      case "pair": {
-        const access = devices.access();
-        done = !access.enabled || access.host === null
-          ? fail("invalid_action", "Turn phone access on first.")
-          : devices.offer(`https://${access.host}`, command.capabilities);
+      case "pair":
+        done = await pair(command.capabilities);
         if (done.ok) log("a pairing code was shown");
         break;
-      }
       case "answer": {
         const waiting = devices.pairing()?.candidate ?? null;
         done = devices.answer(command.allow, command.code);

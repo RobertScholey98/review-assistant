@@ -144,6 +144,28 @@ describe("phone access on a computer", () => {
     }
   });
 
+  it("shows no code that no phone could use: its port is taken, or Serve's port does something else now", async () => {
+    const ctx = await deviceSetup();
+    await command(ctx, { kind: "enable" });
+    const port = ctx.server.devices.port;
+    const other: Server = createServer();
+    await new Promise<void>((done) => other.listen(port, "127.0.0.1", done));
+    try {
+      expect(await refusal(ctx, { kind: "pair" })).toContain(`Port ${port} on this computer could not be opened`);
+      expect(ctx.server.devices.view()).toMatchObject({ enabled: true, listening: false, pairing: null });
+    } finally {
+      await new Promise((done) => other.close(done));
+    }
+    const taken: Serve = { TCP: { "7443": { HTTPS: true } }, Web: { [HOST]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } } } };
+    ctx.tailscale.setServe(taken);
+    expect(await refusal(ctx, { kind: "pair" })).toContain("already uses port 7443");
+    expect(ctx.server.devices.view()).toMatchObject({ enabled: true, listening: false, pairing: null, problem: expect.stringContaining("already uses port 7443") });
+    expect(ctx.tailscale.serve()).toEqual(taken);
+    // Once both are free a code is shown, and nothing is wrong any more.
+    ctx.tailscale.setServe({});
+    expect(await command(ctx, { kind: "pair" })).toMatchObject({ listening: true, problem: null, pairing: { link: expect.stringContaining("revdoc://") } });
+  });
+
   it("does not point Serve at a port it could not open", async () => {
     const other: Server = createServer();
     await new Promise<void>((done) => other.listen(0, "127.0.0.1", () => done()));
@@ -197,6 +219,16 @@ describe("phone access after the host starts again", () => {
     await until(() => third.server.devices.view().problem !== null, "the problem to be said");
     expect(third.server.devices.view()).toMatchObject({ enabled: true, listening: true, problem: expect.stringContaining("already uses port 7443") });
     expect(third.tailscale.serve()).toEqual(taken);
+  });
+
+  it("puts its port back on Serve before it shows a code, when Serve lost it while nobody was paired", async () => {
+    const first = await deviceSetup();
+    await command(first, { kind: "enable" });
+    first.tailscale.setServe({});
+    const ctx = await restartedDevices(first);
+    const view = await command(ctx, { kind: "pair" });
+    expect(view).toMatchObject({ enabled: true, listening: true, problem: null });
+    expect(ctx.tailscale.serve().Web?.[HOST]).toEqual({ Handlers: { "/": { Proxy: `http://127.0.0.1:${ctx.server.devices.port}` } } });
   });
 
   it("says that the computer was renamed in the tailnet, since the phones hold the old name", async () => {

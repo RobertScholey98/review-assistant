@@ -50,6 +50,8 @@ The machine's name comes from `tailscale status --json`. Turning phone access on
 
 Serve keeps its settings across restarts, and a user can clear them or rename the machine meanwhile. So each time the host starts with the listener open it reads Serve again. It puts its own port back when that is free. When the port does something else now, or the machine has another name, phone access stays on and the Phones page and `review device status` say why no phone can connect. The host does not wait for this check to start, and asks Tailscale nothing while no phone is paired.
 
+While no phone was paired nothing held the port and nobody looked at Serve. So starting a pairing opens the listener and looks at Serve in the same way first, and shows a code only when a phone can then connect. Otherwise it says what is wrong.
+
 `REVIEW_TAILSCALE` names the `tailscale` command for a machine that keeps it somewhere unusual.
 
 ### What every request is held to
