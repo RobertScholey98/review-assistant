@@ -5,6 +5,7 @@ import type { ModelCatalog } from "../bridge/models";
 import type { ControlAck, DisplayedControl } from "../bridge/session";
 import type { CoordinationAction, FileEffect, JournalEntry } from "../coordination/types";
 import type { FixPreview } from "../decisions/fixTypes";
+import type { DeviceCommand, DevicesView } from "../devices/types";
 import type { ChangeHistory, HistoryQuery, ImportIndex } from "../history/types";
 import type { HomeReviews } from "../home";
 import type { ChatAction } from "../learning/chat";
@@ -100,6 +101,9 @@ export const ui = {
   prefs: get<UiPrefs>()("/prefs"),
   setPrefs: post<UiPrefs, UiPrefsPatch>()("/prefs"),
   about: get<AppAbout>()("/about"),
+  /** Phone access: whether it is on, the paired phones, and a pairing in progress. docs/v2/devices.md. */
+  devices: get<DevicesView>()("/devices"),
+  deviceCommand: post<DevicesView, DeviceCommand>()("/devices"),
   update: get<AppUpdateState>()("/update"),
   checkUpdate: emptyPost<AppUpdateState>()("/update/check"),
   downloadUpdate: emptyPost<AppUpdateState>()("/update/download"),

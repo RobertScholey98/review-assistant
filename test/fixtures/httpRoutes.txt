@@ -9,6 +9,7 @@ GET ui bytes /v1/ui/blobs/([^/]+)
 GET ui events /v1/ui/events
 GET ui json /v1/ui/about
 GET ui json /v1/ui/agent-defaults
+GET ui json /v1/ui/devices
 GET ui json /v1/ui/home
 GET ui json /v1/ui/models
 GET ui json /v1/ui/prefs
@@ -40,7 +41,9 @@ POST agent json /v1/agent/reviews/([^/]+)/reply
 POST agent json /v1/agent/reviews/([^/]+)/validate
 POST agent upload /v1/agent/blobs/([0-9a-f]{64})
 POST local json /v1/local/attach
+POST local json /v1/local/devices
 POST local json /v1/local/shutdown
+POST ui json /v1/ui/devices
 POST ui json /v1/ui/legacy/([^/]+)/settle
 POST ui json /v1/ui/models
 POST ui json /v1/ui/pick-folder

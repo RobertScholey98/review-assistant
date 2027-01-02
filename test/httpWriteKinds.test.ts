@@ -628,6 +628,7 @@ const ROUTES: { readonly [K in WriteName]: Where | { readonly kinds: Readonly<Re
   checkUpdate: { none: "The updater keeps its own state." },
   downloadUpdate: { none: "The updater keeps its own state." },
   installUpdate: { none: "The updater keeps its own state." },
+  deviceCommand: { none: "A second pairing replaces the first, an answer names its code, and the others find nothing to do." },
 };
 
 /** Every kind, with what its row in the runner's table is called: the kind for a route that has several, and nothing for the others. */

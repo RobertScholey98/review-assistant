@@ -1,6 +1,7 @@
 import type { AgentRuntime } from "../core/agentRuntime";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
+import { hostname } from "node:os";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -9,7 +10,9 @@ import type { Git } from "../core/git";
 import { updatesOff, type AppUpdates } from "../core/appUpdate";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/prefs";
 import { Reviews } from "../core/reviews";
-import { buildId, checkReviewHome, blobsDir, cliPath, dbFile, logFile, markHomeServed, packageVersion, readApi, reviewHome, writeApi } from "./appData";
+import { buildId, checkReviewHome, blobsDir, cliPath, dbFile, deviceKeyFile, logFile, markHomeServed, packageVersion, readApi, reviewHome, writeApi } from "./appData";
+import { createDeviceAccess, type DeviceAccess, type DeviceAccessOptions } from "./deviceAccess";
+import type { RunTailscale } from "./tailscale";
 import { openInVsCode, type OpenEditor } from "./editor";
 import { authoring } from "./authoring";
 import { watchIdle } from "./hostIdle";
@@ -44,6 +47,12 @@ export type ServerOptions = {
    * aborts when the stop comes during the start, which then throws the signal's reason and leaves the home free.
    */
   readonly host?: { readonly idleMs: number; readonly stop: () => void; readonly signal: AbortSignal };
+  /** The loopback port of the listener for paired phones, for tests. Without it the fixed port is used, or `REVIEW_DEVICE_PORT`. */
+  readonly devicePort?: number;
+  /** How the `tailscale` command is run, for tests that stand in for it. */
+  readonly tailscale?: RunTailscale;
+  /** How many requests the listener for phones takes, for tests that reach the limit. */
+  readonly deviceLimits?: DeviceAccessOptions["limits"];
 };
 
 export type RunningServer = {
@@ -53,6 +62,8 @@ export type RunningServer = {
   readonly uiToken: string;
   /** The service behind the routes, for tests that move it by hand. */
   readonly service: Reviews;
+  /** Phone access: the paired phones and the listener for them. */
+  readonly devices: DeviceAccess;
   close(): Promise<void>;
 };
 
@@ -138,6 +149,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     await refuseRunningServer(home, options.host?.signal);
     mkdirSync(blobsDir(home), { recursive: true });
     const cli = cliPath();
+    const log = options.log ?? logTo(home);
+    // What a phone calls this computer. The `.local` a Mac adds says nothing to a person.
+    const hostName = hostname().replace(/\.local$/i, "") || "this computer";
     const runtime = options.bridge ? { bridge: options.bridge, close: undefined } : createRuntime({ home });
     opened.push(() => runtime.close?.());
     const service = Reviews.open({
@@ -154,7 +168,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       git: options.git,
       cli,
       agentHome: resolve(home),
-      log: options.log ?? logTo(home),
+      log,
+      deviceKey: deviceKeyFile(home),
+      hostName,
     });
     opened.push(() => service.close());
     const agentToken = token();
@@ -166,6 +182,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     let port = 0;
     let idle: ReturnType<typeof watchIdle> | null = null;
     let tracker: NodeJS.Timeout | null = null;
+    const devices = createDeviceAccess({
+      service, devices: service.devices, version, hostName, port: options.devicePort, tailscale: options.tailscale,
+      onUse: () => idle?.touch(), log, limits: options.deviceLimits,
+    });
+    opened.push(() => devices.close());
     const stored = service.prefs();
     options.onSettings?.(stored.ok ? stored.data.settings : DEFAULT_SETTINGS);
     const http = createHttpHandler(
@@ -173,7 +194,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         service, agentToken, uiToken, version, startedAt, build, local: authoring(home), bridge: runtime.bridge, pickFolder: options.pickFolder ?? null, home, cli,
         openEditor: options.openEditor ?? openInVsCode,
         updates: options.updates ?? updatesOff("The headless server has no app to update."),
-        stop: options.host?.stop ?? null, onUse: () => idle?.touch(),
+        stop: options.host?.stop ?? null, onUse: () => idle?.touch(), devices,
       },
       () => port,
     );
@@ -199,6 +220,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       // on T3, are cut off before the store closes under them.
       http.closeStreams();
       listening.closeAllConnections();
+      // A phone's requests and streams end with the window's. Its own stage waits for the port to be free.
+      void devices.close().catch(() => {});
       // It has a stage of its own, which waits for it and reports it if it fails.
       void service.close().catch(() => {});
     });
@@ -215,7 +238,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       void service.pollAsks().catch(() => {});
     };
     if (trackerMs > 0) tracker = setInterval(beat, trackerMs);
-    if (options.host && options.host.idleMs > 0) idle = watchIdle({ idleMs: options.host.idleMs, busy: () => http.busy() || service.active(), stop: options.host.stop });
+    // The listener for phones opens here when phone access is on and a phone is paired. A phone can call at any time and
+    // nothing else would start the host for it, so a host that listens for phones does not exit when idle.
+    await devices.start();
+    if (options.host && options.host.idleMs > 0)
+      idle = watchIdle({ idleMs: options.host.idleMs, busy: () => http.busy() || devices.busy() || devices.listening() || service.active(), stop: options.host.stop });
     // A signal, the shutdown route and idle exit can each ask for the close, and it must run once.
     let closed: Promise<void> | null = null;
     return {
@@ -223,6 +250,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       port,
       uiToken,
       service,
+      devices,
       close: () => (closed ??= closeAll(opened)),
     };
   } catch (error) {

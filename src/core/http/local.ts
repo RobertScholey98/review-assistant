@@ -1,3 +1,4 @@
+import type { DeviceCommand, DevicesView } from "../devices/types";
 import { routesFor } from "./route";
 
 /** What the desktop needs to show a host's window: the address with the UI token in its hash, and the parts of it. */
@@ -28,4 +29,6 @@ export const local = {
   attach: post<HostAttach, HostIdentity>()("/attach"),
   /** Refused while a writer, generation or test run is active, unless `force` is set. */
   shutdown: post<HostShutdown, HostIdentity & { force?: boolean }>()("/shutdown"),
+  /** Phone access, for `review device`: how it stands, or a change to it. Only a program that can read the home can pair or revoke a phone. */
+  devices: post<DevicesView, HostIdentity & { command: DeviceCommand | { readonly kind: "status" } }>()("/devices"),
 };

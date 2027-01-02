@@ -1,8 +1,11 @@
 import type { LearnN } from "../learning/types";
 import type { BlobHash, ItemId, ReviewId, ThreadN } from "../types";
 
-/** `local` routes carry a local signature and no bearer token; see local.ts. */
-export type Auth = "agent" | "ui" | "local" | "none";
+/**
+ * `local` routes carry a local signature and no bearer token; see local.ts. `device` routes belong to the listener for
+ * paired phones, which serves no other kind; see device.ts.
+ */
+export type Auth = "agent" | "ui" | "local" | "none" | "device";
 export type Method = "GET" | "POST" | "DELETE";
 export type Format = "json" | "upload" | "bytes" | "events";
 

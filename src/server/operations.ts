@@ -3,7 +3,7 @@ import type { ui } from "../core/http/ui";
 import type { LearnN } from "../core/learning/types";
 import type { ActionMade } from "../core/review/actions";
 import type { Reviews } from "../core/reviews";
-import type { ClientId, Origin } from "../core/sync/client";
+import { DESKTOP, type ClientId, type Origin } from "../core/sync/client";
 import { OPERATION_HEADER, readOperation, unread, type ActionKept, type WriteKind } from "../core/sync/operations";
 import { fail, ok, parseReviewId, type Result, type ReviewId, type WorkspaceMark } from "../core/types";
 
@@ -17,7 +17,7 @@ type Routes = typeof ui;
 type Reads = Named<
   | "home" | "list" | "view" | "item" | "blob" | "agentDefaults" | "models" | "activity" | "session" | "journal" | "chatFile"
   | "learnList" | "learn" | "diff" | "navigation" | "workspace" | "positions" | "repo" | "projects" | "setupModel" | "readSetup" | "prefs"
-  | "about" | "update"
+  | "about" | "update" | "devices"
 >;
 type Named<K extends keyof Routes> = K;
 
@@ -223,6 +223,9 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
   }),
   // Opens a dialog on this machine and writes nothing.
   pickFolder: none,
+  // Phone access keeps its own state, and each change is safe to ask for twice. A pairing code is made anew each time,
+  // an answer names the code it is for, and turning it on, turning it off and revoking find nothing to do the second time.
+  deviceCommand: none,
   saveProject: whole(),
   suggestSetup: whole(),
   // A second cancel finds nothing to stop.
@@ -237,6 +240,17 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
 
 /** The names of the routes the table covers. */
 export const WRITE_ROUTES: readonly string[] = Object.keys(WRITES);
+
+/**
+ * Whether a request to a write route is run as an operation: recorded under the ID its header carries, applied once,
+ * and answered from the record when it comes again. The listener for phones rests on this for a signed request, whose
+ * copy sent again must change nothing. Classifying reads the body alone, so no service is needed to ask.
+ */
+export function isOperation(name: string, body: unknown): boolean {
+  if (!Object.hasOwn(WRITES, name)) return false;
+  const classify = WRITES[name as WriteName] as unknown as Classify<unknown>;
+  return classify({ service: undefined as never, client: DESKTOP, params: {}, body }) !== null;
+}
 
 const isResult = (answer: unknown): answer is Result<unknown> => typeof answer === "object" && answer !== null && "ok" in answer;
 

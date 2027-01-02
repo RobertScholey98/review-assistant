@@ -4,7 +4,7 @@ import { reason } from "../core/types";
 import { whenGone } from "./whenGone";
 
 /** The events as they are named on the wire. A change to a review's marks alone goes out as a `review` event. */
-export type StreamKind = "review" | "reviews" | "position" | "worktree" | "settings" | "update";
+export type StreamKind = "review" | "reviews" | "position" | "worktree" | "settings" | "update" | "devices";
 
 const HEARTBEAT_MS = 15_000;
 /** What may wait to be read before a stream is taken to have stopped reading. */
