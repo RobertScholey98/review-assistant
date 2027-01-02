@@ -1,6 +1,6 @@
 import { Remembered } from "./document/Preferences";
 import { arrowFocus } from "./arrowFocus";
-import { ArrowUpRight, Bell, BookOpen, Bot, ChevronRight, FolderOpen, Keyboard, Palette, RefreshCw, Search, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Bell, BookOpen, Bot, ChevronRight, FolderOpen, Keyboard, Palette, RefreshCw, Search, Smartphone, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
@@ -23,9 +23,11 @@ import { nativeThemeSource, selectedPair } from "../core/appearance/themeChoice"
 import { themeShortcut, cycleAppearanceShortcut, backShortcut, confirmShortcut, dictationShortcut, importShortcut, noteShortcut, previousPaneShortcut, settingsShortcut, sidebarShortcut } from "./navigation/keys";
 import { useNow } from "./time";
 import { useUnsaved } from "./closing";
+import { PairedPhones, PairPhone, PhoneAddress, PhoneSwitch, usePhones } from "./phones/Phones";
+import type { PhoneAccess, PhoneState } from "./phones/access";
 import { updateMove, updateStatus, type UpdateActions } from "./Update";
 
-export type SettingsPage = "reading" | "general" | "appearance" | "agent" | "files" | "updates" | "shortcuts";
+export type SettingsPage = "reading" | "general" | "appearance" | "agent" | "phones" | "files" | "updates" | "shortcuts";
 
 const RELEASES = "https://github.com/RobertScholey98/review-assistant/releases";
 
@@ -140,7 +142,34 @@ function ShortWritingModel({ settings, read, save }: {
     choose={choice => save(choice ?? "review")} />;
 }
 
-function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, updates: UpdateActions & { now: number }, readModels?: ReadModels): readonly Page[] {
+/** The rows of phone access. Pairing and the paired phones show only while it is on. docs/v2/devices.md. */
+function phoneRows(state: PhoneState, send: PhoneAccess["send"], now: number): readonly Row[] {
+  return [
+    {
+      id: "phoneAccess",
+      title: "Phone access",
+      description: "A paired phone on the same tailnet can read reviews, decide and direct the writer. It needs Tailscale on this computer and on the phone.",
+      control: <PhoneSwitch state={state} send={send} />,
+      detail: <PhoneAddress state={state} send={send} />,
+    },
+    ...(state.view?.enabled ? [
+      {
+        id: "pairPhone",
+        title: "Pair a phone",
+        description: "The phone scans a QR code, and you allow it here before it can do anything.",
+        detail: <PairPhone state={state} send={send} />,
+      },
+      {
+        id: "pairedPhones",
+        title: "Paired phones",
+        description: "Turning phone access off keeps them paired. Revoking one ends its access for good.",
+        detail: <PairedPhones state={state} send={send} now={now} />,
+      },
+    ] : []),
+  ];
+}
+
+function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAbout | null, updates: UpdateActions & { now: number }, readModels?: ReadModels, phones: readonly Row[] = []): readonly Page[] {
   const s = prefs.settings;
   const setting = <K extends keyof AppSettings>(name: K, value: AppSettings[K]) => save({ settings: { [name]: value } });
   const move = updateMove(updates.state);
@@ -341,6 +370,7 @@ function pages(prefs: UiPrefs, save: (patch: UiPrefsPatch) => void, about: AppAb
         },
       ],
     },
+    ...(phones.length ? [{ id: "phones" as const, label: "Phones", icon: Smartphone, heading: "Phones", rows: phones }] : []),
     {
       id: "files",
       label: "App files",
@@ -451,6 +481,7 @@ export function SettingsDialog({
   save,
   about,
   updates,
+  phones,
 }: {
   open: boolean;
   cssPaused?: boolean;
@@ -462,12 +493,16 @@ export function SettingsDialog({
   save: (patch: UiPrefsPatch) => void;
   about: AppAbout | null;
   updates: UpdateActions;
+  /** Absent when the page's API has no phone access, and then there is no Phones page. */
+  phones?: PhoneAccess;
 }) {
   const [search, setSearch] = useState("");
   const query = search.trim();
   useEffect(() => { if (!open) setSearch(""); }, [open]);
   const now = useNow();
-  const all = pages(prefs, save, about, { ...updates, now }, readModels);
+  // A search shows rows of every page, so it looks at phone access too.
+  const phoneState = usePhones(phones, open && (pageId === "phones" || query !== ""));
+  const all = pages(prefs, save, about, { ...updates, now }, readModels, phones && phoneRows(phoneState, phones.send, now));
   const page = all.find((p) => p.id === pageId) ?? all[0]!;
   const sections = query ? matchingPages(all, query) : [page];
   const matches = sections.reduce((count, section) => count + section.rows.length, 0);

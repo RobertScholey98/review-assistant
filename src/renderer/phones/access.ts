@@ -16,7 +16,8 @@ export type PhoneState = {
   readonly refusal: { readonly asked: DeviceCommand["kind"] | "read"; readonly message: string } | null;
 };
 
-const NOTHING: PhoneState = { view: null, busy: null, refusal: null };
+/** Before the host has said anything. */
+export const NOTHING: PhoneState = { view: null, busy: null, refusal: null };
 
 /**
  * What the window knows of phone access, for Settings to show. It reads the host when someone starts to look, and

@@ -674,6 +674,7 @@ function Window({ api, prefs, savePrefs }: { api: Api; prefs: UiPrefs; savePrefs
           save={savePrefs}
           about={about}
           updates={updateActions}
+          phones={phones}
         />
         <SettleDialog api={api} review={settling} onClose={() => setSettling(null)} onSettled={settled} showNotice={showNotice} />
         <DeleteDialog api={api} review={deleting} onClose={() => setDeleting(null)} onDeleted={deleted} showNotice={showNotice} />

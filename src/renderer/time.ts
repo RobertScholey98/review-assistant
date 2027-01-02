@@ -17,6 +17,11 @@ export function localTimestamp(iso: string, precision: "minute" | "second" = "mi
   return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()} · ${clock}${seconds}`;
 }
 
+/** The local time of day alone, for something that happens within minutes. */
+export function localClock(iso: string): string {
+  return localTimestamp(iso).split(" · ").at(-1)!;
+}
+
 /**
  * How long ago `iso` was, in the one format every surface uses: now, 5m, 3h, 2d, then the date past a week, with
  * the year only when it is not this one.
