@@ -80,10 +80,15 @@ type ActiveTest = {
   done: Promise<void>;
 };
 
+/** A checkout taken for tests or for an application. `release` gives it back. */
+type Place = { readonly key: string; readonly release: () => void };
+
 type Service = {
   readonly run: string;
   readonly review: ReviewId;
   readonly plan: Plan;
+  /** Its place in the checkout, given back when it ends. Null once it has ended, or once a restart has passed the place on. */
+  place: Place | null;
   /** The code the main step started on. Steps before it, such as an install, may have changed the checkout. */
   revision: Revision;
   readonly startedAt: string;
@@ -389,19 +394,34 @@ export class Verification {
   }
 
   /** Runs `start` with the checkout taken for `purpose`. A start that answers a failure gives it back, and one that succeeds does when its process ends. */
-  async #taking(target: VerificationTarget, purpose: Purpose, start: (release: () => void) => Promise<Result<null>>): Promise<Result<null>> {
+  async #taking(target: VerificationTarget, purpose: Purpose, start: (place: Place) => Promise<Result<null>>): Promise<Result<null>> {
+    const place = this.#take(target, purpose);
+    return place.ok ? this.#holding(place.data, start) : place;
+  }
+
+  /** What names a checkout's one place for `purpose`, or null when its folder is gone. */
+  #placeKey(target: VerificationTarget, purpose: Purpose): string | null {
     const folder = realFolder(target.folder);
-    if (folder === null) return fail("git_unavailable", "The checkout's folder is gone.");
-    const key = `${purpose}\0${folder}`;
+    return folder === null ? null : `${purpose}\0${folder}`;
+  }
+
+  /** Takes the checkout for `purpose`, and refuses when something else has it. Nothing is awaited, so two can't both take it. */
+  #take(target: VerificationTarget, purpose: Purpose): Result<Place> {
+    const key = this.#placeKey(target, purpose);
+    if (key === null) return fail("git_unavailable", "The checkout's folder is gone.");
     if (this.#taken.has(key)) return fail("invalid_action", purpose === "test" ? "Tests are already running in this checkout." : "The application is already running from this checkout.");
     this.#taken.add(key);
-    const release = (): void => void this.#taken.delete(key);
+    return ok({ key, release: () => void this.#taken.delete(key) });
+  }
+
+  /** Runs `start` in a place that is taken, and gives the place back when the start answers a failure or throws. */
+  async #holding(place: Place, start: (place: Place) => Promise<Result<null>>): Promise<Result<null>> {
     try {
-      const started = await start(release);
-      if (!started.ok) release();
+      const started = await start(place);
+      if (!started.ok) place.release();
       return started;
     } catch (e) {
-      release();
+      place.release();
       throw e;
     }
   }
@@ -409,7 +429,7 @@ export class Verification {
   // ---- tests ----
 
   #runTests(target: VerificationTarget, id: string, token: string): Promise<Result<null>> {
-    return this.#taking(target, "test", async (release) => {
+    return this.#taking(target, "test", async ({ release }) => {
       const ready = await this.#consented(target, id, "test", token);
       if (!ready.ok) return ready;
       const { plan, revision } = ready.data;
@@ -511,13 +531,13 @@ export class Verification {
   #startService(target: VerificationTarget, id: string, token: string): Promise<Result<null>> {
     const current = this.#services.get(target.id);
     if (this.#restarting.has(target.id) || (current !== undefined && live(current))) return Promise.resolve(fail("invalid_action", "The application is already running for this review."));
-    return this.#taking(target, "service", async (release) => {
+    return this.#taking(target, "service", async (place) => {
       const ready = await this.#consented(target, id, "service", token);
-      return ready.ok ? this.#beginService(target.id, ready.data, release) : ready;
+      return ready.ok ? this.#beginService(target.id, ready.data, place) : ready;
     });
   }
 
-  async #beginService(review: ReviewId, { plan, revision }: Ready, release: () => void): Promise<Result<null>> {
+  async #beginService(review: ReviewId, { plan, revision }: Ready, place: Place): Promise<Result<null>> {
     const named = previewOf(plan)?.port ?? null;
     const usual = named === null ? null : { port: named, taken: await portTaken(named) };
     const port = usual === null || usual.taken ? await freePort() : usual.port;
@@ -547,12 +567,14 @@ export class Verification {
       }, () => {});
     };
     const group = new Group({ steps: plan.steps, cwd: revision.folder, env: environment(this.#env, plan, revision.folder, String(port)) }, log, this.#graceMs, settled);
-    const service: Service = { run: randomUUID(), review, plan, revision, startedAt: now(), log, group, port, usual, blocked: false, printed, over: new AbortController(), earlier: this.#firstFailure(current), checks: [], lost: null, state: { kind: "starting" }, done: Promise.resolve() };
+    const service: Service = { run: randomUUID(), review, plan, place, revision, startedAt: now(), log, group, port, usual, blocked: false, printed, over: new AbortController(), earlier: this.#firstFailure(current), checks: [], lost: null, state: { kind: "starting" }, done: Promise.resolve() };
     this.#services.set(review, service);
     if (usual?.taken) log.say(`[revdoc] Port ${usual.port} is in use by another program, so PORT is ${port} for this run.`);
     service.done = group.ended.then((end) => {
       service.over.abort();
-      release();
+      // A restart that took the place on gives it back itself.
+      service.place?.release();
+      service.place = null;
       // A failure to start has already said why.
       if (service.state.kind === "stopping") service.state = { kind: "stopped", at: now() };
       else if (live(service)) {
@@ -740,7 +762,14 @@ export class Verification {
     return ok(null);
   }
 
-  /** The new command is checked before the running application is stopped, so a refusal leaves it running. */
+  /**
+   * Whatever can refuse a restart is checked before the running application is stopped, so such a refusal leaves it
+   * running: the new command, and the place in the checkout the new one starts in. That place is held through the stop,
+   * so no other start can take it meanwhile.
+   *
+   * One refusal is left after the stop. Stopping takes time, in which the code may change from what the user was
+   * shown, and nothing they were shown can be started then. That refusal says the application is stopped.
+   */
   async #restartService(target: VerificationTarget, { run, plan, token }: Extract<VerificationAction, { kind: "restart_service" }>): Promise<Result<null>> {
     const service = this.#services.get(target.id);
     if (service === undefined || service.run !== run) return fail("invalid_action", "That application is no longer running.");
@@ -749,12 +778,23 @@ export class Verification {
     try {
       const ready = await this.#consented(target, plan, "service", token);
       if (!ready.ok) return ready;
-      await this.#end(service);
-      if (this.#closing !== null) return fail("unavailable", CLOSING);
-      // Stopping takes time, in which the code may have changed from what the user was shown.
-      return await this.#taking(target, "service", async (release) => {
+      // Nothing is awaited from here to the stop. The running application's own place passes to the new one. A place
+      // in another checkout is taken now, and refused now when something else has it.
+      let place: Place;
+      if (service.place !== null && service.place.key === this.#placeKey(target, "service")) {
+        place = service.place;
+        service.place = null;
+      } else {
+        const taken = this.#take(target, "service");
+        if (!taken.ok) return taken;
+        place = taken.data;
+      }
+      return await this.#holding(place, async () => {
+        await this.#end(service);
+        if (this.#closing !== null) return fail("unavailable", CLOSING);
         const still = await this.#consented(target, plan, "service", token);
-        return still.ok ? this.#beginService(target.id, still.data, release) : still;
+        if (still.ok) return this.#beginService(target.id, still.data, place);
+        return { ok: false, error: { ...still.error, message: `${still.error.message} The application was stopped and not started again.` } };
       });
     } finally {
       this.#restarting.delete(target.id);
