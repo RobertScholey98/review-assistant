@@ -1,6 +1,6 @@
 import { scopeOf,scopeChange } from "./decisions/scope";
 import { exactBlobText, type Git } from "./git";
-import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } from "./decisions/history";
+import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded, ReviewedRevision } from "./decisions/history";
 import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, metadataFor, relatedBlock, retainedBlocks, treeChange, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
 import type { Approval, ChangeAnnotation, FileChange, FileCoverage, GitState, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
 import { itemDigest, itemToken } from "./sync/stale";
@@ -207,7 +207,23 @@ export class Coverage {
     return { file, version, map: await pending };
   }
 
-  async stillApproved(repo: string, live: Comparison, item: Item, previous: ItemDecision, sameTipFiles: boolean): Promise<boolean> {
+  /**
+   * Whether a file whose change is no longer in the comparison is as it was when an item that lists it was approved.
+   * `sameTipFiles` says that for a file the tip has under the name the item lists. A file the tip doesn't have under that
+   * name was deleted then, or the reviewed branch gave it another name. The name it got is in the comparison the
+   * approval was made on, so that is read again, and the file under it must be the one approved.
+   */
+  async #asApproved(repo: string, live: Comparison, path: string, on: ReviewedRevision): Promise<boolean> {
+    if (live.tipBlobs?.has(path)) return true;
+    const changes = await this.#git.changes(repo, on.mergeBase, on.tipSha);
+    const moved = changes.some((file) => file.path === path) ? undefined : changes.find((file) => file.from === path);
+    if (!moved) return true;
+    const then = (await this.#git.blobs(repo, on.tipSha)).get(moved.path);
+    return then !== undefined && live.tipBlobs?.get(moved.path) === then;
+  }
+
+  /** Throws when the comparison the approval was made on can't be read and is needed. Nothing then says it still holds. */
+  async stillApproved(repo: string, live: Comparison, item: Item, previous: ItemDecision & { readonly comparison: ReviewedRevision }, sameTipFiles: boolean): Promise<boolean> {
     if(previous.scope && scopeChange(previous.scope,item.content)) return false;
     const paths = new Set(item.content.files);
     if (paths.size !== previous.bindings.length || !previous.approved) return false;
@@ -215,7 +231,10 @@ export class Coverage {
       if (!paths.has(binding.path)) return false;
       if (identityAt(binding.path, live) === binding.fingerprint) continue;
       // Merging the reviewed commit into the base removes its diff. The reviewed blobs still exist.
-      if (sameTipFiles && !changeFor(live, binding.path)) continue;
+      if (sameTipFiles && !changeFor(live, binding.path)) {
+        if (await this.#asApproved(repo, live, binding.path, previous.comparison)) continue;
+        return false;
+      }
       if (!binding.anchors.length) return false;
       const file = changeFor(live, binding.path);
       if (!file || treeChange(file) !== binding.tree) return false;

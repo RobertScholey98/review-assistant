@@ -73,6 +73,22 @@ describe("an approval that came with an imported guide", () => {
     expect(await standing(ctx, id)).toBe("stale");
   });
 
+  it("reads stale once a file it lists under its old name changes after the rename was merged, and stands while it has not", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx, OLD_NAME);
+    // The base takes the branch in, so the comparison no longer shows the rename, and the old name is on neither side.
+    git(ctx.repo.root, "branch", "-f", "main", "feature");
+    ctx.repo.write("docs/later.md", "Later.\n");
+    ctx.repo.commit("Something else");
+    expect((await refresh(ctx, id)).files.map((f) => f.path)).toEqual(["docs/later.md"]);
+    expect(await standing(ctx, id)).toBe("approved");
+
+    ctx.repo.write("src/new-name.ts", HELPER_CHANGED);
+    ctx.repo.commit("The helper says something else");
+    expect((await refresh(ctx, id)).files.find((f) => f.path === "src/new-name.ts")).toMatchObject({ status: "modified", from: null });
+    expect(await standing(ctx, id)).toBe("stale");
+  });
+
   it("still stands when a commit lands that touches none of its files, and when the base takes the branch in whole", async () => {
     const ctx = await setup();
     const id = await imported(ctx, QUOTED("export const b = 2;", "export const b = 20;"));
@@ -176,6 +192,17 @@ describe("an approval imported before an import stored a decision", () => {
     asImportedBefore(ctx, id);
     expect(decisions(ctx, id)).toEqual([]);
     // Nothing has changed since the import. The fingerprint holds no blob for the old name, so it could not tell if something had.
+    expect(await standing(ctx, id)).toBe("stale");
+  });
+
+  it("still reads stale once the base has taken that name in, when the comparison no longer says there was one", async () => {
+    const ctx = await setup();
+    const id = await imported(ctx, OLD_NAME);
+    asImportedBefore(ctx, id);
+    git(ctx.repo.root, "branch", "-f", "main", "feature");
+    expect(await standing(ctx, id)).toBe("stale");
+    ctx.repo.write("src/new-name.ts", HELPER_CHANGED);
+    ctx.repo.commit("The helper says something else");
     expect(await standing(ctx, id)).toBe("stale");
   });
 

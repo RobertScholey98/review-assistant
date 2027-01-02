@@ -209,12 +209,12 @@ describe("evidence-backed coverage", () => {
     const next = await read(repo);
     const check = async () => (await coverage.files(repo.root, review, await read(repo), [entry], [])).get(path);
     expect(await check()).toMatchObject({ selection: [1, 2, 3], changed: true, approved: false, total: 4 });
-    expect(await coverage.stillApproved(repo.root, next, entry, decision, false)).toBe(true);
+    expect(await coverage.stillApproved(repo.root, next, entry, { ...decision, comparison: live.git }, false)).toBe(true);
     expect(decisionToken(live, entry.row)).not.toBe(decisionToken(next, entry.row));
     repo.write(path, text.replace("changed 1", "field 1"));
     repo.commit("remove the reviewed behaviour");
     expect(await check()).toMatchObject({ covered: 4, total: 4, changed: true, approved: false });
-    expect(await coverage.stillApproved(repo.root, await read(repo), entry, decision, false)).toBe(false);
+    expect(await coverage.stillApproved(repo.root, await read(repo), entry, { ...decision, comparison: live.git }, false)).toBe(false);
     const base = repo.worktree("main");
     repo.write(path, "new base\n", base);
     repo.commit("changed baseline", base);
@@ -268,7 +268,7 @@ describe("evidence-backed coverage", () => {
     const current = async () => (await coverage.files(repo.root, review, next, [entry], [])).get(path)!;
     expect(await current()).toMatchObject({ covered: 5, total: 6, selection: [0, 1, 2, 3, 4], approved: false, changed: true });
     expect((await current()).metadata?.join(" ")).toContain("Executable");
-    expect(await coverage.stillApproved(repo.root, next, entry, result.decision, true)).toBe(false);
+    expect(await coverage.stillApproved(repo.root, next, entry, { ...result.decision, comparison: before.git }, true)).toBe(false);
     const renewed = await coverage.approve(repo.root, review, next, entry);
     expect(renewed.files[0]!.value).toEqual([0, 1, 2, 3, 4]);
     record(history, next.git, "text", renewed.files[0]!);

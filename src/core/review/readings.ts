@@ -117,12 +117,14 @@ function revisionsApproved(at: string, revisions: readonly RevisionMeta[], decis
 /**
  * Whether the fingerprint of these paths at the tip says what each file holds there. It has no blob for a path the tip
  * lacks. So it says nothing of a file that the comparison carries under another name, unless that name is listed too.
+ * Nor of a path that neither side has: its file was deleted or was given another name, and the base has taken that in
+ * since. Nothing stored says which, so nothing says what such a file holds now.
  */
 function fingerprintCovers(files: readonly string[], live: Comparison): boolean {
   return files.every((path) => {
     if (live.tipBlobs?.has(path)) return true;
     const moved = changeFor(live, path);
-    return moved === undefined || moved.path === path || files.includes(moved.path);
+    return moved !== undefined && (moved.path === path || files.includes(moved.path));
   });
 }
 
