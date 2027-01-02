@@ -62,7 +62,7 @@ A holder that does not answer `/health` is starting or closing. The second serve
 
 An app from before the host takes no lock. It opens a home only when `<home>/runtime-mode` reads exactly `private`. So a server that holds the lock writes `private-host <pid>` to that file, with its own process ID, before it opens `review.db`. A clean `close()` writes `private` back just before it releases the lock. The older app is therefore refused while a host runs, and stays refused after a host crashed or failed to close. A host that then runs on the home and stops cleanly sets the file back to `private`. Every build with a host accepts both values.
 
-The file no longer decides alone. A host with the sync contract brings `review.db` to version 22, and an app from before the host reads up to version 19. So once such a host has opened a home, the older app gives up on it with "was written by a newer revdoc", whatever the file says, and writes nothing there. The upgrade leaves a copy of the database as it was, `review.v19.db`, beside it. `test/hostOlderApp.test.ts` runs the older app against both refusals.
+The file no longer decides alone. A host with the sync contract brings `review.db` to version 22 or later, and an app from before the host reads up to version 19. So once such a host has opened a home, the older app gives up on it with "was written by a newer revdoc", whatever the file says, and writes nothing there. The upgrade leaves a copy of the database as it was, `review.v19.db`, beside it. `test/hostOlderApp.test.ts` runs the older app against both refusals.
 
 A start also looks for an older app that is already there. It gives up when that app answers `/health`, or stays silent for the whole wait while its process lives. An older app that is quitting closes its port before its database, so a start waits up to 12 seconds for its process to go.
 
@@ -211,7 +211,7 @@ A second client reads and decides the same reviews as the desktop. [sync.md](syn
 
 - **Events.** The stream carries IDs, a client that was away is sent what it missed or told to read everything again, and every saved mark is announced.
 - **Reading positions.** Each client writes where it is reading and sees where the others are.
-- **Client operations.** A write that carries an operation ID is applied once, however often it arrives.
+- **Client operations.** A write that carries an operation ID is applied once, however often it arrives. Each client has its own IDs and receipts.
 - **The stale refusal.** A decision refused because something moved says what moved.
 - **Commit pins.** The commits a review was read at are kept in the repository under `refs/revdoc/`.
 - **What a decision records.** The version the user had on screen, and which client sent the decision.
@@ -244,7 +244,7 @@ Run `npm run verify:workspace` and `npm run verify:restore` for reading and draf
 
 ## Review storage
 
-`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4, any missing verification tables or index, and the later steps up to version 22 are brought up to date in one transaction. Steps 20 to 22 belong to [sync](sync.md#the-database) and live beside that code. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
+`Store` calls `src/core/storage/migrate.ts` before constructing any services. The runner reads both published versions first, refuses newer files, and takes a backup under the write lock before each upgrade attempt. Backup names use the review version, even for journal-only changes. A retry keeps earlier copies and takes a fresh one because the file may have changed. Review steps 1–17, coordination steps 1–4, any missing verification tables or index, and the later steps up to version 23 are brought up to date in one transaction. Steps 20 to 23 belong to [sync](sync.md#the-database) and live beside that code. Opening a current database needs no backup. `Reviews.open` marks unfinished test runs interrupted once at startup. Constructing a history reader leaves active tests alone. The v1 archive reader stays separate.
 
 Keep the historical sequences fixed. For the next schema change, define the SQL or migration function with its feature and append it to `updates` in the runner. All features share SQLite’s `user_version` from 18 onwards. Test upgrades and rollback in `test/storage.test.ts` and `test/migration.test.ts`.
 

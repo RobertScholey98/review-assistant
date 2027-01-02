@@ -319,16 +319,16 @@ What holds a click made again is what its body says the user read, as it was bef
 | A note, a reminder, a park | Answers it as saved, since it already stands as asked. With other words it is refused as the form sent it, and taken once the page names its own first save as what was read. |
 | A comment, a part | Answers from the receipt, by the `operation` in the body, which the page keeps with the draft. Every box that sends a comment does: the standard comment box, the preview of a note (`feedback/Promotion.tsx`), a suggestion in an item's story (`document/Story.tsx`) and a question about a reply (`document/ReplyQuestion.tsx`). The ID stands for the words and for how they are sent. Other words, or the same words sent as a question where they were a request, get a new one, and so does a send after a refusal of the words as they stand. |
 | A batch | Refuses it: its requests are no longer pending. The Pending panel makes the body's `operation` anew for each click, as the direct-review box does for a `treatment`. |
-| Sync, Tighten | Refuses it while the round the first click sent is at work. Starts another round once that one is over. |
-| Rerun tests | Refuses it while the first run is going. Runs the command again once it has ended. |
+| Sync, Tighten | Answers it as made while exactly one round of that kind was sent after the last one the user saw. One round is sent. See [A round or a test run that was already started](#a-round-or-a-test-run-that-was-already-started). |
+| Rerun tests | Answers it as made by the same rule, against the last run of that command the user saw. The command runs once. |
 | A review's rename | Sets the same title again. |
 | Settle | Answers it as done. The review keeps its first settled time. |
 
-A write whose body says nothing of what the user read runs again when it is clicked again: Sync, Tighten, Rerun tests and a rename. The page learns what became of a write whose answer was lost from the event stream, which has it read the review again. A click made before that read runs a second time when the first is already over.
+A review's rename is the one of these whose body says nothing of what the user read. It runs again, and sets the title it set before. The page learns what became of a write whose answer was lost from the event stream, which has it read the review again.
 
 A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself when it may have been made. The one request it repeats is a note or a park that the host refused, which wrote nothing, with its own unanswered save named as what was read.
 
-The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made. An approval, a reopening or a file mark clicked again is answered as made when the first click made it, so that click ends the asking.
+The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made. An approval, a reopening or a file mark clicked again is answered as made when the first click made it, so that click ends the asking. The button of a Sync, a Tighten or a test run is off while the work it started goes on, so the page also stops asking about one of these once a review or the checks it reads show a round or a run after the one the click named.
 
 An `applied` answer is shown as what it is, by every caller of a write. The caller clears up as after a success, says "Done, but the review couldn't be read again" without a failure's heading or tone, and reads again what the answer would have brought. Where the success needs something only the answer carries, such as a new conversation's number, the caller does the rest and reads again. An opinion asked about a reply has nothing to read again, since the answer would have brought the key the opinion is read by. The page says it was asked, shows no failure, and does not ask a second time. A setting is held as the user chose it, so its save only counts as made, and what the host merges (what is remembered) is read again.
 
@@ -338,7 +338,7 @@ These user writes go out with no ID: a chat attachment and its removal, `suggest
 
 ### For milestone 4
 
-The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a write that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision, a note or a reminder without `previous`. The window's listener does not ask a note or a reminder for `previous`, and the window always sends it. A caller that left it out there would write over words its user never saw.
+The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a write that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision, a note, a reminder, a Sync, a Tighten or a test run without `previous`. `parseVerification` takes `strict` for the last of these. The window's listener does not ask for `previous` on any of them but the file decision, and the window always sends it. A caller that left it out there would write over words its user never saw, or start work that was already done.
 
 A device's position route calls `parseMove` with `ordered`, so a device always numbers its moves. It reads the positions of a review before it writes one there, and sends a number above its own `order`. When an answer shows its own position with a higher `order` than it last sent and another place, its write was passed over, and it writes its place again.
 
@@ -350,10 +350,11 @@ A decision that is refused because what the user read has moved answers the fail
 
 | Field | Holds |
 | --- | --- |
-| `reason` | What moved: `item_rewritten`, `code_changed`, `decided_elsewhere` or `check_needed`. Or `read_again`, when nothing moved and the token is from before revdoc was updated. |
+| `reason` | What moved: `item_rewritten`, `code_changed`, `decided_elsewhere` or `check_needed`. Or `read_again`, when nothing moved and the token is from before revdoc was updated. Or `round_sent` or `tests_run`, when more than one round or run was started since. |
 | `revision` | The item's current revision, or null when the decision is not about one item. |
 | `token` | What the caller would have to send now: for an item its decision token, for a file its fingerprint, for `part` and `approve_chain` the comparison. Null when it is not at hand. |
 | `check` | What `confirmed` would have to be now, where the item has something to check. |
+| `round`, `run` | The last round of that kind, or the command's last run, with `round_sent` or `tests_run`. |
 | `message` | One sentence for the user, which ends by saying that nothing was approved or changed. |
 
 When more than one thing moved, the reason is the first in that order. `read_again` stands outside the order, because it says that nothing moved.
@@ -371,6 +372,8 @@ A refusal says where things stood at one reading of git. A commit that lands aft
 | A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is one the file can have and is not the one that stands. |
 | The actions `part` and `approve_chain` | `code_changed` when the comparison they name is not the current one. `approve_chain` is held to it for a question as for a request, on an item or on the whole review. One that accepts a fix is held to the fix token instead. |
 | The action `treatment` | `code_changed` when the comparison moved, `decided_elsewhere` when the decision is already made or already undone. |
+| The actions `send_sync` and `send_tighten` | `round_sent` when more than one round of that kind was sent after `previous`. |
+| `verify` with `run_tests` | `tests_run` when the command was run more than once after `previous`. |
 
 `withdraw_chain` is not held to the comparison. It takes back words that were never sent, which says nothing about the code.
 
@@ -406,6 +409,21 @@ A quick undo sent again is not answered this way and is refused as `decided_else
 The answer to an approval offers the quick undo by the rule of a first answer: only when the request asked for it with `advance`, and only while `ReviewApprovals.holdsUndo` says the review's one undo is this approval's and can still be done. A later host knows the click by its decision and has no undo to offer.
 
 The request has a row of its own in `client_operation` when it has an ID, recorded as made. `ReviewApprovals` and `Coverage.repeated` hold the rule, and `test/repeatedClick.test.ts` holds each case above.
+
+### A round or a test run that was already started
+
+A Sync, a Tighten and a run of a test command decide nothing. Each starts work, and a second request for one starts it again. So each carries `previous`, the last one of its kind the user was shown: the number of the review's last sync or tighten round (`lastRound` in the review), or the ID of the command's last run (`last` in its standing). It is null when there was none. The host compares it with what it has stored:
+
+| Started after `previous` | Answer |
+| --- | --- |
+| None | The round or run starts. |
+| Exactly one | That is the one this request asks for. It is answered as made, nothing starts and nobody is told. This is looked at before anything that would refuse a new one, such as a round at work or a settled review. |
+| More than one | `stale`, with `round_sent` or `tests_run` and the last round or run. Nothing starts. |
+| The host has no such round or run | `invalid_action`. Old runs are deleted, so a run the user read long ago can be one of these. |
+
+The host does not ask who started the one that came after. When two clients read the same state and both press Sync, one round is sent and both are answered as made, which is what both asked for.
+
+A request without `previous` is taken as it always was: refused while the first is at work, and started again once it is over. The window's listener still accepts one, and a listener that passes `strict` does not.
 
 ### How the host tells what moved
 
@@ -599,15 +617,20 @@ The review names the commit each writer's branch is at, as `work.head` of its th
 | --- | --- |
 | `npx vitest run test/eventLog.test.ts test/eventStream.test.ts test/eventReaderWire.test.ts test/markEvents.test.ts test/readingPositions.test.ts test/hostEvents.test.ts` | The event log, the stream with two clients, the page's reader, the events of marks, and positions. The last file kills and restarts real hosts. |
 | `npm run build && npm run verify:sync` | The built page against a second client in a headless browser, which cuts its stream and lets it come back. Marks and places are two parts that run at the same time. `SYNC_PART=marks` or `SYNC_PART=places` runs one. |
-| `npx vitest run test/operations.test.ts test/operationSchema.test.ts test/httpOperations.test.ts` | The runner and its states, a fresh database and an upgrade from before step 21, and replays over HTTP: the same ID twice, another body, two at once, the header, and the kinds of write that an in-process server can make succeed. |
-| `npx vitest run test/hostOperations.test.ts` | Real host processes killed with a write in flight, and the same ID sent to the next host: an approval before its effect and between its effect and its answer, a file mark, a plain write before and after it wrote, and a part and a comment before and after their receipt. Skipped on Windows. |
+| `npx vitest run test/operations.test.ts test/operationSchema.test.ts test/httpOperations.test.ts test/httpWriteKinds.test.ts` | The runner and its states, a fresh database and an upgrade from before step 21, and replays over HTTP: the same ID twice, another body, two at once and the header. The last file sends every kind of write in the table of operations twice with one ID, or names the test that does. |
+| `npx vitest run test/hostOperations.test.ts` | Real host processes killed with a write in flight, and the same ID sent to the next host: an approval before its effect and between its effect and its answer, a file mark, a plain write before and after it wrote, a part and a comment before and after their receipt, and a question after its receipt and before its session. Skipped on Windows. |
 | `npx vitest run test/operationWriters.test.ts` | A retried `converse`, `part` and `send_round` dispatch once: sent twice, sent while the first is held, sent across a restart, and refused with another body. |
 | `npx vitest run test/staleRefusal.test.ts test/finishedToken.test.ts` | Each reason over HTTP, with nothing decided and the current revision and token in the answer, and the digest a finished review rests on. |
-| `npx vitest run test/repeatedClick.test.ts test/operationFaults.test.ts` | A click made again after its answer was lost, for each kind of write, with a new ID and with none. A write that was made when the read after it failed, a write answered from its receipt on a review that changed since, and the quick undo. |
-| `npx vitest run test/renderer/operationIds.test.ts test/renderer/reviewMarks.test.ts test/renderer/readingPlace.test.ts` | The page's operation IDs, its reload of marks, and the place it writes and offers. |
-| `npx vitest run test/pins.test.ts test/pinFailures.test.ts` | Pins in real temporary repositories: publish and decide, then rebase, expire the reflog and run `git gc --prune=now`. The same in a linked worktree. Each failure, and each removal. |
+| `npx vitest run test/repeatedClick.test.ts test/operationFaults.test.ts` | A click made again after its answer was lost, for each kind of write, with a new ID and with none. That includes an approval, a reopening and a file mark that are answered as made, each case in which they are not, and a Sync, a Tighten and a test run by what came after `previous`. A write that was made when the read or the step after it failed, a write answered from its receipt on a review that changed since, and the quick undo. |
+| `npx vitest run test/clientReceipts.test.ts test/chatOnce.test.ts test/savedLayout.test.ts` | Two clients that use one ID, and the upgrade that gives the receipts to the desktop. Each chat write sent twice, late, and with other content under its name. A layout saved twice, out of order, and by a page whose clock went back. |
+| `npx vitest run test/renderer/operationIds.test.ts test/renderer/reviewMarks.test.ts test/renderer/readingPlace.test.ts` | The page's operation IDs, its reload of marks and its own unanswered saves, and the place it writes, numbers and offers. |
+| `npx vitest run test/commentResend.test.ts test/ownSave.test.ts test/appliedInPage.test.ts` | Parts of the page over a real host in the test's process: a comment sent again after a lost answer from each box that sends one, a note, a reminder and a park saved again with other words, and a write answered `applied`. |
+| `npx vitest run test/renderer/appliedEveryCaller.test.ts test/renderer/replyQuestion.test.ts` | Every caller of a write in the page given `applied` and given a refusal. |
+| `npx vitest run test/tightenText.test.ts test/threadHead.test.ts test/renderer/viewerDiffKey.test.ts test/renderer/noteSelection.test.ts test/renderer/rememberedEdit.test.ts` | What the app says of a tighten against what becomes of the approvals, a branch's diff read again after an amend, and a picked note or entry found again after a reload. |
+| `npx vitest run test/pins.test.ts test/pinFailures.test.ts test/pinKinds.test.ts` | Pins in real temporary repositories: publish and decide, then rebase, expire the reflog and run `git gc --prune=now`. The same in a linked worktree and in each [kind of repository](#kinds-of-repository). Each failure, and each removal. |
 | `npx vitest run test/decisionRecords.test.ts test/readFingerprints.test.ts` | What each kind of decision's row says was read, which approvals outlast a new revision of the item, the client and operation of a decision that came over HTTP, and the fingerprints and commits of `diff` and `source`. |
-| `npx vitest run test/migration.test.ts test/storage.test.ts test/hostOlderApp.test.ts` | The upgrade to version 22 with its saved copy, and the refusal an app from before the host gives the upgraded database. |
+| `npx vitest run test/importedApprovals.test.ts test/oldVerdicts.test.ts test/writerLastLook.test.ts` | Which changes an imported approval and an approval with no decision outlast, on databases built as older versions left them, and a commit that lands during a writer's last check. |
+| `npx vitest run test/migration.test.ts test/storage.test.ts test/hostOlderApp.test.ts` | The upgrade to version 23 with its saved copy, and the refusal an app from before the host gives the upgraded database. |
 | `npm run verify:overlap`, `npm run verify:migration` | From the page: an approval that is out of date is refused as stale with its reason. A repository's own refs are as they were after reviews ran in it, with the pins left out of the comparison. |
 
 The crash test for an approval between its effect and its answer depends on how long the host keeps a reading of git (`LIVE_TTL_MS`, 1.5 seconds). It holds git for 1.8 seconds first, and fails with "git to be asked after the effect" if that time grows past it.
@@ -617,47 +640,27 @@ The crash test for an approval between its effect and its answer depends on how 
 **Not tried**
 
 - **Windows.** Nothing here was run on it. `test/hostOperations.test.ts` skips itself there.
-- **The desktop app.** `npm run verify:host` and the window checks pass with this code, and none of them sends a write twice, cuts the event stream or takes "Continue from". Those were seen in a headless browser and in tests.
-- **Most kinds of write were classified by reading the code.** Only marks, approvals, reopenings, a rename, a settle, a delete, comments, parts, a batch and preferences were sent twice over HTTP. The table in `src/server/operations.ts` is untested for the others.
-- **Some kills were not made on a real host.** Nothing is awaited between a mark's effect and its answer, so no kill lands there, and that state is set by hand in `test/httpOperations.test.ts`. A reopening and a `treatment` were not killed. For an accepted fix and a reassessment the kill is a copy of the database taken while the pins were being written, served by a new host. A comment that is sent at once, a question to the reviewing agent and a batch start sessions, so they were sent again across a clean restart in process, not across a kill.
+- **The desktop app.** `npm run verify:host` and the window checks pass with this code, and none of them sends a write twice, cuts the event stream or takes "Continue from". Those were seen in a headless browser and in tests. What the page shows for `applied`, for a repeated click and for its own refused save was seen in tests only.
+- **Some kills were not made on a real host.** Nothing is awaited between a mark's effect and its answer, so no kill lands there, and that state is set by hand in `test/httpOperations.test.ts`. A reopening and a `treatment` were not killed. For an accepted fix and a reassessment the kill is a copy of the database taken while the pins were being written, served by a new host. A comment that is sent at once and a batch start sessions, so they were sent again across a clean restart in process, not across a kill.
 - **A git process that hangs.** A script stands in for it in the pin tests.
-- **Other kinds of repository.** The pin code was run once on SHA-256, reftable, bare with a worktree, shallow, blobless, submodule and 20,000-commit repositories, and all were pinned. No test keeps that true.
-- **`strict` has no caller.** `parseAction` and `parseMark` refuse a decision, a note or a reminder that does not say what was read only when a listener asks, and no listener asks yet. The window's own listener does not ask, so a note or a reminder sent to it without `previous` is compared with nothing and can write over words its sender never saw. The window always sends it.
-- **The answer `applied` in the app.** The notice "Done, but the review couldn't be read again" was seen in renderer tests, not in a browser or the app. The workspace, a mark, a batch, a settle, a delete, a part, a topic, a comment, the checks and a finish have tests. The other callers were changed by reading them.
-- **A retry with the same ID has no caller.** The desktop never sends an ID twice in the header. An `operation` in a body is kept with its draft and is sent again on purpose. The host's answers to a repeated ID are held by its own tests, for the phone app.
+- **Two kinds of repository.** A clone without file contents and a repository of 20,000 commits were pinned once by hand, and no test keeps that true.
+- **`strict`, `ordered` and a retry with the same ID have no caller yet.** They are for a listener that serves a device. The host's answers are held by its own tests. The window's listener does not ask for what `strict` asks for, and the desktop never sends an ID twice in the header.
 
-**Known faults and limits**
+**Limits that stay**
 
-- **A plain write clicked again runs again.** Sync, Tighten, Rerun tests and a rename say nothing of what the user read, and each click has a new ID. The host refuses a second round or run while the first is at work. Once the first is over it starts another, whether or not the page had shown that the first ended. This is what the desktop did before there were IDs. The sentence that revdoc stopped while it was doing this is now answered only to a client that sends the same ID again.
-- **A repeated approval or file mark is refused, though the first was made.** The refusal says a decision was made after the item was read, which was the user's own first click. The page reads the item again and shows it decided.
-- **A replayed fix can credit a later approval to itself.** The answer to an accepted fix sent again says `restored` while the item stands approved. If the item was reopened, rewritten and approved by hand since, that approval is not the fix's, and the answer still says `restored`. Nothing is decided by a replay, and nothing in the desktop reads the field.
-- **Four writes record a failure that came after the write.** When the read after one of these throws, the operation's row keeps that failure although the write was made: a Learn action, stopping an advisory, starting a conversation (`startChain`, and the action `request_chain`), and a follow-up on a part. For a comment and a follow-up the receipt still answers the same ID. A new click on the others can write a second time. `act` and `verify` answer `applied` in this case, and these do not yet.
-- **`restart_service` stops the running application before it checks the new command a second time,** so a refusal there leaves the old one stopped.
-- **A question whose session never started.** `converse` answers from its receipt before the session of a question starts. After a kill between the two, a retry answers success, and the question is left to the delivery that runs at the next start. This was read in `src/core/review/feedback.ts` and not tried.
-- **A close can go on asking.** When the same click is made again and refused because the first one did apply, the page still counts the first as unanswered, and a close asks about it for as long as the page lives. This is so for an approval, a file mark, and a Sync, a Tighten or a test run clicked again while the first is at work. It was so before there were IDs.
-- **"Your notes changed in another window" can be untrue.** It is also shown when the conflict is with the user's own first save, whose answer was lost.
-- **A position sent again moves "Continue from" back.** A position write ignores an operation ID. A position needs an order from its client, which the device listener has to settle.
-- **`code_changed` is also answered when git cannot be read on the second look.** `stillCurrent` is false then, and the refusal says the code changed, which is not known to be true.
-- **A malformed file selection reads as `decided_elsewhere`.** `decide` in `src/core/coverage.ts` answers the same for a block out of range as for a real conflict.
-- **A position's time is no sign that someone is reading.** `at` says when the place last changed. The plan skips a push when a client "reported a position within the last minute", which would miss a person who reads without moving. That rule needs a signal of its own.
-- **The app shows nothing when a pin fails.** The failure is in `server.log` and in `review_pin`.
-- **A pin can be seen and can leave the machine.** `git log --all` and anything else that asks for every ref lists the pins, and after a rebase it still lists the old commits. `git push --mirror` pushes them. [What the user's repository sees](#what-the-users-repository-sees) has the whole list.
+- **A rename clicked again sets the same title again.** It can put back a title that another client changed in between.
+- **A refused note or park can be sent up to four more times.** When the page holds unanswered saves of that mark and the host refuses a later one with `invalid_action`, the page sends it again naming each of its own saves as what was read. A refusal for another reason has the same code, so it is sent again too and refused the same. Nothing is written.
+- **Two desktop windows are one client.** A second window that read the same token and makes the same decision is answered as made, although the first window made it. The decision is the one both asked for.
+- **An opinion that was started and could not be answered with** cannot be shown in that window. The page says it was asked and does not ask again.
+- **A question whose session never started waits for the user.** After a kill between the receipt and the session, the next host starts none by itself, because it can't tell a start that was never asked for from one it never heard back from. The question reads as not sent, with Retry.
+- **A restart can still end with the application stopped.** The code can change while the old one stops, and nothing the user was shown can be started then. The refusal says that it was stopped.
+- **A question can close on code that came back during the second read** of a repository that could not be read, and **a refusal can be a commit behind**. Both are the gap after the last look at git, and another look would have the same gap. Neither stores a decision about code. See [Where it is answered](#where-it-is-answered) and [The stale refusal](#the-stale-refusal).
+- **Two old approvals can still read as approved for words they were not given for.** One given in the app while the clock ran fast, when the rows it left look in order. And one stored by the host of schema 14 for words published while it was still reading git. Their rows are the same as those of a sound approval.
+- **An approval imported before imports stored decisions can read stale when it is still right.** Its rows don't say that it came with an import. It also holds nothing of the base side of its code, so it still stands when only that changes.
 - **A database from an unfinished build.** A build between the commit that reserved steps 20 to 22 and the one that filled them stamped a database 22 without the tables, and the host then fails on it. Only temporary test homes were opened by such a build.
 
-**Older faults found on the way, and left**
+**Open questions for the owner**
 
-The review of the approval fixes reproduced these. All but the last were there before this work, and none is fixed.
-
-- **A comment sent from its preview has no operation ID of its own.** After a lost answer, the same words sent again add a second request, or start a second question and a second session. It was so before this work.
-- **An Undo can be offered that can't be done.** A file mark made between an approval and its answer changes what the undo would put back, and the answer still offers Undo. The host then refuses it, and the approval has to be reopened by hand. It was so before this work.
-- **An imported approval outlasts some changes to its code.** It stays approved when only the base side of the code it quotes changes, and when a file it lists under its old name changes after a rename.
-- **An old verdict with no fingerprint of its code.** When only a new title is published for its item, changed code reads as approved. This was shown on a row made by hand, not on a real old database.
-- **A writer's publication can miss a commit** that lands during its last check of the session.
-- **A question can still close if git comes back during the second read** of a repository that could not be read.
-- **Approving an item that is already approved drops its confirmed question.**
-- **The app's text about tightening an item** still says unchanged files are enough to keep an approval. `docs/design.md` has the same sentence in two places.
-- **A refusal can be a commit behind.** If another commit lands while a stale refusal is being built, its token or reason can already be out of date. Nothing wrong is stored, and the next try is refused again.
-- **Three old approvals can still read as approved for words they were not given for.** One given in the app while the clock ran fast, when the rows it left look in order. One stored by the host of schema 14 for words published while it was still reading git. And one in a review that is dated later than its own first revision, which is not taken as a sign that the clock changed.
-- **An import can read stale when it is still right.** When a later revision has the same or an earlier time and the imported words then come back, the rows cannot tell the import from an approval given in the app, and it reads stale.
-- **`Viewer` caches a thread's diff by how many commits it is ahead**, not by its head commit.
-- **`progress/Revisit.tsx` finds the selected note by object identity.**
+- **Whether the app should say that a pin failed.** The failure is in `server.log` and in `review_pin`, and the app shows nothing. Where it should show, and how loudly, is a product decision.
+- **Whether pins should be on by default.** A pin can be seen and can leave the machine. `git log --all` and anything else that asks for every ref lists the pins, and after a rebase it still lists the old commits. `git push --mirror` pushes them. [What the user's repository sees](#what-the-users-repository-sees) has the whole list. Without pins, approved code can be deleted by `git gc`.
+- **What counts as reading, for a push.** A position's time and number say when the place last changed. The plan skips a push when a client "reported a position within the last minute", which would miss a person who reads without moving. That rule needs a signal of its own, and it belongs to milestone 9.

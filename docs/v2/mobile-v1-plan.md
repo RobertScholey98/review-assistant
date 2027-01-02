@@ -86,13 +86,13 @@ Excluded: every agent route and every other UI route. That includes `saveSource`
 
 **Revocation.** From desktop Settings or `review device revoke`. It drops tokens, closes open event streams and clears the push token at once.
 
-**Before a second client exists.** An independent review of milestone 3 found five things that are harmless, or no worse than before, while the desktop is the only client. They must be settled in milestone 4:
+**Before a second client exists.** An independent review of milestone 3 found five things that are harmless, or no worse than before, while the desktop is the only client. All five are settled, before any device route uses them. [sync.md](sync.md) describes each:
 
-- **Sync, Tighten and Rerun tests say nothing of what the user saw.** A second request for one of them, sent after the first has ended, starts a second round or run. The desktop has always done this when the click comes before the page has read the review again. A phone on a poor network sends again without knowing far more often, so these writes need what a decision has: the last round or run the user was shown, which the host refuses when it is no longer the last.
-- **Receipts are shared between clients.** `request_operation` and `accepted_send` are keyed by review and operation ID, not by client. Two clients that use the same ID get one receipt. Scope both by client, and keep the desktop's existing receipts.
-- **A position sent again moves "Continue from" back.** Position writes ignore the operation ID. A device's position write has to honour it.
-- **Chat sends are outside the table of operations**, and a chat key sent again with other words is accepted. Chat is not in the first version of the app. It has to be fixed before it is.
-- **A saved layout sent again can replace newer text** when two saves carry the same time. The device routes leave `navigation` out, and that must stay so.
+- **Sync, Tighten and Rerun tests said nothing of what the user saw.** A second request for one of them, sent after the first had ended, started a second round or run. Each now carries the last round or run the user was shown, and a device is refused without it. See [A round or a test run that was already started](sync.md#a-round-or-a-test-run-that-was-already-started).
+- **Receipts were shared between clients.** `request_operation` and `accepted_send` are now keyed by client as well, and the receipts that were there are the desktop's.
+- **A position sent again moved "Continue from" back.** An operation ID would have stopped only the second copy of one request, and not one that arrives late. Each position write now carries a number the client raises with every move, and a device is refused without it. See [The order of a client's moves](sync.md#the-order-of-a-clients-moves).
+- **Chat sends are outside the table of operations**, and a chat key sent again with other words was accepted. It is refused now. Chat stays outside the table, because each of its writes already has a name of its own. See [Chat writes](sync.md#chat-writes).
+- **A saved layout sent again could replace newer text** when two saves carried the same time. It can't now. The device routes still leave `navigation` out, and that must stay so.
 
 ## Sync and events
 
