@@ -622,6 +622,8 @@ ${SERVER}`);
     if (action.kind !== "start_service") throw new Error();
     await accepted(v, action);
     const first = await serviceIn(v, "ready");
+    if (first.state.kind !== "ready") throw new Error();
+    const { origin } = first.state;
     const pid = await pidIn("server.pid");
     const restart = { kind: "restart_service", run: first.run, plan: "dev", token: action.token } as const;
 
@@ -634,7 +636,10 @@ ${SERVER}`);
     expect(both.map((r) => r.ok).sort()).toEqual([false, true]);
     const second = await serviceIn(v, "ready");
     expect(second.run).not.toBe(first.run);
-    expect(running(pid)).toBe(false);
+    // The first application is gone. By now Windows may have given its pid to another program, so its address is asked
+    // too, where at most the second answers.
+    if (posix) expect(running(pid)).toBe(false);
+    expect(await fetch(origin + ROUTE).then((res) => res.text(), () => "nothing")).not.toBe("telematics");
     expect(second).toMatchObject({ stale: [], revision: { uncommitted: 1 } });
     if (second.state.kind === "ready") expect(await (await fetch(second.state.printed!)).text()).toBe("second");
     expect(await refusal(v, { kind: "stop_service", run: first.run })).toMatch(/no longer running/);
