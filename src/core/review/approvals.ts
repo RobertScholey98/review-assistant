@@ -61,11 +61,13 @@ export class ReviewApprovals {
     }
     const content = this.#reads.content(id, row);
     const rev = fingerprint(content.files, live.tipBlobs);
+    let standsChecked = false;
     {
       const threads = await this.#reads.threads(id, project.repoPath, live, true);
       const [listing] = await this.#reads.listings(id, project.repoPath, live, [{ row, content }], threads, new Set());
       if (action.confirmed !== listing?.reviewCheck?.token)
         return stale("check_needed", { revision: row.revision, token, check: listing?.reviewCheck?.token });
+      standsChecked = listing?.approval.state === "approved" && !listing.reviewCheck;
     }
     const evidence = await this.#host.coverage.approve(project.repoPath, id, live, { row, content }).catch(() => null);
     if (!evidence) return fail("git_unavailable", "Couldn't verify the code for this item. Refresh the comparison and try again.");
@@ -98,11 +100,17 @@ export class ReviewApprovals {
     }
     const at = this.#ctx.at();
     const read: Read = { comparison, revision: row.revision, hash: row.hash, token: action.expected };
+    // An item that stands approved and asks for no check was checked when that approval was given. Approving it again
+    // keeps that check. Without it the new decision would say nobody considered the writer's questions, and the item
+    // would ask for them again and read stale. The second look found no decision since the listing, so this is the
+    // approval the listing read.
+    const standing = standsChecked ? this.#ctx.store.decisions.item(id, row.id) : undefined;
+    const confirmed = action.confirmed ?? (standing?.approved ? standing.confirmed : undefined);
     const restore = action.advance
       ? beforeApproval(this.#ctx.store, id, read, evidence.decision, evidence.files, questions, at) : null;
     this.#ctx.store.effect(origin, () => {
       this.#ctx.store.setVerdict(id, action.item, rev, at);
-      this.#ctx.store.decisions.record(id, comparison, at, { ...evidence.decision, ...(action.confirmed && { confirmed: action.confirmed }) }, { read, origin });
+      this.#ctx.store.decisions.record(id, comparison, at, { ...evidence.decision, ...(confirmed && { confirmed }) }, { read, origin });
       for (const file of evidence.files) this.#ctx.store.decisions.record(id, comparison, at, file, { read: { ...read, hash: file.fingerprint }, origin });
       for (const n of questions) this.#ctx.store.setChainApproved(id, n, at);
       // Approving says the user is done with the item, so its threads are done with too.
