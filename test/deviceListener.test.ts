@@ -483,11 +483,11 @@ describe("pairing over the listener", () => {
     const ctx = await deviceSetup();
     const link = await showCode(ctx);
     expect(link).toMatchObject({ url: `https://${DEVICE_HOST}` });
-    const phone = testPhone("Rob’s iPhone");
+    const phone = testPhone("Sam’s iPhone");
     const reply = await send<PairReply>(ctx, "/v1/device/pair", { body: phone.pairRequest(link) });
     expect(reply.result.ok && phone.trusts(link, reply.result.data)).toBe(true);
     const { device, code } = (reply.result as { data: PairReply }).data;
-    expect(ctx.server.devices.view().pairing!.candidate).toEqual({ name: "Rob’s iPhone", platform: "ios", login: LOGIN, code });
+    expect(ctx.server.devices.view().pairing!.candidate).toEqual({ name: "Sam’s iPhone", platform: "ios", login: LOGIN, code });
 
     const waiting = await signIn(ctx, phone, link.host, device);
     expect(waiting.result).toMatchObject({ ok: true, data: { state: "waiting" } });
@@ -496,7 +496,7 @@ describe("pairing over the listener", () => {
     // The user answers with the code they were shown.
     await expect(command(ctx, { kind: "answer", allow: true, code: code === "000000" ? "000001" : "000000" })).rejects.toThrow("not the code");
     const after = await command(ctx, { kind: "answer", allow: true, code });
-    expect(after).toMatchObject({ pairing: null, listening: true, devices: [{ id: device, name: "Rob’s iPhone", login: LOGIN, revokedAt: null }] });
+    expect(after).toMatchObject({ pairing: null, listening: true, devices: [{ id: device, name: "Sam’s iPhone", login: LOGIN, revokedAt: null }] });
     const ready = await signIn(ctx, phone, link.host, device);
     expect(ready.result).toMatchObject({ ok: true, data: { state: "ready", capabilities: ["read", "review", "direct"] } });
     expect(ctx.logged.join("\n")).toContain("pairing allowed");

@@ -36,7 +36,7 @@ describe("the pairing link", () => {
 
 describe("a device's name", () => {
   it("is trimmed and kept", () => {
-    expect(parseDeviceName("  Rob’s iPhone ")).toBe("Rob’s iPhone");
+    expect(parseDeviceName("  Sam’s iPhone ")).toBe("Sam’s iPhone");
   });
 
   it("is refused when empty, over 64 characters, or holding a control, a format or a line character", () => {

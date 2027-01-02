@@ -45,7 +45,7 @@ const oldReview = "DROP TABLE v1_resolution; PRAGMA user_version = 16;";
 const oldJournal = "ALTER TABLE coordination_request DROP COLUMN passed_over; UPDATE coordination_version SET version = 3;";
 const noIndex = "DROP INDEX verification_run_by_review;";
 const copies = (path: string) => readdirSync(dirname(path)).filter(file => file.startsWith("review.v"));
-const current = { review: 23, journal: 5, resolutions: true, passedOver: true, verification: true };
+const current = { review: 24, journal: 5, resolutions: true, passedOver: true, verification: true };
 
 // Commit from a second connection at the exact boundary between preflight and BEGIN.
 function writeBeforeLock(path: string, change: string): void {
@@ -151,13 +151,13 @@ describe("one migration transaction for the review database", () => {
       expect(() => new Store(path)).toThrow("journal refuses update");
       expect(state(path)).toEqual(before);
     }
-    expect(copies(path).sort()).toEqual(["review.v23-1.db", "review.v23.db"]);
+    expect(copies(path).sort()).toEqual(["review.v24-1.db", "review.v24.db"]);
   });
 
   it("backs up data written between preflight and obtaining the migration lock", () => {
     const path = prepare(noIndex);
     writeBeforeLock(path, "INSERT INTO ui_pref VALUES ('late', 'true')");
-    const copy = new DatabaseSync(join(dirname(path), "review.v23.db"), { readOnly: true });
+    const copy = new DatabaseSync(join(dirname(path), "review.v24.db"), { readOnly: true });
     try {
       expect(copy.prepare("SELECT value_json FROM ui_pref WHERE key = 'late'").get()?.value_json).toBe("true");
     } finally {
@@ -195,7 +195,7 @@ describe("one migration transaction for the review database", () => {
   it("leaves an old journal alone when its backup cannot be made", () => {
     const path = prepare(oldJournal);
     const before = state(path);
-    mkdirSync(join(dirname(path), "review.v23.db.tmp"));
+    mkdirSync(join(dirname(path), "review.v24.db.tmp"));
     expect(() => new Store(path)).toThrow(/couldn't save a copy/);
     expect(state(path)).toEqual(before);
   });

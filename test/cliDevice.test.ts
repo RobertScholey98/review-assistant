@@ -90,12 +90,12 @@ describe("review device", () => {
     expect(shown.out).toMatch(/[█▀▄]/);
     expect(shown.out).not.toContain("\u001b[");
 
-    const phone = testPhone("Rob’s iPhone");
+    const phone = testPhone("Sam’s iPhone");
     const reply = await send<PairReply>(ctx, "/v1/device/pair", { body: phone.pairRequest(link) });
     const { code, device } = (reply.result as { data: PairReply }).data;
 
     const waiting = await run("status");
-    expect(waiting.out).toContain(`"Rob’s iPhone" (ios, ${LOGIN}) is waiting to be paired. Its code is ${code}.`);
+    expect(waiting.out).toContain(`"Sam’s iPhone" (ios, ${LOGIN}) is waiting to be paired. Its code is ${code}.`);
     expect(waiting.out).toContain(`run review device allow ${code}`);
     // Only the command that asked for the link prints it.
     expect(waiting.out).not.toContain(link.secret);
@@ -112,7 +112,7 @@ describe("review device", () => {
     const allowed = await run("allow", code);
     expect(allowed.code).toBe(0);
     expect(allowed.out).toMatch(/^Paired\.\n/);
-    expect(allowed.out).toContain(`${device}  "Rob’s iPhone" (ios, ${LOGIN}): may read, decide and direct the writer`);
+    expect(allowed.out).toContain(`${device}  "Sam’s iPhone" (ios, ${LOGIN}): may read, decide and direct the writer`);
     expect((await signIn(ctx, phone, link.host, device)).result).toMatchObject({ ok: true, data: { state: "ready" } });
   });
 

@@ -67,7 +67,7 @@ describe("the table of client operations", () => {
   it("is in a new database, with its index", () => {
     const path = join(tempDir("review-new-"), "review.db");
     new Store(path).close();
-    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([23, COLUMNS, ["client_operation_started"]]);
+    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([24, COLUMNS, ["client_operation_started"]]);
     expect(copies(path)).toEqual([]);
   });
 
@@ -88,7 +88,7 @@ describe("the table of client operations", () => {
     } finally {
       store.close();
     }
-    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([23, COLUMNS, ["client_operation_started"]]);
+    expect(read(path, (db) => [version(db), columns(db), indexes(db)])).toEqual([24, COLUMNS, ["client_operation_started"]]);
     // The copy is the database as it was, and opening again makes no other.
     new Store(path).close();
     expect(copies(path)).toEqual(["review.v20.db"]);

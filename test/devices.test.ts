@@ -89,13 +89,13 @@ describe("pairing", () => {
     expect(offered).toMatchObject({ ok: true, data: { candidate: null, capabilities: ["read", "review", "direct"] } });
     const link = linkOf(s);
     expect(link).toMatchObject({ url: URL_, host: s.devices.hostId, hostKey: loadHostKey(s.keyPath).publicKey });
-    const phone = testPhone("Rob’s iPhone");
+    const phone = testPhone("Sam’s iPhone");
     const reply = s.devices.pair(phone.pairRequest(link), LOGIN);
     expect(reply.ok).toBe(true);
     const answer = (reply as { data: PairReply }).data;
     expect(phone.trusts(link, answer)).toBe(true);
     expect(answer.hostName).toBe("Test computer");
-    expect(s.devices.pairing()!.candidate).toEqual({ name: "Rob’s iPhone", platform: "ios", login: LOGIN, code: answer.code });
+    expect(s.devices.pairing()!.candidate).toEqual({ name: "Sam’s iPhone", platform: "ios", login: LOGIN, code: answer.code });
     expect(s.book.all()).toEqual([]);
 
     // Until then it can sign in only to be told to wait.
@@ -104,7 +104,7 @@ describe("pairing", () => {
     const waiting = s.devices.signIn(phone.signIn(s.devices.hostId, answer.device, (challenge as { data: { nonce: string } }).data.nonce), LOGIN);
     expect(waiting).toMatchObject({ ok: true, data: { state: "waiting" } });
 
-    expect(s.devices.answer(true, answer.code)).toMatchObject({ ok: true, data: { id: answer.device, name: "Rob’s iPhone", login: LOGIN, revokedAt: null } });
+    expect(s.devices.answer(true, answer.code)).toMatchObject({ ok: true, data: { id: answer.device, name: "Sam’s iPhone", login: LOGIN, revokedAt: null } });
     expect(s.devices.pairing()).toBeNull();
     expect(s.book.find(answer.device)).toMatchObject({ publicKey: phone.key, capabilities: ["read", "review", "direct"] });
   });

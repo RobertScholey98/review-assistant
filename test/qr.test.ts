@@ -42,7 +42,7 @@ describe("a QR code", () => {
   it("holds a pairing link, and text outside ASCII as UTF-8", () => {
     const link = pairLink({ url: "https://host.example.ts.net:7443", host: `h_${"a".repeat(22)}`, hostKey: "K".repeat(43), secret: "S".repeat(43) });
     expect(read(qrCode(link))).toBe(link);
-    expect(read(qrCode("Rob’s iPhone ✓"))).toBe("Rob’s iPhone ✓");
+    expect(read(qrCode("Sam’s iPhone ✓"))).toBe("Sam’s iPhone ✓");
   });
 
   it("refuses a text too long for the sizes it makes", () => {
