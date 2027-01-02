@@ -6,7 +6,10 @@ import { fail, ok, type WorkspaceMark, type Result, type ReviewId } from "../typ
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
 import type { Origin } from "../sync/client";
-import { stale } from "../sync/stale";
+import { lookedAgain, stale } from "../sync/stale";
+
+/** What a file decision is told when its selection can't be one of the file's. */
+const MALFORMED_SELECTION = "a file decision names the file's changes by their place, each once and in order. With `block` it checks or unchecks that one change of the selection in `previous`, and without it `value` is \"all\" or empty";
 
 /** Stores navigation and validates reading marks against the current comparison. */
 export class WorkspaceMarks {
@@ -93,18 +96,27 @@ export class WorkspaceMarks {
       }
       const proof = await this.#coverage.proof(project.repoPath, live, file).catch(() => null);
       if (!proof) return fail("git_unavailable", "Couldn't verify this file. Refresh the comparison and try again.");
-      if (!await this.#reads.stillCurrent(review, project, live)) return stale("code_changed", { revision: null, token: null }, "changed");
+      const look = await this.#reads.lookAgain(review, project, live);
+      if (look !== "same") return lookedAgain(look);
       const comparison = live.git;
-      const decision = this.#ctx.store.effect(origin, () => {
-        const next = this.#coverage.decide(id, proof, mark, () =>
-          this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
-        if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next,
-          { read: { comparison, revision: null, hash: next.fingerprint, token: mark.fingerprint }, origin });
-        return next;
+      const decided = this.#ctx.store.effect(origin, () => {
+        const legacy = () => this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path);
+        const next = this.#coverage.decide(id, proof, mark, legacy);
+        if (next.ok) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next.decision,
+          { read: { comparison, revision: null, hash: next.decision.fingerprint, token: mark.fingerprint }, origin });
+        // A mark can be stored although its answer is lost, and the same mark then comes again and meets its own
+        // decision. That one is answered as made: what is stored is already what it asks for.
+        const made = !next.ok && next.why === "conflict" ? this.#coverage.repeated(id, proof, mark, origin, legacy) : null;
+        return made ? { ok: true as const, decision: made, again: true as const } : next;
       });
+      // A selection that can't be one of the file's is the caller's mistake. Nothing moved, so nobody is told to read again.
+      if (!decided.ok && decided.why === "malformed") return fail("usage", MALFORMED_SELECTION);
+      const { decision } = decided.ok ? decided : { decision: null };
+      // Sent again, so nothing was stored now: nobody is told, and there are no commits to pin.
+      if (decision && "again" in decided) return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
       this.#ctx.changed(id);
       // With no `previous` there is nothing to compare, so nothing is known to have moved.
-      if (!decision && mark.previous === undefined) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
+      if (!decided.ok && decided.why === "unsaid") return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
       if (!decision) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
       await this.#ctx.pins.hold(id);
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });

@@ -4,6 +4,7 @@ import type { DecisionHistory, FileDecision, FileMark, ItemDecision, Recorded } 
 import { anchorKeys, changeFor, digest, fileIdentity, identityAt, mapChanges, metadataFor, relatedBlock, retainedBlocks, treeChange, verifiedBlocks, type ChangeMap, type Comparison } from "./decisions/ranges";
 import type { Approval, ChangeAnnotation, FileChange, FileCoverage, GitState, ItemContent, ItemId, ReviewId, WorkspaceMark } from "./types";
 import { itemDigest, itemToken } from "./sync/stale";
+import type { Origin } from "./sync/client";
 
 type Item = {
   row: { id: ItemId; revision: number; hash: string };
@@ -15,6 +16,15 @@ type Previous = Recorded<FileDecision> | undefined;
 type Evidence = Pick<ChangeMap, "blocks"> & {
   total: number; gaps: number[]; unmapped: boolean; matches: NonNullable<FileCoverage["matches"]>;
 };
+
+/**
+ * What a file mark comes to. One that decides nothing says whose that is: `unsaid` when the caller did not say what it
+ * read, `malformed` when what it sent can't be a selection of this file, and `conflict` when the file was decided after
+ * the caller read it.
+ */
+export type FileDecided =
+  | { readonly ok: true; readonly decision: FileDecision }
+  | { readonly ok: false; readonly why: "unsaid" | "malformed" | "conflict" };
 
 /** Bound both the number of entries and their estimated retained bytes. Evict cold results
  * first so repeated reads of one open file don't compete with a whole migration. */
@@ -99,6 +109,25 @@ function matched(proof: FileProof, item: Item): Map<number, string> {
     for (const n of verifiedBlocks(proof.map, excerpt)) blocks.set(n, excerpt.caption);
   }
   return blocks;
+}
+
+/** How a file stands by the newest of its decisions, or by the mark kept from before decisions were stored. */
+function standing(proof: FileProof, prior: Previous, legacy: () => FileMark | undefined): Selected {
+  if (prior) return selection(proof, prior);
+  const old = legacy();
+  return old?.fingerprint === proof.version ? old.value : [];
+}
+
+const sameSelection = (a: "all" | readonly number[], b: Selected): boolean =>
+  a === b || (a !== "all" && b !== "all" && a.length === b.length && a.every((i, n) => i === b[n]));
+
+const holds = (a: "all" | readonly number[], block: number): boolean => a === "all" || a.includes(block);
+
+/** A selection with one change checked if it wasn't, and unchecked if it was. */
+function toggled(proof: FileProof, from: "all" | readonly number[], block: number): Selected {
+  const checks = new Set(from === "all" ? indexes(proof.map, "all") : from);
+  if (!checks.delete(block)) checks.add(block);
+  return checks.size === countChanges(proof) ? "all" : [...checks].sort((a, b) => a - b);
 }
 
 /** Map a modest number of files at a time. An item can span hundreds of files. */
@@ -220,32 +249,59 @@ export class Coverage {
     return fileDecision(proof, value, "block");
   }
 
-  /** Called inside the transaction that will append the decision. Distinct blocks can change
-   * independently. Never treat the other checks in an old window as fresh instructions. */
-  decide(id: ReviewId, proof: FileProof, mark: FileMark, legacy: () => FileMark | undefined) {
+  /**
+   * Called inside the transaction that will append the decision. Distinct blocks can change
+   * independently. Never treat the other checks in an old window as fresh instructions.
+   *
+   * What the mark says is judged before what is stored. A selection that can't be one of this file's, or that the mark's
+   * own `block` and `previous` would not give, is the caller's mistake whatever stands (`malformed`). Only a selection
+   * that could be one is compared with the file's decisions, and differs from them because one was made since it was
+   * read (`conflict`). The fingerprint the caller sent names this version of the file, so its changes are the ones counted here.
+   */
+  decide(id: ReviewId, proof: FileProof, mark: FileMark, legacy: () => FileMark | undefined): FileDecided {
     const { previous, value, block } = mark;
-    if (previous === undefined) return null;
-    const prior = this.#history.file(id, proof.file.path);
-    const old = prior ? undefined : legacy();
-    const actual = prior ? selection(proof, prior) : old?.fingerprint === proof.version ? old.value : [];
-    const valid = (a: FileMark["previous"]) => a === "all" || (a !== undefined &&
-      a.every((i, n) => Number.isInteger(i) && i >= 0 && i < proof.map.blocks.length && (!n || i > a[n - 1]!)));
-    if (!valid(previous) || !valid(value)) return null;
-    const same = (a: "all" | readonly number[], b: Selected) =>
-      a === b || (a !== "all" && b !== "all" && a.length === b.length && a.every((i, n) => i === b[n]));
+    if (previous === undefined) return { ok: false, why: "unsaid" };
+    const count = proof.map.blocks.length;
+    const valid = (a: "all" | readonly number[]) => a === "all" ||
+      a.every((i, n) => Number.isInteger(i) && i >= 0 && i < count && (!n || i > a[n - 1]!));
+    if (!valid(previous) || !valid(value)) return { ok: false, why: "malformed" };
     if (block === undefined) {
-      if (!same(previous, actual) || (value !== "all" && value.length)) return null;
-      return this.manual(proof, value);
+      // Without a block the whole file is checked or unchecked.
+      if (value !== "all" && value.length) return { ok: false, why: "malformed" };
+    } else if (!Number.isInteger(block) || block < 0 || block >= count) return { ok: false, why: "malformed" };
+    if (block !== undefined && !sameSelection(value, toggled(proof, previous, block))) return { ok: false, why: "malformed" };
+    const actual = standing(proof, this.#history.file(id, proof.file.path), legacy);
+    if (block === undefined) {
+      if (!sameSelection(previous, actual)) return { ok: false, why: "conflict" };
+      const decision = this.manual(proof, value);
+      return decision ? { ok: true, decision } : { ok: false, why: "malformed" };
     }
-    if (!Number.isInteger(block) || block < 0 || block >= proof.map.blocks.length) return null;
-    const toggle = (from: "all" | readonly number[]): Selected => {
-      const checks = new Set(from === "all" ? indexes(proof.map, "all") : from);
-      if (!checks.delete(block)) checks.add(block);
-      return checks.size === countChanges(proof) ? "all" : [...checks].sort((a, b) => a - b);
-    };
-    const checked = (a: "all" | readonly number[]) => a === "all" || a.includes(block);
-    if (checked(previous) !== checked(actual) || !same(value, toggle(previous))) return null;
-    return fileDecision(proof, toggle(actual), "block");
+    if (holds(previous, block) !== holds(actual, block)) return { ok: false, why: "conflict" };
+    return { ok: true, decision: fileDecision(proof, toggled(proof, actual, block), "block") };
+  }
+
+  /**
+   * The decision a file mark already made, when the mark that `decide` found in conflict is that same mark sent again,
+   * or null. Its answer can be lost on the way back, and the user then clicks the same thing, with what they read
+   * before the first click. It is the same mark when the newest decision on the file is one this client sent for this
+   * version of the file, a mark made it and no undo, and this mark would have made exactly that decision from how the
+   * file stood before it. A later decision, another client's, an approval's or a fix's is none of these, and the mark
+   * stays a conflict. Called inside the caller's transaction, and changes nothing.
+   */
+  repeated(id: ReviewId, proof: FileProof, mark: FileMark, origin: Origin | undefined, legacy: () => FileMark | undefined): Recorded<FileDecision> | null {
+    const { previous, value, block } = mark;
+    if (!origin || previous === undefined) return null;
+    const [newest, earlier] = this.#history.newest(id, "file", proof.file.path, 2);
+    if (!newest || newest.made.restores !== null || newest.made.origin?.client !== origin.client) return null;
+    // A mark's own decision names the file's version as the token it was sent with. An approval's names the item's, and a fix's the fix's.
+    if (newest.made.read?.token !== mark.fingerprint || newest.fingerprint !== proof.version) return null;
+    if (newest.via !== (block === undefined ? "file" : "block")) return null;
+    const before = standing(proof, earlier, legacy);
+    const made = block === undefined
+      ? sameSelection(previous, before) && sameSelection(value, newest.value)
+      // Another block may have been checked between the reading and the first click, so only this block is compared.
+      : holds(previous, block) === holds(before, block) && sameSelection(toggled(proof, before, block), newest.value);
+    return made ? newest : null;
   }
 
   annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>, tokens?: ReadonlyMap<ItemId, string | undefined>): ChangeAnnotation[] {

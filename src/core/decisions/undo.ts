@@ -36,19 +36,28 @@ export function beforeApproval(
   return (expected: string) => {
     const versions = touched.map(({ file }) => decisions.sequence(id, "file", file.path));
     const expires = Date.now() + 60_000;
+    /**
+     * Whether the undo can still be done: it has not expired, and nothing it would put back was changed since the
+     * approval. A file's selection that was decided again, a question that was answered or reopened, and a thread that
+     * was opened again each belong to a later decision, which an undo must not take away.
+     */
+    const holds = (): boolean => {
+      if (Date.now() > expires || touched.some(({ file }, i) => decisions.sequence(id, "file", file.path) !== versions[i])) return false;
+      for (const { n, seq } of answers) {
+        const chain = store.chain(id, n);
+        if (!chain || chain.goneAt || chain.facts.approvedAt !== at || chain.facts.entries.at(-1)?.seq !== seq) return false;
+      }
+      for (const { n, threadId } of closed) {
+        const row = store.thread(id, n);
+        if (!row || row.threadId !== threadId || row.state !== "closed" || row.closedAt !== at) return false;
+      }
+      return true;
+    };
     return {
-      item, expected, expires,
+      item, expected, expires, holds,
       /** The caller checks the current item, decision sequence and Git comparison first. */
       restore(now: string, origin: Origin | undefined): boolean {
-        if (Date.now() > expires || touched.some(({ file }, i) => decisions.sequence(id, "file", file.path) !== versions[i])) return false;
-        for (const { n, seq } of answers) {
-          const chain = store.chain(id, n);
-          if (!chain || chain.goneAt || chain.facts.approvedAt !== at || chain.facts.entries.at(-1)?.seq !== seq) return false;
-        }
-        for (const { n, threadId } of closed) {
-          const row = store.thread(id, n);
-          if (!row || row.threadId !== threadId || row.state !== "closed" || row.closedAt !== at) return false;
-        }
+        if (!holds()) return false;
 
         if (verdict) store.setVerdict(id, item, verdict.rev, verdict.at);
         else store.clearVerdict(id, item);

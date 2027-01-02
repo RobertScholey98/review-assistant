@@ -384,6 +384,51 @@ describe("a decision that came over the window's own routes", () => {
   });
 });
 
+describe("approving an item that is approved already", () => {
+  it("keeps the check of the writer's questions that the first approval confirmed, so the item still reads approved", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx, { [ITEM]: { ...SHOWN, open: ["Is twenty the right limit?"] }, "rename-helper": RENAME });
+    const listed = async () => (await view(ctx, id)).items.find((row) => row.id === ITEM)!;
+    const asked = await listed();
+    const check = asked.reviewCheck!.token;
+    expect(check).toMatch(/^[a-f0-9]{64}$/);
+    // The user reads the question and approves. The item then has nothing left to check.
+    await good(ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: ITEM, expected: asked.decisionToken, confirmed: check }));
+    const approved = await listed();
+    expect([approved.approval.state, approved.reviewCheck]).toEqual(["approved", undefined]);
+
+    // The same item approved again, as a second window or a key pressed twice sends it: with nothing to confirm, since
+    // nothing is asked.
+    await good(ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: ITEM, expected: approved.decisionToken }));
+    const again = await listed();
+    expect([again.approval.state, again.reviewCheck]).toEqual(["approved", undefined]);
+    const stored = decisions(ctx, id).filter((row) => row.scope === "item");
+    expect(stored.map((row) => [row.record.approved, row.record.confirmed])).toEqual([[true, check], [true, check]]);
+  });
+
+  it("keeps no check for an approval that had none, and none from an approval that was withdrawn since", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx, { [ITEM]: { ...SHOWN, open: ["Is twenty the right limit?"] }, "rename-helper": RENAME });
+    const listed = async () => (await view(ctx, id)).items.find((row) => row.id === ITEM)!;
+    const confirmed = () => decisions(ctx, id).filter((row) => row.scope === "item").map((row) => [row.subject, row.record.approved, row.record.confirmed ?? null]);
+    // An item with no question is approved twice, and neither approval says anything was checked.
+    await act(ctx, id, { kind: "approve", item: "rename-helper" as ItemId });
+    await act(ctx, id, { kind: "approve", item: "rename-helper" as ItemId });
+    expect(confirmed()).toEqual([["rename-helper", true, null], ["rename-helper", true, null]]);
+
+    // The item with the question is approved and reopened. Its question is asked again, and an approval that does not
+    // confirm it is refused, whatever the withdrawn approval had confirmed.
+    const asked = await listed();
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    await act(ctx, id, { kind: "unapprove", item: ITEM });
+    const reopened = await listed();
+    expect(reopened.reviewCheck?.token).toMatch(/^[a-f0-9]{64}$/);
+    const refusal = await ui<ReviewView>(ctx, "POST", `/v1/ui/reviews/${id}/actions`, { kind: "approve", item: ITEM, expected: reopened.decisionToken });
+    expect(refusal).toMatchObject({ status: 409, result: { ok: false, error: { code: "stale", reason: "check_needed" } } });
+    expect(confirmed().slice(2)).toEqual([[ITEM, true, asked.reviewCheck!.token], [ITEM, false, null]]);
+  });
+});
+
 describe("reopening an approval that has no decision", () => {
   it("stores one for an approval that came with an imported guide, bound to what is on screen, and the item can be approved again", async () => {
     const ctx = await setup();

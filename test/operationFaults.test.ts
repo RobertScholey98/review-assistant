@@ -298,6 +298,36 @@ describe("what only one answer says", () => {
     expect([ITEM, OTHER].map((item) => itemOf(undone, item).approval.state)).toEqual(["approved", "none"]);
   });
 
+  it("offers no quick undo with an approval's answer once a file mark has changed what the undo would put back", async () => {
+    const ctx = await setup();
+    const id = await reviewed(ctx, { [ITEM]: SHOWN, "rename-helper": RENAME });
+    const body = await approval(ctx, id);
+    const file = (await view(ctx, id)).files.find((f) => f.path === PATH)!;
+    // The approval is made, and its answer waits where it reads the view.
+    const read = ReviewViews.prototype.view;
+    const held = gate();
+    vi.spyOn(ReviewViews.prototype, "view").mockImplementationOnce(async function (this: ReviewViews, ...args) {
+      await held.wait();
+      return read.apply(this, args);
+    });
+    const first = send(ctx, actions(id), body, ID);
+    try {
+      await held.asked;
+      // The approval checked the change the item shows. The user checks the file's other change before the answer comes.
+      expect(data(await send(ctx, `${base(id)}/workspace`, { kind: "file", path: PATH, fingerprint: file.fingerprint, previous: [0], value: "all" }, "faults:mark-1"))).toMatchObject({ value: "all" });
+    } finally {
+      held.letGo();
+    }
+    const answer = data(await first);
+    expect(itemOf(answer).approval.state).toBe("approved");
+    // The undo would put the file's selection back as it was before the approval, and so take the user's mark with it.
+    // The host refuses that, so the answer offers none.
+    const undo = await send(ctx, actions(id), { kind: "unapprove", item: ITEM, expected: itemOf(answer).decisionToken, restore: true }, "faults:undo-3");
+    expect(undo).toMatchObject({ status: 409, result: { ok: false, error: { code: "invalid_action", message: expect.stringMatching(/quick undo is no longer available/) } } });
+    expect("justApproved" in answer).toBe(false);
+    expect((await view(ctx, id)).files.find((f) => f.path === PATH)!.coverage).toMatchObject({ approved: true });
+  });
+
   it("offers no quick undo with the same ID sent again, though an earlier build's row kept one", async () => {
     let ctx = await setup();
     const id = await seeded(ctx);
@@ -610,5 +640,38 @@ describe("an accepted fix, asked for again with the same ID", () => {
     const later = data(await send(ctx, actions(id), body, ID));
     expect(itemOf(later).approval.state).toBe("none");
     expect(later.fixAccepted).toEqual({ chain, item: ITEM, restored: false, reason: "The approval was put back when this fix was accepted, and it has been taken back since." });
+  });
+
+  it("says so no longer once the item was reopened, rewritten and approved by hand, since that approval is not the fix's", async () => {
+    const ctx = await setup();
+    const { id, chain, body } = await fixed(ctx);
+    const first = data(await send(ctx, actions(id), body, ID));
+    expect(first.fixAccepted).toEqual({ chain, item: ITEM, restored: true });
+
+    await act(ctx, id, { kind: "unapprove", item: ITEM });
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+      thread: null,
+      files: { "review.json": manifest(id, undefined, [ITEM, "rename-helper"], { pr: PR }), [`items/${ITEM}/item.json`]: itemJson({ ...SHOWN, summary: "The constants grow, and b is twenty." }) },
+    }));
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    const stored = decided(ctx, ID);
+
+    // The item stands approved, for other words and by another click. The fix's answer must not take that for its own.
+    const later = data(await send(ctx, actions(id), body, ID));
+    expect([itemOf(later).approval.state, itemOf(later).sourceRevision]).toEqual(["approved", 2]);
+    expect(later.fixAccepted).toEqual({ chain, item: ITEM, restored: false, reason: "The approval was put back when this fix was accepted. The item was decided again since, and the approval it has now is not that one." });
+    // Nothing was decided by asking again.
+    expect(decided(ctx, ID)).toEqual(stored);
+  });
+
+  it("still says so when an undo has put the fix's own approval back", async () => {
+    const ctx = await setup();
+    const { id, chain, body } = await fixed(ctx);
+    expect(data(await send(ctx, actions(id), body, ID)).fixAccepted).toEqual({ chain, item: ITEM, restored: true });
+    // The item is approved again by hand and that approval is undone at once, which puts back the decision the fix stored.
+    const again = data(await send(ctx, actions(id), await approval(ctx, id), "faults:approve-again"));
+    const undone = data(await send(ctx, actions(id), { kind: "unapprove", ...again.justApproved, restore: true }, "faults:undo-4"));
+    expect(itemOf(undone).approval.state).toBe("approved");
+    expect(data(await send(ctx, actions(id), body, ID)).fixAccepted).toEqual({ chain, item: ITEM, restored: true });
   });
 });

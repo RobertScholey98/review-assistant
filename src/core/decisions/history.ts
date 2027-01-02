@@ -80,6 +80,22 @@ export const DECISION_SCHEMA = `
   );
 `;
 
+/** The columns that say what a decision was made on. */
+const MADE = "client, operation, token, item_revision, content_hash, base_sha, merge_base, tip_sha, restores";
+
+function madeOf(row: Record<string, unknown>): Provenance {
+  return {
+    read: row.tip_sha === null ? null : {
+      comparison: { kind: "ok", baseSha: String(row.base_sha), tipSha: String(row.tip_sha), mergeBase: String(row.merge_base) },
+      revision: row.item_revision === null ? null : Number(row.item_revision),
+      hash: String(row.content_hash),
+      token: String(row.token),
+    },
+    origin: row.client === null ? null : { client: String(row.client) as ClientId, operation: row.operation === null ? null : String(row.operation) },
+    restores: row.restores === null ? null : Number(row.restores),
+  };
+}
+
 export class DecisionHistory {
   readonly #db: DatabaseSync;
   readonly #pins: PinRows;
@@ -107,19 +123,18 @@ export class DecisionHistory {
 
   /** What the newest decision on a subject was made on. Undefined when it has none. */
   provenance(id: ReviewId, kind: "item" | "file", subject: string): Provenance | undefined {
-    const row = this.#db.prepare(`SELECT client, operation, token, item_revision, content_hash, base_sha, merge_base, tip_sha, restores
-      FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC LIMIT 1`).get(id, kind, subject);
-    if (!row) return undefined;
-    return {
-      read: row.tip_sha === null ? null : {
-        comparison: { kind: "ok", baseSha: String(row.base_sha), tipSha: String(row.tip_sha), mergeBase: String(row.merge_base) },
-        revision: row.item_revision === null ? null : Number(row.item_revision),
-        hash: String(row.content_hash),
-        token: String(row.token),
-      },
-      origin: row.client === null ? null : { client: String(row.client) as ClientId, operation: row.operation === null ? null : String(row.operation) },
-      restores: row.restores === null ? null : Number(row.restores),
-    };
+    const row = this.#db.prepare(`SELECT ${MADE} FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC LIMIT 1`).get(id, kind, subject);
+    return row && madeOf(row);
+  }
+
+  /**
+   * The newest decisions on a subject, newest first, each with what it was made on and who sent it. A request sent
+   * again is told by them: the newest says whether the request made it, and the one before it how the subject stood
+   * when it did.
+   */
+  newest<K extends "file" | "item">(id: ReviewId, kind: K, subject: string, count: number): (Recorded<K extends "file" ? FileDecision : ItemDecision> & { readonly made: Provenance })[] {
+    return this.#db.prepare(`SELECT record_json, ${MADE} FROM review_decision WHERE review_id = ? AND scope = ? AND subject = ? ORDER BY seq DESC LIMIT ?`)
+      .all(id, kind, subject, count).map((row) => ({ ...JSON.parse(String(row.record_json)), made: madeOf(row) }));
   }
 
   file(id: ReviewId, path: string): Recorded<FileDecision> | undefined {

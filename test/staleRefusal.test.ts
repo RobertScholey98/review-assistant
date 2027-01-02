@@ -6,7 +6,9 @@ import { failureLines } from "../src/cli/lines";
 import { decisionDigest, decisionToken } from "../src/core/coverage";
 import type { Comparison } from "../src/core/decisions/ranges";
 import { QUIET_POLLS } from "../src/core/machines";
+import { Git } from "../src/core/git";
 import { ReviewReadings } from "../src/core/review/readings";
+import type { ClientId } from "../src/core/sync/client";
 import { itemToken, missingExpected, stale, whatMoved } from "../src/core/sync/stale";
 import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, GitState, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
 import { dbFile } from "../src/server/appData";
@@ -44,11 +46,37 @@ function commitCode(ctx: Ctx, text = MOVED): void {
 afterEach(() => vi.restoreAllMocks());
 /** The comparison moves once, just before the service looks at it a second time. */
 function moveAtSecondLook(ctx: Ctx): void {
-  const still = ReviewReadings.prototype.stillCurrent;
-  vi.spyOn(ReviewReadings.prototype, "stillCurrent").mockImplementationOnce(function (this: ReviewReadings, ...args) {
+  const look = ReviewReadings.prototype.lookAgain;
+  vi.spyOn(ReviewReadings.prototype, "lookAgain").mockImplementationOnce(function (this: ReviewReadings, ...args) {
     commitCode(ctx, MOVED + "export const f = 6;\n");
-    return still.apply(this, args);
+    return look.apply(this, args);
   });
+}
+
+/** What a file decision is answered when its selection can't be one of the file's. */
+const MALFORMED = "a file decision names the file's changes by their place, each once and in order. With `block` it checks or unchecks that one change of the selection in `previous`, and without it `value` is \"all\" or empty";
+/** What a decision is answered when git can't be read at the last look before it would be stored. */
+const UNREAD = (nothing: "approved" | "changed") => ({
+  status: 409, code: "git_unavailable",
+  message: `Git couldn't be read just now, so it isn't known whether the code changed. Refresh the comparison and try again. Nothing was ${nothing}.`,
+});
+/**
+ * Git can't be read from the moment the service looks at the comparison a second time, until the function this answers
+ * is called. Nothing in the repository changes. `first` runs just before that look.
+ */
+function unreadableAtSecondLook(first: () => void = () => {}): () => void {
+  const state = Git.prototype.state;
+  let gone = false;
+  vi.spyOn(Git.prototype, "state").mockImplementation(async function (this: Git, ...args) {
+    return gone ? { kind: "unavailable", reason: "Git can't read the repository." } : state.apply(this, args);
+  });
+  const look = ReviewReadings.prototype.lookAgain;
+  vi.spyOn(ReviewReadings.prototype, "lookAgain").mockImplementationOnce(function (this: ReviewReadings, ...args) {
+    first();
+    gone = true;
+    return look.apply(this, args);
+  });
+  return () => void (gone = false);
 }
 
 describe("the decision token", () => {
@@ -190,6 +218,47 @@ describe("an approval refused because something moved says what moved", () => {
     expect(listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: refusal.token, confirmed: refusal.check }))).approval.state).toBe("approved");
   });
 
+  it("says that git couldn't be read, and not that the code changed, when the second look can't read it", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    const read = listed(await view(ctx, id));
+    const back = unreadableAtSecondLook();
+    expect(await bad(post(ctx, id, { kind: "approve", item: ITEM, expected: read.decisionToken }))).toEqual(UNREAD("approved"));
+    back();
+    expect(decisions(ctx)).toEqual([]);
+    // Nothing had moved, so the item is as it was read and is approved with the same token.
+    const now = listed(await view(ctx, id));
+    expect([now.approval.state, now.decisionToken]).toEqual(["none", read.decisionToken]);
+    expect(listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: read.decisionToken }))).approval.state).toBe("approved");
+  });
+
+  /**
+   * A refusal says where things stand, from one reading of git. A commit that lands after that reading is not in it,
+   * and a further reading would only move the gap: the answer is old as soon as it is sent. So the token is never
+   * believed. It is what the caller sends next, and the next try is compared with git again.
+   */
+  it("gives a refusal that is a commit behind when one lands while it is built, and refuses the next try for it with nothing stored", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    const read = listed(await view(ctx, id));
+    commitCode(ctx);
+    // The refusal reads git, and then what there is to check on the item. Another commit lands between the two.
+    const listings = ReviewReadings.prototype.listings;
+    vi.spyOn(ReviewReadings.prototype, "listings").mockImplementationOnce(function (this: ReviewReadings, ...args) {
+      commitCode(ctx, MOVED + "export const f = 6;\n");
+      return listings.apply(this, args);
+    });
+    const behind = await staleOf(post(ctx, id, { kind: "approve", item: ITEM, expected: read.decisionToken }));
+    expect(behind.reason).toBe("code_changed");
+    const now = listed(await refresh(ctx, id));
+    expect(behind.token).not.toBe(now.decisionToken);
+
+    // The token of the refusal approves nothing. The try made with it is refused in turn, with the token of the code as it is.
+    const next = await staleOf(post(ctx, id, { kind: "approve", item: ITEM, expected: behind.token, confirmed: behind.check }));
+    expect(next).toMatchObject({ reason: "code_changed", token: now.decisionToken });
+    expect(decisions(ctx)).toEqual([]);
+    expect(listed(await view(ctx, id)).approval.state).toBe("none");
+    expect(listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: next.token, confirmed: next.check }))).approval.state).toBe("approved");
+  });
+
   it("names the item's words when a writer rewrote it after it was read", async () => {
     const ctx = await setup(), id = await seeded(ctx);
     const read = await itemView(ctx, id, ITEM);
@@ -218,9 +287,12 @@ describe("an approval refused because something moved says what moved", () => {
 
   it("names the decision when another client decided first", async () => {
     const ctx = await setup(), id = await seeded(ctx);
-    // Two clients read the same item.
+    // Two clients read the same item, and the other one approves it. The window did not make that decision, so its own
+    // approval with the same token is not taken for a click made again.
     const [one, two] = [listed(await view(ctx, id)), listed(await view(ctx, id))];
-    const approved = listed(await act(ctx, id, { kind: "approve", item: ITEM, expected: one.decisionToken }));
+    const first = await ctx.server.service.act(id, { kind: "approve", item: ITEM, expected: one.decisionToken }, { client: "phone-1" as ClientId, operation: "phone:approve-1" });
+    if (!first.ok) throw new Error(first.error.message);
+    const approved = listed(first.data);
     const before = decisions(ctx);
     expect(before).toHaveLength(1);
 
@@ -360,6 +432,10 @@ describe("a reopening and a quick undo look again just before they are stored", 
   const DECISION = `
     INSERT INTO review_decision(review_id, scope, subject, record_json)
       SELECT review_id, scope, subject, record_json FROM review_decision WHERE scope = 'item' AND subject = '${ITEM}';`;
+  const REWRITTEN = `
+    INSERT INTO item_revision(review_id, item_id, n, hash, content_json, described_rev, thread_n, note, created_at)
+      SELECT review_id, item_id, n + 1, hash, content_json, described_rev, thread_n, note, created_at FROM item_revision WHERE item_id = '${ITEM}';
+    UPDATE item SET revision = revision + 1 WHERE id = '${ITEM}';`;
   /** A write from outside the service, since a review's own writes wait their turn. */
   function writeOutside(ctx: Ctx, sql: string): void {
     const db = new DatabaseSync(dbFile(ctx.home));
@@ -372,12 +448,12 @@ describe("a reopening and a quick undo look again just before they are stored", 
 
   /** Something else writes to the review once, just before the service looks a second time. Answers what was stored straight after it. */
   function writeAtSecondLook(ctx: Ctx, sql: string): () => unknown {
-    const still = ReviewReadings.prototype.stillCurrent;
+    const look = ReviewReadings.prototype.lookAgain;
     let after: unknown;
-    vi.spyOn(ReviewReadings.prototype, "stillCurrent").mockImplementationOnce(function (this: ReviewReadings, ...args) {
+    vi.spyOn(ReviewReadings.prototype, "lookAgain").mockImplementationOnce(function (this: ReviewReadings, ...args) {
       writeOutside(ctx, sql);
       after = stored(ctx);
-      return still.apply(this, args);
+      return look.apply(this, args);
     });
     return () => after;
   }
@@ -425,11 +501,29 @@ describe("a reopening and a quick undo look again just before they are stored", 
     expect(refusal).toMatchObject({ reason: "code_changed", token: listed(await view(ctx, id)).decisionToken });
   });
 
+  it.each(KINDS)("refuses %s as unreadable, and not as changed code, when git can't be read at the second look", async (_, undo) => {
+    const { ctx, id, reopen, read, before } = await approved(undo);
+    const back = unreadableAtSecondLook();
+    expect(await bad(reopen())).toEqual(UNREAD("changed"));
+    back();
+    expect(stored(ctx)).toEqual(before);
+    expect(listed(await view(ctx, id))).toMatchObject({ decisionToken: read.decisionToken, approval: read.approval });
+    // Nothing had moved, so the same request is made once git answers again.
+    expect(listed(await good(reopen())).approval.state).toBe("none");
+  });
+
+  it("still names the item's words when it was rewritten between the two looks and git can't be read at the second", async () => {
+    const { ctx, reopen, read } = await approved(false);
+    const back = unreadableAtSecondLook(() => writeOutside(ctx, REWRITTEN));
+    const refusal = await staleOf(reopen());
+    back();
+    // The rewriting is known, whatever became of the code. The token is not at hand while git can't be read.
+    expect(refusal).toEqual({ code: "stale", reason: "item_rewritten", revision: 2, token: null, message: SAYS.item_rewritten + " Nothing was changed." });
+    expect(refusal.token).not.toBe(read.decisionToken);
+  });
+
   const MOVES: readonly (readonly [StaleReason, number, string, string])[] = [
-    ["item_rewritten", 2, "the item is rewritten", `
-      INSERT INTO item_revision(review_id, item_id, n, hash, content_json, described_rev, thread_n, note, created_at)
-        SELECT review_id, item_id, n + 1, hash, content_json, described_rev, thread_n, note, created_at FROM item_revision WHERE item_id = '${ITEM}';
-      UPDATE item SET revision = revision + 1 WHERE id = '${ITEM}';`],
+    ["item_rewritten", 2, "the item is rewritten", REWRITTEN],
     ["decided_elsewhere", 1, "a decision on the item is made", DECISION],
     ["check_needed", 1, "a conversation on the item begins", CONVERSATION],
   ];
@@ -479,6 +573,51 @@ describe("a file approval refused because something moved says what moved", () =
     expect(decisions(ctx)).toEqual([]);
     const now = fileOf(await view(ctx, id));
     expect(await good(mark(ctx, id, { fingerprint: now.fingerprint, previous: [], value: "all" }))).toMatchObject({ value: "all" });
+  });
+
+  it("says that git couldn't be read, and not that the code changed, when the second look can't read it", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    const read = fileOf(await view(ctx, id));
+    const back = unreadableAtSecondLook();
+    expect(await bad(mark(ctx, id, { fingerprint: read.fingerprint, previous: [], value: "all" }))).toEqual(UNREAD("changed"));
+    back();
+    expect(decisions(ctx)).toEqual([]);
+    expect(fileOf(await view(ctx, id))).toMatchObject({ fingerprint: read.fingerprint, coverage: { approved: false, selection: [] } });
+    expect(await good(mark(ctx, id, { fingerprint: read.fingerprint, previous: [], value: "all" }))).toMatchObject({ value: "all" });
+  });
+
+  it.each([
+    ["a change the file doesn't have", { previous: [], value: [5] }],
+    ["a selection read that names a change the file doesn't have", { previous: [9], value: "all" }],
+    ["changes out of order", { previous: [1, 0], value: "all" }],
+    ["one change twice", { previous: [], value: [0, 0] }],
+    ["some of the changes with no one change to check", { previous: [], value: [0] }],
+    ["one change to check that the file doesn't have", { block: 7, previous: [], value: [7] }],
+    ["a selection that checking the one change would not give", { block: 0, previous: [], value: [1] }],
+  ])("refuses a selection that names %s as the caller's mistake, and not as a decision made elsewhere", async (_, selection) => {
+    const ctx = await setup(), id = await seeded(ctx);
+    // The file has two changes, and none is checked.
+    const { fingerprint, coverage } = fileOf(await view(ctx, id));
+    expect(coverage).toMatchObject({ approved: false, selection: [] });
+    const refusal = await bad(mark(ctx, id, { fingerprint, ...selection }));
+    expect(refusal).toEqual({ status: 400, code: "usage", message: MALFORMED });
+    expect(decisions(ctx)).toEqual([]);
+    expect(fileOf(await view(ctx, id)).coverage).toMatchObject({ approved: false, selection: [] });
+    // The file as it was read is still decided by a selection that can be one.
+    expect(await good(mark(ctx, id, { fingerprint, block: 0, previous: [], value: [0] }))).toMatchObject({ value: [0] });
+  });
+
+  it("names the decision, and not a mistake, when a well-formed selection meets one another client made first", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    const { fingerprint } = fileOf(await view(ctx, id));
+    // Two clients show nothing checked. One checks the second change, and the window then checks it too.
+    const first = await ctx.server.service.mark(id, { kind: "file", path: PATH, fingerprint: fingerprint!, block: 1, previous: [], value: [1] }, { client: "phone-1" as ClientId, operation: "phone:mark-1" });
+    expect(first.ok).toBe(true);
+    const before = decisions(ctx);
+    expect((await staleOf(mark(ctx, id, { fingerprint, block: 1, previous: [], value: [1] }))).reason).toBe("decided_elsewhere");
+    // A malformed selection is the caller's mistake whatever stands, so it is not told that a decision was made.
+    expect(await bad(mark(ctx, id, { fingerprint, previous: [], value: [5] }))).toMatchObject({ status: 400, code: "usage" });
+    expect(decisions(ctx)).toEqual(before);
   });
 
   it("names the decision when another window changed the file's approvals first", async () => {
@@ -550,6 +689,35 @@ describe("other decisions refused because the code moved say so", () => {
     // The same write sent again is not a new decision.
     await good(post(ctx, id, action));
     expect((await staleOf(post(ctx, id, { ...action, operation: randomUUID() }))).reason).toBe("code_changed");
+  });
+
+  it("refuses a request decision as unreadable, and not as changed code, when git can't be read at the second look", async () => {
+    const { ctx, id, v, split, open } = await requested();
+    const before = await open();
+    const action = split(v.requestBasis!);
+    const back = unreadableAtSecondLook();
+    expect(await bad(post(ctx, id, action))).toEqual(UNREAD("changed"));
+    back();
+    expect(await open()).toEqual(before);
+    expect((await view(ctx, id)).requestBasis).toBe(v.requestBasis);
+    // The refusal kept no receipt, so the same decision is made once git answers again.
+    await good(post(ctx, id, action));
+    expect(await open()).toEqual(["Round the corners", "darken the background"]);
+  });
+
+  it("refuses a direct decision as unreadable, and not as changed code, when git can't be read at the second look", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    for (const file of (await view(ctx, id)).files)
+      await good(mark(ctx, id, { path: file.path, fingerprint: file.fingerprint, previous: file.coverage?.selection ?? [], value: "all" }));
+    const read = (await view(ctx, id)).files.find((f) => f.gap)!;
+    const decide = { kind: "treatment", operation: randomUUID(), expected: read.gap!.expected, path: read.path, decision: "direct", reason: "Read the whole change." };
+    const direct = () => rows(ctx, "SELECT name FROM review_private WHERE namespace = 'direct' AND value_json <> 'null'");
+    const back = unreadableAtSecondLook();
+    expect(await bad(post(ctx, id, decide))).toEqual(UNREAD("changed"));
+    back();
+    expect(direct()).toHaveLength(0);
+    await good(post(ctx, id, decide));
+    expect(direct()).toHaveLength(1);
   });
 
   it("refuses to resolve a conversation whose request was read on an older comparison", async () => {
@@ -666,6 +834,16 @@ describe("a question is resolved against the code its answer was read on", () =>
     expect((await shown()).resolved).toBe(true);
   });
 
+  it("refuses to resolve a question as unreadable, and not as changed code, when git can't be read at the last look", async () => {
+    const { shown, resolve, read } = await answered();
+    const back = unreadableAtSecondLook();
+    expect(await bad(resolve(read.expected))).toEqual(UNREAD("changed"));
+    back();
+    expect(await shown()).toEqual(read);
+    await good(resolve(read.expected));
+    expect((await shown()).resolved).toBe(true);
+  });
+
   it("resolves a question that was read while git can't be read, and refuses one that was read before", async () => {
     const { ctx, shown, resolve, read } = await answered();
     rmSync(ctx.repo.root, { recursive: true, force: true });
@@ -701,6 +879,46 @@ describe("a question is resolved against the code its answer was read on", () =>
     const now = await shown();
     expect(refusal).toMatchObject({ reason: "code_changed", token: now.basis });
     expect([now.state, now.resolved]).toEqual(["waiting", false]);
+  });
+
+  /**
+   * No look at git sees what happens after it. The code can come back inside the host's last look at a repository it
+   * could not read, as a commit can land inside the last look at one it could, and no further look would end that. The
+   * question is then closed as it would have been a moment earlier, while the repository was still unreadable. This
+   * holds what that leaves: the question closed, as the user asked on what they saw, and nothing decided about code.
+   */
+  it("closes a question read while git couldn't be read when the code comes back inside the last look, and decides nothing about the code by it", async () => {
+    const reader = new TestGit();
+    const { ctx, id, shown, resolve } = await answered(ON_ITEM, reader);
+    const base = ctx.repo.sha("main");
+    git(ctx.repo.root, "branch", "-D", "main");
+    expect((await refresh(ctx, id)).git.kind).toBe("unavailable");
+    const gone = await shown();
+    // The base is missing both times the host looks for it. It is back, with a new commit on the tip, before the second
+    // look has ended.
+    const resolveRef = reader.resolve.bind(reader);
+    let missing = 0;
+    reader.resolve = async (repo, ref) => {
+      const sha = await resolveRef(repo, ref);
+      if (ref === "main" && sha === null && ++missing === 2) {
+        git(ctx.repo.root, "branch", "main", base);
+        commitCode(ctx);
+      }
+      return sha;
+    };
+    await good(resolve(gone.expected));
+    expect(missing).toBe(2);
+    expect((await refresh(ctx, id)).git.kind).toBe("ok");
+    const now = await shown();
+    expect([now.state, now.resolved]).toEqual(["approved", true]);
+    expect(now.basis).not.toBe(gone.basis);
+    // No decision was stored, and the item is approved only with the token of the code as it is now. There was no
+    // token to read while git couldn't be read.
+    expect(decisions(ctx)).toEqual([]);
+    const item = listed(await view(ctx, id));
+    expect(item.approval.state).toBe("none");
+    expect(await refused(ctx, id, { kind: "approve", item: ITEM })).toMatchObject({ status: 409, code: "invalid_action" });
+    expect(listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: item.decisionToken, confirmed: item.reviewCheck?.token }))).approval.state).toBe("approved");
   });
 
   it("refuses to resolve a question when the comparison it was read on is not named", async () => {

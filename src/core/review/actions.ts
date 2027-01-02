@@ -40,7 +40,7 @@ import type { ReviewViews } from "./views";
 import type { ReviewApprovals } from "./approvals";
 import type { Origin } from "../sync/client";
 import { unread, type ActionKept } from "../sync/operations";
-import { stale } from "../sync/stale";
+import { lookedAgain, stale } from "../sync/stale";
 import type { Receipt } from "../requests/types";
 
 type ByKind = { [A in UserAction as A["kind"]]: A };
@@ -51,7 +51,7 @@ type Handlers = {
 };
 
 /** An action that was made, as far as its answer depends on it. A request's body that was accepted as an action is one. */
-export type ActionMade = { readonly kind: string; readonly operation?: unknown };
+export type ActionMade = { readonly kind: string; readonly operation?: unknown; readonly fix?: unknown };
 /** What an action says of itself beside the view. The quick undo is only ever offered by the approval's first answer. */
 type Beside = ActionKept & { readonly justApproved?: { readonly item: ItemId; readonly expected: string } };
 
@@ -66,6 +66,7 @@ const RECEIPT_USED = {
 const NOT_RESTORED = {
   none: "The approval was put back when this fix was accepted, and it has been taken back since.",
   stale: "The approval was put back when this fix was accepted, and it no longer covers the item as it is now.",
+  other: "The approval was put back when this fix was accepted. The item was decided again since, and the approval it has now is not that one.",
 } as const;
 
 type Host = {
@@ -140,20 +141,33 @@ export class ReviewActions {
     if (!view.ok) return view;
     const { fixAccepted: fix, justApproved: undo } = beside;
     const standing = (item: ItemId) => view.data.items.find((row) => row.id === item);
-    const fixed = fix?.restored ? (standing(fix.item)?.approval.state ?? "none") : "approved";
+    const fixed = fix?.restored ? this.#restoredStill(id, fix.item, action.fix, standing(fix.item)?.approval.state ?? "none") : "approved";
     // A send's receipt is in the review's own receipts, under the ID its header or its body gave. The action was made,
     // so the receipt under its ID is its own.
     const receipt = action.kind === "send_round" && typeof action.operation === "string" ? this.#ctx.store.operations.receipt<Receipt>(id, action.operation) : null;
     return ok({
       ...view.data,
       ...(receipt !== null && { receipt }),
-      // A fix that put the approval back says so only while the approval stands.
+      // A fix that put the approval back says so only while that approval is the one that stands.
       ...(fix && { fixAccepted: fixed === "approved" ? fix : { chain: fix.chain, item: fix.item, restored: false, reason: NOT_RESTORED[fixed] } }),
       // The quick undo is offered only while the item still stands as that approval left it, and while the review's one
       // undo is still this approval's. Another approval made while this answer was read has taken it.
       ...(undo && standing(undo.item)?.decisionToken === undo.expected && standing(undo.item)?.approval.state === "approved"
         && this.#host.approvals.holdsUndo(id, undo.item, undo.expected) && { justApproved: { item: undo.item, expected: undo.expected } }),
     });
+  }
+
+  /**
+   * How the approval that an accepted fix put back stands now: `approved` only while the item reads approved and the
+   * approval it has is the one the fix stored. The fix's decision holds the fix token as what it was sent with, and the
+   * token names one acceptance, so the newest decision on the item says whose the approval is. An undo that put the
+   * fix's decision back copies what it was made on, and that is the fix's approval again. An approval the user gave
+   * since, for the same words or for others, is not: it is `other`.
+   */
+  #restoredStill(id: ReviewId, item: ItemId, token: unknown, state: "approved" | "stale" | "none"): keyof typeof NOT_RESTORED | "approved" {
+    if (state !== "approved") return state;
+    const [newest] = this.#ctx.store.decisions.newest(id, "item", item, 1);
+    return newest?.approved && typeof token === "string" && newest.made.read?.token === token ? "approved" : "other";
   }
 
   /**
@@ -256,7 +270,8 @@ export class ReviewActions {
       const file=viewed.data.files.find(f=>f.path===action.path);
       const gap=file?.gap;
       if(!file || !gap || live.git.kind!=="ok") return fail("invalid_action","The change or its explanation moved. Inspect it again.");
-      if(!await this.#reads.stillCurrent(review,project,live)) return stale("code_changed",{revision:null,token:null},"changed");
+      const first=await this.#reads.lookAgain(review,project,live);
+      if(first!=="same") return lookedAgain(first);
       // A decision is stored under the file's changes as they are now. One that is already there was made after the user
       // read them. One to undo that is not there was undone, unless it is still stored for the changes as they were.
       const decided=action.decision==="undo"
@@ -268,7 +283,8 @@ export class ReviewActions {
       if(action.decision!=="undo" && !file.coverage?.approved) return fail("invalid_action","Inspect the entire change before recording a direct decision.");
       const next=(await this.#reads.reconciliation.files(id,project.repoPath,live,[{...file,gap:undefined}]))[0]?.gap;
       if(next?.expected!==action.expected) return fail("invalid_action","The inspection changed. Check the current evidence.");
-      if(!await this.#reads.stillCurrent(review,project,live)) return stale("code_changed",{revision:null,token:null},"changed");
+      const last=await this.#reads.lookAgain(review,project,live);
+      if(last!=="same") return lookedAgain(last);
       const at=this.#ctx.at();
       store.transaction(()=>{
         store.records.set(id,"direct",gap.key,action.decision==="undo"?null:{
@@ -282,8 +298,8 @@ export class ReviewActions {
     },
     part: async (review,project,action) => {
       const live = await this.#reads.liveOf(review,project,true);
-      if(live.git.kind==="ok" && !await this.#reads.stillCurrent(review,project,live))
-        return stale("code_changed",{revision:null,token:null},"changed");
+      const look=live.git.kind==="ok" ? await this.#reads.lookAgain(review,project,live) : "same";
+      if(look!=="same") return lookedAgain(look);
       const {store}=this.#ctx;
       if(live.git.kind==="ok" && action.comparison!==digest(live.git))
         return stale("code_changed",{revision:null,token:digest(live.git)},"changed");
@@ -324,7 +340,8 @@ export class ReviewActions {
             return fail("git_unavailable", "Couldn't read the current code, so this conversation stays open. Refresh the comparison and try again.");
         } else {
           if (read !== digest(live.git)) return stale("code_changed", { revision: null, token: digest(live.git) }, "changed");
-          if (!await this.#reads.stillCurrent(review, project, live)) return stale("code_changed", { revision: null, token: null }, "changed");
+          const look = await this.#reads.lookAgain(review, project, live);
+          if (look !== "same") return lookedAgain(look);
         }
         return this.#host.chains.act(review,action,part && (()=>{
           const decided=this.#ctx.store.parts.get(review.id,part.key);

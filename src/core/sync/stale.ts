@@ -91,6 +91,23 @@ export function stale(
 }
 
 /**
+ * Refuses a decision because git could not be read at the last look before it would have been stored. Whether the code
+ * moved is not known then, so this is no `stale` refusal and names no reason: it says what is known, and that nothing
+ * was decided.
+ */
+export function gitUnread(nothing: "approved" | "changed" = "approved"): Refusal {
+  return fail("git_unavailable", `Git couldn't be read just now, so it isn't known whether the code changed. Refresh the comparison and try again. Nothing was ${nothing}.`);
+}
+
+/**
+ * Refuses a decision whose second look at the refs did not find the commits that were read: as `code_changed` when git
+ * names other commits, and as unreadable when git did not answer. Nothing is at hand to send instead in either case.
+ */
+export function lookedAgain(look: "moved" | "unread", nothing: "approved" | "changed" = "changed"): Refusal {
+  return look === "unread" ? gitUnread(nothing) : stale("code_changed", { revision: null, token: null }, nothing);
+}
+
+/**
  * For a caller that must say what it read: refuses a decision sent without it, and answers null for anything else.
  * An approval and a reopening are decided against `expected`. A file or block approval is decided against `previous`,
  * the selection the user saw, and one without it already decides nothing for any caller, so this only names the mistake

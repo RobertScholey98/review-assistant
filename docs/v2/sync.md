@@ -207,8 +207,8 @@ A receipt remembers only a write that was accepted. A request with an ID in its 
 
 A refusal is kept and answered as it was. A success is built again, and the host never stores a `ReviewView`.
 
-- **An action.** The review as it is now, read again by the function that built the first answer (`ReviewActions.shown`). A `send_round` carries its `receipt`, read from the review's own receipts. An accepted fix carries `fixAccepted`, which is the one thing an action's row keeps. Its `restored` is true only while the item still stands approved. Once the approval was taken back or no longer covers the item, it is false with a reason that says so.
-- **No quick undo.** `justApproved` is in the first answer of an approval only, and only while its undo is the live one (`ReviewApprovals.holdsUndo`). The host keeps one undo for a review, in the memory of the process that made the approval, and the next approval of the review takes it. So a replay never offers it, and neither does a first answer that another window's approval overtook. A row that an earlier build wrote with `justApproved` in it is answered without it.
+- **An action.** The review as it is now, read again by the function that built the first answer (`ReviewActions.shown`). A `send_round` carries its `receipt`, read from the review's own receipts. An accepted fix carries `fixAccepted`, which is the one thing an action's row keeps. Its `restored` is true only while the approval that stands is the one the fix put back. The fix's decision holds the fix token, and a token names one acceptance, so the newest decision on the item says whose the approval is. Once the approval was taken back, no longer covers the item, or was replaced by one the user gave since, `restored` is false with a reason that says which. An undo that puts the fix's own decision back leaves it true.
+- **No quick undo.** `justApproved` is in the first answer of an approval only, and only while its undo is the live one (`ReviewApprovals.holdsUndo`). The host keeps one undo for a review, in the memory of the process that made the approval, and the next approval of the review takes it. So a replay never offers it, and neither does a first answer that another window's approval overtook. An approval clicked again has a new ID and is no replay. When it is [answered as made](#a-decision-that-was-already-made), its answer offers the undo by the same rule. An undo also puts back the file selections, the answered questions and the threads that the approval changed. Once one of those was decided again, the host refuses the undo, and `holdsUndo` asks the undo itself whether it could still be done (`holds` in `src/core/decisions/undo.ts`), so the answer offers none then either. A row that an earlier build wrote with `justApproved` in it is answered without it.
 - **A mark.** The mark as the workspace holds it now, answered as saved. That can be another client's value. When a note or a reminder was saved, its answer was lost, and another client then replaced it, the retry is answered as a success with the other client's words. Nothing is lost by this. The first save was stored, and the write that replaced it named those words as `previous`, so the other client's user had seen them. Without the lost answer the user would have seen the same two states in the other order. A client shows what the answer holds, not what it sent. A client whose user typed more before the retry sends another body, so it uses another ID, and the host refuses it as a conflict and writes nothing. `test/markReplay.test.ts` holds each of these cases.
 - **Read again from current state.** `learnAction`, `verify`, `finish`, `suggestDraft`, `setPrefs` and `advisory`.
 - **A small answer.** Stored whole and given again as it was.
@@ -244,12 +244,13 @@ What the ID still does on the desktop:
 - **It makes one request apply once.** A request under way when the host dies is believed to be sent again by Chromium, with the same headers.
 - **It lets `applied` stand for one request.**
 
-What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID in the header for each click and with no header at all. The two end the same. Both run on today's host, so the test does not show what the desktop did before there were IDs. It has no case for a reminder, a park or a part. An independent comparison with the build before this work found the same outcomes in every row but one: a note saved again was refused then and is answered as saved now. One note is stored either way.
+What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID in the header for each click and with no header at all. The two end the same. Both run on today's host, so the test does not show what the desktop did before there were IDs. It has no case for a reminder, a park or a part. An independent comparison with the build before this work found the same outcomes in every row but one: a note saved again was refused then and is answered as saved now. One note is stored either way. An approval, a reopening and a file mark clicked again were refused by that build and by this work at first, and are answered as made since. One decision is stored either way.
 
 | The click made again | What the host does |
 | --- | --- |
-| An approval | Refuses it as `stale`, `decided_elsewhere`: its `expected` is from before the first click's approval. One approval is stored. |
-| A file mark | Refuses it as `stale`, `decided_elsewhere`, by its `previous`. The one decision stands. |
+| An approval | Answers it as made. Its `expected` is from before the first click's approval, and that approval is the newest decision on the item, made by this client with this token. One approval is stored. See [A decision that was already made](#a-decision-that-was-already-made). |
+| A reopening | Answers it as made, by the same rule. One reopening is stored. |
+| A file mark | Answers it as made, by the same rule. The one decision stands. |
 | A note, a reminder, a park | Answers it as saved, since it already stands as asked. |
 | A comment, a part | Answers from the receipt, by the `operation` in the body, where the page keeps one with the draft. The standard comment box does. The preview of a comment (`feedback/Promotion.tsx`) and `document/Story.tsx` do not, so a comment sent again from there is a second comment. |
 | A batch | Refuses it: its requests are no longer pending. The Pending panel makes the body's `operation` anew for each click, as the direct-review box does for a `treatment`. |
@@ -262,7 +263,7 @@ A write whose body says nothing of what the user read runs again when it is clic
 
 A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself.
 
-The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made.
+The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made. An approval, a reopening or a file mark clicked again is answered as made when the first click made it, so that click ends the asking.
 
 An `applied` answer is shown as what it is, by every caller of a write. The caller clears up as after a success, says "Done, but the review couldn't be read again" without a failure's heading or tone, and reads again what the answer would have brought. Where the success needs something only the answer carries, such as a new conversation's number, the caller does the rest and reads again.
 
@@ -290,6 +291,8 @@ A decision that is refused because what the user read has moved answers the fail
 
 When more than one thing moved, the reason is the first in that order. `read_again` stands outside the order, because it says that nothing moved.
 
+A refusal says where things stood at one reading of git. A commit that lands after that reading is not in its `token`, `check` or `reason`, and reading git once more would only move that gap, since the answer is old as soon as it is sent. So the host never believes a token because it gave it. The next try is compared with git again, and is refused again when the refusal was behind.
+
 ### Where it is answered
 
 | Write | Reason |
@@ -298,19 +301,44 @@ When more than one thing moved, the reason is the first in that order. `read_aga
 | `approve` and `unapprove` whose `expected` is any other token that is not the current one | The first part of the token that differs. |
 | `approve` whose `confirmed` is not the current check token | `check_needed`. |
 | `approve` when something moved while its evidence was read, and `unapprove` when something moved while the comparison was | The first of `item_rewritten`, `code_changed`, `decided_elsewhere` and `check_needed` that the second look finds. A quick undo is an `unapprove`. |
-| A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is not the one the user saw. |
+| A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is one the file can have and is not the one that stands. |
 | The actions `part` and `approve_chain` | `code_changed` when the comparison they name is not the current one. `approve_chain` is held to it for a question as for a request, on an item or on the whole review. One that accepts a fix is held to the fix token instead. |
 | The action `treatment` | `code_changed` when the comparison moved, `decided_elsewhere` when the decision is already made or already undone. |
 
 `withdraw_chain` is not held to the comparison. It takes back words that were never sent, which says nothing about the code.
 
-When git can't be read at first, `approve_chain` answers `git_unavailable`. A conversation with no open request is still resolved when it was read in that same state, so a question can be closed after its repository is gone.
+Each of these writes looks at the refs a second time just before it stores anything (`ReviewReadings.lookAgain`). When git names other commits at that look, the refusal is `code_changed`. When git can't be read at that look, nothing is known to have moved, so the write is not refused as `stale`. It answers `git_unavailable`, status 409, with the sentence "Git couldn't be read just now, so it isn't known whether the code changed. Refresh the comparison and try again." and what was not done. Nothing is decided, and the same request can be sent again with what the user read, once git answers. An item that was rewritten between the two looks is still refused as `item_rewritten`, because that is known whatever became of the code.
+
+When git can't be read at first, `approve_chain` answers `git_unavailable`. A conversation with no open request is still resolved when it was read in that same state, so a question can be closed after its repository is gone. The host reads git twice before it closes one, and refuses as `code_changed` when the code is back at the second reading. The second reading is the last thing done before the question is closed. Code that comes back inside it, after git has been asked, is not seen, as a commit that lands inside the last look at a readable repository is not. Closing a question stores no decision about code, and an approval of its item still needs the token of the code as it is then.
 
 An approval's refusal carries `check` whenever the item has something to check now, because an item whose code moved usually gains something. A reopening's carries none.
 
 A `part`, a `treatment` or a `send_round` that was already made is not refused as stale when it is sent again. Its receipt answers it before git is looked at. See [Passing the ID on to a receipt](#passing-the-id-on-to-a-receipt).
 
+A file decision whose selection can't be one of the file's is the caller's mistake, and is refused as `usage`, status 400, whatever stands: a change the file doesn't have, changes out of order or named twice, a `block` the file doesn't have, a `value` that checking or unchecking `block` in `previous` would not give, or some of the changes with no `block`. `decide` in `src/core/coverage.ts` judges what the mark says before it compares it with what is stored. The fingerprint names the version of the file, so the changes counted are those the caller read.
+
 These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, an `approve_chain` whose `expected` names no comparison, a fix that changed, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, and a `treatment` whose token differs with nothing else to go on.
+
+### A decision that was already made
+
+An approval, a reopening or a file mark can be stored although its answer is lost. The user then makes the same click, with what they read before the first one. That is no longer current, and only because of the first click's own decision. The host answers such a request as made. It stores nothing, tells no client and pins nothing, as it does for a note, a reminder and a park that already stand as asked.
+
+Each decision's row says which client sent it and with which token. A request is the one that made the newest decision on its item or file when all of these hold:
+
+- **The same client.** The row's `client` is the caller's. A caller with no client is never taken for it.
+- **The same token.** The row's `token` is what the request carries: `expected` for an approval or a reopening, the fingerprint for a file mark.
+- **No undo.** `restores` is empty. An approval that an undo put back holds the earlier approval's token, and the click did not make it.
+- **An approval** is an approval of the item's current revision, on the commits the comparison has now, and the item still has it. A `confirmed` that the request sends is the one stored.
+- **A reopening** is a withdrawal made on the item's current revision and the commits the comparison has now, and the item has no approval.
+- **A file mark** was made by a mark, not by an approval or a fix, and the request would have made exactly that decision from how the file stood before it. For a block only that block is compared, as for any block mark.
+
+Everything else is refused as before. Another client that sends the same token is refused as `decided_elsewhere`, since it did not make the decision. So is a request for an item that was reopened or approved again since, and a mark of a file that was decided again since. A token that differs in the item's words is `item_rewritten`, and one that differs in the commits is `code_changed`. Two windows of the desktop are one client, so a second window that read the same token is answered as made too.
+
+A quick undo sent again is not answered this way and is refused as `decided_elsewhere`. What it stores is the earlier decision put back, with that decision's token, and nothing in the row says which click stored it.
+
+The answer to an approval offers the quick undo by the rule of a first answer: only when the request asked for it with `advance`, and only while `ReviewApprovals.holdsUndo` says the review's one undo is this approval's and can still be done. A later host knows the click by its decision and has no undo to offer.
+
+The request has a row of its own in `client_operation` when it has an ID, recorded as made. `ReviewApprovals` and `Coverage.repeated` hold the rule, and `test/repeatedClick.test.ts` holds each case above.
 
 ### How the host tells what moved
 
