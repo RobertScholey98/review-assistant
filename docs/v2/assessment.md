@@ -1,6 +1,6 @@
-# Independent assessment · offline observation
+# Independent assessment · observation only
 
-This page describes the disposable evaluation harness. The 2.1 RC also offers a separate [Advisory tab](advisory.md) for a single reviewer-initiated check. The ordinary app and bundled review CLI have no activation path. Use the [developer lab](assessment-lab.md) in this checkout for an explicit offline exercise. Opening a review starts no assessor. The author still maintains the guide and the fixer promotion in `Rounds.#handTo` remains in place. The reviewer owns approval and Finish.
+This page describes the disposable evaluation harness. The 2.1 RC also offers a separate [Advisory tab](advisory.md) for a single reviewer-initiated check. The ordinary app and bundled review CLI have no activation path. Use the [developer lab](assessment-lab.md) in this checkout for an offline exercise. The separate [subscription pilot](assessment-pilot.md) accepts only generated examples and twelve screened historical changes. Both stages require explicit commands. Opening a review starts no assessor. The author still maintains the guide and the fixer promotion in `Rounds.#handTo` remains in place. The reviewer owns approval and Finish.
 
 ## Reproduce the checks
 
@@ -71,7 +71,7 @@ The other assessment checks include deliberately failed and exhausted runs. Thos
 
 ## Pilot gate
 
-There are zero held-out evaluations and zero authorised pilot assignments. No spend ceiling has been agreed. Before any live experiment, agree the scope, estimated calls, provider, hard spend ceiling and stop switch. Keep paid work disabled until authorised. Record actual reviewer decisions, dismissal reasons, interventions, permission prompts, cost, invalid answers and time until usable results against the existing workflow.
+The five calibration and three smoke cases cover known development fixtures. The twelve historical comparisons are detached guide experiments. They have no real writer traffic or approval state. No held-out set has been human-scored and there are zero supervised assignments. Extra spend remains disabled. Before any broader experiment, agree the data scope, estimated calls, provider, hard spend ceiling and stop switch. Keep paid work disabled until authorised. Record actual reviewer decisions, dismissal reasons, interventions, permission prompts, cost, invalid answers and time until usable results against the existing workflow.
 
 The proposed gate requires at least 40 held-out change sets covering 100 labelled decisions, plus 20 authorised pilot assignments. Include large reviews, clean controls, shared dependencies, same-line edits, support and reverts. Require zero silent critical misses, at least 95% effect recall, no more than 5% unnecessary reopenings of unchanged decisions, zero approval losses on cosmetic cases and at most 2% invalid outputs after repair. The proposed routine-update limits are one extra reviewer prompt at the median and two minutes at p95. Assess generation separately. Keep author transfer and enforcement gated per workflow.
 

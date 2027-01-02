@@ -1,6 +1,6 @@
 # Try the 2.1.0 observation lab
 
-The [RC Advisory tab](advisory.md) is opt-in and separate from this lab. The developer command in this checkout operates on one generated RC case at a time, using scripted answers or matching prerecorded outputs. There is no network model adapter or real billing. The normal author, request, Activity, approval and Finish paths are unchanged. **Ordinary Send, Chat and other provider actions in the app can still cost money.** The offline exercise requires none of them.
+The [RC Advisory tab](advisory.md) is opt-in and separate from this lab. This offline command operates on one generated RC case at a time, using scripted answers or matching prerecorded outputs. This lab has no network model adapter or real billing. The separate [subscription pilot](assessment-pilot.md) uses generated examples and a fixed set of screened Git comparisons. The normal author, request, Activity, approval and Finish paths are unchanged. **Ordinary Send, Chat and other provider actions in the app can still cost money.** The offline exercise requires none of them.
 
 ## Run a blind exercise
 

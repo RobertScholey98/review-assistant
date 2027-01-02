@@ -48,6 +48,7 @@
     "verify:panes": "node scripts/verify/panes.mjs",
     "verify:pane-windows": "node scripts/verify/pane-windows.mjs",
     "verify:pane-drags": "node scripts/verify/pane-drags.mjs",
+    "verify:assessment-pilot": "node scripts/verify/assessment-pilot.mjs",
     "verify:assessment-lab": "node scripts/verify/assessment-lab.mjs",
     "package:rc": "node scripts/package-rc.mjs",
     "verify:rc": "node scripts/verify/rc.mjs",
