@@ -469,6 +469,8 @@ An earlier host stored an approval with no fingerprint at all when git could not
 
 Nothing names the words such an approval was given for, so the times on the rows have to. It was given for the revision that was current at its time, among those up to the first decision on the item. The times are trusted only while they rise in the order the rows were written: the review's own row, then each revision and each decision on the item. A review dated later than its own first revision shows that the clock changed, like a revision dated before the one it replaced. When the times are out of that order, or fit more than one revision, the approval stands only if it would for every revision it may have been given for.
 
+An approval imported before an import stored a decision is placed the same way, because its rows do not say that it came with an import. So when a later revision has the same or an earlier time and the guide's words then come back, it reads stale though it is still right. An approval imported now names its revision and its words in its decision, and no time is asked.
+
 Reopening an approval with no decision stores a decision, with the comparison on screen in both places, also when an undo had put the approval back.
 
 Rows from before this change have these columns empty, and so has an undo that puts such a row back, apart from `restores` and its origin. `client` and `operation` are also empty when the caller sent no origin.
