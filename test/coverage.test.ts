@@ -228,6 +228,32 @@ describe("evidence-backed coverage", () => {
     expect(await check()).toMatchObject({ approved: false, changed: true, covered: 0 });
   });
 
+  it("finds the changes a stored selection checked by what they say, never by their numbers alone, though the file is the same", async () => {
+    const { repo, history, coverage } = fixture();
+    const live = await read(repo);
+    const entry = item("one", pair(1));
+    const proof = await coverage.proof(repo.root, live, file);
+    const checked = coverage.manual(proof, [1])!;
+    const check = async () => (await coverage.files(repo.root, review, live, [entry], [])).get(path);
+    const marks = () => coverage.workspace(repo.root, review, live, []);
+    // The same file can be divided into changes in another way, by another version of Git for one. The second change is then the fourth.
+    record(history, live.git, "renumbered", { ...checked, value: [3] });
+    expect(await check()).toMatchObject({ selection: [1], covered: 1, total: 5, approved: false, changed: false });
+    expect(await marks()).toEqual([{ kind: "file", path, fingerprint: proof.version, value: [1] }]);
+    const toggle = (previous: number[], value: number[], block: number) => coverage.decide(review, proof, { kind: "file", path, fingerprint: proof.version, previous, value, block }, () => undefined);
+    expect(toggle([1], [1, 2], 2)).toMatchObject({ ok: true, decision: { value: [1, 2] } });
+    expect(toggle([], [3], 3)).toMatchObject({ ok: true, decision: { value: [1, 3] } });
+    expect(toggle([3], [], 3)).toEqual({ ok: false, why: "conflict" });
+    // Divided so that no change is the one that was checked, nothing stays checked.
+    record(history, live.git, "divided anew", { ...checked, value: [0], anchors: ["a change this file is no longer divided into"] });
+    expect(await check()).toMatchObject({ selection: [], covered: 0, approved: false });
+    expect(await marks()).toEqual([]);
+    expect((await coverage.approve(repo.root, review, live, entry)).files[0]!.value).toEqual([1]);
+    // All of a file is all of it, however it is divided.
+    record(history, live.git, "whole", { ...coverage.manual(proof, "all")!, anchors: [] });
+    expect(await check()).toMatchObject({ selection: "all", approved: true });
+  });
+
   it("retains inspected text but requires a file decision for a new executable bit", async () => {
     const { repo, history, coverage } = fixture();
     const before = await read(repo);

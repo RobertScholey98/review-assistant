@@ -75,9 +75,14 @@ export function decisionDigest(git: GitState, item: Item["row"], sequence = 0, f
   return itemDigest(item, git, sequence, feedback);
 }
 
+/**
+ * What a stored decision checks of the file as it is divided now. All of the same file is all of it. Some of it is found
+ * by what each change says: a number counts the changes as Git divided the file then, and the same file can be divided
+ * in another way since, by another version of Git for one.
+ */
 function selection(proof: FileProof, prior: Previous): Selected {
   if (!prior) return [];
-  if (prior.fingerprint === proof.version) return prior.value;
+  if (prior.value === "all" && prior.fingerprint === proof.version) return "all";
   return retainedBlocks(proof.map, prior.anchors);
 }
 
@@ -298,9 +303,9 @@ export class Coverage {
     if (newest.via !== (block === undefined ? "file" : "block")) return null;
     const before = standing(proof, earlier, legacy);
     const made = block === undefined
-      ? sameSelection(previous, before) && sameSelection(value, newest.value)
+      ? sameSelection(previous, before) && sameSelection(value, selection(proof, newest))
       // Another block may have been checked between the reading and the first click, so only this block is compared.
-      : holds(previous, block) === holds(before, block) && sameSelection(toggled(proof, before, block), newest.value);
+      : holds(previous, block) === holds(before, block) && sameSelection(toggled(proof, before, block), selection(proof, newest));
     return made ? newest : null;
   }
 
@@ -353,10 +358,12 @@ export class Coverage {
       const metadata = metadataFor(file);
       const marked = prior ?? previous.get(file.path);
       const changed = !!marked && marked.value.length > 0 && marked.fingerprint !== version;
+      // Some of a file's changes are found by what they say, so the file has to be read for them even when it is the same.
+      const some = !!prior && !(prior.value === "all" && prior.fingerprint === version) && prior.anchors.length > 0;
       const evidence = claims.get(file.path) ?? [];
       const finish = (summary?: Evidence, failed = false) => {
         let selected: Selected = !failed && marked?.fingerprint === version ? marked.value : [];
-        if (summary && prior && prior.fingerprint !== version) selected = retainedBlocks(summary, prior.anchors);
+        if (prior && selected !== "all") selected = summary ? retainedBlocks(summary, prior.anchors) : [];
         const total = summary?.total ?? (!failed && prior?.fingerprint === version ? Math.max(1, prior.count) : null);
         const covered = selected === "all" ? total ?? 1 : selected.length;
         // Even a removed change invalidates a whole-file decision. Retain only surviving ranges.
@@ -369,7 +376,7 @@ export class Coverage {
           ...(prior && changed ? { previousTip: prior.comparison.tipSha, reviewedAt: prior.at } : {}),
         });
       };
-      if (!metadata && !evidence.length && !(changed && prior?.anchors.length)) {
+      if (!metadata && !evidence.length && !some) {
         finish();
         continue;
       }
@@ -414,18 +421,19 @@ export class Coverage {
   async workspace(repo: string, id: ReviewId, live: Comparison, original: readonly WorkspaceMark[]): Promise<WorkspaceMark[]> {
     const latest = this.#history.latest(id, "file");
     const legacy = original.filter((mark) => mark.kind !== "file" || !latest.has(mark.path));
-    const files = await bounded([...latest.values()].filter((entry) => entry.value.length), async (entry): Promise<FileMark> => {
+    const files = await bounded([...latest.values()].filter((entry) => entry.value.length), async (entry): Promise<FileMark | null> => {
       const { path, value, fingerprint } = entry;
       const file = changeFor(live, path);
-      if (file && file.path === path && fileIdentity(file, live) !== fingerprint && entry.anchors.length) {
+      const same = !!file && file.path === path && fileIdentity(file, live) === fingerprint;
+      if (file && file.path === path && !(same && value === "all") && entry.anchors.length) {
         const proof = await this.proof(repo, live, file).catch(() => null);
-        if (proof) {
-          const retained = selection(proof, entry);
-          if (retained.length) return { kind: "file", path, fingerprint: proof.version, value: retained };
-        }
+        const retained = proof ? selection(proof, entry) : [];
+        if (proof && retained.length) return { kind: "file", path, fingerprint: proof.version, value: retained };
+        // Of the same file, the changes that can't be found are not checked, whatever their numbers were.
+        if (same) return null;
       }
       return { kind: "file", path, fingerprint, value };
     });
-    return [...legacy, ...files];
+    return [...legacy, ...files.filter((mark) => mark !== null)];
   }
 }

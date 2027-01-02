@@ -152,6 +152,15 @@ function parseTrailedLog(out: string): TrailedCommit[] {
   return commits;
 }
 
+/**
+ * How a patch is drawn, named in full so that it never follows the user's Git settings or a driver in the repository's
+ * attributes. The user checks a file's changes one by one, and a change is a run of lines as Git divides the file. Two
+ * algorithms divide the same two files in different places, so a setting would change what a check was given for.
+ */
+const DRAWN = ["--diff-algorithm=myers", "--indent-heuristic", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"];
+/** An empty line of context keeps its leading space. Git has a setting for it and no option. */
+const BLANKS = ["-c", "diff.suppressBlankEmpty=false"];
+
 export class Git {
   readonly #mergeBases = new Cache<Promise<string | null>>();
   readonly #trailed = new Cache<Promise<readonly TrailedCommit[]>>();
@@ -276,7 +285,7 @@ export class Git {
     const key = `${repo}\0${from}\0${to}`;
     return memo(this.#changes, key, async () => {
       const [numstat, nameStatus] = await Promise.all([
-        run(repo, ["diff", "--numstat", "-z", "-M", from, to]),
+        run(repo, ["diff", "--numstat", "-z", ...DRAWN, "-M", from, to]),
         run(repo, ["diff", "--raw", "-z", "-M", from, to, "--"]),
       ]);
       if (numstat.code !== 0 || nameStatus.code !== 0) throw new Error(firstLine(numstat.stderr || nameStatus.stderr) || "git diff failed");
@@ -307,11 +316,11 @@ export class Git {
     });
   }
 
-  /** One file's unified diff between two commits, or null when it is binary or only renamed. */
+  /** One file's unified diff between two commits, or null when it is binary or only renamed. It is drawn as `DRAWN` says. */
   diff(repo: string, from: string, to: string, path: string, renamedFrom: string | null, full = false): Promise<string | null> {
     const key = `${repo}\0${from}\0${to}\0${full}\0${path}`;
     return memo(this.#diffs, key, async () => {
-      const out = await run(repo, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", ...(full ? [`--unified=${MAX_BUFFER}`] : []), from, to, "--", ...(renamedFrom === null ? [] : [renamedFrom]), path]);
+      const out = await run(repo, [...BLANKS, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", ...DRAWN, "-M", `--unified=${full ? MAX_BUFFER : 3}`, from, to, "--", ...(renamedFrom === null ? [] : [renamedFrom]), path]);
       if (out.code !== 0) throw new Error(firstLine(out.stderr) || "git diff failed");
       return /^@@ /m.test(out.stdout) ? out.stdout : null;
     });
@@ -328,8 +337,8 @@ export class Git {
     const paths = files.filter(f => !f.from && !f.binary && f.oldMode === undefined && f.newMode === undefined
       && !/[\x00-\x1f\x7f"\\]/.test(f.path)).map(f => f.path);
     if (paths.length < 2) return texts;
-    const out = await run(repo, ["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
-      "--no-renames", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--unified=" + MAX_BUFFER,
+    const out = await run(repo, [...BLANKS, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", ...DRAWN,
+      "--no-renames", "--full-index", "--unified=" + MAX_BUFFER,
       from, to, "--", ...paths], 8 * 1024 * 1024);
     if (out.code !== 0) return texts;
     const headers = new Map(paths.map(p => ["diff --git a/" + p + " b/" + p, p]));
