@@ -56,11 +56,13 @@ function saveCopy(path: string, version: number): void {
   }
 }
 
-// Verification used to create these independently on first use, without a version counter.
+// Verification used to create these independently on first use, without a version counter. A build from while version 23
+// was being written made the run table at that version without its number, so the column is looked for as well.
 function hasVerification(db: DatabaseSync): boolean {
   return db.prepare(`SELECT count(*) AS n FROM sqlite_schema WHERE
     (type = 'table' AND name IN ('verification_run', 'verification_choice')) OR
-    (type = 'index' AND name = 'verification_run_by_review' AND tbl_name = 'verification_run')`).get()?.n === 3;
+    (type = 'index' AND name = 'verification_run_by_review' AND tbl_name = 'verification_run')`).get()?.n === 3
+    && db.prepare("SELECT 1 FROM pragma_table_info('verification_run') WHERE name = 'n'").get() !== undefined;
 }
 
 function apply(db: DatabaseSync, steps: readonly Migration[]): void {
@@ -118,7 +120,7 @@ function upgrade(db: DatabaseSync, path: string, verifyDispositions?: () => void
     }
     if (needsVerification) {
       db.exec(VERIFICATION_SCHEMA);
-      // A database that is past version 23 gets no later step that numbers the runs of these new tables.
+      // A database at version 23 or later gets no step that numbers the runs of these tables.
       numberRuns(db);
       if (!hasVerification(db)) throw new Error("Could not create the verification tables and index.");
     }

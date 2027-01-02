@@ -2037,6 +2037,21 @@ describe("a database from before phones could be paired", () => {
     copy.close();
   });
 
+  it("has its test runs numbered when a build made it before version 23 gave each run a number", () => {
+    const { dbPath } = before();
+    const old = new DatabaseSync(dbPath);
+    const run = old.prepare(`INSERT INTO verification_run(id, review_id, plan, command, steps_json, folder, branch, head, inputs, uncommitted, outcome, started_at, finished_at)
+      VALUES (?, ?, ?, 'npm test', '[]', '/home/project', 'feature', 'a', 'b', 0, 'passed', ?, ?)`);
+    for (const [id, plan] of [["v_1", "unit"], ["v_2", "unit"], ["v_3", "lint"]] as const) run.run(id, REVIEW, plan, AT, AT);
+    old.exec("ALTER TABLE verification_run DROP COLUMN n");
+    old.close();
+    new Store(dbPath).close();
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
+    expect(db.prepare("SELECT plan, n FROM verification_run ORDER BY seq").all()).toEqual([{ plan: "unit", n: 1 }, { plan: "unit", n: 2 }, { plan: "lint", n: 1 }]);
+    db.close();
+  });
+
   it("is as it was when the step runs on it again, with the phones that were paired since still paired", () => {
     const { dbPath } = before();
     new Store(dbPath).close();
