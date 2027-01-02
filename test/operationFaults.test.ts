@@ -3,7 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Delivery } from "../src/core/coordination";
 import type { FixPreview } from "../src/core/decisions/fixes";
+import { CLOSED_BEFORE_START } from "../src/core/lanes";
+import type { Said } from "../src/core/learning/conversation";
 import { Learn } from "../src/core/learning/learn";
+import { Questions } from "../src/core/learning/questions";
 import type { LearnView } from "../src/core/learning/types";
 import { ReviewPins } from "../src/core/review/pins";
 import { ReviewViews } from "../src/core/review/views";
@@ -340,13 +343,79 @@ describe("what only one answer says", () => {
   });
 });
 
+const entries = (ctx: Ctx) => rows(ctx, "SELECT chain_n, seq, kind, text FROM chain_entry ORDER BY chain_n, seq").map((row) => [row.chain_n, row.seq, row.kind, row.text]);
+const DONE = '{"ok":true}';
+
+describe("a question whose host stopped before its session started", () => {
+  const QUESTION = "Why is this a constant?";
+  const asks = (shown: ReviewView) => shown.itemChains.map((chain) => [chain.entries.map((entry) => entry.text), chain.ask?.status]);
+
+  /**
+   * Asks a question with an ID, has it answered, and stops the host where its delivery had only begun: the chain's lane
+   * has taken the question up and has started no session. The delivery then does nothing more, as in a process that
+   * died there. Answers the host that starts next on the same home.
+   */
+  async function stoppedBeforeTheSession(ctx: Ctx, id: ReviewId, body: Body) {
+    const held = gate();
+    vi.spyOn(Questions.prototype, "send").mockImplementationOnce(() => held.wait());
+    const first = await send<Said>(ctx, `${base(id)}/conversation`, body, ID);
+    await held.asked;
+    const stopping = stopServer(ctx);
+    held.letGo();
+    await stopping;
+    return { first, next: { ...ctx, ...(await serve(ctx.home, ctx.bridge, ctx.logged)) } };
+  }
+
+  it("keeps the question, starts no session for it by itself at the next start, and shows it as not sent", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const body = { text: QUESTION, access: "read-only", about: { kind: "item", item: ITEM } };
+    const { first, next } = await stoppedBeforeTheSession(ctx, id, body);
+
+    // The answer came from the receipt, which is written with the question, before anything is delivered.
+    expect(first.status, JSON.stringify(first.result)).toBe(200);
+    expect(data(first)).toMatchObject({ chain: 1, route: { kind: "investigate" }, receipt: { operation: ID, entries: [{ chain: 1, seq: 1 }] } });
+    expect(operations(next)).toEqual([{ operation: ID, kind: null, state: "done", outcome_json: expect.stringContaining('"ok":true') }]);
+
+    // The next host cannot tell a session that was never asked for from one whose start it never heard of, and it sends
+    // nothing twice by itself. So it starts nothing, and says that the question was not sent and where to look.
+    await next.server.service.idle();
+    expect(ctx.bridge.started).toEqual([]);
+    expect(asks(await view(next, id))).toEqual([[[QUESTION], { kind: "unsent", error: CLOSED_BEFORE_START }]]);
+
+    // The request made again with its ID is answered as before and asks nothing more.
+    expect(await send<Said>(next, `${base(id)}/conversation`, body, ID)).toEqual(first);
+    await next.server.service.idle();
+    expect(entries(next)).toEqual([[1, 1, "ask", QUESTION]]);
+    expect(ctx.bridge.started).toEqual([]);
+  });
+
+  it("sends the question once when the user retries it, however often the Retry is made again with its ID", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const { next } = await stoppedBeforeTheSession(ctx, id, { text: QUESTION, access: "read-only", about: { kind: "item", item: ITEM } });
+    await next.server.service.idle();
+    expect(ctx.bridge.started).toEqual([]);
+
+    const retry = { kind: "retry_ask", chain: 1 };
+    expect((await send(next, actions(id), retry, "faults:retry-1")).status).toBe(200);
+    await next.server.service.idle();
+    expect((await send(next, actions(id), retry, "faults:retry-1")).status).toBe(200);
+    await next.server.service.idle();
+
+    expect(ctx.bridge.started).toHaveLength(1);
+    expect(ctx.bridge.started[0]!.message.split(QUESTION)).toHaveLength(2);
+    expect(ctx.bridge.sent).toEqual([]);
+    expect(entries(next)).toEqual([[1, 1, "ask", QUESTION]]);
+    expect(asks(await view(next, id))[0]![1]).not.toMatchObject({ kind: "unsent" });
+  });
+});
+
 /** Fails the next noting of the commit a new request was written against, as a repository that has just gone does. */
 function cannotNote() {
   return vi.spyOn(Delivery.prototype, "noteRequests").mockRejectedValueOnce(new Error("The repository could not be read."));
 }
 
-const entries = (ctx: Ctx) => rows(ctx, "SELECT chain_n, seq, kind, text FROM chain_entry ORDER BY chain_n, seq").map((row) => [row.chain_n, row.seq, row.kind, row.text]);
-const DONE = '{"ok":true}';
 
 describe("a write that was made, when what the host does after it fails", () => {
   it("starts one conversation and answers with it when the commit it was written against cannot be noted", async () => {
