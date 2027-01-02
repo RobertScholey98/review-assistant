@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { fail, ok, type ChainN, type Result, type ReviewId, type ReviewView } from "../../src/core/types";
 import type { Api } from "../../src/renderer/api";
 import { NO_ANSWER } from "../../src/renderer/closing";
+import { opinionFor, opinionKey, requestOpinion } from "../../src/renderer/feedback/opinion";
 import { drawn, propsOf, undrawn } from "./drawn";
 
 /**
@@ -13,6 +14,8 @@ const review = "r_example1" as ReviewId;
 const view = { review: { id: review, settledAt: null }, agent: null, chains: [], itemChains: [] } as unknown as ReviewView;
 const said = ok({ chain: 4 as ChainN, route: { kind: "investigate" } }) as Awaited<ReturnType<Api["converse"]>>;
 const refused = fail("invalid_action", "This conversation is resolved.") as Awaited<ReturnType<Api["converse"]>>;
+const applied = fail("applied", "This was done, but the review couldn't be read afterwards. Read the review again to see how it stands.");
+const MADE = "Done, but the review couldn't be read again";
 /** The button the box opens from, as far as the box looks at it. */
 const trigger = { ownerDocument: { defaultView: { getSelection: () => null } }, closest: () => null, focus: () => {} };
 
@@ -67,4 +70,49 @@ it("asks a question the host refused as it stands under a new ID, since the refu
   ask();
   await vi.waitFor(() => expect(operations()).toHaveLength(2));
   expect(operations()[1]).not.toBe(operations()[0]);
+});
+
+it("closes over a question the host took and could not answer with, says so for the review, and reads it again", async () => {
+  const { write, ask, find, alert, refresh, showNotice } = await asking([applied as Awaited<ReturnType<Api["converse"]>>]);
+  write("Why one lock?");
+  ask();
+  await vi.waitFor(() => expect(showNotice).toHaveBeenCalledExactlyOnceWith({ review, title: MADE, detail: applied.error.message, tone: "info" }));
+  expect(find((props) => props["aria-label"] === "Question")).toBeUndefined();
+  expect(alert()).toBeUndefined();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  // The words were taken, so the box is empty when it opens again.
+  (find((props) => "data-ask-reply" in props)!["onClick"] as (event: unknown) => void)({ currentTarget: trigger });
+  expect(find((props) => props["aria-label"] === "Question")!["value"]).toBe("");
+});
+
+it("keeps a second opinion the host started and could not answer with as asked, and neither calls it failed nor asks again", async () => {
+  const advice = vi.fn(async () => applied);
+  const key = opinionKey(review, 4 as ChainN, 2, "applied");
+  const asked = { quote: "One lock is enough.", question: "Is it?", agent: { provider: "claudeAgent", model: "sonnet", effort: "medium", access: "read-only" } } as const;
+  await requestOpinion({ advice } as unknown as Pick<Api, "advice">, review, key, asked);
+  // The answer would have brought the key the opinion is read by, so there is nothing to read it with.
+  expect(opinionFor(key)).toEqual({ ...asked, state: "unread", note: `${MADE}. ${applied.error.message}` });
+  expect(advice).toHaveBeenCalledTimes(1);
+  // Asked again, it starts no second reader.
+  await requestOpinion({ advice } as unknown as Pick<Api, "advice">, review, key, asked);
+  expect(advice).toHaveBeenCalledTimes(1);
+});
+
+it("shows such an opinion as asked, with what the host said and no failure, and offers no second try", async () => {
+  const key = opinionKey(review, 4 as ChainN, 2, "drawn");
+  const advice = vi.fn(async () => applied);
+  const part = await drawn(async () => {
+    const opinions = await import("../../src/renderer/feedback/opinion");
+    await opinions.requestOpinion({ advice } as unknown as Pick<Api, "advice">, review, key, { quote: "One lock is enough.", question: "Is it?", agent: { provider: "claudeAgent", model: "sonnet", effort: "medium", access: "read-only" } });
+    return import("../../src/renderer/document/ReplyQuestion");
+  }, ({ ReplyQuestion }) =>
+    ReplyQuestion({ api: { advice } as unknown as Api, review: view, chain: 4 as ChainN, entry: 2, identity: key, quote: "One lock is enough.", refresh: vi.fn() }) as ReactNode);
+  const find = (is: (props: Props) => boolean) => propsOf(part.again(), is);
+  const saved = find((props) => "data-view-opinion" in props)!;
+  expect(saved["aria-label"]).toMatch(/^Opinion asked/);
+  (saved["onClick"] as (event: unknown) => void)({ currentTarget: trigger });
+  expect(find((props) => props["role"] === "status" && props["children"] === `${MADE}. ${applied.error.message}`)).toBeDefined();
+  expect(find((props) => props["role"] === "alert")).toBeUndefined();
+  expect(find((props) => props["children"] === "Edit question")).toBeUndefined();
+  expect(find((props) => props["children"] === "Ask in original conversation")).toBeUndefined();
 });

@@ -16,6 +16,7 @@ const PAGE = {
   story: "../src/renderer/document/Story",
   reminder: "../src/renderer/Reminder",
   reading: "../src/renderer/readingState",
+  itemPage: "../src/renderer/ItemPage",
 };
 
 /** What a part of the page drew: React elements, which a test reads by their props. */
@@ -47,6 +48,7 @@ type Modules = {
   readonly promotion: { NoteDialog(props: Props): Tree };
   readonly story: { StoryBlocks(props: Props): Tree };
   readonly reminder: { ReminderBar(props: Props): Tree };
+  readonly itemPage: { ItemPage(props: Props): Tree };
   readonly reading: {
     /** The open review's marks as the page's parts read them. `turn` changes when they are to be read again. */
     useReviewReading(api: PageApi, id: ReviewId, item: ItemId | undefined, notify: (notice: Notice) => void, view?: ReviewView | null, turn?: string): Reading;

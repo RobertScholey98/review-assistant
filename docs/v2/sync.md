@@ -270,7 +270,7 @@ A request whose body already names an `operation` gets no header. Reads, and wha
 
 The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made.
 
-An `applied` answer is shown as what it is, by every caller of a write. The caller clears up as after a success, says "Done, but the review couldn't be read again" without a failure's heading or tone, and reads again what the answer would have brought. Where the success needs something only the answer carries, such as a new conversation's number, the caller does the rest and reads again.
+An `applied` answer is shown as what it is, by every caller of a write. The caller clears up as after a success, says "Done, but the review couldn't be read again" without a failure's heading or tone, and reads again what the answer would have brought. Where the success needs something only the answer carries, such as a new conversation's number, the caller does the rest and reads again. An opinion asked about a reply has nothing to read again, since the answer would have brought the key the opinion is read by. The page says it was asked, shows no failure, and does not ask a second time. A setting is held as the user chose it, so its save only counts as made, and what the host merges (what is remembered) is read again.
 
 A host that starts again has a new UI token. A request that was under way when the old host died, and that reaches the new one with the old token, is answered `unauthorized` and runs nothing, with or without an ID. The same click made after that is a new write.
 

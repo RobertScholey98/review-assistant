@@ -110,7 +110,7 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   };
   if (readOnly && !saved) return null;
   const action = api.advice ? "Ask about this reply or get a second opinion" : "Ask about this reply";
-  const savedLabel = saved?.state === "reading" ? "Reading…" : saved?.state === "failed" ? "Opinion unavailable" : "View opinion";
+  const savedLabel = saved?.state === "reading" ? "Reading…" : saved?.state === "failed" ? "Opinion unavailable" : saved?.state === "unread" ? "Opinion asked" : "View opinion";
   return <>
     {!readOnly && <Hint side="top" label={action} hoverOnly={!compact}>
       <Button size={compact ? "icon-xs" : "xs"} variant="ghost" data-ask-reply={entry} aria-label={action}
@@ -142,6 +142,8 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
               <div className="max-h-inspector overflow-auto overscroll-contain wrap-anywhere" aria-live="polite">
                 {result.state === "reading" ? <p role="status" className="flex items-center gap-2 text-sm text-fg-muted"><Spinner role="presentation" aria-hidden />Reading the committed source…</p>
                   : result.state === "failed" ? <p role="alert" className="text-warning">{result.error}</p>
+                  // Asked, and no failure: the server started the reader and could not answer with the key to read it by.
+                  : result.state === "unread" ? <p role="status" className="text-sm text-fg-muted">{result.note}</p>
                   : <p className="text-base/relaxed whitespace-pre-wrap"><Prose text={result.text} /></p>}
               </div>
             </section>
@@ -170,7 +172,7 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
           {!readOnly && (result?.state === "failed" ? <Button variant="outline" onClick={() => {
             compare(false); choose(result.agent); write(result.question); select(result.quote);
             requestAnimationFrame(() => field.current?.focus());
-          }}>Edit question</Button> :
+          }}>Edit question</Button> : result?.state === "unread" ? null :
             <Button variant="accent" disabled={disabled} aria-keyshortcuts={result ? undefined : "Control+Enter Meta+Enter"} onClick={() => void submit()}>
               {result ? "Ask in original conversation" : agent ? "Get opinion" : "Ask " + reader}
             </Button>)}
