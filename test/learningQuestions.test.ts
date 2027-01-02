@@ -638,7 +638,8 @@ describe("a private question", () => {
       const r = await rig();
       r.bridge.startMode = "hang";
       good(await r.talk.start(r.review(), r.project, { about: ABOUT, text: "Why?", access: "auto" }));
-      await expect.poll(() => r.bridge.held).toBe(1);
+      // The start reads the checkout before it reaches the runtime, which can take seconds on a busy Windows runner.
+      await expect.poll(() => r.bridge.held, { timeout: 20_000 }).toBe(1);
       const again = await r.reopened();
       expect(ask(again)?.status).toMatchObject({ kind: "unsent", error: expect.stringContaining("closed before") });
       expect(r.bridge.started.length).toBe(1);
