@@ -100,19 +100,24 @@ export class WorkspaceMarks {
       if (look !== "same") return lookedAgain(look);
       const comparison = live.git;
       const decided = this.#ctx.store.effect(origin, () => {
-        const next = this.#coverage.decide(id, proof, mark, () =>
-          this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
+        const legacy = () => this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path);
+        const next = this.#coverage.decide(id, proof, mark, legacy);
         if (next.ok) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next.decision,
           { read: { comparison, revision: null, hash: next.decision.fingerprint, token: mark.fingerprint }, origin });
-        return next;
+        // A mark can be stored although its answer is lost, and the same mark then comes again and meets its own
+        // decision. That one is answered as made: what is stored is already what it asks for.
+        const made = !next.ok && next.why === "conflict" ? this.#coverage.repeated(id, proof, mark, origin, legacy) : null;
+        return made ? { ok: true as const, decision: made, again: true as const } : next;
       });
       // A selection that can't be one of the file's is the caller's mistake. Nothing moved, so nobody is told to read again.
       if (!decided.ok && decided.why === "malformed") return fail("usage", MALFORMED_SELECTION);
+      const { decision } = decided.ok ? decided : { decision: null };
+      // Sent again, so nothing was stored now: nobody is told, and there are no commits to pin.
+      if (decision && "again" in decided) return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
       this.#ctx.changed(id);
       // With no `previous` there is nothing to compare, so nothing is known to have moved.
       if (!decided.ok && decided.why === "unsaid") return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
-      if (!decided.ok) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
-      const { decision } = decided;
+      if (!decision) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
       await this.#ctx.pins.hold(id);
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
     });

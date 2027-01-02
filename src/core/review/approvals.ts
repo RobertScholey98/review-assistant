@@ -1,5 +1,5 @@
 import { requestState } from "./requests";
-import { fail, ok, type ChainN, type Failure, type ItemId, type Result, type ReviewId, type ReviewSummary, type StaleReason, type UserAction } from "../types";
+import { fail, ok, type ChainN, type Failure, type GitState, type ItemId, type Result, type ReviewId, type ReviewSummary, type StaleReason, type UserAction } from "../types";
 import type { Asks } from "../asks";
 import { type Coverage, decisionToken } from "../coverage";
 import { beforeApproval, type ApprovalUndo } from "../decisions/undo";
@@ -54,8 +54,12 @@ export class ReviewApprovals {
     const sequence = this.#ctx.store.decisions.sequence(id, "item", row.id);
     const token = decisionToken(live, row, sequence,this.#ctx.store.parts.decisionBasis(id,row.id)) ?? null;
     if (action.expected === undefined || action.expected !== token) {
-      this.#ctx.changed(id);
       const reason = action.expected === undefined ? null : whatMoved(action.expected, token, { git: live.git, item: row, sequence, feedback: this.#ctx.store.parts.decisionBasis(id,row.id) });
+      // The words and the code are as the request read them, and a decision was made since. When that decision is the
+      // approval this same request made, the request is answered as made. Nothing is stored and nobody is told.
+      const again = reason === "decided_elsewhere" ? this.#repeated(id, row, action, comparison, origin) : undefined;
+      if (again !== undefined) return ok(again);
+      this.#ctx.changed(id);
       if (reason === null) return fail("invalid_action", "The item or its code changed. Review the current version before approving.");
       return stale(reason, { revision: row.revision, token, check: await this.#check(id, project, live, row) });
     }
@@ -165,6 +169,31 @@ export class ReviewApprovals {
     this.#ctx.changed(id);
     await this.#ctx.pins.hold(id);
     return ok(null);
+  }
+
+  /**
+   * Whether an approval that meets a later decision is the request that made that decision, sent again. An approval
+   * can be stored although its answer is lost on the way back, and the user then approves again with the token they
+   * read before the first click. It is the same request when the newest decision on the item is an approval that this
+   * client sent with this token, made on the words and the commits that stand now, and no undo put it there. Anything
+   * else is a decision the request did not make: another client's, a reopening, a later approval, or an earlier one
+   * that an undo put back.
+   *
+   * Undefined when it is not the same request. Otherwise the review's quick undo when it is this approval's and was
+   * asked for, or null. Whoever answers still offers it only while `holdsUndo` says it is live. It changes nothing.
+   */
+  #repeated(id: ReviewId, row: ItemRow, action: Extract<UserAction, { kind: "approve" }>, comparison: Extract<GitState, { kind: "ok" }>, origin: Origin | undefined): ApprovalUndo | null | undefined {
+    if (!origin) return undefined;
+    const [newest] = this.#ctx.store.decisions.newest(id, "item", row.id, 1);
+    if (!newest?.approved || newest.made.restores !== null || newest.made.origin?.client !== origin.client) return undefined;
+    const read = newest.made.read;
+    if (read === null || read.token !== action.expected || read.revision !== row.revision || read.hash !== row.hash) return undefined;
+    if (read.comparison.baseSha !== comparison.baseSha || read.comparison.mergeBase !== comparison.mergeBase || read.comparison.tipSha !== comparison.tipSha) return undefined;
+    // A request that confirms another check than the approval stored is not the one that made it.
+    if (action.confirmed !== undefined && action.confirmed !== newest.confirmed) return undefined;
+    if (!this.#ctx.store.verdicts(id).has(row.id)) return undefined;
+    const undo = this.#recentApprovals.get(id);
+    return action.advance && undo?.item === row.id && undo.holds() ? undo : null;
   }
 
   /** What `confirmed` has to be now, when the item has something to check. Left out when it cannot be read. */

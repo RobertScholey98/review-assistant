@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SETTLED_REFUSAL } from "../src/core/conversation";
 import type { TopicPage, TopicQuery } from "../src/core/requests/topics";
 import { ReviewViews } from "../src/core/review/views";
-import { PREPARE_CLOSE, type ChainAnchor, type ChainN, type ItemId, type Result, type ReviewId, type ReviewView, type ThreadId, type UserAction, type WorkspaceMark } from "../src/core/types";
+import type { ClientId } from "../src/core/sync/client";
+import { PREPARE_CLOSE, type ChainAnchor, type ChainN, type CommitResult, type ItemId, type NewReviewResult, type Result, type ReviewId, type ReviewView, type Stale, type ThreadId, type UserAction, type WorkspaceMark } from "../src/core/types";
 import type { Completion } from "../src/core/verification";
 import type { VerificationAction } from "../src/core/verification/types";
 import { tempDir } from "./helpers";
-import { act, gate, good, refresh, rows, seeded, setup, ui, view, type Ctx } from "./httpHarness";
+import { act, agent, CONSTANTS, gate, good, itemJson, manifest, PR, refresh, RENAME, restarted, rows, seeded, setup, ui, view, type Ctx } from "./httpHarness";
 
 /**
  * What the host answers a click the user makes again, and what it stores. Each time the host makes the first write and
@@ -18,6 +19,10 @@ import { act, gate, good, refresh, rows, seeded, setup, ui, view, type Ctx } fro
  * The page gives every click a new operation ID, so the host takes the second click as a new write. What keeps it from
  * counting twice is in its body. The first group of cases runs a second time with the IDs taken off the requests, which
  * is the desktop as it was before there were IDs, and each case ends the same both ways.
+ *
+ * An approval and a file mark are answered as made when the newest decision is the one the first click made. The second
+ * group holds what that rule must not take in: another client's request, a token that differs for another reason, and
+ * an undo that is no longer live.
  */
 
 const ITEM = "app-constants" as ItemId;
@@ -203,7 +208,7 @@ describe.each([
   { how: "with a new ID for each click", bare: false },
   { how: "with no ID at all, as the desktop was before there were IDs", bare: true },
 ])("a click made again after its answer was lost, $how", ({ bare }) => {
-  it("refuses an approval, since the item was decided after it was read, and keeps the one approval", async () => {
+  it("answers an approval as made, since the newest decision is the one its first click made, and keeps the one approval", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const row = itemOf(await view(ctx, id));
@@ -216,15 +221,18 @@ describe.each([
     expect(await page.last()).toMatchObject({ ok: true });
     expect(await page.close()).toBe(false);
 
-    expect(await page.api.act(id, approval)).toMatchObject({ ok: false, error: { code: "stale", reason: "decided_elsewhere" } });
+    // Its token is from before the first click's approval. That approval is the newest decision, and this client made it
+    // with this token, so the host answers the click it already made.
+    const again = await page.api.act(id, approval);
+    if (!again.ok) throw new Error(again.error.message);
+    expect(itemOf(again.data).approval.state).toBe("approved");
     expect(decisions(ctx)).toEqual([{ scope: "item", subject: ITEM }]);
-    expect(itemOf(await view(ctx, id)).approval.state).toBe("approved");
-    expect(page.kept()).toEqual(bare ? null : ["approve made", "approve refused"]);
-    // The refusal is no answer for the first approval, so a close goes on asking.
-    expect(await page.close()).toBe(false);
+    expect(page.kept()).toEqual(bare ? null : ["approve made", "approve made"]);
+    // The same request succeeded, so the first approval has its answer and a close asks no more.
+    expect(await page.close()).toBe(true);
   });
 
-  it("refuses a file's mark, since the file was decided after it was read, and keeps the one decision", async () => {
+  it("answers a file's mark as made, since the newest decision is the one its first click made, and keeps the one decision", async () => {
     const ctx = await setup();
     const id = await seeded(ctx);
     const file = (await view(ctx, id)).files.find((one) => one.path === "src/app.ts")!;
@@ -237,12 +245,12 @@ describe.each([
     expect(await page.last()).toMatchObject({ ok: true, data: { value: "all" } });
     expect(await page.close()).toBe(false);
 
-    expect(await marks.save(mark)).toBe(false);
-    expect(await page.last()).toMatchObject({ ok: false, error: { code: "stale", reason: "decided_elsewhere" } });
+    expect(await marks.save(mark)).toBe(true);
+    expect(await page.last()).toEqual({ ok: true, data: { kind: "file", path: file.path, fingerprint: file.fingerprint, value: "all" } });
     expect(decisions(ctx)).toEqual([{ scope: "file", subject: file.path }]);
     expect(await good(ui<WorkspaceMark[]>(ctx, "GET", `/v1/ui/reviews/${id}/workspace`))).toMatchObject([{ kind: "file", path: file.path, value: "all" }]);
-    expect(page.kept()).toEqual(bare ? null : ["file made", "file refused"]);
-    expect(await page.close()).toBe(false);
+    expect(page.kept()).toEqual(bare ? null : ["file made", "file made"]);
+    expect(await page.close()).toBe(true);
   });
 
   it("answers a note as saved, and keeps the one note", async () => {
@@ -461,6 +469,262 @@ describe.each([
     expect(await page.api.act(id, settle)).toMatchObject({ ok: true, data: { review: { settledAt: at } } });
     expect(page.kept()).toEqual(bare ? null : ["settle made", "settle made"]);
     expect(await page.close()).toBe(true);
+  });
+});
+
+describe("an approval or a file mark sent again is answered as made only when the newest decision is that request's own", () => {
+  const PHONE = "phone-1" as ClientId;
+  const OTHER = "rename-helper" as ItemId;
+  const PATH = "src/app.ts";
+  type Body = Record<string, unknown>;
+  let clicks = 0;
+  /** A write from the window, with a new operation ID, as the page gives each click. */
+  async function post<T>(ctx: Ctx, path: string, body: unknown): Promise<Result<T>> {
+    const res = await send(`${ctx.url}${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ctx.server.uiToken}`, "content-type": "application/json", [HEADER]: `repeated:click-${++clicks}` },
+      body: JSON.stringify(body),
+    });
+    return (await res.json()) as Result<T>;
+  }
+  const approve = (ctx: Ctx, id: ReviewId, body: Body) => post<ReviewView>(ctx, `/v1/ui/reviews/${id}/actions`, body);
+  const markFile = (ctx: Ctx, id: ReviewId, body: Body) => post<WorkspaceMark>(ctx, `/v1/ui/reviews/${id}/workspace`, { kind: "file", path: PATH, ...body });
+  /** What a write was answered, in a word: that it was made, or why it was refused. */
+  const said = (result: Result<unknown>) => (result.ok ? "made" : result.error.code === "stale" ? (result.error as Stale).reason : result.error.code);
+  const shown = (result: Result<ReviewView>): ReviewView => {
+    if (!result.ok) throw new Error(result.error.message);
+    return result.data;
+  };
+  const listed = (v: ReviewView, item: ItemId = ITEM) => v.items.find((one) => one.id === item)!;
+  /** Everything a decision writes and tells: its rows, the events clients hear, and the commits to keep. Events are recorded a moment after the write. */
+  async function written(ctx: Ctx) {
+    await new Promise((done) => setTimeout(done, 50));
+    return {
+      decisions: rows(ctx, "SELECT * FROM review_decision ORDER BY seq"),
+      verdicts: rows(ctx, "SELECT * FROM verdict"),
+      events: rows(ctx, "SELECT seq, kind, review_id FROM host_event ORDER BY seq"),
+      pins: rows(ctx, "SELECT * FROM review_pin ORDER BY review_id, sha"),
+    };
+  }
+  /** The approval of an item as the page sends it, for what the item shows now. */
+  async function approvalOf(ctx: Ctx, id: ReviewId, item: ItemId = ITEM, advance = true): Promise<Body> {
+    const row = listed(await view(ctx, id), item);
+    return { kind: "approve", item, expected: row.decisionToken, ...(row.reviewCheck && { confirmed: row.reviewCheck.token }), ...(advance && { advance: true }) };
+  }
+  /** An item that one click approved, and that click's body, which is what the page still holds. */
+  async function approvedOnce(ctx: Ctx, advance = true) {
+    const id = await seeded(ctx);
+    const approval = await approvalOf(ctx, id, ITEM, advance);
+    return { id, approval, first: shown(await approve(ctx, id, approval)) };
+  }
+  /** A file whose every change one click checked, and that click's body. */
+  async function markedOnce(ctx: Ctx) {
+    const id = await seeded(ctx);
+    const { fingerprint } = (await view(ctx, id)).files.find((one) => one.path === PATH)!;
+    const mark = { fingerprint, previous: [], value: "all" };
+    expect(said(await markFile(ctx, id, mark))).toBe("made");
+    return { id, mark, fingerprint: fingerprint! };
+  }
+  function commitCode(ctx: Ctx): void {
+    ctx.repo.write(PATH, "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
+    ctx.repo.commit("someone edited the code");
+  }
+
+  it("stores nothing and tells nobody when it answers an approval as made", async () => {
+    const ctx = await setup();
+    const { id, approval, first } = await approvedOnce(ctx);
+    const before = await written(ctx);
+    const again = shown(await approve(ctx, id, approval));
+    expect(listed(again)).toEqual(listed(first));
+    expect(await written(ctx)).toEqual(before);
+    // However often the click is made.
+    expect(said(await approve(ctx, id, approval))).toBe("made");
+    expect(await written(ctx)).toEqual(before);
+  });
+
+  it("stores nothing and tells nobody when it answers a file's mark as made", async () => {
+    const ctx = await setup();
+    const { id, mark, fingerprint } = await markedOnce(ctx);
+    const before = await written(ctx);
+    expect(await markFile(ctx, id, mark)).toEqual({ ok: true, data: { kind: "file", path: PATH, fingerprint, value: "all" } });
+    expect(await written(ctx)).toEqual(before);
+  });
+
+  it("refuses an approval with the same token from another client, which did not make the decision", async () => {
+    const ctx = await setup();
+    const { id, approval } = await approvedOnce(ctx);
+    const before = await written(ctx);
+    const other = await ctx.server.service.act(id, approval as UserAction, { client: PHONE, operation: "phone:approve-1" });
+    expect(said(other)).toBe("decided_elsewhere");
+    // A caller that says nothing of who it is can't be the one that made it either.
+    expect(said(await ctx.server.service.act(id, approval as UserAction))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+    // The client that made it is still answered.
+    expect(said(await approve(ctx, id, approval))).toBe("made");
+  });
+
+  it("refuses the window's approval with the token another client approved with", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const approval = await approvalOf(ctx, id);
+    expect(said(await ctx.server.service.act(id, approval as UserAction, { client: PHONE, operation: "phone:approve-1" }))).toBe("made");
+    const before = await written(ctx);
+    expect(said(await approve(ctx, id, approval))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+    expect(said(await ctx.server.service.act(id, approval as UserAction, { client: PHONE, operation: "phone:approve-2" }))).toBe("made");
+  });
+
+  it("refuses a file's mark with the same selection from another client, which did not make the decision", async () => {
+    const ctx = await setup();
+    const { id, mark } = await markedOnce(ctx);
+    const before = await written(ctx);
+    const sent = { kind: "file", path: PATH, ...mark } as WorkspaceMark;
+    expect(said(await ctx.server.service.mark(id, sent, { client: PHONE, operation: "phone:mark-1" }))).toBe("decided_elsewhere");
+    expect(said(await ctx.server.service.mark(id, sent))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+    expect(said(await markFile(ctx, id, mark))).toBe("made");
+  });
+
+  it("refuses an approval sent again as before when its token differs for any other reason", async () => {
+    const ctx = await setup();
+    const { id, approval } = await approvedOnce(ctx);
+    // A token that was never this item's, and the approval's own token with another check confirmed.
+    expect(said(await approve(ctx, id, { ...approval, expected: "a".repeat(64) }))).toBe("item_rewritten");
+    expect(said(await approve(ctx, id, { ...approval, confirmed: "b".repeat(64) }))).toBe("decided_elsewhere");
+    // The code moves after the approval. The first click was made for the code before it.
+    commitCode(ctx);
+    const before = await written(ctx);
+    expect(said(await approve(ctx, id, approval))).toBe("code_changed");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+  });
+
+  it("refuses a file's mark sent again as before when the code moved since", async () => {
+    const ctx = await setup();
+    const { id, mark } = await markedOnce(ctx);
+    commitCode(ctx);
+    const before = await written(ctx);
+    expect(said(await markFile(ctx, id, mark))).toBe("code_changed");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+  });
+
+  it("refuses an approval sent again once the item was reopened, approved again by hand, or rewritten in between", async () => {
+    const ctx = await setup();
+    const { id, approval } = await approvedOnce(ctx);
+    await act(ctx, id, { kind: "unapprove", item: ITEM });
+    expect(said(await approve(ctx, id, approval))).toBe("decided_elsewhere");
+    expect(listed(await view(ctx, id)).approval.state).toBe("none");
+
+    // The user reads the item again and approves it. That approval is another click's, made with another token.
+    await act(ctx, id, { kind: "approve", item: ITEM });
+    const byHand = await written(ctx);
+    expect(said(await approve(ctx, id, approval))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(byHand.decisions);
+
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+      thread: null,
+      files: { "review.json": manifest(id, undefined, [ITEM, OTHER], { pr: PR }), [`items/${ITEM}/item.json`]: itemJson({ ...CONSTANTS, summary: "A fourth constant, and b is twenty." }) },
+    }));
+    expect(said(await approve(ctx, id, approval))).toBe("item_rewritten");
+    expect((await written(ctx)).decisions).toEqual(byHand.decisions);
+  });
+
+  it("refuses an approval sent again when the newest decision is that approval put back by an undo", async () => {
+    const ctx = await setup();
+    const { id, approval } = await approvedOnce(ctx, false);
+    // The item is approved a second time and that approval is undone, which puts the first back as a new decision. It
+    // holds the first approval's token and this client, and the click did not make it.
+    const second = shown(await approve(ctx, id, await approvalOf(ctx, id)));
+    shown(await approve(ctx, id, { kind: "unapprove", ...second.justApproved, restore: true }));
+    const [newest] = rows(ctx, "SELECT token, client, restores, json_extract(record_json, '$.approved') AS approved FROM review_decision WHERE scope = 'item' ORDER BY seq DESC LIMIT 1");
+    expect(newest).toMatchObject({ token: approval.expected, client: "desktop", approved: 1 });
+    expect(newest!.restores).not.toBeNull();
+    const before = await written(ctx);
+    expect(said(await approve(ctx, id, approval))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+  });
+
+  it("offers the quick undo with the answer to an approval sent again while that undo is live, and the host then does it", async () => {
+    const ctx = await setup();
+    const { id, approval, first } = await approvedOnce(ctx);
+    const again = shown(await approve(ctx, id, approval));
+    expect(again.justApproved).toEqual({ item: ITEM, expected: listed(again).decisionToken });
+    expect(again.justApproved).toEqual(first.justApproved);
+    const undone = shown(await approve(ctx, id, { kind: "unapprove", ...again.justApproved, restore: true }));
+    expect(listed(undone).approval.state).toBe("none");
+  });
+
+  it("offers no quick undo with the answer to an approval sent again once the undo is no longer live", async () => {
+    let ctx = await setup();
+    const { id, approval, first } = await approvedOnce(ctx);
+    // Another approval in the review takes its one undo.
+    const other = shown(await approve(ctx, id, await approvalOf(ctx, id, OTHER)));
+    expect(other.justApproved?.item).toBe(OTHER);
+    const again = shown(await approve(ctx, id, approval));
+    expect(listed(again).approval.state).toBe("approved");
+    expect("justApproved" in again).toBe(false);
+    // The host would have refused the undo the first answer offered, so offering it again would have been untrue.
+    expect(await approve(ctx, id, { kind: "unapprove", ...first.justApproved, restore: true })).toMatchObject({ ok: false, error: { code: "invalid_action", message: expect.stringMatching(/quick undo is no longer available/) } });
+
+    // The next host has no undo at all, and still knows the click by its decision.
+    ctx = await restarted(ctx);
+    const later = shown(await approve(ctx, id, approval));
+    expect(listed(later).approval.state).toBe("approved");
+    expect("justApproved" in later).toBe(false);
+  });
+
+  it("offers no quick undo with the answer to an approval sent again that asked for none", async () => {
+    const ctx = await setup();
+    const { id, approval, first } = await approvedOnce(ctx, false);
+    expect("justApproved" in first).toBe(false);
+    expect("justApproved" in shown(await approve(ctx, id, approval))).toBe(false);
+  });
+
+  it("refuses a block's mark sent again once another decision on the file was made since", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const { fingerprint } = (await view(ctx, id)).files.find((one) => one.path === PATH)!;
+    const first = { fingerprint, block: 0, previous: [], value: [0] };
+    expect(said(await markFile(ctx, id, first))).toBe("made");
+    expect(said(await markFile(ctx, id, first))).toBe("made");
+    // The user checks the file's other change. The newest decision is that one now.
+    expect(await markFile(ctx, id, { fingerprint, block: 1, previous: [0], value: "all" })).toMatchObject({ ok: true, data: { value: "all" } });
+    const before = await written(ctx);
+    expect(said(await markFile(ctx, id, first))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
+  });
+
+  it("answers a block's mark as made when another block was checked before its first click, which the page had not read", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const { fingerprint } = (await view(ctx, id)).files.find((one) => one.path === PATH)!;
+    // Another window checks the second change. This page still shows nothing checked, and checks the first.
+    expect(said(await ctx.server.service.mark(id, { kind: "file", path: PATH, fingerprint: fingerprint!, block: 1, previous: [], value: [1] }, { client: PHONE, operation: "phone:mark-1" }))).toBe("made");
+    const mark = { fingerprint, block: 0, previous: [], value: [0] };
+    expect(await markFile(ctx, id, mark)).toMatchObject({ ok: true, data: { value: "all" } });
+    const before = await written(ctx);
+    expect(await markFile(ctx, id, mark)).toEqual({ ok: true, data: { kind: "file", path: PATH, fingerprint, value: "all" } });
+    expect(await written(ctx)).toEqual(before);
+    // Unchecking it is another thing to ask for, and is decided as any mark is.
+    expect(await markFile(ctx, id, { fingerprint, block: 0, previous: "all", value: [1] })).toMatchObject({ ok: true, data: { value: [1] } });
+  });
+
+  it("refuses a mark of a change that an approval checked, since the approval's decision is not the mark's own", async () => {
+    const ctx = await setup();
+    // The item shows the file's first change, so approving it checks that change.
+    const made = await good(agent<NewReviewResult>(ctx, "POST", "/v1/agent/reviews", { title: "Feature work", base: "main", tip: "feature", thread: null, path: ctx.repo.root }));
+    const id = made.review.id;
+    const evidence = { ...CONSTANTS, noEvidence: null, excerpts: [{ file: PATH, caption: "b moves.", before: "export const b = 2;", after: "export const b = 20;" }] };
+    await good(agent<CommitResult>(ctx, "POST", `/v1/agent/reviews/${id}/commit`, {
+      thread: null,
+      files: { "review.json": manifest(id, undefined, [ITEM, OTHER], { pr: PR }), [`items/${ITEM}/item.json`]: itemJson(evidence), [`items/${OTHER}/item.json`]: itemJson(RENAME) },
+    }));
+    const { fingerprint } = (await view(ctx, id)).files.find((one) => one.path === PATH)!;
+    shown(await approve(ctx, id, await approvalOf(ctx, id)));
+    expect((await view(ctx, id)).files.find((one) => one.path === PATH)!.coverage).toMatchObject({ selection: [0] });
+    const before = await written(ctx);
+    // A page that still shows nothing checked checks the same change. The decision that stands is the approval's.
+    expect(said(await markFile(ctx, id, { fingerprint, block: 0, previous: [], value: [0] }))).toBe("decided_elsewhere");
+    expect((await written(ctx)).decisions).toEqual(before.decisions);
   });
 });
 
