@@ -1,6 +1,6 @@
 import type { ControlAck, DisplayedControl } from "../bridge/session";
 import type { FixPreview } from "../decisions/fixTypes";
-import type { Capability, Challenge, PairReply, PairRequest, SignInReply, SignInRequest } from "../devices/protocol";
+import type { Capability, Challenge, ChallengeRequest, PairReply, PairRequest, SignInReply, SignInRequest } from "../devices/protocol";
 import type { ChangeHistory, HistoryQuery } from "../history/types";
 import type { Route as ConversationRoute, Words } from "../learning/types";
 import type { TopicPage, TopicQuery } from "../requests/topics";
@@ -63,7 +63,7 @@ const { get, query, post, bytes, events } = routesFor("device");
 /** The way in, which no session token opens: pairing, and signing in for a token. */
 export const deviceDoor = {
   pair: post<PairReply, PairRequest>()("/pair"),
-  challenge: post<Challenge, { device: string }>()("/session/challenge"),
+  challenge: post<Challenge, ChallengeRequest>()("/session/challenge"),
   signIn: post<SignInReply, SignInRequest>()("/session"),
 };
 

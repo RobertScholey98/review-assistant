@@ -8,7 +8,7 @@ import { readApi } from "../src/server/appData";
 import { startServer, type RunningServer, type ServerOptions } from "../src/server/index";
 import { OPERATION_HEADER } from "../src/core/sync/operations";
 import type { Result } from "../src/core/types";
-import { testPhone, type TestPhone } from "./deviceClient";
+import { phoneRandom, testPhone, type TestPhone } from "./deviceClient";
 import { FakeRuntime } from "./fakeRuntime";
 import { fakeTailscale, TAILNET_NAME, type Serve } from "./fakeTailscale";
 import { git, makeReviewedRepo, tempDir, until } from "./helpers";
@@ -170,7 +170,7 @@ export async function showCode(ctx: DeviceCtx, capabilities?: readonly Capabilit
 }
 
 export async function signIn(ctx: DeviceCtx, phone: TestPhone, host: string, device: string, login: string | null = LOGIN): Promise<Answered<SignInReply>> {
-  const challenge = await send<{ nonce: string }>(ctx, "/v1/device/session/challenge", { body: { device }, login });
+  const challenge = await send<{ nonce: string }>(ctx, "/v1/device/session/challenge", { body: { device, random: phoneRandom() }, login });
   if (!challenge.result.ok) throw new Error(`no challenge: ${challenge.result.error.message}`);
   return send<SignInReply>(ctx, "/v1/device/session", { body: phone.signIn(host, device, challenge.result.data.nonce), login });
 }

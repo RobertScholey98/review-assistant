@@ -8,7 +8,7 @@ import { Devices, type DeviceChange } from "../src/core/devices/devices";
 import { loadHostKey } from "../src/core/devices/hostKey";
 import { CHALLENGE_MS, PAIRING_MS, SIGNATURE_WINDOW_MS, TOKEN_MS, parsePairLink, type PairLink, type PairReply } from "../src/core/devices/protocol";
 import { DEVICE_SCHEMA } from "../src/core/devices/schema";
-import { testPhone, type TestPhone } from "./deviceClient";
+import { phoneRandom, testPhone, type TestPhone } from "./deviceClient";
 
 const URL_ = "https://host.example.ts.net:7443";
 const LOGIN = "owner@example.com";
@@ -47,7 +47,7 @@ function pair(s: Setup, phone: TestPhone = testPhone(), login = LOGIN): { phone:
 }
 
 function token(s: Setup, phone: TestPhone, device: string, login: string | undefined = LOGIN): string {
-  const challenge = s.devices.challenge({ device });
+  const challenge = s.devices.challenge({ device, random: phoneRandom() });
   if (!challenge.ok) throw new Error(challenge.error.message);
   const signedIn = s.devices.signIn(phone.signIn(s.devices.hostId, device, challenge.data.nonce), login);
   if (!signedIn.ok) throw new Error(signedIn.error.message);
@@ -99,7 +99,7 @@ describe("pairing", () => {
     expect(s.book.all()).toEqual([]);
 
     // Until then it can sign in only to be told to wait.
-    const challenge = s.devices.challenge({ device: answer.device });
+    const challenge = s.devices.challenge({ device: answer.device, random: phoneRandom() });
     expect(challenge.ok).toBe(true);
     const waiting = s.devices.signIn(phone.signIn(s.devices.hostId, answer.device, (challenge as { data: { nonce: string } }).data.nonce), LOGIN);
     expect(waiting).toMatchObject({ ok: true, data: { state: "waiting" } });
@@ -160,7 +160,7 @@ describe("pairing", () => {
     s.pass(PAIRING_MS);
     expect(s.devices.answer(true, reply.data.code)).toMatchObject({ ok: false, error: { code: "invalid_action" } });
     expect(s.book.all()).toEqual([]);
-    expect(s.devices.challenge({ device: reply.data.device })).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+    expect(s.devices.challenge({ device: reply.data.device, random: phoneRandom() })).toMatchObject({ ok: false, error: { code: "unauthorized" } });
   });
 
   it("refuses a wrong secret with the same words as any other bad code, and withdraws the code after five of them", () => {
@@ -227,7 +227,7 @@ describe("pairing", () => {
     expect(s.devices.answer(false, reply.data.code)).toEqual({ ok: true, data: null });
     expect(s.book.all()).toEqual([]);
     expect(s.devices.pairing()).toBeNull();
-    expect(s.devices.challenge({ device: reply.data.device }).ok).toBe(false);
+    expect(s.devices.challenge({ device: reply.data.device, random: phoneRandom() }).ok).toBe(false);
   });
 
   it("never pairs a key a second time, revoked or not", () => {
@@ -270,7 +270,7 @@ describe("signing in", () => {
     const s = setup();
     const { phone, device } = pair(s);
     const other = pair(s, testPhone("Other"));
-    const nonceFor = (id: string) => (s.devices.challenge({ device: id }) as { data: { nonce: string } }).data.nonce;
+    const nonceFor = (id: string) => (s.devices.challenge({ device: id, random: phoneRandom() }) as { data: { nonce: string } }).data.nonce;
 
     const once = nonceFor(device);
     expect(s.devices.signIn(phone.signIn(s.devices.hostId, device, once), LOGIN).ok).toBe(true);
@@ -296,17 +296,32 @@ describe("signing in", () => {
   it("refuses a right signature that arrives under another login", () => {
     const s = setup();
     const { phone, device } = pair(s);
-    const challenge = s.devices.challenge({ device }) as { data: { nonce: string } };
+    const challenge = s.devices.challenge({ device, random: phoneRandom() }) as { data: { nonce: string } };
     expect(s.devices.signIn(phone.signIn(s.devices.hostId, device, challenge.data.nonce), "other@example.com")).toMatchObject({ ok: false, error: { code: "unauthorized" } });
   });
 
-  it("gives no challenge to a device it does not know, and refuses a request with anything but the ID", () => {
+  it("signs its answer to a challenge with the key from the pairing link, over what the phone made up for it", () => {
+    const s = setup();
+    const { device, phone, link } = pair(s);
+    const ours = phoneRandom();
+    const challenge = s.devices.challenge({ device, random: ours });
+    if (!challenge.ok) throw new Error(challenge.error.message);
+    expect(phone.knows(link, device, ours, challenge.data)).toBe(true);
+    // An answer that was recorded before is none to a new sign-in, and neither is another host's.
+    expect(phone.knows(link, device, phoneRandom(), challenge.data)).toBe(false);
+    expect(phone.knows(link, device, ours, { ...challenge.data, nonce: phoneRandom() })).toBe(false);
+    expect(phone.knows({ ...link, hostKey: testPhone().key }, device, ours, challenge.data)).toBe(false);
+  });
+
+  it("gives no challenge to a device it does not know, and refuses a request with anything but the ID and a random value", () => {
     const s = setup();
     const { device } = pair(s);
-    expect(s.devices.challenge({ device: `d_${"q".repeat(22)}` })).toMatchObject({ ok: false, error: { code: "unauthorized" } });
-    expect(s.devices.challenge({ device, extra: 1 })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(s.devices.challenge({ device: `d_${"q".repeat(22)}`, random: phoneRandom() })).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+    expect(s.devices.challenge({ device })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(s.devices.challenge({ device, random: "short" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(s.devices.challenge({ device, random: phoneRandom(), extra: 1 })).toMatchObject({ ok: false, error: { code: "usage" } });
     expect(s.devices.challenge(null)).toMatchObject({ ok: false, error: { code: "usage" } });
-    expect(s.devices.challenge({ device: "desktop" })).toMatchObject({ ok: false, error: { code: "usage" } });
+    expect(s.devices.challenge({ device: "desktop", random: phoneRandom() })).toMatchObject({ ok: false, error: { code: "usage" } });
   });
 
   it("keeps eight tokens for a device, and the oldest goes when a ninth is given", () => {
@@ -390,14 +405,14 @@ describe("revoking", () => {
     const bearer = token(s, phone, device);
     const keptBearer = token(s, kept.phone, kept.device);
     s.devices.setPushToken(s.book.find(device)!, "apns-token");
-    const challenge = s.devices.challenge({ device }) as { data: { nonce: string } };
+    const challenge = s.devices.challenge({ device, random: phoneRandom() }) as { data: { nonce: string } };
     s.changes.length = 0;
 
     expect(s.devices.revoke(device)).toMatchObject({ ok: true, data: { id: device, revokedAt: new Date(s.at()).toISOString() } });
     expect(s.changes).toContainEqual({ kind: "revoked", device });
     expect(s.devices.authenticate(bearer, LOGIN)).toMatchObject({ ok: false, error: { code: "unauthorized" } });
     expect(s.devices.signIn(phone.signIn(s.devices.hostId, device, challenge.data.nonce), LOGIN).ok).toBe(false);
-    expect(s.devices.challenge({ device }).ok).toBe(false);
+    expect(s.devices.challenge({ device, random: phoneRandom() }).ok).toBe(false);
     expect(s.book.find(device)).toMatchObject({ pushToken: null, name: "Test phone" });
     // The other phone is untouched.
     expect(s.devices.authenticate(keptBearer, LOGIN).ok).toBe(true);

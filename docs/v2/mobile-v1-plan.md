@@ -94,6 +94,7 @@ Excluded: every agent route and every other UI route. That includes `saveSource`
 - A phone can be paired with fewer capabilities. All three is the default.
 - A phone has to arrive under a Tailscale login, so a tagged machine can't be paired.
 - The host does not stop when idle while the listener is open, because a phone could not start it again.
+- The host signs its answer to each sign-in. The threats listed under [Security](#security) leave out a program that takes the listener's port while the host is not running, which Serve would pass the phone on to.
 - The phone's steps, which are scanning, the key in the Keychain and Face ID, move to milestone 5.
 
 **Before a second client exists.** An independent review of milestone 3 found five things that are harmless, or no worse than before, while the desktop is the only client. All five are settled, before any device route uses them. [sync.md](sync.md) describes each:

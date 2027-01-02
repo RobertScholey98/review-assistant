@@ -113,8 +113,11 @@ The key is not in `review.db`, so the copies a migration saves never hold it.
 
 A phone holds no long-lived token. It proves itself with its key:
 
-1. `POST /v1/device/session/challenge` with its device ID answers a nonce: 32 random bytes, good once, for one minute, for that device alone.
-2. `POST /v1/device/session` with the nonce and the phone's signature over it answers a session token, good for 15 minutes, and what the device may do.
+1. `POST /v1/device/session/challenge` with its device ID and 32 random bytes of its own answers a nonce: 32 random bytes, good once, for one minute, for that device alone. The host signs the answer with its own key, over the host ID, the device ID, the phone's bytes and the nonce.
+2. **The phone checks that signature** against the host key from the pairing link, and goes no further when it is not right.
+3. `POST /v1/device/session` with the nonce and the phone's signature over it answers a session token, good for 15 minutes, and what the device may do.
+
+The host's signature is there because Tailscale Serve passes port 7443 on to port 47443 whoever holds that port. While the host is not running, after a restart of the computer for one, any program on it can take the port. Such a program can't make the signature. Answers after the sign-in are not signed, so a phone signs in again when its event stream drops, before it believes anything more.
 
 The host keeps the SHA-256 of a token, never the token. A device holds eight live tokens at most. Tokens and nonces are in memory only, so a host that restarts forgets them and the phone signs in again.
 

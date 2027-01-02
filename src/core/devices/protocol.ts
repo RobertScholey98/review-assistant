@@ -156,7 +156,17 @@ export function pairCode(digest: Uint8Array): string {
 export const signInText = (p: { readonly host: string; readonly device: string; readonly nonce: string }): string =>
   text("sign-in", [p.host, p.device, p.nonce]);
 
-export type Challenge = { readonly nonce: string; readonly expiresAt: string };
+/**
+ * What the host signs in its answer to a challenge. `random` is 32 bytes the phone made for this one sign-in, so an
+ * answer the host gave before is none to this one. It shows the phone that it has reached the host it was paired with,
+ * and not a program that took the host's port while the host was not running.
+ */
+export const challengeText = (p: { readonly host: string; readonly device: string; readonly random: string; readonly nonce: string }): string =>
+  text("challenge", [p.host, p.device, p.random, p.nonce]);
+
+export type ChallengeRequest = { readonly device: string; readonly random: string };
+/** `signature` is the host's over `challengeText`. A phone checks it against the key from the pairing link before it signs in. */
+export type Challenge = { readonly nonce: string; readonly expiresAt: string; readonly signature: string };
 export type SignInRequest = { readonly device: string; readonly nonce: string; readonly signature: string };
 /** `waiting` while the computer's user has not answered the pairing yet. No token is given until they allow it. */
 export type SignInReply =

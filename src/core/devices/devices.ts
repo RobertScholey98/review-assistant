@@ -1,11 +1,11 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { ClientId, Origin } from "../sync/client";
-import { fail, ok, type Failure, type Result } from "../types";
+import { fail, ok, reason, type Failure, type Result } from "../types";
 import type { DeviceAccess, DeviceBook, DeviceRow } from "./book";
 import { digestBytes, digestHex, signedBy, type HostKey } from "./hostKey";
 import {
   CAPABILITIES, CHALLENGE_MS, DEVICE_PROTOCOL, PAIRING_MS, PLATFORMS, SIGNATURE_WINDOW_MS, TOKEN_MS,
-  isDeviceId, isKey, isSecret, isSignature, pairCode, pairCodeText, pairLink, pairText, pairedText, parseDeviceName,
+  challengeText, isDeviceId, isKey, isSecret, isSignature, pairCode, pairCodeText, pairLink, pairText, pairedText, parseDeviceName,
   parseHostUrl, parseSignatureHeader, requestText, signInText,
   type Capability, type Challenge, type DevicePlatform, type PairReply, type SignInReply,
 } from "./protocol";
@@ -287,11 +287,15 @@ export class Devices {
     return row === null || row.revokedAt !== null ? null : { key: row.publicKey, login: row.login, row };
   }
 
-  /** Gives a device a nonce to sign. It is good once, for a minute, and for that device alone. */
+  /**
+   * Gives a device a nonce to sign. It is good once, for a minute, and for that device alone. The answer is signed with
+   * the host's key over the phone's own random value, so the phone knows who it is about to sign in to.
+   */
   challenge(raw: unknown): Result<Challenge> {
     this.#prune();
-    const device = typeof raw === "object" && raw !== null ? (raw as { device?: unknown }).device : undefined;
-    if (!isDeviceId(device) || Object.keys(raw as object).length !== 1) return fail("usage", "A challenge is asked for with the device's ID alone.");
+    const body = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const { device, random: theirs } = body;
+    if (!isDeviceId(device) || !isSecret(theirs) || Object.keys(body).length !== 2) return fail("usage", "A challenge is asked for with device and random.");
     if (this.#keyOf(device) === null) return notPaired();
     const held = [...this.#challenges].filter(([, challenge]) => challenge.device === device);
     for (const [nonce] of held.slice(0, Math.max(0, held.length - CHALLENGES_EACH + 1))) this.#challenges.delete(nonce);
@@ -302,7 +306,8 @@ export class Devices {
     const nonce = random();
     const expires = this.#now() + CHALLENGE_MS;
     this.#challenges.set(nonce, { device, expires });
-    return ok({ nonce, expiresAt: iso(expires) });
+    const host = this.#key();
+    return ok({ nonce, expiresAt: iso(expires), signature: host.sign(challengeText({ host: host.id, device, random: theirs, nonce })) });
   }
 
   /**

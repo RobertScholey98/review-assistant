@@ -66,7 +66,7 @@ describe("the device listener", () => {
       for (const [path, sent] of [
         [`/v1/device/reviews/${id}`, { token: phone.token }],
         ["/v1/device/about", { token: phone.token }],
-        ["/v1/device/session/challenge", { body: { device: phone.device } }],
+        ["/v1/device/session/challenge", { body: { device: phone.device, random: phoneRandom() } }],
         ["/v1/device/pair", { body: {} }],
         ["/v1/device/events", { token: phone.token }],
       ] as const) {
@@ -418,7 +418,7 @@ describe("a device's event stream", () => {
     expect((await deviceStream(ctx, phone.token)).status).toBe(401);
     // Its key signs it in no more, though the signature is as good as it ever was.
     expect(refused(await signIn(ctx, phone.phone, phone.host, phone.device).catch((e: Error) => ({ status: 401, result: { ok: false, error: { code: "unauthorized", message: e.message } } })))).toMatchObject({ status: 401 });
-    expect(refused(await send(ctx, "/v1/device/session/challenge", { body: { device: phone.device } }))).toMatchObject({ status: 401 });
+    expect(refused(await send(ctx, "/v1/device/session/challenge", { body: { device: phone.device, random: phoneRandom() } }))).toMatchObject({ status: 401 });
     expect(rows(ctx, "SELECT revoked_at IS NOT NULL AS revoked, push_token FROM device WHERE id = ?".replace("?", `'${phone.device}'`))).toEqual([{ revoked: 1, push_token: null }]);
 
     // The other phone hears what happens next, and the revoked one's stream stays closed.
@@ -473,7 +473,7 @@ describe("the allowance", () => {
   it("holds back a caller that has not proved itself, by where it came from, and says when to come back", async () => {
     const ctx = await deviceSetup({ limits: { door: { burst: 3, perMinute: 1 }, device: { burst: 1000, perMinute: 1000 } } });
     const phone = await pairPhone(ctx);
-    const from = (address: string) => send(ctx, "/v1/device/session/challenge", { body: { device: `d_${"q".repeat(22)}` }, headers: { "x-forwarded-for": address } });
+    const from = (address: string) => send(ctx, "/v1/device/session/challenge", { body: { device: `d_${"q".repeat(22)}`, random: phoneRandom() }, headers: { "x-forwarded-for": address } });
     const statuses = [];
     for (let i = 0; i < 5; i += 1) statuses.push((await from("100.64.0.9")).status);
     expect(statuses).toEqual([401, 401, 401, 503, 503]);
