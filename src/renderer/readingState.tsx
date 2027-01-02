@@ -16,6 +16,8 @@ type Reading = {
   noteSources: Map<ItemId, readonly PrivateNote[]>;
   decisions: Map<string, FileMark>;
   save: (mark: WorkspaceMark) => Promise<boolean>;
+  /** Whether what is stored of an item's note or park is what this page sent in a save of its own that had no answer. */
+  ownSave: (kind: "note" | "park", item: ItemId) => boolean;
 };
 
 export const ReadingContext = createContext<Reading | null>(null);
@@ -32,7 +34,7 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
   // One for each review that is opened: the workspace is mounted anew for another review.
   const [store] = useState(() => new ReviewMarks(api, id, (notice) => tell.current(notice), refreshView));
   const { ready, marks } = useSyncExternalStore(store.subscribe, store.state, store.state);
-  const { save } = store;
+  const { save, ownSave } = store;
   useEffect(() => store.open(), [store]);
   const read = useRef(turn);
   useEffect(() => {
@@ -45,7 +47,7 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
   }, [store, view]);
   useEffect(() => store.visit(item), [store, item]);
   return useMemo(() => {
-    const result: Reading = { ready, read: new Set(), parked: new Set(), reminders: new Map(), notes: new Map(), noteSources: new Map(), decisions: new Map(), save };
+    const result: Reading = { ready, read: new Set(), parked: new Set(), reminders: new Map(), notes: new Map(), noteSources: new Map(), decisions: new Map(), save, ownSave };
     for (const mark of marks.values()) {
       if (mark.kind === "file") result.decisions.set(mark.path, mark);
       else if (mark.kind === "note") {
@@ -58,5 +60,5 @@ export function useReviewReading(api: Api, id: ReviewId, item: ItemId | undefine
       } else if (mark.value) result.read.add(mark.item);
     }
     return result;
-  }, [ready, marks, save]);
+  }, [ready, marks, save, ownSave]);
 }

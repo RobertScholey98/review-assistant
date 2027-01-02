@@ -28,7 +28,7 @@ const same = (a: LinkedReminder | undefined, b: LinkedReminder | undefined) =>
 export function ReminderBar({ review, item, onConversation }: {
   review: ReviewView; item: ItemView; onConversation?: (chain: ChainN) => void;
 }) {
-  const { parked, reminders, save } = useReading();
+  const { parked, reminders, save, ownSave } = useReading();
   const held = parked.has(item.id);
   const current = reminders.get(item.id);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -49,7 +49,10 @@ export function ReminderBar({ review, item, onConversation }: {
     setFailed(null);
     // A save whose answer never came can have been stored all the same. It is sent again, so that it has an answer.
     const stored = held && same(reminder, current);
-    if (!stored && (seen.held !== held || !same(seen.reminder, current))) {
+    // Or what is stored is an earlier save of this page's own, with other words. Nobody else changed it then, and the
+    // user saw those words as they wrote them, so the save names them as what was read.
+    const saw = !stored && ownSave("park", item.id) ? { held, reminder: current } : seen;
+    if (!stored && (saw.held !== held || !same(saw.reminder, current))) {
       setSeen({ held, reminder: current });
       return setElsewhere(!held ? "This item was unparked elsewhere. " + (reminder ? "Save again to park it with this reminder." : "Press again to park it with no reminder.")
         : "This reminder changed elsewhere. Press again to " + (reminder ? "replace it." : "remove it."));
@@ -57,7 +60,7 @@ export function ReminderBar({ review, item, onConversation }: {
     setElsewhere("");
     setSaving(true);
     try {
-      if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }), previous: seen.held && (seen.reminder ?? null) })) {
+      if (await save({ kind: "park", item: item.id, value: true, ...(reminder && { reminder }), previous: saw.held && (saw.reminder ?? null) })) {
         setDraft(null);
       } else setFailed(reminder ? "save" : "remove");
     } finally { setSaving(false); }

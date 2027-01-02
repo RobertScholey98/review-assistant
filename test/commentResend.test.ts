@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ItemId, ReviewId, ReviewView } from "../src/core/types";
 import { itemView, rows, seeded, setup, view, type Ctx } from "./httpHarness";
-import { alertIn, drawnBy, elementOf, load, pageOver, press, type, type Tree } from "./pageHarness";
+import { alertIn, drawnBy, elementOf, load, pageGone, pageOver, press, type, type Tree } from "./pageHarness";
 
 /**
  * A comment sent again from a box that is not the standard comment box, after the host made the first one and its
@@ -31,10 +31,7 @@ async function hostOf(ctx: Ctx, id: ReviewId) {
   return { page, host: { review, api: page.api, tell: async () => null, refresh: () => {}, showNotice: () => {} } };
 }
 
-afterEach(async () => {
-  (await load("drawn")).undrawn();
-  vi.restoreAllMocks();
-});
+afterEach(pageGone);
 
 describe("a comment sent again from a note's preview after its answer was lost", () => {
   /** The note's dialog with words in it and their preview open, as the user has it before they choose how to send. */

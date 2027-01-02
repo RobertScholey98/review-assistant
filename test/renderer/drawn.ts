@@ -18,8 +18,12 @@ export function propsOf(node: ReactNode, is: (props: Props) => boolean): Props |
  * first time, and `leave` is what React does as the part unmounts. `find` returns what the test wants of the drawing,
  * such as what the user then presses, or nothing while it isn't there yet. `send` is what it found first, and `again`
  * draws the part as it is now and finds anew.
+ *
+ * With `follow`, an effect that names what it depends on runs again in the drawing where one of those has changed, after
+ * what it gave back the time before. That is for a part whose effect is what the test is about, such as a read that a
+ * changed key has to start again.
  */
-export async function drawn<T, F>(load: () => Promise<T>, find: (part: T, showNotice: (notice: Notice) => void) => F | undefined) {
+export async function drawn<T, F>(load: () => Promise<T>, find: (part: T, showNotice: (notice: Notice) => void) => F | undefined, { follow = false } = {}) {
   vi.resetModules();
   vi.stubGlobal("window", Object.assign(new EventTarget(), { document: new EventTarget() }));
   const leaves: (() => void)[] = [];
@@ -32,9 +36,21 @@ export async function drawn<T, F>(load: () => Promise<T>, find: (part: T, showNo
     return [cells[n] as V, n];
   };
   vi.doMock("react", async (load) => {
-    const run = (effect: () => void | (() => void)) => {
-      const stop = first && effect();
-      if (stop) leaves.push(stop);
+    const run = (effect: () => void | (() => void), needs?: readonly unknown[]) => {
+      if (!follow || needs === undefined) {
+        const stop = first && effect();
+        if (stop) leaves.push(stop);
+        return;
+      }
+      const [kept] = cell(() => {
+        const kept: { needs?: readonly unknown[]; stop?: () => void } = {};
+        leaves.push(() => kept.stop?.());
+        return kept;
+      });
+      if (kept.needs?.length === needs.length && kept.needs.every((need, i) => Object.is(need, needs[i]))) return;
+      kept.stop?.();
+      kept.needs = needs;
+      kept.stop = effect() || undefined;
     };
     return {
       ...(await load<typeof import("react")>()), useEffect: run, useLayoutEffect: run,

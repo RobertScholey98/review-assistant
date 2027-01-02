@@ -104,7 +104,13 @@ A decision about a file comes from two places: the answer to the desktop's own w
 
 A form that is open while its subject changes elsewhere keeps its words. A save of a note or a reminder names what the user saw (`previous`, and `previousNotes` for a note), and so does a click on Park or Unpark. The host compares that with what is stored, in the same transaction as the write, and refuses the save if they differ. So a change that the page has not read yet is not written over either. A client that leaves `previous` out is not checked.
 
-A save can be stored although its answer is lost. When what is stored is already what the save asks for, the host answers that it is saved, changes nothing and tells nobody. So any of these saves can be sent again. A removal of a reminder that had no answer is offered again until a park or a reminder of that item is saved, also after the user has left the item or the review, since a close asks about it until then.
+A save can be stored although its answer is lost. When what is stored is already what the save asks for, the host answers that it is saved, changes nothing and tells nobody. So any of these saves can be sent again.
+
+A save with other words can follow one whose answer was lost. Its form still names what it opened with, and the first save has replaced that, so the host refuses the second. Nobody else changed anything. The page therefore keeps what it asked to have stored in each save of a note or a park that had no answer (`unanswered` in `src/renderer/workspace/marks.ts`), until a save of that mark is answered as made. When the host refuses a later save, the page sends it again and names its own earlier save as `previous`: the newest first, and no more than four. The host takes it only when that is what is stored, so a change from another window is still refused, and only then is the user told of one. The refused save wrote nothing, so no write is made twice. A form that is open while the marks are read again finds its own words stored. It names them as what was read, and does not say that they changed elsewhere.
+
+The host's refusal does not say what is stored, and its code, `invalid_action`, is also the one for a note it cannot take as written. The page does not need either: naming its own save is the test. A save refused for another reason is sent again as well, and refused the same.
+
+A removal of a reminder that had no answer is offered again until a park or a reminder of that item is saved, also after the user has left the item or the review, since a close asks about it until then.
 
 `src/renderer/navigation/backgroundReads.ts` reads the reviews that are not open, for the notifications. A review that is open is read by its own page, but the user can leave before that read is made or answered. So a change to it is remembered while it is open, and read once it has been left.
 
@@ -244,13 +250,13 @@ What the ID still does on the desktop:
 - **It makes one request apply once.** A request under way when the host dies is believed to be sent again by Chromium, with the same headers.
 - **It lets `applied` stand for one request.**
 
-What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID in the header for each click and with no header at all. The two end the same. Both run on today's host, so the test does not show what the desktop did before there were IDs. It has no case for a reminder, a park or a part. An independent comparison with the build before this work found the same outcomes in every row but one: a note saved again was refused then and is answered as saved now. One note is stored either way.
+What holds a click made again is what its body says the user read, as it was before there were IDs. `test/repeatedClick.test.ts` loses the answer to each of these after the host made the write, clicks again, and holds the outcome, with a new ID in the header for each click and with no header at all. The two end the same. Both run on today's host, so the test does not show what the desktop did before there were IDs. It has no case for a reminder, a park or a part. `test/ownSave.test.ts` holds a note, a reminder and a park saved again with other words. An independent comparison with the build before this work found the same outcomes in every row but one: a note saved again was refused then and is answered as saved now. One note is stored either way.
 
 | The click made again | What the host does |
 | --- | --- |
 | An approval | Refuses it as `stale`, `decided_elsewhere`: its `expected` is from before the first click's approval. One approval is stored. |
 | A file mark | Refuses it as `stale`, `decided_elsewhere`, by its `previous`. The one decision stands. |
-| A note, a reminder, a park | Answers it as saved, since it already stands as asked. |
+| A note, a reminder, a park | Answers it as saved, since it already stands as asked. With other words it is refused as the form sent it, and taken once the page names its own first save as what was read. |
 | A comment, a part | Answers from the receipt, by the `operation` in the body, which the page keeps with the draft. Every box that sends a comment does: the standard comment box, the preview of a note (`feedback/Promotion.tsx`), a suggestion in an item's story (`document/Story.tsx`) and a question about a reply (`document/ReplyQuestion.tsx`). The ID stands for the words and for how they are sent. Other words, or the same words sent as a question where they were a request, get a new one, and so does a send after a refusal of the words as they stand. |
 | A batch | Refuses it: its requests are no longer pending. The Pending panel makes the body's `operation` anew for each click, as the direct-review box does for a `treatment`. |
 | Sync, Tighten | Refuses it while the round the first click sent is at work. Starts another round once that one is over. |
@@ -260,7 +266,7 @@ What holds a click made again is what its body says the user read, as it was bef
 
 A write whose body says nothing of what the user read runs again when it is clicked again: Sync, Tighten, Rerun tests and a rename. The page learns what became of a write whose answer was lost from the event stream, which has it read the review again. A click made before that read runs a second time when the first is already over.
 
-A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself.
+A request whose body already names an `operation` gets no header. Reads, and what the app sends by itself, get none. The page still never sends a write again by itself when it may have been made. The one request it repeats is a note or a park that the host refused, which wrote nothing, with its own unanswered save named as what was read.
 
 The checks before a close (`src/renderer/closing.ts`) do not look at IDs. A write that was never answered goes on counting until the same request succeeds. An `applied` answer counts as the write made.
 

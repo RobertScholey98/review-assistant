@@ -188,16 +188,23 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   useUnsaved(dirty || unsent(preview));
   const save = async () => {
     if (!canSave) return;
-    const mark = { ...noteMark(item, previous, notes, index, { ...note, text: value }), previousNotes: stored };
+    let mark = { ...noteMark(item, previous, notes, index, { ...note, text: value }), previousNotes: stored };
+    const held = { words: reading.notes.get(item) ?? "", sources: reading.noteSources?.get(item) ?? [] };
     // The same words can come to be split between other notes, or to be about another place.
-    const holds = (words: string, sources: readonly Note[]) => (reading.notes.get(item) ?? "") === words && sameNotes(reading.noteSources?.get(item) ?? [], sources);
+    const holds = (words: string, sources: readonly Note[]) => held.words === words && sameNotes(held.sources, sources);
     // A save whose answer never came can have been stored all the same. It is sent again, so that it has an answer.
-    if (!holds(previous, stored) && !holds(mark.value, mark.notes ?? [])) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
+    if (!holds(previous, stored) && !holds(mark.value, mark.notes ?? [])) {
+      // Or what is stored is an earlier save of this dialog's own, with other words. Nobody else changed the notes
+      // then, and the user saw those words as they wrote them, so the save names them as what was read.
+      if (!reading.ownSave("note", item)) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
+      mark = { ...mark, previous: held.words, previousNotes: held.sources };
+    }
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
     try {
       if (await reading.save(mark)) close();
-      else fail("Couldn’t save. Your edits are still here. Check for changes in another window.");
+      // The notice says why. It can be that nothing answered, so this names no other window.
+      else fail("Couldn’t save. Your edits are still here.");
     } finally {
       setBusy(false);
     }

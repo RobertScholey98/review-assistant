@@ -41,16 +41,45 @@ type Modules = {
   readonly api: { createApi(token: () => string): PageApi };
   readonly marks: { readonly ReviewMarks: new (api: Pick<PageApi, "workspace" | "mark">, id: ReviewId, notify: (notice: Notice) => void) => PageMarks };
   readonly drawn: {
-    drawn<T, F>(load: () => Promise<T>, find: (part: T, showNotice: (notice: Notice) => void) => F | undefined): Promise<Drawing<F>>;
+    drawn<T, F>(load: () => Promise<T>, find: (part: T, showNotice: (notice: Notice) => void) => F | undefined, how?: { follow?: boolean }): Promise<Drawing<F>>;
     undrawn(): void;
   };
   readonly promotion: { NoteDialog(props: Props): Tree };
   readonly story: { StoryBlocks(props: Props): Tree };
   readonly reminder: { ReminderBar(props: Props): Tree };
-  readonly reading: { readonly ReadingContext: unknown };
+  readonly reading: {
+    /** The open review's marks as the page's parts read them. `turn` changes when they are to be read again. */
+    useReviewReading(api: PageApi, id: ReviewId, item: ItemId | undefined, notify: (notice: Notice) => void, view?: ReviewView | null, turn?: string): Reading;
+  };
+};
+export type Reading = {
+  readonly ready: boolean;
+  readonly parked: ReadonlySet<ItemId>;
+  readonly reminders: ReadonlyMap<ItemId, { readonly text: string }>;
+  readonly notes: ReadonlyMap<ItemId, string>;
 };
 
 export const load = async <K extends keyof Modules>(name: K) => (await import(PAGE[name])) as Modules[K];
+
+/**
+ * Gives the parts drawn after it the reading that a test puts in `now`, where the page gives them the open review's.
+ * A part drawn by itself stands under nothing that could provide one.
+ */
+export function readingGiven(): { now: Reading | null } {
+  const given: { now: Reading | null } = { now: null };
+  vi.doMock(PAGE.reading, async (original: () => Promise<Record<string, unknown>>) => {
+    const { createContext } = await import("react");
+    const current = new Proxy({}, { get: (_held, name) => (given.now as Record<string | symbol, unknown> | null)?.[name] });
+    return { ...(await original()), ReadingContext: createContext(current), useReading: () => given.now };
+  });
+  return given;
+}
+
+/** Undoes `pageOver`, `readingGiven` and any drawing, after each test. */
+export async function pageGone(): Promise<void> {
+  vi.doUnmock(PAGE.reading);
+  (await load("drawn")).undrawn();
+}
 
 type Element = { readonly type: unknown; readonly props: Props };
 
@@ -91,7 +120,9 @@ export async function pageOver(ctx: Ctx) {
   const bodies: Record<string, unknown>[] = [];
   let losing = false;
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
-    const sent = send(path.startsWith("/") ? ctx.url + path : path, init);
+    // The page asks by path. Anything else is the test's own request, which stands for another window.
+    if (!path.startsWith("/")) return send(path, init);
+    const sent = send(ctx.url + path, init);
     if (init.method === "GET") return sent;
     const answer = sent.then((res) => res.clone().json() as Promise<Result<unknown>>);
     // A test that fails before it reads an answer closes the host under it.
@@ -103,10 +134,14 @@ export async function pageOver(ctx: Ctx) {
     await answer;
     throw new TypeError("The connection dropped.");
   });
-  const { createApi } = await load("api");
-  const api = createApi(() => ctx.server.uiToken);
+  /**
+   * The page's requests, as the page's modules make them now. Drawing a part loads the modules anew, and a part tells a
+   * request that had no answer by what its own modules give back for one, so a part that is drawn asks through this.
+   */
+  const apiNow = async () => (await load("api")).createApi(() => ctx.server.uiToken);
+  const api = await apiNow();
   return {
-    api, answers, bodies,
+    api, apiNow, answers, bodies,
     lose: () => void (losing = true),
     /** The host's answer to the write the page sent last. */
     last: () => answers.at(-1)!,
