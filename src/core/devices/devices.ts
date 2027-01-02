@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import type { ClientId } from "../sync/client";
+import type { ClientId, Origin } from "../sync/client";
 import { fail, ok, type Failure, type Result } from "../types";
 import type { DeviceAccess, DeviceBook, DeviceRow } from "./book";
 import { digestBytes, digestHex, signedBy, type HostKey } from "./hostKey";
@@ -55,6 +55,8 @@ export type DeviceChange = { readonly kind: "revoked"; readonly device: ClientId
 
 export type DevicesOptions = {
   readonly book: DeviceBook;
+  /** Runs a change in the transaction that records it as made, which is `Store.effect`. */
+  readonly effect: (origin: Origin | undefined, change: () => void) => void;
   /** The host's signing key. Read when first needed, so a host that no phone ever pairs with makes none. */
   readonly key: () => HostKey;
   /** What to call this computer on a phone. */
@@ -85,6 +87,7 @@ const viewOf = (row: DeviceRow): DeviceView => ({
  */
 export class Devices {
   readonly #book: DeviceBook;
+  readonly #effect: DevicesOptions["effect"];
   readonly #key: () => HostKey;
   readonly #hostName: string;
   readonly #now: () => number;
@@ -98,6 +101,7 @@ export class Devices {
 
   constructor(options: DevicesOptions) {
     this.#book = options.book;
+    this.#effect = options.effect;
     this.#key = options.key;
     this.#hostName = options.hostName;
     this.#now = options.now ?? (() => Date.now());
@@ -367,9 +371,9 @@ export class Devices {
     return signedBy(device.publicKey, text, parsed.signature) ? ok(null) : fail("unauthorized", "The request's signature does not match it.");
   }
 
-  /** Stores where Apple or Google reach a device, or forgets it. */
-  setPushToken(device: DeviceRow, token: string | null): void {
-    this.#book.setPushToken(device.id, token);
+  /** Stores where Apple or Google reach a device, or forgets it. The last registration the host takes stands. */
+  setPushToken(device: DeviceRow, token: string | null, origin?: Origin): void {
+    this.#effect(origin, () => this.#book.setPushToken(device.id, token));
   }
 
   /**

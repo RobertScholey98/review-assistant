@@ -158,8 +158,11 @@ A device route answers what the UI route of the same name answers, with these di
 - **Every write carries an operation ID,** and the host refuses one without.
 - **A decision, a note, a reminder and a test run say what their user saw** (`expected`, `previous`, and `previousNotes` for a note), and the host refuses one that does not. [sync.md](sync.md#what-a-device-has-to-send) has the list.
 - **A reading position carries the number of the move** (`order`), and the host refuses one that does not.
+- **`diff` with `context=file`** answers the file's text in `whole` when the file was only renamed or only its mode changed. Its diff has no line to show then. The window is answered the same.
 
-Each write with an operation ID is recorded in `client_operation` with the device as its client, the operation and the outcome. A decision's row in `review_decision` names the device too.
+Each write is recorded in `client_operation` with the device as its client, the operation and the outcome, and one that is sent again is answered from there. A reading position is the exception: it has to carry an operation ID like any write, and its own number is what keeps an old one from replacing a newer. A decision's row in `review_decision` names the device too.
+
+`pushToken` stands for no UI route. The last registration the host takes stands, and one that is sent again with its own operation ID changes nothing. A phone sends its token at each sign-in, so one that was lost or came late is put right then.
 
 ### What a device can't call
 

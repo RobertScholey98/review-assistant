@@ -521,10 +521,13 @@ export class ReviewReadings {
             this.#ctx.git.fileObject(repo, live.git.tipSha, change.path),
           ])
           : null;
+        const after = objects?.[1];
+        const whole = full && text === null && !change.binary && after && /^100/.test(after.mode) ? await this.#ctx.git.text(repo, after.oid) : null;
         return ok({
           path: change.path, text, from: review.base, to: review.tip, revision: live.git.tipSha, fingerprint: proof.version,
           comparison: live.git,
           ...(objects && { objects: { before: objects[0], after: objects[1] } }),
+          ...(whole !== null && { whole }),
           metadata: metadataFor(change),
           annotations: this.#coverage.annotations(proof, live, items, new Map(listings.map((l) => [l.id, l.approval])), new Map(listings.map(l => [l.id, l.decisionToken]))),
           ...(changed ? { changedSinceApproval: true } : {}),

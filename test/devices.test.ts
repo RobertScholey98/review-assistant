@@ -26,7 +26,7 @@ function setup() {
   const book = new DeviceBook(db);
   let now = Date.parse("2027-01-01T12:00:00.000Z");
   const keyPath = join(dir, "device-host.key");
-  const devices = new Devices({ book, key: () => loadHostKey(keyPath), hostName: "Test computer", now: () => now });
+  const devices = new Devices({ book, effect: (_origin, change) => change(), key: () => loadHostKey(keyPath), hostName: "Test computer", now: () => now });
   const changes: DeviceChange[] = [];
   devices.subscribe((change) => changes.push(change));
   return { devices, book, changes, keyPath, at: () => now, pass: (ms: number) => void (now += ms) };

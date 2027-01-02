@@ -15,7 +15,7 @@ import {
   pushTokenBody, readBytes, reassessBody, usage, type Bytes,
 } from "./http";
 import { eventStreams, type StreamKind } from "./eventStream";
-import { runWrite, type WriteName } from "./operations";
+import { runWrite, type DeviceWriteName } from "./operations";
 import { whenGone } from "./whenGone";
 
 /** A mark's file selection is the largest thing a phone sends: up to 50,000 numbers. Nothing a phone sends is an image or a file. */
@@ -63,8 +63,8 @@ type Input = {
 };
 type Answer = Result<unknown> | Bytes;
 type Handler = (input: Input) => Promise<Answer> | Answer;
-/** One route of a signed-in device. `write` names the UI route whose kind of write this is, for a body that writes. */
-type Served = { readonly handle: Handler; readonly write?: (body: unknown) => WriteName | null };
+/** One route of a signed-in device. `write` names the kind of write this is, for a body that writes: that of a UI route, or the phone's own. */
+type Served = { readonly handle: Handler; readonly write?: (body: unknown) => DeviceWriteName | null };
 
 const isBytes = (answer: Answer): answer is Bytes => "bytes" in answer;
 const kindOf = (body: unknown): unknown => (typeof body === "object" && body !== null ? (body as { kind?: unknown }).kind : undefined);
@@ -125,10 +125,11 @@ export function createDeviceHandler(options: DeviceListenerOptions) {
       },
     },
     pushToken: {
-      handle: ({ device: row, body }) => {
+      write: () => "pushToken",
+      handle: ({ device: row, body, origin }) => {
         const parsed = parseBody(pushTokenBody, body);
         if (!parsed.ok) return parsed;
-        devices.setPushToken(row, parsed.data.token);
+        devices.setPushToken(row, parsed.data.token, origin);
         return ok(null);
       },
     },

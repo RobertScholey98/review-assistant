@@ -152,6 +152,7 @@ export class Reviews {
     let hostKey: HostKey | null = null;
     this.devices = new Devices({
       book: store.devices,
+      effect: (origin, change) => store.effect(origin, change),
       key: () => (hostKey ??= options.deviceKey === undefined ? ephemeralHostKey() : loadHostKey(options.deviceKey)),
       hostName: options.hostName ?? "this computer",
       now: () => this.#ctx.now().getTime(),

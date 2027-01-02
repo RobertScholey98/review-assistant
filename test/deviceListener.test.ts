@@ -4,7 +4,7 @@ import { OPERATION_HEADER } from "../src/core/sync/operations";
 import { capabilityFor, device, DEVICE_ACTIONS, DEVICE_VERIFY, type DeviceAbout, type DeviceListing } from "../src/core/http/device";
 import { SIGNATURE_WINDOW_MS, type PairReply } from "../src/core/devices/protocol";
 import type { ReadingPosition } from "../src/core/sync/place";
-import type { ItemView, ReviewView, WorkspaceMark } from "../src/core/types";
+import type { FileDiff, ItemView, ReviewView, WorkspaceMark } from "../src/core/types";
 import { isOperation } from "../src/server/operations";
 import { testPhone } from "./deviceClient";
 import { command, DEVICE_HOST, deviceSetup, deviceStream, LOGIN, operationId, pairPhone, send, showCode, signIn, type DeviceCtx, type PairedPhone } from "./deviceHarness";
@@ -276,15 +276,35 @@ describe("what a device may do", () => {
     expect(refused(stale)).toMatchObject({ status: 409, code: "stale" });
   });
 
+  it("keeps the newest place to send a phone's notifications, though an older registration arrives again", async () => {
+    const { ctx, phone } = await paired();
+    const register = (token: string, operation: string | undefined) => phone.post("/v1/device/push-token", { token }, { operation });
+    const stored = () => rows(ctx, "SELECT push_token FROM device").map((row) => row.push_token);
+    expect(refused(await register("first-registration", undefined))).toMatchObject({ status: 400, code: "usage" });
+    for (const name of ["first", "second", "first"]) expect((await register(`${name}-registration`, `register-${name}`)).result).toEqual({ ok: true, data: null });
+    expect(stored()).toEqual(["second-registration"]);
+    // The record of it holds no token.
+    expect(JSON.stringify(rows(ctx, "SELECT * FROM client_operation"))).not.toContain("-registration");
+  });
+
+  it("answers the whole of a file that was only renamed, which has no line of a diff to show", async () => {
+    const { phone, id } = await paired();
+    const read = (query: string) => phone.get<FileDiff>(`/v1/device/reviews/${id}/diff?path=src%2Fnew-name.ts${query}`);
+    const whole = await read("&context=file");
+    expect(whole.result).toMatchObject({ ok: true, data: { text: null, metadata: ["Renamed from src/old-name.ts"], whole: expect.stringContaining("export function helper() {") } });
+    const folded = await read("");
+    expect(folded.result.ok && "whole" in folded.result.data).toBe(false);
+  });
+
   it("names the phone in 'Continue from', by the name it gave itself", async () => {
     const ctx = await deviceSetup();
     const id = await seeded(ctx);
     await ctx.server.service.idle();
-    const phone = await pairPhone(ctx, undefined, "Rob’s iPhone");
+    const phone = await pairPhone(ctx, undefined, "Sam’s iPhone");
     const mine = await phone.post<ReadingPosition[]>(`/v1/device/reviews/${id}/positions`, { kind: "item", item: "rename-helper", order: 7 });
-    expect(mine.result).toMatchObject({ ok: true, data: [{ client: phone.device, name: "Rob’s iPhone", mine: true, order: 7 }] });
+    expect(mine.result).toMatchObject({ ok: true, data: [{ client: phone.device, name: "Sam’s iPhone", mine: true, order: 7 }] });
     const desktop = await good(ui<ReadingPosition[]>(ctx, "GET", `/v1/ui/reviews/${id}/positions`));
-    expect(desktop).toMatchObject([{ client: phone.device, name: "Rob’s iPhone", mine: false, place: { kind: "item", item: "rename-helper" } }]);
+    expect(desktop).toMatchObject([{ client: phone.device, name: "Sam’s iPhone", mine: false, place: { kind: "item", item: "rename-helper" } }]);
     // A body that names a client is refused, as on the window's listener.
     expect(refused(await phone.post(`/v1/device/reviews/${id}/positions`, { kind: "item", item: "rename-helper", order: 8, client: "desktop" }))).toMatchObject({ status: 400 });
     // A phone says which of its moves this is. One without a number can't be told from a late one, and is refused.

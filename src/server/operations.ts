@@ -238,6 +238,21 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
   installUpdate: none,
 };
 
+/**
+ * The writes of a phone that stand for no UI route. Registering where to send its notifications is stored with the row,
+ * so an older registration that is sent again over a bad connection does not replace a newer one.
+ */
+const DEVICE_WRITES = {
+  pushToken: () => ({ kind: "atomic", label: null, keep: () => undefined, rebuild: () => ok(null) }),
+} satisfies Record<string, Classify<null>>;
+export type DeviceWriteName = WriteName | keyof typeof DEVICE_WRITES;
+
+/** How a write of this name is run once, or undefined when no table has it. */
+function classifierOf(name: string): Classify<unknown> | undefined {
+  const table: object = Object.hasOwn(DEVICE_WRITES, name) ? DEVICE_WRITES : WRITES;
+  return Object.hasOwn(table, name) ? (table as Record<string, Classify<unknown>>)[name] : undefined;
+}
+
 /** The names of the routes the table covers. */
 export const WRITE_ROUTES: readonly string[] = Object.keys(WRITES);
 
@@ -247,9 +262,8 @@ export const WRITE_ROUTES: readonly string[] = Object.keys(WRITES);
  * copy sent again must change nothing. Classifying reads the body alone, so no service is needed to ask.
  */
 export function isOperation(name: string, body: unknown): boolean {
-  if (!Object.hasOwn(WRITES, name)) return false;
-  const classify = WRITES[name as WriteName] as unknown as Classify<unknown>;
-  return classify({ service: undefined as never, client: DESKTOP, params: {}, body }) !== null;
+  const classify = classifierOf(name);
+  return classify !== undefined && classify({ service: undefined as never, client: DESKTOP, params: {}, body }) !== null;
 }
 
 const isResult = (answer: unknown): answer is Result<unknown> => typeof answer === "object" && answer !== null && "ok" in answer;
@@ -259,7 +273,7 @@ type WriteInput = { readonly params: Readonly<Record<string, string>>; readonly 
 
 export type WriteRequest<I extends WriteInput, A> = {
   readonly service: Reviews;
-  /** The route's name in `ui`. A device route gives the name of the UI route it stands for. */
+  /** The route's name in `ui`. A device route gives the name of the UI route it stands for, or its own when it stands for none. */
   readonly name: string;
   /** Who is calling, worked out from how the caller proved itself. */
   readonly client: ClientId;
@@ -280,13 +294,13 @@ export type WriteRequest<I extends WriteInput, A> = {
  */
 export async function runWrite<I extends WriteInput, A>(request: WriteRequest<I, A>): Promise<A | Result<unknown>> {
   const { service, name, client, input, handle } = request;
-  if (!Object.hasOwn(WRITES, name)) throw new Error(`The route ${name} is not in the table of writes.`);
+  const classify = classifierOf(name);
+  if (classify === undefined) throw new Error(`The route ${name} is not in a table of writes.`);
   const id = readOperation(request.header, request.required);
   if (!id.ok) return id;
   const operation = id.data;
   const origin: Origin = { client, operation };
   if (operation === null) return handle({ ...input, origin });
-  const classify = WRITES[name as WriteName] as unknown as Classify<unknown>;
   const plan = classify({ service, client, params: input.params, body: input.body });
   if (plan === null) return handle({ ...input, origin });
   let body = input.body;

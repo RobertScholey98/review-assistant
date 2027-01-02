@@ -674,6 +674,11 @@ export type FileDiff = {
   /** Committed tree entries for a non-text comparison. A missing side is an addition or deletion. */
   readonly objects?: { readonly before: FileObject | null; readonly after: FileObject | null };
   readonly metadata?: readonly string[];
+  /**
+   * The file's text at the tip, when the whole file was asked for and its change has no line to show: it was only
+   * renamed, or only its mode changed. Absent for a file that is no text, and for one larger than 1 MB.
+   */
+  readonly whole?: string;
   /** An unchanged source from this revision. There is no approval or editing authority. `fingerprint` names its content, and no decision is made with it. */
   readonly plain?: { text: string; revision: string; fingerprint: string };
   readonly annotations?: readonly ChangeAnnotation[];
