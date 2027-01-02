@@ -111,8 +111,16 @@ async function blocked(ctx: Inspection, selected: HistoryCommit, parents: string
   return null;
 }
 
-/** All refs are taken from the real review, its immutable history or the verified commit graph. */
-export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Promise<ChangeHistory> {
+/** Why what was asked for is not in this file's history, in words for the user. Any other failure is git's. */
+export class HistoryRefusal extends Error {}
+
+/**
+ * All refs are taken from the real review, its immutable history or the verified commit graph.
+ *
+ * A commit can change more than the review shows: a file it adds and a later commit takes out again is in no comparison.
+ * With `within: "review"` only files of the comparison are named and read, and the one the history is about.
+ */
+export async function inspectHistory(ctx: Inspection, query: HistoryQuery, within: "commit" | "review" = "commit"): Promise<ChangeHistory> {
   const { db, review, live, repo, git } = ctx;
   if (live.git.kind !== "ok") throw new Error(live.git.reason);
   const { mergeBase: base, tipSha: head } = live.git;
@@ -130,30 +138,33 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
     points.push({ sha, at: record.at, kind: item ? "item" : record.kind === "file" && record.value !== "all" ? "block" : "file", ...(item ? { item } : {}) });
   }
   const names = new Set([path, change?.path, change?.from]);
+  const shown = new Set(live.files.flatMap((f) => [f.path, f.from]));
+  const shows = (name: string | null) => within === "commit" || (name !== null && (names.has(name) || shown.has(name)));
   const graph = await commitsBetween(repo, base, head);
   const commits = describe(ctx, graph.filter((c) => c.files.some((f) => names.has(f.path))));
   // Reverting a recorded edit may return a file exactly to the comparison base.
   // Its original request and the revert must still be inspectable, even without a prior approval.
   if (!change && records.length === 0 && !commits.some(c => c.origin !== "other"))
-    throw new Error("This file has no change, decision or recorded edit in the review.");
+    throw new HistoryRefusal("This file has no change, decision or recorded edit in the review.");
   const selected = query.commit ? commits.find((c) => c.sha === query.commit) : undefined;
-  if ((query.commit && !selected) || (reverse && !selected)) throw new Error("Choose a commit in this file’s history.");
+  if ((query.commit && !selected) || (reverse && !selected)) throw new HistoryRefusal("Choose a commit in this file’s history.");
   let from = query.since ?? points.find((p) => p.sha !== head)?.sha ?? base;
   let to = head;
   let parents: string[] = [];
   if (selected) {
     parents = (await checkoutGit(repo, ["rev-list", "--parents", "-n", "1", selected.sha])).split(" ").slice(1);
-    if (!parents[0]) throw new Error("This commit has no parent to compare against.");
+    if (!parents[0]) throw new HistoryRefusal("This commit has no parent to compare against.");
     [from, to] = reverse ? [selected.sha, parents[0]] : [parents[0], selected.sha];
   } else if (from !== base && !seen.has(from)) {
-    throw new Error("Choose a recorded approval or the comparison base.");
+    throw new HistoryRefusal("Choose a recorded approval or the comparison base.");
   }
   const changes = await git.changes(repo, from, to);
-  const files = selected ? changes : changes.filter((f) => names.has(f.path) || (f.from && names.has(f.from)));
+  const changed = selected ? changes : changes.filter((f) => names.has(f.path) || (f.from && names.has(f.from)));
+  const files = changed.filter((f) => shows(f.path) || shows(f.from));
   const file = query.file === undefined
     ? files.find((f) => names.has(f.path) || (f.from && names.has(f.from))) ?? files[0]
     : files.find((f) => samePath(f, query.file!));
-  if (query.file && !file) throw new Error("The selected file isn’t part of this change.");
+  if (query.file && !file) throw new HistoryRefusal("The selected file isn’t part of this change.");
   const text = file && !file.binary ? await git.diff(repo, from, to, file.path, file.from, query.full) : null;
   const objects = file && (text === null || file.oldMode === "160000" || file.newMode === "160000")
     ? await Promise.all([git.fileObject(repo, from, file.from ?? file.path), git.fileObject(repo, to, file.path)])
@@ -172,19 +183,19 @@ export async function inspectHistory(ctx: Inspection, query: HistoryQuery): Prom
     const later = (await commitsBetween(repo, selected.sha, head)).reverse();
     const original = new Set(selected.paths);
     subsequent = later.map(commit => ({
-      sha: commit.sha, subject: commit.subject, overlap: commit.files.flatMap(f => original.has(f.path) ? [f.path] : []),
+      sha: commit.sha, subject: commit.subject, overlap: commit.files.flatMap(f => original.has(f.path) && shows(f.path) ? [f.path] : []),
     }));
     if (reverse) {
-      const answer = await eligible(ctx, selected, parents, files, later);
+      const answer = await eligible(ctx, selected, parents, changed, later);
       revert = "reason" in answer ? answer : {
-        token: digest(["revert", review.id, review.tip, live.git, selected.sha, parents[0], path, files]),
+        token: digest(["revert", review.id, review.tip, live.git, selected.sha, parents[0], path, changed]),
         ...(answer.later.length ? { later: answer.later } : {}),
       };
     } else if (selected.origin === "other") {
       revert = { reason: "Only changes recorded by revdoc can be reverted here." };
     }
   }
-  return { path, head, base, points, commits, from, to, selected: selected?.sha, ...(subsequent && { subsequent }), reverse, files, diff, revert };
+  return { path, head, base, points, commits: commits.map((c) => ({ ...c, paths: c.paths.filter(shows) })), from, to, selected: selected?.sha, ...(subsequent && { subsequent }), reverse, files, diff, revert };
 }
 
 /** Caller holds the checkout lease. Every file of the commit returns to its parent's version in a new, auditable commit. */

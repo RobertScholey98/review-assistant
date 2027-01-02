@@ -686,8 +686,8 @@ export class Reviews {
     return this.#completion.finish(id, token);
   }
 
-  history(id: ReviewId, query: HistoryQuery): Promise<Result<ChangeHistory>> {
-    return this.#history.history(id, query);
+  history(id: ReviewId, query: HistoryQuery, within?: "review"): Promise<Result<ChangeHistory>> {
+    return this.#history.history(id, query, within);
   }
 
   revert(id: ReviewId, input: { path: string; commit: string; token: string }): Promise<Result<{ sha: string }>> {

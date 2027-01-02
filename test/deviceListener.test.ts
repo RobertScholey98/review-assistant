@@ -328,6 +328,33 @@ describe("what a device may do", () => {
     expect(folded.result.ok && "whole" in folded.result.data).toBe(false);
   });
 
+  it("answers the history of the review's own files only, as `diff` does", async () => {
+    const ctx = await deviceSetup();
+    const { repo } = ctx;
+    // One commit changes a file of the review and adds another, which a later commit takes out again.
+    repo.write("src/app.ts", "export const a = 1;\nexport const b = 21;\nexport const c = 3;\nexport const d = 4;\n");
+    repo.write("private/notes.txt", "not part of this review\n");
+    repo.commit("both");
+    const commit = repo.sha("feature");
+    git(repo.root, "rm", "-q", "private/notes.txt");
+    repo.commit("take the notes out");
+    const id = await seeded(ctx);
+    await ctx.server.service.idle();
+    const phone = await pairPhone(ctx, ["read"]);
+
+    expect((await phone.get(`/v1/device/reviews/${id}/diff?path=private%2Fnotes.txt&context=file`)).status).toBe(404);
+    const history = (query: object) => phone.post<ChangeHistory>(`/v1/device/reviews/${id}/history`, query);
+    const whole = await history({ path: "src/app.ts", commit });
+    expect(whole.result).toMatchObject({ ok: true, data: { files: [{ path: "src/app.ts" }], diff: { path: "src/app.ts", text: expect.stringContaining("b = 21") } } });
+    const removed = await history({ path: "src/app.ts", commit, file: "private/notes.txt", full: true });
+    expect(refused(removed)).toMatchObject({ code: "invalid_action", message: "The selected file isn’t part of this change." });
+    expect(refused(await history({ path: "private/notes.txt" }))).toMatchObject({ code: "invalid_action" });
+    for (const answer of [whole, removed, await history({ path: "src/app.ts" })]) expect(answer.text).not.toMatch(/notes\.txt|not part of this review/);
+    // The window reads the whole commit, as it did.
+    const window = await good(ui<ChangeHistory>(ctx, "POST", `/v1/ui/reviews/${id}/history`, { path: "src/app.ts", commit, file: "private/notes.txt" }));
+    expect(window.diff?.text).toContain("not part of this review");
+  });
+
   it("names the phone in 'Continue from', by the name it gave itself", async () => {
     const ctx = await deviceSetup();
     const id = await seeded(ctx);

@@ -170,7 +170,7 @@ export function createDeviceHandler(options: DeviceListenerOptions) {
     history: {
       handle: withReview(async (id, { body }) => {
         const parsed = parseBody(historyBody, body);
-        return parsed.ok ? service.history(id, parsed.data) : parsed;
+        return parsed.ok ? service.history(id, parsed.data, "review") : parsed;
       }),
     },
     workspace: { handle: withReview((id) => service.workspace(id)) },

@@ -1,4 +1,4 @@
-import { inspectHistory, reverseChange } from "../history/inspection";
+import { HistoryRefusal, inspectHistory, reverseChange } from "../history/inspection";
 import type { ChangeHistory, HistoryQuery } from "../history/types";
 import { commitSource, openSource, type Source } from "../decisions/editor";
 import { SETTLED_REFUSAL } from "../conversation";
@@ -19,16 +19,17 @@ export class ReviewHistory {
     this.#view = view;
   }
 
-  async history(id: ReviewId, query: HistoryQuery): Promise<Result<ChangeHistory>> {
+  /** `within` holds a caller that reads the review alone to its files, as `inspectHistory` says. */
+  async history(id: ReviewId, query: HistoryQuery, within?: "review"): Promise<Result<ChangeHistory>> {
     const found = this.#ctx.found(id);
     if (!found) return this.#ctx.missing(id);
     const { review, project } = found;
     if (review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
     const live = await this.#reads.liveOf(review, project, true);
     try {
-      return ok(await inspectHistory({ db: this.#ctx.store, git: this.#ctx.git, repo: project.repoPath, review, live }, query));
+      return ok(await inspectHistory({ db: this.#ctx.store, git: this.#ctx.git, repo: project.repoPath, review, live }, query, within));
     } catch (e) {
-      return fail("invalid_action", reason(e));
+      return fail(e instanceof HistoryRefusal ? "invalid_action" : "git_unavailable", reason(e));
     }
   }
 
