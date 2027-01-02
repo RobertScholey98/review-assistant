@@ -39,6 +39,7 @@ export type DeviceSetup = {
   /** What `tailscale status` answers, when it is not a connected machine with certificates. */
   readonly status?: unknown;
   readonly limits?: DeviceAccessOptions["limits"];
+  readonly patience?: DeviceAccessOptions["patience"];
   readonly home?: string;
   readonly port?: number;
   /** Runs the host as the shared host that stops when idle. */
@@ -63,7 +64,7 @@ export async function deviceSetup(options: DeviceSetup = {}): Promise<DeviceCtx>
 export async function serveDevices(home: string, bridge: FakeRuntime, logged: string[], tailscale: ReturnType<typeof fakeTailscale>, options: DeviceSetup = {}): Promise<RunningServer> {
   const server = await startServer({
     home, bridge, trackerMs: 0, log: (line) => logged.push(line), openEditor: async () => ({ ok: true, data: null }),
-    devicePort: options.port ?? 0, tailscale: tailscale.run, deviceLimits: options.limits, ...(options.host && { host: options.host }),
+    devicePort: options.port ?? 0, tailscale: tailscale.run, deviceLimits: options.limits, devicePatience: options.patience, ...(options.host && { host: options.host }),
   });
   open.push(server);
   return server;

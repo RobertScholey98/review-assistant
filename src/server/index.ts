@@ -53,6 +53,8 @@ export type ServerOptions = {
   readonly tailscale?: RunTailscale;
   /** How many requests the listener for phones takes, for tests that reach the limit. */
   readonly deviceLimits?: DeviceAccessOptions["limits"];
+  /** How long a caller of the device listener may take to send its request. Tests pass less. */
+  readonly devicePatience?: DeviceAccessOptions["patience"];
 };
 
 export type RunningServer = {
@@ -184,7 +186,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     let tracker: NodeJS.Timeout | null = null;
     const devices = createDeviceAccess({
       service, devices: service.devices, version, hostName, port: options.devicePort, tailscale: options.tailscale,
-      onUse: () => idle?.touch(), log, limits: options.deviceLimits,
+      onUse: () => idle?.touch(), log, limits: options.deviceLimits, patience: options.devicePatience,
     });
     opened.push(() => devices.close());
     const stored = service.prefs();

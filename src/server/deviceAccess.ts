@@ -20,9 +20,13 @@ export function devicePort(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isInteger(value) && value <= 65535 ? value : DEVICE_PORT;
 }
 
-/** Nothing a phone sends takes long to arrive. A caller that is slow to send its headers or its body is dropped. */
-const HEADERS_MS = 10_000;
-const REQUEST_MS = 30_000;
+/**
+ * Nothing a phone sends takes long to arrive. A caller that is slow to send its headers or its body is dropped. Node
+ * looks for one only every 30 seconds unless it is told to look more often.
+ */
+export const DEVICE_PATIENCE = { headersMs: 10_000, requestMs: 30_000, lookEveryMs: 1000 };
+
+const TURNED_OFF = "Phone access was turned off meanwhile.";
 
 export type DeviceAccessOptions = {
   readonly service: Reviews;
@@ -35,6 +39,7 @@ export type DeviceAccessOptions = {
   readonly onUse?: () => void;
   readonly log?: (line: string) => void;
   readonly limits?: DeviceListenerOptions["limits"];
+  readonly patience?: typeof DEVICE_PATIENCE;
 };
 
 /**
@@ -54,6 +59,13 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
   stopped.catch(() => {});
   const asked = options.tailscale ?? runTailscale();
   const run: RunTailscale = (args) => Promise.race([asked(args), stopped]);
+  /** How often phone access was turned off. What was asked for before that is not carried on with after it. */
+  let offs = 0;
+  /** Runs `tailscale` for one piece of work, which starts no other command once phone access was turned off after `since`. */
+  const runSince = (since: number): RunTailscale => async (args) => {
+    if (offs !== since) throw new Error(TURNED_OFF);
+    return run(args);
+  };
   let port = options.port ?? devicePort();
   let server: Server | null = null;
   let handler: ReturnType<typeof createDeviceHandler> | null = null;
@@ -67,8 +79,11 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
   };
   /** One change to the listener at a time, in the order they were asked for. */
   let turn: Promise<unknown> = Promise.resolve();
+  /** How many pieces of work are under way or wait for their turn. */
+  let waiting = 0;
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = turn.then(work, work);
+    waiting += 1;
+    const next = turn.then(work, work).finally(() => (waiting -= 1));
     turn = next.catch(() => {});
     return next;
   };
@@ -78,14 +93,19 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
     return { enabled: access.enabled, host: access.host, listening: server !== null, problem, devices: devices.list(), pairing: devices.pairing() };
   };
 
+  /** The `Host` a phone's request has to carry, or null while phone access is off, when no request is taken. */
+  const reachedBy = (): string | null => {
+    const { enabled, host } = devices.access();
+    return enabled ? host : null;
+  };
+
   async function openListener(): Promise<void> {
     const made = createDeviceHandler({
-      service: options.service, devices, host: () => devices.access().host, hostName: options.hostName, version: options.version,
+      service: options.service, devices, host: reachedBy, hostName: options.hostName, version: options.version,
       onUse: options.onUse, log, limits: options.limits,
     });
-    const listening = createServer({ maxHeaderSize: 16 * 1024 }, made.listener);
-    listening.headersTimeout = HEADERS_MS;
-    listening.requestTimeout = REQUEST_MS;
+    const { headersMs, requestMs, lookEveryMs } = options.patience ?? DEVICE_PATIENCE;
+    const listening = createServer({ maxHeaderSize: 16 * 1024, headersTimeout: headersMs, requestTimeout: requestMs, connectionsCheckingInterval: lookEveryMs }, made.listener);
     listening.maxHeadersCount = 64;
     // Plain HTTP only, as on the other listener.
     listening.on("upgrade", (_req, socket) => socket.destroy());
@@ -104,16 +124,20 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
     handler = made;
   }
 
-  async function closeListener(): Promise<void> {
+  /** Ends with the closing that is under way, whoever began it. */
+  let closing: Promise<void> = Promise.resolve();
+  /** From the call on nothing is listening. What it answers is when the port is free again. */
+  function closeListener(): Promise<void> {
     const listening = server;
-    if (listening === null) return;
+    if (listening === null) return closing;
     server = null;
     handler?.close();
     handler = null;
-    await new Promise<void>((done) => {
+    closing = new Promise<void>((done) => {
       listening.close(() => done());
       listening.closeAllConnections();
     });
+    return closing;
   }
 
   /** Opens or closes the listener so that it is open exactly while it is wanted, and then says that things may have changed. */
@@ -154,8 +178,10 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
     }
   }
 
-  async function enable(): Promise<Result<null>> {
+  async function enable(since: number): Promise<Result<null>> {
+    const run = runSince(since);
     const name = await tailnetName(run);
+    if (offs !== since) return fail("invalid_action", TURNED_OFF);
     if (!name.ok) return name;
     // The listener must hold the port before Serve is pointed at it, so that the port Serve names is the one that is ours.
     const before = devices.access();
@@ -165,11 +191,17 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
       try {
         await openListener();
       } catch (e) {
-        devices.setAccess(before);
+        if (offs === since) devices.setAccess(before);
         return fail("unavailable", `Port ${port} on this computer could not be opened for phones: ${reason(e)}`);
       }
     }
-    const served = await serveOn(run, name.data, port);
+    const served = offs === since ? await serveOn(run, name.data, port) : fail("invalid_action", TURNED_OFF);
+    if (offs !== since) {
+      // It was turned off while this was under way. Everything here is undone but the name, by which the turning off,
+      // whose turn is next, finds what Serve was already told.
+      await closeListener();
+      return fail("invalid_action", TURNED_OFF);
+    }
     if (!served.ok) {
       devices.setAccess(before);
       if (probe) await closeListener();
@@ -180,15 +212,25 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
     return ok(null);
   }
 
-  async function disable(): Promise<Result<null>> {
-    const access = devices.access();
-    devices.setAccess({ enabled: false, host: access.host });
-    // Every session ends with it, and a pairing in progress too.
+  /**
+   * Turns phone access off at once, whatever else is under way: what Tailscale is being asked can take a minute, and a
+   * phone must not go on for as long. Every session ends with it, and a pairing in progress too.
+   */
+  function turnOff(): void {
+    offs += 1;
+    devices.setAccess({ enabled: false, host: devices.access().host });
     devices.forget();
-    await closeListener();
+    void closeListener();
     log(`phone access turned off`);
-    if (access.host === null) return ok(null);
-    const off = await serveOff(run, access.host.replace(/:\d+$/, ""), port);
+    tell();
+  }
+
+  /** Takes the port off Serve once phone access is off. */
+  async function withdraw(): Promise<Result<null>> {
+    await closeListener();
+    const { host } = devices.access();
+    if (host === null) return ok(null);
+    const off = await serveOff(run, host.replace(/:\d+$/, ""), port);
     // Phone access is off either way: nothing listens. What Serve still holds is said, and is harmless.
     if (!off.ok) problem = off.error.message;
     else problem = null;
@@ -203,21 +245,41 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
   async function pair(capabilities: Extract<DeviceCommand, { kind: "pair" }>["capabilities"]): Promise<Result<unknown>> {
     const { enabled, host } = devices.access();
     if (!enabled || host === null) return fail("invalid_action", "Turn phone access on first.");
+    const since = offs;
     if (await opened()) await confirm();
     if (closed) return fail("unavailable", "revdoc is closing.");
+    if (offs !== since) return fail("invalid_action", TURNED_OFF);
     if (problem !== null) return fail("unavailable", problem);
     return devices.offer(`https://${host}`, capabilities);
   }
 
-  async function handle(command: DeviceCommand): Promise<Result<DevicesView>> {
+  /** Revokes a phone at once, as `turnOff` does. The listener can wait for its turn to close: nobody is let in by it. */
+  async function revoke(device: string): Promise<Result<DevicesView>> {
+    const idle = waiting === 0;
+    const done = devices.revoke(device);
+    if (!done.ok) return done;
+    log(`device revoked: ${device}`);
+    const settled = inTurn(settle);
+    // Behind work that waits for Tailscale the answer would come as much as a minute after the phone was revoked.
+    if (idle) await settled;
+    else {
+      settled.catch(() => {});
+      tell();
+    }
+    return ok(view());
+  }
+
+  /** What takes its turn. `since` is how often phone access had been turned off when this was asked for. */
+  async function handle(command: Exclude<DeviceCommand, { kind: "revoke" }>, since: number): Promise<Result<DevicesView>> {
     if (closed) return fail("unavailable", "revdoc is closing.");
     let done: Result<unknown>;
     switch (command.kind) {
       case "enable":
-        done = await enable();
+        done = offs === since ? await enable(since) : fail("invalid_action", TURNED_OFF);
         break;
       case "disable":
-        done = await disable();
+        // It is off already, since the moment it was asked for.
+        done = await withdraw();
         break;
       case "pair":
         done = await pair(command.capabilities);
@@ -233,10 +295,6 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
         devices.cancel();
         done = ok(null);
         break;
-      case "revoke":
-        done = devices.revoke(command.device);
-        if (done.ok) log(`device revoked: ${command.device}`);
-        break;
     }
     await settle();
     return done.ok ? ok(view()) : done;
@@ -250,13 +308,15 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
   async function confirm(): Promise<void> {
     const access = devices.access();
     if (closed || !access.enabled || access.host === null || server === null) return;
+    const since = offs;
+    const run = runSince(since);
     const name = await tailnetName(run);
-    if (closed || devices.access().host !== access.host) return;
+    if (closed || offs !== since) return;
     const stored = access.host.replace(/:\d+$/, "");
     const found: Result<null> = !name.ok ? name
       : name.data !== stored ? fail("unavailable", `This computer's name in the tailnet is now ${name.data}. Phones were paired with ${stored} and can't reach it. Turn phone access off and on, then pair them again.`)
       : await serveOn(run, name.data, port);
-    if (closed) return;
+    if (closed || offs !== since) return;
     const was = problem;
     problem = found.ok ? null : found.error.message;
     if (problem !== null && problem !== was) log(`device listener: ${problem}`);
@@ -274,7 +334,13 @@ export function createDeviceAccess(options: DeviceAccessOptions) {
       return () => listeners.delete(listener);
     },
     /** Does what the computer's user asked, and answers how phone access stands after it. */
-    handle: (command: DeviceCommand): Promise<Result<DevicesView>> => inTurn(() => handle(command)),
+    handle: async (command: DeviceCommand): Promise<Result<DevicesView>> => {
+      if (closed) return fail("unavailable", "revdoc is closing.");
+      if (command.kind === "revoke") return revoke(command.device);
+      if (command.kind === "disable") turnOff();
+      const since = offs;
+      return inTurn(() => handle(command, since));
+    },
     /** Opens the listener when the stored settings and the paired phones call for it. The host calls it once as it starts. */
     start: async (): Promise<void> => {
       await inTurn(settle);

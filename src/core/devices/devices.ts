@@ -187,6 +187,12 @@ export class Devices {
     const granted = CAPABILITIES.filter((capability) => capabilities.includes(capability));
     // A phone that can't read can do nothing with what else it was given.
     if (!granted.includes("read")) return fail("usage", "A phone is paired with `read` at least.");
+    // The link holds the host's key. A key file that can't be read stops the pairing here, before there is one.
+    try {
+      this.#key();
+    } catch (e) {
+      return fail("unavailable", reason(e));
+    }
     this.#offer = { secret: random(), expires: this.#now() + PAIRING_MS, capabilities: granted, url, misses: 0, candidate: null };
     this.#tell({ kind: "changed" });
     return ok(this.pairing()!);

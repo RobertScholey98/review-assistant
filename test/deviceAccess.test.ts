@@ -1,8 +1,10 @@
-import { createServer, type Server } from "node:net";
-import { existsSync } from "node:fs";
+import { connect, createServer, type Server } from "node:net";
+import { existsSync, writeFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { PAIRING_MS, TOKEN_MS } from "../src/core/devices/protocol";
 import { deviceKeyFile } from "../src/server/appData";
+import { DEVICE_PATIENCE } from "../src/server/deviceAccess";
 import { command, deviceSetup, deviceStream, LOGIN, pairPhone, restartedDevices, send, showCode, signIn, type DeviceCtx } from "./deviceHarness";
 import { TAILNET_NAME, type Serve } from "./fakeTailscale";
 import { disposeTemps, until } from "./helpers";
@@ -17,18 +19,16 @@ const HOST = `${TAILNET_NAME}:7443`;
 /** Another program's Serve on 443, as a machine that serves something else has. */
 const OTHER_ON_443: Serve = { TCP: { "443": { HTTPS: true } }, Web: { [`${TAILNET_NAME}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3773" } } } } };
 
-/** Whether anything accepts a connection on this loopback port. */
-const accepts = async (port: number): Promise<boolean> => {
-  const { connect } = await import("node:net");
-  return new Promise((done) => {
-    const socket = connect(port, "127.0.0.1");
+/** Whether anything accepts a connection on this port, of loopback unless another address is given. */
+const accepts = async (port: number, address = "127.0.0.1"): Promise<boolean> =>
+  new Promise((done) => {
+    const socket = connect(port, address);
     socket.once("connect", () => {
       socket.destroy();
       done(true);
     });
     socket.once("error", () => done(false));
   });
-};
 
 const refusal = async (ctx: DeviceCtx, asked: Parameters<typeof command>[1]): Promise<string> => {
   const done = await ctx.server.devices.handle(asked);
@@ -250,6 +250,104 @@ describe("phone access after the host starts again", () => {
     await new Promise((done) => setTimeout(done, 50));
     expect(ctx.tailscale.asked).toEqual([]);
     expect(ctx.server.devices.view()).toMatchObject({ enabled: true, listening: false });
+  });
+});
+
+/** The same home served by a new host, on a machine where Tailscale does not answer until `answer` is called. */
+async function restartedWithSlowTailscale(first: DeviceCtx): Promise<{ ctx: DeviceCtx; answer: () => void }> {
+  let answer = (): void => {};
+  const slow = new Promise<void>((done) => (answer = done));
+  const { run } = first.tailscale;
+  const ctx = await restartedDevices({ ...first, tailscale: { ...first.tailscale, run: async (args) => slow.then(() => run(args)) } });
+  return { ctx, answer };
+}
+
+describe("phone access while Tailscale is slow to answer", () => {
+  it("revokes a phone at once, and answers that it did", async () => {
+    const first = await deviceSetup();
+    const phone = await pairPhone(first);
+    await pairPhone(first, undefined, "Kept");
+    const { ctx, answer } = await restartedWithSlowTailscale(first);
+    const signedIn = await signIn(ctx, phone.phone, phone.host, phone.device);
+    const token = signedIn.result.ok && signedIn.result.data.state === "ready" ? signedIn.result.data.token : "";
+    const stream = await deviceStream(ctx, token);
+    expect((await send(ctx, "/v1/device/about", { token })).status).toBe(200);
+
+    const after = await command(ctx, { kind: "revoke", device: phone.device });
+    expect(after.devices.find((d) => d.id === phone.device)?.revokedAt).not.toBeNull();
+    expect((await send(ctx, "/v1/device/about", { token })).status).toBe(401);
+    await until(() => stream.ended(), "the revoked phone's stream to end");
+    answer();
+  });
+
+  it("turns off at once, and takes the port off Serve when its turn comes", async () => {
+    const first = await deviceSetup();
+    await pairPhone(first);
+    const port = first.server.devices.port;
+    const { ctx, answer } = await restartedWithSlowTailscale(first);
+    expect(await accepts(port)).toBe(true);
+    const off = command(ctx, { kind: "disable" });
+    expect(ctx.server.devices.view()).toMatchObject({ enabled: false, listening: false });
+    await until(async () => !(await accepts(port)), "the port to close");
+    answer();
+    expect(await off).toMatchObject({ enabled: false, listening: false, problem: null });
+    expect(ctx.tailscale.serve().Web?.[HOST]).toBeUndefined();
+  });
+
+  it("stays off when it was being turned on, and leaves nothing of that on Serve", async () => {
+    const first = await deviceSetup();
+    const { ctx, answer } = await restartedWithSlowTailscale(first);
+    const on = ctx.server.devices.handle({ kind: "enable" });
+    const off = command(ctx, { kind: "disable" });
+    const code = ctx.server.devices.handle({ kind: "pair" });
+    answer();
+    expect(await on).toMatchObject({ ok: false, error: { message: "Phone access was turned off meanwhile." } });
+    expect(await off).toMatchObject({ enabled: false, listening: false });
+    expect(await code).toMatchObject({ ok: false, error: { message: "Turn phone access on first." } });
+    expect(ctx.tailscale.serve().Web?.[HOST]).toBeUndefined();
+    expect(await command(ctx, { kind: "enable" })).toMatchObject({ enabled: true });
+  });
+});
+
+describe("the door a phone comes in by", () => {
+  it("opens on loopback alone", async () => {
+    const ctx = await deviceSetup();
+    await showCode(ctx);
+    const { port } = ctx.server.devices;
+    expect(await accepts(port)).toBe(true);
+    const outside = Object.values(networkInterfaces()).flatMap((all) => all ?? []).filter((at) => !at.internal && at.family === "IPv4").map((at) => at.address);
+    for (const address of outside) expect(await accepts(port, address), address).toBe(false);
+  });
+
+  it("drops a caller that is slow over its headers or its body", async () => {
+    // Node looks at its limits every half minute unless it is told otherwise, which made ten seconds thirty.
+    expect(DEVICE_PATIENCE).toEqual({ headersMs: 10_000, requestMs: 30_000, lookEveryMs: 1000 });
+    const ctx = await deviceSetup({ patience: { headersMs: 200, requestMs: 400, lookEveryMs: 50 } });
+    await showCode(ctx);
+    const { port } = ctx.server.devices;
+    const dropped = (start: string) => new Promise<boolean>((done) => {
+      const socket = connect(port, "127.0.0.1", () => socket.write(start));
+      const timer = setTimeout(() => {
+        done(false);
+        socket.destroy();
+      }, 15_000);
+      socket.on("error", () => {});
+      socket.resume();
+      socket.once("close", () => {
+        clearTimeout(timer);
+        done(true);
+      });
+    });
+    expect(await dropped(`GET /v1/device/about HTTP/1.1\r\nHost: ${HOST}\r\nX-Slow: `)).toBe(true);
+    expect(await dropped(`POST /v1/device/pair HTTP/1.1\r\nHost: ${HOST}\r\nContent-Length: 50\r\n\r\n{`)).toBe(true);
+  });
+
+  it("starts no pairing when the host's key can't be read, and says why", async () => {
+    const ctx = await deviceSetup();
+    await command(ctx, { kind: "enable" });
+    writeFileSync(deviceKeyFile(ctx.home), "not a key");
+    expect(await refusal(ctx, { kind: "pair" })).toContain("is not the device key revdoc wrote");
+    expect(ctx.server.devices.view()).toMatchObject({ pairing: null, listening: false });
   });
 });
 

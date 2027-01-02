@@ -90,7 +90,7 @@ Then:
 
 | Rule | Why |
 | --- | --- |
-| The secret is spent by the first request that carries it, whatever else that request gets wrong | A second holder of a photographed code is refused. If the stranger was first, the user sees a name and a code their own phone does not show |
+| The secret is spent by the first well-formed request that carries it, also when its signature is wrong or its key was paired before. One that is not well-formed is told so and nothing of the secret | A second holder of a photographed code is refused. If the stranger was first, the user sees a name and a code their own phone does not show |
 | The phone that waits can send the same request again and gets the same answer | Its first answer may have been lost on a poor network |
 | Every way a code can be no good gets the same refusal | A caller learns nothing by trying |
 | Five wrong secrets withdraw the code | It ends a flood early. Nobody guesses 256 bits |
@@ -185,7 +185,7 @@ Last seen is written at most once a minute for each device.
 
 ## Revoking
 
-In Settings or with `review device revoke <id>`. In the same tick the host:
+In Settings or with `review device revoke <id>`. In the same tick the host does this, also while it waits for Tailscale to answer something else:
 
 - marks the device revoked and forgets its push token,
 - drops its session tokens and nonces,
@@ -195,7 +195,7 @@ A request whose body was still arriving is refused when the rest of it comes. On
 
 When no paired phone is left and no pairing is in progress, the device listener closes.
 
-Turning phone access off ends every session and closes the listener, and the paired phones stay paired for when it is turned on again.
+Turning phone access off ends every session and closes the listener in the same way, at once. Taking the port off Serve comes after, and can wait for Tailscale. Turning phone access on, or a pairing, that was still under way then is given up. The paired phones stay paired for when it is turned on again.
 
 ## From the computer
 
