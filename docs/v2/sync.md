@@ -406,6 +406,20 @@ Git before 2.38 also prints the ref's name beside a pinned commit in `git log`.
 
 A mirror remote that is added after a review was pinned does push the pins that are there. So does a push setting that applies only while some branch is checked out. revdoc doesn't change the user's Git settings to prevent it.
 
+### Kinds of repository
+
+`test/pinKinds.test.ts` publishes and approves a review in each of these, rebases the branch, collects the garbage and reads the approved commit again.
+
+| Repository | What differs |
+| --- | --- |
+| Objects named by SHA-256 | The commit ID in the pin's name is 64 characters long |
+| Refs stored in a reftable | A pin is no file under `refs/` |
+| Bare, with a linked worktree | The pins are in the bare repository, and stay when the worktree is removed |
+| Shallow clone | Nothing. The history that was cut off is below the base |
+| With a submodule | The outer repository and the submodule each hold the pins of their own reviews. A review made in the submodule's folder pins in `.git/modules/` |
+
+A kind that the installed Git cannot make is skipped. A clone that leaves out file contents until they are needed, and a repository of 20,000 commits, were pinned once by hand and have no test.
+
 ### How many there are
 
 A comparison adds at most three refs, and one that shares its base with the last adds one. Writing them takes about 50 milliseconds of an approval, and finding them there about 10. In a test repository with 12,000 commits, 10,000 pins from 2,000 reviews changed the time of `git status`, `git log` and `git commit` by nothing measurable. Until `git gc` packed the refs, `git fetch` took 0.65 seconds instead of 0.04, and the refs took 39 MB. Packed, they took 1 MB and `git fetch` was as fast as before.
