@@ -288,7 +288,7 @@ After `npm ci`, run `npm run test:v2` for the PR checks. They use temporary prof
 | `npm run verify:workspace`, `npm run verify:restore` | Guide, pins, navigation, keyboard decisions, review switching, drafts, restart and grouped events |
 | `npm run verify:migration`, `npm run verify:overlap` | Scripted 304-file migration, fixture PR starts, overlapping items, multiple windows and file metadata |
 | `npm run verify:inspection` | Editing, conflict recovery, approval changes, impact through aliases and safe reverts |
-| `npm run verify:learning`, `npm run verify:orchestration` | Questions, evolving explanations, private notes, assignments, conflicts, interruptions and recovery |
+| `npm run verify:learning`, `npm run verify:orchestration` | Private Chat with citations, questions asked from private notes, clarifications, pending requests, assignments, conflicts, interruptions and recovery |
 | `npm run verify:verification` | Demo application, test failures, revision changes, completion blockers and copyable drafts |
 | `npm run verify:browser` | The Browser pane in the real Electron app against a small fixture application: page links, the controls, tabs, shortcuts and the right-click menu, what a page is refused, loads that fail or give no page, a new port, a crash, clearing site data and the pane after a reload |
 | `npm run verify:ports` | A project whose usual port another program holds, in the real Electron app: the copy that counts up, one that reads `PORT`, an API that starts first, a command that can't move, links, the strip in the Browser pane, and the usual port when it is free |
