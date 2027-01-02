@@ -2,7 +2,7 @@ import { existsSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { coordinationMigrations } from "../coordination/schema";
-import { VERIFICATION_SCHEMA } from "../verification/schema";
+import { numberRuns, VERIFICATION_SCHEMA } from "../verification/schema";
 import { REQUEST_SCHEMA } from "../requests/schema";
 import { CLIENT_SCHEMA } from "../sync/clientSchema";
 import { EVENT_SCHEMA } from "../sync/eventSchema";
@@ -21,7 +21,7 @@ const updates: readonly Migration[] = [
   EVENT_SCHEMA,
   OPERATION_SCHEMA,
   RECORD_SCHEMA,
-  // 23. What was wrong with two clients: receipts and sends by client, and the order of a client's moves.
+  // 23. What was wrong with two clients: receipts and sends by client, the order of a client's moves, and a test run's number.
   CLIENT_SCHEMA,
 ];
 const latest = reviewMigrations.length + updates.length;
@@ -115,6 +115,8 @@ function upgrade(db: DatabaseSync, path: string, verifyDispositions?: () => void
     }
     if (needsVerification) {
       db.exec(VERIFICATION_SCHEMA);
+      // A database that is past version 23 gets no later step that numbers the runs of these new tables.
+      numberRuns(db);
       if (!hasVerification(db)) throw new Error("Could not create the verification tables and index.");
     }
     apply(db, updates.slice(Math.max(0, version - reviewMigrations.length)));

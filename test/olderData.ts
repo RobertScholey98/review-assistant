@@ -2,8 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 
 /**
  * Takes back what version 23 did, with the rows kept: the receipts and the accepted sends lose their client and are
- * keyed by review and ID alone, and a reading position loses the order its client gave it. Foreign keys are off while
- * it runs, so dropping the table of sends takes no selected entry with it.
+ * keyed by review and ID alone, a reading position loses the order its client gave it, and a test run loses its number.
+ * Foreign keys are off while it runs, so dropping the table of sends takes no selected entry with it.
  */
 const UNDO_23 = `
 CREATE TABLE request_operation_22(
@@ -23,6 +23,7 @@ DROP TABLE accepted_send;
 ALTER TABLE accepted_send_22 RENAME TO accepted_send;
 CREATE INDEX send_queue ON accepted_send(review_id,state,id);
 ALTER TABLE reading_position DROP COLUMN client_order;
+ALTER TABLE verification_run DROP COLUMN n;
 PRAGMA user_version = 22;
 `;
 

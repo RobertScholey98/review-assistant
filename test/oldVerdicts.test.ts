@@ -82,7 +82,7 @@ describe("an approval the build of schema 14 stored while git could not be read,
 
   it("comes up approved while the code is as the approved words described it", async () => {
     const ctx = await homeOfSchema14([{ words: CONSTANTS, at: minutes(1) }], unread);
-    expect(rows(ctx, "PRAGMA user_version")).toEqual([{ user_version: 22 }]);
+    expect(rows(ctx, "PRAGMA user_version")).toEqual([{ user_version: 23 }]);
     expect(rows(ctx, "SELECT rev FROM verdict")).toEqual([{ rev: null }]);
     expect(rows(ctx, "SELECT count(*) AS n FROM review_decision")).toEqual([{ n: 0 }]);
     expect(await listed(ctx)).toMatchObject({ approval: { state: "approved" }, freshness: "current" });

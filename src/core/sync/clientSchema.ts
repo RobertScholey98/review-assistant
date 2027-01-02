@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Migration } from "../storage/step";
+import { numberRuns } from "../verification/schema";
 import { DESKTOP } from "./client";
 
 const has = (db: DatabaseSync, table: string, column: string): boolean =>
@@ -55,6 +56,8 @@ function sendsByClient(db: DatabaseSync): void {
  *   become the desktop's, so a receipt the desktop was given before still answers the same ID.
  * - `reading_position` gains `client_order`: the highest number its client has given a move in that review, or NULL
  *   when it has given none. A write whose number is not higher is one that came late or twice.
+ * - `verification_run` gains `n`, the run's number among its command's runs in that review. Old runs are deleted, so
+ *   counting the rows does not say how many runs came after one a client saw. The runs that are kept are numbered from 1.
  *
  * Running it again changes nothing.
  */
@@ -62,4 +65,5 @@ export const CLIENT_SCHEMA = ((db) => {
   receiptsByClient(db);
   sendsByClient(db);
   if (!has(db, "reading_position", "client_order")) db.exec("ALTER TABLE reading_position ADD COLUMN client_order INTEGER");
+  numberRuns(db);
 }) satisfies Migration;

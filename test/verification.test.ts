@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readiness, VERIFICATION_SCHEMA, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
+import { numberRuns, readiness, VERIFICATION_SCHEMA, Verification, type ReadinessFacts, type TestStanding, type VerificationAction, type VerificationOptions, type VerificationTarget, type VerificationView } from "../src/core/verification";
 import { Group } from "../src/core/verification/group";
 import { RunHistory } from "../src/core/verification/history";
 import { previewTarget } from "../src/core/verification/projects";
@@ -39,6 +39,7 @@ function database(path = ":memory:"): DatabaseSync {
   const made = new DatabaseSync(path);
   made.exec("PRAGMA foreign_keys = ON; CREATE TABLE IF NOT EXISTS review(id TEXT PRIMARY KEY)");
   made.exec(VERIFICATION_SCHEMA);
+  numberRuns(made);
   for (const id of [ID, OTHER]) made.prepare("INSERT OR IGNORE INTO review(id) VALUES (?)").run(id);
   return made;
 }

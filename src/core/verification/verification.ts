@@ -215,19 +215,17 @@ export class Verification {
 
   /**
    * How a run of a test command stands against `previous`, the command's last run its user saw, null for none. It reads
-   * the stored runs and starts nothing.
+   * the stored runs and starts nothing. A run between that was deleted since still counts.
    * - `next`: that is still the last, so this asks for a new run.
    * - `made`: exactly one run of the command came after it, which is what this asks for.
    * - `moved`: more than one came after it. `last` is the newest.
    * - `unknown`: no stored run of the command has that id. Old runs are deleted, and the id may never have been one.
    */
   since(id: ReviewId, plan: string, previous: string | null): { readonly kind: "next" | "made" | "unknown" } | { readonly kind: "moved"; readonly last: string } {
-    // Newest first.
-    const runs = this.#history.runs(id).filter((run) => run.plan === plan);
-    const after = previous === null ? runs.length : runs.findIndex((run) => run.id === previous);
-    if (after === -1) return { kind: "unknown" };
-    if (after === 0) return { kind: "next" };
-    return after === 1 ? { kind: "made" } : { kind: "moved", last: runs[0]!.id };
+    const after = this.#history.after(id, plan, previous);
+    if (after === null) return { kind: "unknown" };
+    if (after.last === null || after.count === 0) return { kind: "next" };
+    return after.count === 1 ? { kind: "made" } : { kind: "moved", last: after.last };
   }
 
   async stopFor(id: ReviewId): Promise<void> {

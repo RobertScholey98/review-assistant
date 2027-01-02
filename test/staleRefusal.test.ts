@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { failureLines } from "../src/cli/lines";
 import { decisionDigest, decisionToken } from "../src/core/coverage";
 import type { Comparison } from "../src/core/decisions/ranges";
@@ -12,7 +12,9 @@ import type { ClientId } from "../src/core/sync/client";
 import { itemToken, missingExpected, stale, whatMoved } from "../src/core/sync/stale";
 import { SETTLED_REFUSAL } from "../src/core/conversation";
 import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, GitState, ItemId, NewReviewResult, Result, ReviewId, ReviewView, RoundN, Stale, StaleReason, ThreadId, UserAction, WorkspaceMark } from "../src/core/types";
+import { RunHistory } from "../src/core/verification/history";
 import type { Completion, VerificationAction } from "../src/core/verification/types";
+import { Verification } from "../src/core/verification/verification";
 import { dbFile } from "../src/server/appData";
 import { git } from "./helpers";
 import { type Ctx, CONSTANTS, PR, RENAME, TestGit, act, agent, bad, good, itemJson, itemView, manifest, refresh, refused, rows, seeded, setup, ui, view } from "./httpHarness";
@@ -342,6 +344,41 @@ describe("a run of a test command that names the last run its user saw", () => {
     await good(run());
     await ended(3);
   }, 60_000);
+});
+
+describe("how many runs of a command came after the one its user saw", () => {
+  it("is known after the runs between were deleted, for that command alone", async () => {
+    const ctx = await setup();
+    const id = await seeded(ctx);
+    const other = await seeded(ctx);
+    const db = new DatabaseSync(dbFile(ctx.home));
+    onTestFinished(() => db.close());
+    const history = new RunHistory(db);
+    const runs = new Verification(history, () => {});
+    let made = 0;
+    const run = (plan: string, outcome: "passed" | "failed", review = id) => {
+      const name = `run-${++made}`;
+      history.start(name, review, plan, "digest", [], { folder: "/shop", branch: "feature", head: "0".repeat(40), inputs: "", uncommitted: 0 });
+      history.finish(name, { outcome, exitCode: 0, detail: null, changedDuringRun: false, log: "" });
+      return name;
+    };
+    const failed = run("test", "failed");
+    expect(runs.since(id, "test", failed)).toEqual({ kind: "next" });
+    const between = run("test", "passed");
+    expect(runs.since(id, "test", failed)).toEqual({ kind: "made" });
+    run("test", "passed", other);
+    const last = run("test", "passed");
+    for (let i = 0; i < 100; i++) run("lint", "passed");
+    // The pass between is gone, and the failure and the newest pass are kept. Two runs came after the failure all the same.
+    expect(db.prepare("SELECT id FROM verification_run WHERE plan = 'test' AND review_id = ? ORDER BY seq").all(id).map((row) => row.id)).toEqual([failed, last]);
+    expect(runs.since(id, "test", failed)).toEqual({ kind: "moved", last });
+    expect(runs.since(id, "test", null)).toEqual({ kind: "moved", last });
+    expect(runs.since(id, "test", between)).toEqual({ kind: "unknown" });
+    expect(runs.since(id, "test", last)).toEqual({ kind: "next" });
+    expect(runs.since(other, "test", null)).toEqual({ kind: "made" });
+    expect(runs.since(other, "test", failed)).toEqual({ kind: "unknown" });
+    expect(runs.since(other, "lint", null)).toEqual({ kind: "next" });
+  });
 });
 
 describe("an approval refused because something moved says what moved", () => {

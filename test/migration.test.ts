@@ -1875,13 +1875,15 @@ describe("a database from before receipts named their client", () => {
   const SENDS = "SELECT id, review_id, operation, state, selection_json, policy_json, plan, job, round_n, problem, created_at FROM accepted_send ORDER BY id";
   const CHOSEN = "SELECT review_id, chain_n, seq, batch FROM selected_entry ORDER BY review_id, chain_n, seq";
   const PLACES = "SELECT review_id, client, place_json, at FROM reading_position ORDER BY review_id, client";
-  const SHAPES = "SELECT name, sql FROM sqlite_master WHERE tbl_name IN ('request_operation', 'accepted_send', 'selected_entry', 'reading_position') ORDER BY name";
+  const RUNS = "SELECT seq, id, review_id, plan, outcome, started_at, finished_at FROM verification_run ORDER BY seq";
+  const SHAPES = "SELECT name, sql FROM sqlite_master WHERE tbl_name IN ('request_operation', 'accepted_send', 'selected_entry', 'reading_position', 'verification_run') ORDER BY name";
   const columns = (db: DatabaseSync, table: string) => db.prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid").all(table).map((c) => c.name);
-  const all = (db: DatabaseSync) => [RECEIPTS, SENDS, CHOSEN, PLACES].map((sql) => db.prepare(sql).all());
+  const all = (db: DatabaseSync) => [RECEIPTS, SENDS, CHOSEN, PLACES, RUNS].map((sql) => db.prepare(sql).all());
 
   /**
    * A home at version 22 with rows in each table the step changes: receipts of two reviews under one ID, a report's
-   * receipt, a send that is being planned with the two entries chosen for it, a send that is over, and a position.
+   * receipt, a send that is being planned with the two entries chosen for it, a send that is over, and a position. And
+   * runs of two test commands in one review and of one of them in the other, as they are once older runs were deleted.
    */
   function before(): { home: string; dbPath: string } {
     const made = v4Home();
@@ -1903,17 +1905,22 @@ describe("a database from before receipts named their client", () => {
         (7, '${SHELVED}', 'operation-1', 'failed', '[]', '{}', '{"kind":"send_round"}', NULL, NULL, 'A selected request was withdrawn.', '${LATER}');
       INSERT INTO selected_entry(review_id, chain_n, seq, batch) VALUES ('${REVIEW}', 1, 1, 3), ('${REVIEW}', 1, 2, 3);
       INSERT INTO reading_position(review_id, client, place_json, at) VALUES ('${REVIEW}', 'desktop', '{"kind":"item","item":"${ITEM}"}', '${AT}');
+      INSERT INTO verification_run(seq, id, review_id, plan, command, steps_json, folder, branch, head, inputs, uncommitted, outcome, started_at, finished_at) VALUES
+        (4, 'run-4', '${REVIEW}', 'test', 'c', '[]', '', '', '', '', 0, 'failed', '${AT}', '${AT}'),
+        (5, 'run-5', '${SHELVED}', 'test', 'c', '[]', '', '', '', '', 0, 'passed', '${AT}', '${AT}'),
+        (9, 'run-9', '${REVIEW}', 'lint', 'c', '[]', '', '', '', '', 0, 'passed', '${AT}', '${AT}'),
+        (12, 'run-12', '${REVIEW}', 'test', 'c', '[]', '', '', '', '', 0, 'passed', '${LATER}', '${LATER}');
     `);
     old.close();
     return made;
   }
   const upgrade = (dbPath: string) => new Store(dbPath).close();
 
-  it("comes up from version 22 with every receipt, send, chosen entry and position as it was, each receipt and send the desktop's, and a copy taken first", () => {
+  it("comes up from version 22 with every receipt, send, chosen entry, position and test run as it was, each receipt and send the desktop's, each run numbered among its command's, and a copy taken first", () => {
     const { home, dbPath } = before();
     const old = new DatabaseSync(dbPath, { readOnly: true });
     const stored = all(old);
-    expect(stored.map((rows) => rows.length)).toEqual([3, 2, 2, 1]);
+    expect(stored.map((rows) => rows.length)).toEqual([3, 2, 2, 1, 4]);
     expect([columns(old, "request_operation"), columns(old, "accepted_send"), columns(old, "reading_position")].flat()).not.toEqual(expect.arrayContaining(["client_order"]));
     old.close();
 
@@ -1925,6 +1932,7 @@ describe("a database from before receipts named their client", () => {
     expect(db.prepare("SELECT DISTINCT client FROM request_operation").all()).toEqual([{ client: "desktop" }]);
     expect(db.prepare("SELECT DISTINCT client FROM accepted_send").all()).toEqual([{ client: "desktop" }]);
     expect(db.prepare("SELECT client_order FROM reading_position").all()).toEqual([{ client_order: null }]);
+    expect(db.prepare("SELECT id, n FROM verification_run ORDER BY seq").all()).toEqual([{ id: "run-4", n: 1 }, { id: "run-5", n: 1 }, { id: "run-9", n: 1 }, { id: "run-12", n: 2 }]);
     expect(columns(db, "request_operation")).toEqual(["review_id", "client", "operation", "digest", "receipt_json", "created_at"]);
     expect(columns(db, "accepted_send")).toEqual(["id", "review_id", "client", "operation", "state", "selection_json", "policy_json", "plan", "job", "round_n", "problem", "created_at"]);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'send_queue'").all()).toHaveLength(1);
@@ -1955,15 +1963,26 @@ describe("a database from before receipts named their client", () => {
     upgrade(dbPath);
     const db = new DatabaseSync(dbPath);
     db.prepare("UPDATE reading_position SET client_order = 12").run();
+    db.prepare("UPDATE verification_run SET n = 40 WHERE id = 'run-12'").run();
     db.prepare("INSERT INTO request_operation(review_id, client, operation, digest, receipt_json, created_at) VALUES (?, 'device-1', 'operation-1', 'd', '{}', ?)").run(REVIEW, LATER);
     const state = () => [db.prepare("SELECT * FROM request_operation ORDER BY review_id, client, operation").all(), db.prepare("SELECT * FROM accepted_send ORDER BY id").all(),
-      db.prepare(CHOSEN).all(), db.prepare("SELECT * FROM reading_position").all(), db.prepare(SHAPES).all()];
+      db.prepare(CHOSEN).all(), db.prepare("SELECT * FROM reading_position").all(), db.prepare("SELECT * FROM verification_run ORDER BY seq").all(), db.prepare(SHAPES).all()];
     const once = state();
     expect(once[0]).toHaveLength(4);
     db.exec("BEGIN");
     CLIENT_SCHEMA(db);
     db.exec("COMMIT");
     expect(state()).toEqual(once);
+    db.close();
+  });
+
+  it("numbers the test runs of a database whose verification tables are made again after the step", () => {
+    const { dbPath } = before();
+    upgrade(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.exec("DROP TABLE verification_run");
+    upgrade(dbPath);
+    expect(columns(db, "verification_run")).toContain("n");
     db.close();
   });
 
