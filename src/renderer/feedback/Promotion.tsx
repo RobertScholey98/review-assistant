@@ -13,7 +13,7 @@ import { composerField, composerSurface } from "./Composer";
 import { useCardDialog } from "./MarginDialogs";
 import { ReadingContext } from "../readingState";
 import { sendOnChord } from "../sendOnChord";
-import { converse, seenIn, targetName, type Context } from "./conversation";
+import { converse, seenIn, sendingOf, targetName, type Context, type Sending } from "./conversation";
 import { comparisonLabel } from "./evidence";
 import { noteAt, noteMark, savedNotes, type Note } from "./notes";
 import { copyText } from "../panes/windows";
@@ -31,8 +31,11 @@ function PreviewButton({ copy, open, disabled, note }: { copy: boolean; open: ()
   </Hint>;
 }
 
-/** The words of a preview: what it opened with, what it says now, and whether that is what was last copied. */
-type Sharing = { opened: string; value: string; copied: boolean };
+/**
+ * The words of a preview: what it opened with, what it says now, and whether that is what was last copied. `sending`
+ * is the send they last went out as, kept until it is answered, so that the same words sent again are the same comment.
+ */
+type Sharing = { opened: string; value: string; copied: boolean; sending?: Sending };
 /** A copy starts with where it is from. That line is the app's, so on its own it is nothing to lose. */
 function sharing(about: ChainAnchor, text: string, tip: string | null | undefined, review: ReviewView, copy: boolean): Sharing {
   const location = targetName(about, review) + (tip ? " · " + tip.slice(0, 8) : "");
@@ -99,9 +102,16 @@ function Preview({ about, review, host, seen, close, draft, share }: {
         await copyText(value);
         share(now => now && { ...now, copied: now.value === value });
       } else {
-        const result = await converse(host, about, value.trim(), { access, now: false, seen });
-        if ("refused" in result) fail(result.refused.why);
-        else close();
+        // Kept with the words, since the preview is drawn anew when its dialog goes to another window.
+        const sending = sendingOf(draft.sending, value.trim(), access);
+        share(now => now && { ...now, sending });
+        const result = await converse(host, about, sending.words, { access, now: false, seen, operation: sending.operation });
+        if (!("refused" in result)) close();
+        else {
+          // A refusal of the words as they stand is an answer, so sending them again is a new send.
+          if (result.refused.rejected) share(now => now && { ...now, sending: undefined });
+          fail(result.refused.why);
+        }
       }
     } catch {
       fail(copy ? "Couldn’t copy feedback. Select and copy the text manually." : "Couldn’t confirm delivery. Check the conversation before trying again.");

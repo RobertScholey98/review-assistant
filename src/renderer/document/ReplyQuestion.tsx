@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { composerField, composerSurface } from "../feedback/Composer";
+import { sendingOf, type Sending } from "../feedback/conversation";
 import { opinionFor, requestOpinion, subscribeOpinions } from "../feedback/opinion";
 import { Prose } from "../page";
 import { ModelPicker, ModelPreferences } from "../planning/ModelPicker";
@@ -35,6 +36,8 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   const [selected, select] = useState("");
   const [question, write] = useState("");
   const [sending, send] = useState(false);
+  // The send the question last went out as, kept until it is answered, so the same question asked again is the same one.
+  const [sent, keep] = useState<Sending>();
   const [error, fail] = useState("");
   const [other, choose] = useState<AgentChoice>();
   const settings = useContext(ModelPreferences)?.settings;
@@ -88,9 +91,17 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
     try {
       const text = ["Regarding reply " + entry + ":", ...excerpt.split("\n").map(line => "> " + line),
         words, ...(result?.state === "ready" ? ["An independent reviewer said:", ...result.text.split("\n").map(line => "> " + line), "What do you think?"] : [])].join("\n");
-      const r = await api.converse(review.review.id, { chain, text, access: "read-only" });
+      const asked = sendingOf(sent, text, "read-only");
+      keep(asked);
+      const r = await api.converse(review.review.id, { chain, text, access: "read-only", operation: asked.operation });
       const refused = notMade(r);
-      if (refused) { fail(refused.message); return; }
+      if (refused) {
+        // A refusal of the question as it stands is an answer, so asking it again is a new question.
+        if (refused.code === "invalid_action") keep(undefined);
+        fail(refused.message);
+        return;
+      }
+      keep(undefined);
       if (!r.ok) showNotice?.(madeNotice(r.error, review.review.id));
       if (!result || question.trim() === words) write("");
       close();

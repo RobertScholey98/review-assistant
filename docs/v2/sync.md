@@ -251,7 +251,7 @@ What holds a click made again is what its body says the user read, as it was bef
 | An approval | Refuses it as `stale`, `decided_elsewhere`: its `expected` is from before the first click's approval. One approval is stored. |
 | A file mark | Refuses it as `stale`, `decided_elsewhere`, by its `previous`. The one decision stands. |
 | A note, a reminder, a park | Answers it as saved, since it already stands as asked. |
-| A comment, a part | Answers from the receipt, by the `operation` in the body, where the page keeps one with the draft. The standard comment box does. The preview of a comment (`feedback/Promotion.tsx`) and `document/Story.tsx` do not, so a comment sent again from there is a second comment. |
+| A comment, a part | Answers from the receipt, by the `operation` in the body, which the page keeps with the draft. Every box that sends a comment does: the standard comment box, the preview of a note (`feedback/Promotion.tsx`), a suggestion in an item's story (`document/Story.tsx`) and a question about a reply (`document/ReplyQuestion.tsx`). The ID stands for the words and for how they are sent. Other words, or the same words sent as a question where they were a request, get a new one, and so does a send after a refusal of the words as they stand. |
 | A batch | Refuses it: its requests are no longer pending. The Pending panel makes the body's `operation` anew for each click, as the direct-review box does for a `treatment`. |
 | Sync, Tighten | Refuses it while the round the first click sent is at work. Starts another round once that one is over. |
 | Rerun tests | Refuses it while the first run is going. Runs the command again once it has ended. |

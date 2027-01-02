@@ -131,6 +131,19 @@ export function leadDiscussion(chains: readonly ChainView[], selected: ChainN | 
     ?? available.at(-1))?.n;
 }
 
+/** One send of a box's words: the ID it goes out under, and the words and the way of sending that the ID stands for. */
+export type Sending = { readonly words: string; readonly action: string; readonly operation: string };
+
+/**
+ * The send that a box's words go out as now, given the one it kept from before. A box that is not the standard comment
+ * box keeps this with its words. The same words sent the same way keep their ID, so a send whose answer was lost is
+ * answered with the comment it made and adds no second one. Other words, or the same words sent another way, are
+ * another comment and get a new ID. The box forgets the send once it is answered: taken, or refused as it stands.
+ */
+export function sendingOf(kept: Sending | undefined, words: string, action: string): Sending {
+  return kept?.words === words && kept.action === action ? kept : { words, action, operation: crypto.randomUUID() };
+}
+
 // Each submission owns an operation ID. A lost acknowledgement can be
 // retried without searching refreshed messages or issuing a second Send.
 // The chain is null for words the server took and could not answer with: nothing says which chain they went to.
