@@ -253,7 +253,8 @@ export function TestCommands({ data, busy, execute, selected, fromBlocker, selec
             <Button key={plan.token} variant={continueToFinish || localEdits ? "outline" : "accent"} disabled={!plan.token || busy || held || !!another} focusableWhenDisabled={busy} data-run-tests onClick={() => {
               if (!plan.token) return;
               select(test.plan);
-              execute({ kind: "run_tests", plan: plan.id, token: plan.token });
+              // The command's last run as this dialog shows it, so a click made again after it started runs nothing more.
+              execute({ kind: "run_tests", plan: plan.id, token: plan.token, previous: test.last });
             }}>
               {held || another || !plan.token ? <LockKeyhole aria-hidden /> : <Play aria-hidden />}{run ? "Rerun tests" : "Run tests"}{localEdits && " with edits"}
             </Button>

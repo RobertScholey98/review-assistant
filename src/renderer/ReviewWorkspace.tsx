@@ -16,7 +16,7 @@ import { FOLD_SECTIONS, type ChainN, type FoldId, type ItemId, type ItemView, ty
 import { dropBounds } from "../core/panes/window";
 import { plainProse } from "../core/voice";
 import type { Api } from "./api";
-import type { PageShift } from "./chainPage";
+import { choreAction, type PageShift } from "./chainPage";
 import { commentOnWhole } from "./Chains";
 import { CommentsPage } from "./Comments";
 import type { MessageFilter } from "./commentsPage";
@@ -817,7 +817,7 @@ export function ReviewWorkspace({
         leaveGuide();
         go(item);
       }}
-      onSync={() => act({ kind: "send_sync" })}
+      onSync={(shown) => act(choreAction("sync", shown))}
     />
   );
 

@@ -11,7 +11,7 @@ import { isOpen, tally as tallyOf, unreviewed } from "../core/machines";
 import type { ChainN, ItemId, ReviewView, ThreadPurpose, UserAction } from "../core/types";
 import { plainProse, prStanding } from "../core/voice";
 import type { Api } from "./api";
-import { tightenOffer } from "./chainPage";
+import { choreAction, tightenOffer } from "./chainPage";
 import { ReviewComments } from "./Chains";
 import { chainCounts, stateCounts, type ChainFilter } from "./commentsPage";
 import { EditReview } from "./EditReview";
@@ -222,7 +222,7 @@ export function Overview({
   const tighten = tightenOffer({ settled, items: review.items.length, needsTightening: review.needsTightening, hasPath: review.path !== null, pr: prStanding(review.pr), round: review.tighten, writerOpen: startedFor("generate") });
   const sendTighten = () =>
     void runTighten(async () => {
-      if (!(await act({ kind: "send_tighten" }))) return;
+      if (!(await act(choreAction("tighten", review)))) return;
       say("A request to tighten the review was sent to the author.");
     });
   const titles = new Map(review.items.map((i) => [i.id, plainProse(i.title)]));

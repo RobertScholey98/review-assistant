@@ -1,10 +1,10 @@
 import { ui } from "../core/http/ui";
 import type { RequestFor } from "../core/http/route";
 import type { LearnAction, LearnN } from "../core/learning/types";
-import type { VerificationAction } from "../core/verification/types";
-import type { BlobHash, ChainN, ItemId, Result, ReviewId, ThreadN, UserAction } from "../core/types";
+import type { Completion, TestStanding, VerificationAction } from "../core/verification/types";
+import type { BlobHash, ChainN, ItemId, Result, ReviewId, ReviewView, ThreadN, UserAction } from "../core/types";
 import type { TopicQuery } from "../core/requests/topics";
-import { confirming, NO_ANSWER } from "./closing";
+import { answeredByReading, confirming, noAnswer, NO_ANSWER } from "./closing";
 import { eventReader } from "./eventReader";
 
 type Client = ReturnType<typeof createApi>;
@@ -76,9 +76,32 @@ export function followAddress(page: Address, start: (asked: Asked) => void): boo
 
 /**
  * What a request made again carries anew: what the user was looking at when they made it, and whether the page moves on
- * after it. A batch's token stays, because it is all that says which requests were sent.
+ * after it. A batch's token stays, because it is all that says which requests were sent. `previous` is the last round
+ * or run the user saw when they sent a Sync, a Tighten or a run of the tests.
  */
-const ANEW = new Set(["expected", "token", "comparison", "seen", "advance"]);
+const ANEW = new Set(["expected", "token", "comparison", "seen", "advance", "previous"]);
+
+/** What the page reads of a review that can say what became of a write: the review itself, or its checks. */
+type Seen = { readonly lastRound?: ReviewView["lastRound"]; readonly tests?: readonly TestStanding[] };
+
+/**
+ * For a write that names the last round or run its user saw, whether something read later shows one after it. That is
+ * the round or run the write asked for, or one that came instead of it, and either way the page now shows how things
+ * stand. Null for any other write, which nothing read later answers for.
+ */
+function laterThan(action: UserAction | VerificationAction): ((seen: Seen) => boolean) | null {
+  const { previous } = action as { readonly previous?: unknown };
+  if (previous === undefined) return null;
+  if (action.kind === "send_sync" || action.kind === "send_tighten") {
+    const kind = action.kind === "send_sync" ? "sync" : "tighten";
+    return ({ lastRound }) => lastRound?.[kind] !== undefined && lastRound[kind] !== previous;
+  }
+  if (action.kind !== "run_tests") return null;
+  return ({ tests }) => {
+    const standing = tests?.find((test) => test.plan === action.plan);
+    return standing?.last !== undefined && standing.last !== previous;
+  };
+}
 
 /**
  * What a write asked for, by which a close tells the write that succeeded from the one that had no answer. It leaves out
@@ -170,6 +193,48 @@ export function createApi(token: () => string) {
     }
   }
 
+  /**
+   * The writes that named the last round or run their user saw, each until it is answered or something read shows
+   * what became of it. A close asks about one the server never answered. Once the page has read a round or run after
+   * the one it named, nothing about it is unknown, and the close stops asking.
+   */
+  const naming = new Set<{ readonly key: string; readonly review: ReviewId; readonly later: (seen: Seen) => boolean; shown: boolean; over: boolean }>();
+
+  /** Hears everything read of a review, and settles the writes it answers for. */
+  function saw(review: ReviewId, seen: Seen): void {
+    for (const write of naming) {
+      if (write.review !== review || write.shown || !write.later(seen)) continue;
+      write.shown = true;
+      answeredByReading(write.key);
+      if (write.over) naming.delete(write);
+    }
+  }
+  // An answer is read for what it says and for no more: one with no review or no checks in it settles nothing.
+  const sawView = (id: ReviewId) => (result: Result<ReviewView>) => {
+    const shown: ReviewView | null = result.ok ? result.data : null;
+    if (shown) saw(id, shown);
+    return result;
+  };
+  const sawChecks = (id: ReviewId) => (result: Result<Completion>) => {
+    const shown: Completion | null = result.ok ? result.data : null;
+    if (shown?.verification) saw(id, shown.verification);
+    return result;
+  };
+
+  /** A write the user made on a review, which a close counts. One that names what its user saw is watched for in what is read. */
+  function named<T>(id: ReviewId, request: RequestFor<"ui", T>, action: UserAction | VerificationAction): Promise<Result<T>> {
+    const later = laterThan(action);
+    if (later === null) return confirming(writeKey(request), once(request));
+    const write = { key: writeKey(request), review: id, later, shown: false, over: false };
+    naming.add(write);
+    const sent = confirming(write.key, once(request), () => write.shown);
+    void sent.then((result) => {
+      write.over = true;
+      if (write.shown || !noAnswer(result)) naming.delete(write);
+    });
+    return sent;
+  }
+
   function bind<Args extends unknown[], T>(build: (...args: Args) => RequestFor<"ui", T>, keepalive = false) {
     return (...args: Args) => call(build(...args), keepalive);
   }
@@ -225,6 +290,7 @@ export function createApi(token: () => string) {
     };
   }
 
+  const view = read(ui.view);
   return {
     home: read(ui.home),
     session: bind(ui.session),
@@ -243,7 +309,8 @@ export function createApi(token: () => string) {
     agentDefaults: bind(ui.agentDefaults),
     models: (start?: boolean) => call(start ? ui.startModels({ start: true }) : ui.models()),
     // Without an action it is the app's own look at the checks, and a route is only read.
-    verify: own((id: ReviewId, action?: VerificationAction) => ui.verify(id, action ?? { kind: "check" }), (_id, action?) => action !== undefined && action.kind !== "check_route"),
+    verify: (id: ReviewId, action?: VerificationAction) =>
+      (action === undefined || action.kind === "check_route" ? call(ui.verify(id, action ?? { kind: "check" })) : named(id, ui.verify(id, action), action)).then(sawChecks(id)),
     adaptWriting: (id: ReviewId, insight: number, open: ItemId | null) => call(ui.adaptWriting(id, { insight, open })),
     dismissAdaptation: own((id: ReviewId, item: ItemId) => ui.dismissAdaptation(id, { item })),
     fixPreview: (id: ReviewId, chain: ChainN) => call(ui.fixPreview(id, { chain })),
@@ -258,7 +325,7 @@ export function createApi(token: () => string) {
     revert: own(ui.revert),
     reassess: own((id: ReviewId, token: string, reopen: readonly ItemId[]) => ui.reassess(id, { token, reopen })),
     newReview: own(ui.newReview),
-    view: read(ui.view),
+    view: (id: ReviewId) => view(id).then(sawView(id)),
     item: read(ui.item),
     workspace: read(ui.workspace),
     coordinate: own(ui.coordinate),
@@ -278,7 +345,7 @@ export function createApi(token: () => string) {
       call(ui.diff(id, { path, thread, context: full ? "file" : undefined })),
     openEditor: bind(ui.openEditor),
     // The app looks at git by itself, with the same action as the button that asks it to. It answers with the view.
-    act: own(ui.act, (_id, action) => action.kind !== "check"),
+    act: (id: ReviewId, action: UserAction) => (action.kind === "check" ? call(ui.act(id, action)) : named(id, ui.act(id, action), action)).then(sawView(id)),
     startChain: own(ui.startChain),
     startAsk: own(ui.startAsk),
     deleteReview: own(ui.deleteReview),

@@ -8,7 +8,8 @@ import type { Chains } from "../chains";
 import { SETTLED_REFUSAL } from "../conversation";
 import type { Rounds } from "../rounds";
 import { clientOf, type Origin } from "../sync/client";
-import { fail, ok, type ChainFrom, type ChainN, type Result, type ReviewId } from "../types";
+import { unread } from "../sync/operations";
+import { fail, ok, reason, type ChainFrom, type ChainN, type Result, type ReviewId } from "../types";
 import type { ReviewContext } from "./context";
 import type { ReviewReadings } from "./readings";
 
@@ -184,14 +185,25 @@ export class ReviewFeedback {
     const read = async (): Promise<Result<LearnView>> => {
       const found = this.#ctx.found(id);
       if (!found) return this.#ctx.missing(id);
-      if (action) {
-
-        if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
-        const result = this.#host.learn.act(found.review, n, action);
-        if (!result.ok) return result;
+      const shown = async (): Promise<Result<LearnView>> => {
+        const document = this.#host.learn.view(found.review, n, await this.#reads.liveUnlessSettled(found.review, found.project));
+        return document ? ok(document) : fail("not_found", "The learning document wasn’t found in this review.");
+      };
+      if (!action) return shown();
+      if (found.review.settledAt) return fail("invalid_action", SETTLED_REFUSAL);
+      const result = this.#host.learn.act(found.review, n, action);
+      if (!result.ok) return result;
+      // The action is made whether or not the document can be read now. A reading that fails must not answer as the
+      // action's failure, so the answer says it was done and how to see it.
+      let answer: Result<LearnView>;
+      try {
+        answer = await shown();
+      } catch (e) {
+        answer = fail("internal", reason(e));
       }
-      const document = this.#host.learn.view(found.review, n, await this.#reads.liveUnlessSettled(found.review, found.project));
-      return document ? ok(document) : fail("not_found", "The learning document wasn’t found in this review.");
+      if (answer.ok) return answer;
+      this.#ctx.log(`review ${id}: a Learn ${action.kind} was done, and the document couldn't be read afterwards: ${answer.error.message}`);
+      return unread("state");
     };
     return action ? this.#ctx.inTurn(id, read) : read();
   }

@@ -41,7 +41,7 @@ import { requestBatch } from "./requests";
 
 type Host = {
   readonly asks: Pick<Asks, "clarification" | "status" | "view">;
-  readonly rounds: Pick<Rounds, "chore" | "coordination" | "statuses" | "view">;
+  readonly rounds: Pick<Rounds, "chore" | "coordination" | "last" | "statuses" | "view">;
   readonly coverage: Pick<Coverage, "citedSource" | "cachedSource" | "files">;
   readonly sessions: Pick<ReviewSessions, "key" | "list">;
   readonly chains: Pick<Chains, "listed" | "origin" | "views">;
@@ -188,6 +188,7 @@ export class ReviewViews {
       itemChains: this.#host.chains.listed(chains, statuses, (chain) => this.#host.asks.view(review, chain), contentsOf(items), batch).map(decorate),
       sync: { behind: toSync.behind.length, uncovered: toSync.uncovered.length, round: this.#host.rounds.chore(review, "sync") },
       tighten: this.#host.rounds.chore(review, "tighten"),
+      lastRound: { sync: this.#host.rounds.last(id, "sync"), tighten: this.#host.rounds.last(id, "tighten") },
     };
     // Reuse the snapshot already read for the overview. Only the dedicated
     // Finish path rechecks Git and issues a token or returns private text.

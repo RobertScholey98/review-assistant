@@ -114,6 +114,11 @@ export type TestStanding = {
   readonly run: TestRun | null;
   /** Why `run` says nothing about the code as it is now. Empty when it does. */
   readonly stale: readonly StaleReason[];
+  /**
+   * The id of the command's newest run, whatever code it ran on, or null when it has none. `run` can be an older one.
+   * A run of the command sends this back as `previous`, to say which run its user saw last.
+   */
+  readonly last: string | null;
 };
 
 // ---- the running application ----
@@ -219,7 +224,11 @@ export type VerificationView = {
 };
 
 export type VerificationAction =
-  | { readonly kind: "run_tests"; readonly plan: string; readonly token: string }
+  /**
+   * `previous` is the command's last run as the user saw it (`last` in its standing), and null when they saw none. With
+   * it, a run asked for again after it was started starts no second one.
+   */
+  | { readonly kind: "run_tests"; readonly plan: string; readonly token: string; readonly previous?: string | null }
   | { readonly kind: "stop_tests"; readonly run: string }
   /** Runs nothing. Saved with the review. Deselecting a command never clears a result that blocks. */
   | { readonly kind: "require_tests"; readonly plan: string; readonly required: boolean }

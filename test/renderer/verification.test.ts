@@ -11,8 +11,8 @@ const run: TestRun = {
   id: "last", plan: "test", steps: [], revision: { folder: "/repo", branch: "feature", head, inputs: "clean", uncommitted: 0 },
   outcome: "passed", exitCode: 0, detail: null, changedDuringRun: false, startedAt: "", finishedAt: "", log: "",
 };
-const primary: TestStanding = { plan: "test", required: true, requiredBy: "project", offered: true, run, stale: [], failure: null };
-const unit: TestStanding = { plan: "test:unit", required: false, requiredBy: null, offered: true, run: null, stale: [], failure: null };
+const primary: TestStanding = { plan: "test", required: true, requiredBy: "project", offered: true, run, stale: [], failure: null, last: run.id };
+const unit: TestStanding = { plan: "test:unit", required: false, requiredBy: null, offered: true, run: null, stale: [], failure: null, last: null };
 const review = {
   git: { kind: "ok", tipSha: head }, items: [{ id: item, approval: { state: "approved" } }], files: [{ path: "a", coverage: { approved: true } }],
   chains: [], itemChains: [], rounds: { underway: [] }, threads: [], sync: { round: null }, tighten: null,

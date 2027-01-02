@@ -1044,8 +1044,32 @@ run();`);
       repo.write("changed.txt", "");
       return ended;
     });
-    expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token })).toMatch(/changed since it was shown/);
+    // The one refusal that can't be known before the stop, and it says what became of the application.
+    expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token })).toMatch(/changed since it was shown.* The application was stopped and not started again\.$/);
     expect((await v.view(target())).service).toMatchObject({ run, state: { kind: "stopped" } });
+    // Its place was given back, so it starts again once the user has looked at the code as it is.
+    await start(v);
+    expect((await ready(v)).run).not.toBe(run);
+  });
+
+  it("leaves the application running when a restart is refused for the checkout it would start in", async () => {
+    const v = service();
+    await start(v);
+    const { run } = await ready(v);
+    const pid = await pidIn("server.pid");
+    // The review's branch is checked out in a second folder too, and another review's application runs from there.
+    const clone = join(tempDir("review-clone-"), "clone");
+    git(repo.root, "clone", "-q", repo.root, clone);
+    const there = (id: ReviewId) => target({ id, folder: clone });
+    await accepted(v, await consent(v, "start_service", "dev", there(OTHER)), there(OTHER));
+    const theirs = await serviceIn(v, "ready", there(OTHER));
+
+    // The restart names the second folder, where the place is taken. Nothing of that depends on stopping the first.
+    const token = (await v.view(there(ID))).plans.find((p) => p.id === "dev")!.token!;
+    expect(await refusal(v, { kind: "restart_service", run, plan: "dev", token }, there(ID))).toMatch(/already running from this checkout/);
+    expect(running(pid)).toBe(true);
+    expect((await v.view(target())).service).toMatchObject({ run, state: { kind: "ready" } });
+    expect((await v.view(there(OTHER))).service).toMatchObject({ run: theirs.run, state: { kind: "ready" } });
   });
 });
 

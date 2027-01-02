@@ -11,7 +11,7 @@ const head = "a".repeat(40);
 const at = "2026-12-01T12:00:00Z";
 const item = "polling" as ItemId;
 const test: TestStanding = {
-  plan: "test", required: true, requiredBy: "project", offered: true, failure: null, stale: [],
+  plan: "test", required: true, requiredBy: "project", offered: true, failure: null, stale: [], last: "run",
   run: {
     id: "run", plan: "test", steps: [], revision: { folder: "/fixture", branch: "feature", head, inputs: "clean", uncommitted: 0 },
     outcome: "passed", changedDuringRun: false, exitCode: 0, detail: null, startedAt: at, finishedAt: at, log: "",

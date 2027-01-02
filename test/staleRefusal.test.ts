@@ -10,7 +10,9 @@ import { Git } from "../src/core/git";
 import { ReviewReadings } from "../src/core/review/readings";
 import type { ClientId } from "../src/core/sync/client";
 import { itemToken, missingExpected, stale, whatMoved } from "../src/core/sync/stale";
-import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, GitState, ItemId, NewReviewResult, Result, ReviewId, ReviewView, Stale, StaleReason, UserAction, WorkspaceMark } from "../src/core/types";
+import { SETTLED_REFUSAL } from "../src/core/conversation";
+import type { ChainAnchor, ChainExpectation, ChainN, CommitResult, GitState, ItemId, NewReviewResult, Result, ReviewId, ReviewView, RoundN, Stale, StaleReason, ThreadId, UserAction, WorkspaceMark } from "../src/core/types";
+import type { Completion, VerificationAction } from "../src/core/verification/types";
 import { dbFile } from "../src/server/appData";
 import { git } from "./helpers";
 import { type Ctx, CONSTANTS, PR, RENAME, TestGit, act, agent, bad, good, itemJson, itemView, manifest, refresh, refused, rows, seeded, setup, ui, view } from "./httpHarness";
@@ -25,6 +27,8 @@ const SAYS: Record<StaleReason, string> = {
   decided_elsewhere: "A decision here was made or undone after you read it. Check how it stands now, then decide again.",
   check_needed: "The questions, requests or code to check on this item changed, or were not checked. Check them as they are now, then decide again.",
   read_again: "You read this before revdoc was updated. Read it as it is now, then decide again.",
+  round_sent: "More than one round of this kind was sent after the one you saw. Check how the review stands now, then send it again if it is still needed.",
+  tests_run: "These tests were run more than once after the run you saw. Check the latest result, then run them again if it is still needed.",
 };
 
 /** The answer to a write that has to be refused as stale: 409, and what moved. */
@@ -160,10 +164,15 @@ describe("the decision token", () => {
     }
     expect(failureLines(stale("code_changed", { revision: 2, token }).error)).toEqual([`error stale: code_changed: ${SAYS.code_changed} Nothing was approved.`]);
     expect(failureLines(stale("read_again", { revision: 2, token }, "changed").error)).toEqual([`error stale: read_again: ${SAYS.read_again} Nothing was changed.`]);
+    // A round that was not sent and a command that was not run say so, with the last round or run there is now.
+    expect(stale("round_sent", { revision: null, token: null, round: 4 as RoundN }, "sent").error)
+      .toEqual({ code: "stale", message: SAYS.round_sent + " Nothing was sent.", reason: "round_sent", revision: null, token: null, round: 4 });
+    expect(stale("tests_run", { revision: null, token: null, run: "run-2" }, "run").error)
+      .toEqual({ code: "stale", message: SAYS.tests_run + " Nothing was run.", reason: "tests_run", revision: null, token: null, run: "run-2" });
   });
 
   it("asks a caller that must say what it read for it", () => {
-    const usage = (action: UserAction | WorkspaceMark) => {
+    const usage = (action: UserAction | WorkspaceMark | VerificationAction) => {
       const refusal = missingExpected(action);
       return refusal && [refusal.error.code, refusal.error.message];
     };
@@ -183,7 +192,153 @@ describe("the decision token", () => {
     expect(usage({ kind: "retry_round", round: 1 as never })).toBeNull();
     expect(usage({ kind: "read", item: ITEM, value: true })).toBeNull();
     expect(usage({ kind: "check" })).toBeNull();
+    // A Sync, a Tighten and a test run start work, and say which round or run their user saw last. Null says none.
+    const round = "a sync or a tighten is sent with `previous`, the number of the review's last round of that kind as it was read, which is null when it had none";
+    expect(usage({ kind: "send_sync" })).toEqual(["usage", round]);
+    expect(usage({ kind: "send_tighten" })).toEqual(["usage", round]);
+    expect(usage({ kind: "run_tests", plan: "test", token: "t" }))
+      .toEqual(["usage", "a test run is sent with `previous`, the id of the command's last run as it was read, which is null when it had none"]);
+    expect(usage({ kind: "send_sync", previous: null })).toBeNull();
+    expect(usage({ kind: "send_tighten", previous: 3 as RoundN })).toBeNull();
+    expect(usage({ kind: "run_tests", plan: "test", token: "t", previous: null })).toBeNull();
+    // Stopping a run names the run, and the other commands name the one they act on.
+    expect(usage({ kind: "stop_tests", run: "r" })).toBeNull();
+    expect(usage({ kind: "require_tests", plan: "test", required: true })).toBeNull();
   });
+});
+
+/** A review whose author has finished writing it, with a commit since, so a Sync and a Tighten each have work to ask for. */
+async function behind(ctx: Ctx) {
+  const author = "f0000000-0000-4000-8000-000000000001" as ThreadId;
+  ctx.bridge.statuses.set(author, { kind: "ok", status: { status: "completed", activeRunId: null, latestRunId: null, pending: 0, link: null, worktreePath: null } });
+  const id = await seeded(ctx, author);
+  commitCode(ctx, "export const a = 100;\n");
+  /** The author ends the round it was sent, and has changed nothing. */
+  const over = async () => {
+    await ctx.server.service.idle();
+    ctx.bridge.finish(author);
+    for (let n = 0; n < 3; n += 1) await ctx.server.service.pollRounds();
+    await ctx.server.service.idle();
+  };
+  return { id, over };
+}
+
+describe("a Sync or a Tighten that names the last round its user saw", () => {
+  const roundsOf = (ctx: Ctx, kind: string) => rows(ctx, `SELECT n FROM round WHERE kind = '${kind}' ORDER BY n`).map((row) => row.n);
+
+  it.each([["send_sync", "sync"], ["send_tighten", "tighten"]] as const)("%s is sent once for each round it names, answered as made after one more, and refused after two", async (kind, round) => {
+    const ctx = await setup();
+    const { id, over } = await behind(ctx);
+    const send = (previous?: number | null) => post(ctx, id, { kind, ...(previous !== undefined && { previous }) });
+    const events: unknown[] = [];
+    const dispatched = () => [ctx.bridge.started.length, ctx.bridge.sent.length];
+
+    // The user saw no round of this kind, and there is none: a new round.
+    expect((await good(send(null))).lastRound[round]).toBe(1);
+    await ctx.server.service.idle();
+    const sent = dispatched();
+    expect(roundsOf(ctx, round)).toEqual([1]);
+
+    // The same again. One round came after what it names, which is what it asks for. Nothing is sent and nobody is told.
+    const off = ctx.server.service.subscribe((event) => events.push(event));
+    expect((await good(send(null))).lastRound[round]).toBe(1);
+    await over();
+    expect((await good(send(null))).lastRound[round]).toBe(1);
+    await ctx.server.service.idle();
+    expect([roundsOf(ctx, round), dispatched()]).toEqual([[1], sent]);
+    expect(events.filter((event) => (event as { kind: string }).kind === "review").length).toBeLessThanOrEqual(1);
+    off();
+
+    // The user saw round 1 over, and it is still the last: a new round.
+    expect((await good(send(1))).lastRound[round]).toBe(2);
+    await ctx.server.service.idle();
+    expect(roundsOf(ctx, round)).toEqual([1, 2]);
+    // One that still names round 1 is that second round asked for again.
+    expect((await good(send(1))).lastRound[round]).toBe(2);
+
+    // One that names no round is two rounds behind. It is refused, and told which round is the last.
+    const refusal = await staleOf(send(null));
+    expect(refusal).toEqual({ code: "stale", reason: "round_sent", revision: null, token: null, round: 2, message: SAYS.round_sent + " Nothing was sent." });
+    // A round the review does not have is not a round that moved.
+    expect(await bad(send(7))).toMatchObject({ status: 409, code: "invalid_action", message: `This review has no ${round} round 7. Read the review again, then send it.` });
+    // The window's listener takes one that names nothing, and holds it to how the review stands, as before.
+    expect(await bad(send())).toMatchObject({ status: 409, code: "invalid_action", message: expect.stringMatching(/still being sent or worked on/) });
+    expect(roundsOf(ctx, round)).toEqual([1, 2]);
+
+    // A round that was sent is answered as made on a review that was settled since. A new one is refused as settled.
+    await over();
+    for (let n = 0; n < 4; n += 1) {
+      await ctx.server.service.pollRounds();
+      await ctx.server.service.pollAsks();
+      await ctx.server.service.idle();
+    }
+    await act(ctx, id, { kind: "settle", settled: true });
+    expect((await good(send(1))).review.settledAt).not.toBeNull();
+    expect(await bad(send(2))).toMatchObject({ status: 409, code: "invalid_action", message: SETTLED_REFUSAL });
+    expect(roundsOf(ctx, round)).toEqual([1, 2]);
+  });
+
+  it("keeps the two kinds apart, so a tighten round sent meanwhile refuses no Sync", async () => {
+    const ctx = await setup();
+    const { id } = await behind(ctx);
+    const shown = await view(ctx, id);
+    expect(shown.lastRound).toEqual({ sync: null, tighten: null });
+    await good(post(ctx, id, { kind: "send_tighten", previous: shown.lastRound.tighten }));
+    // The Sync names no sync round, and there is none, whatever else was sent.
+    const synced = await good(post(ctx, id, { kind: "send_sync", previous: shown.lastRound.sync }));
+    expect(synced.lastRound).toEqual({ sync: 2, tighten: 1 });
+    expect(rows(ctx, "SELECT n, kind FROM round ORDER BY n")).toEqual([{ n: 1, kind: "tighten" }, { n: 2, kind: "sync" }]);
+    await ctx.server.service.idle();
+  });
+});
+
+describe("a run of a test command that names the last run its user saw", () => {
+  it("runs once for each run it names, is answered as made after one more, and refused after two", async () => {
+    const ctx = await setup();
+    ctx.repo.write("package.json", JSON.stringify({ private: true, scripts: { test: "node check.cjs" } }));
+    ctx.repo.write("check.cjs", "require('assert').ok(require('fs').existsSync('src/app.ts'));\n");
+    ctx.repo.commit("Add a test command");
+    const id = await seeded(ctx);
+    const path = `/v1/ui/reviews/${id}/verify`;
+    const checks = () => good(ui<Completion>(ctx, "POST", path, { kind: "check" }));
+    const plan = (await checks()).verification!.plans.find((one) => one.purpose === "test")!;
+    const run = (previous?: string | null, token = plan.token) => ui<Completion>(ctx, "POST", path, { kind: "run_tests", plan: plan.id, token, ...(previous !== undefined && { previous }) });
+    const runs = () => rows(ctx, "SELECT id, outcome FROM verification_run ORDER BY seq");
+    const ended = (count: number) => vi.waitFor(() => expect(runs().map((row) => row.outcome)).toEqual(Array(count).fill("passed")), { timeout: 20_000, interval: 50 });
+    const last = async () => (await checks()).verification!.tests.find((test) => test.plan === plan.id)!.last;
+    expect(await last()).toBeNull();
+
+    // The user saw no run, and there is none: a new run.
+    await good(run(null));
+    await ended(1);
+    const first = String(runs()[0]!.id);
+    expect(await last()).toBe(first);
+    // The same again is that run asked for again, whatever token it carries: nothing is compared and nothing runs.
+    const events: unknown[] = [];
+    const off = ctx.server.service.subscribe((event) => events.push(event));
+    expect((await good(run(null))).verification!.tests[0]!.run!.id).toBe(first);
+    expect((await good(run(null, "no longer the token"))).verification!.tests[0]!.run!.id).toBe(first);
+    expect(events).toEqual([]);
+    off();
+    expect(runs()).toHaveLength(1);
+
+    // The user saw the first run, and it is still the last: a new run.
+    await good(run(first));
+    await ended(2);
+    const second = String(runs()[1]!.id);
+    expect(await last()).toBe(second);
+    await good(run(first));
+    expect(runs()).toHaveLength(2);
+
+    // One that names no run is two runs behind. It is refused, and told which run is the last.
+    expect(await staleOf(run(null))).toEqual({ code: "stale", reason: "tests_run", revision: null, token: null, run: second, message: SAYS.tests_run + " Nothing was run." });
+    // A run the review does not have is not a run that moved.
+    expect(await bad(run("no-such-run"))).toMatchObject({ status: 409, code: "invalid_action", message: `This review has no such run of "${plan.id}". Read the checks again, then run the tests.` });
+    expect(runs()).toHaveLength(2);
+    // The window's listener takes one that names nothing, and runs the command, as before.
+    await good(run());
+    await ended(3);
+  }, 60_000);
 });
 
 describe("an approval refused because something moved says what moved", () => {

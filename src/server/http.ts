@@ -32,6 +32,7 @@ import { saveProject } from "../core/verification/projects";
 import { suggestSetup } from "../core/verification/suggest";
 import { uiPrefsPatch } from "../core/prefs";
 import type { Reviews } from "../core/reviews";
+import type { VerificationAction } from "../core/verification/types";
 import { parseMove } from "../core/sync/place";
 import {
   parseBlobHash,
@@ -106,7 +107,8 @@ const verificationRequest = z.discriminatedUnion("kind", [
     kind: z.literal("check_route"), run, route: z.string().min(1).max(4096),
     params: z.record(z.string().regex(/^\w+$/).max(240), z.string().max(4096)).optional(),
   }),
-  z.strictObject({ kind: z.literal("run_tests"), ...planRun }),
+  // `previous` is the command's last run as the user saw it. Null says they saw none, and leaving it out says nothing.
+  z.strictObject({ kind: z.literal("run_tests"), ...planRun, previous: run.nullable().optional() }),
   z.strictObject({ kind: z.literal("stop_tests"), run }),
   z.strictObject({ kind: z.literal("start_service"), ...planRun }),
   z.strictObject({ kind: z.literal("stop_service"), run }),
@@ -292,8 +294,9 @@ const ACTIONS: { readonly [K in UserAction["kind"]]: z.ZodType<Extract<UserActio
   withdraw_chain: z.strictObject({ kind: z.literal("withdraw_chain"), chain: chainN, expected: chainExpectation }),
   send_round: z.strictObject({ kind: z.literal("send_round"), operation:operation.optional(), plan: z.string().trim().min(1).max(8000).optional(), batchToken: z.string().regex(/^[0-9a-f]{64}$/).optional(), only: z.strictObject({ chain: chainN, seq: z.number().int().positive() }).optional() }),
   retry_round: z.strictObject({ kind: z.literal("retry_round"), round: roundN, expected: z.array(assignmentVersion).optional() }),
-  send_sync: z.strictObject({ kind: z.literal("send_sync") }),
-  send_tighten: z.strictObject({ kind: z.literal("send_tighten") }),
+  // `previous` is the review's last round of that kind as the user saw it. Null says they saw none, and leaving it out says nothing.
+  send_sync: z.strictObject({ kind: z.literal("send_sync"), previous: roundN.nullable().optional() }),
+  send_tighten: z.strictObject({ kind: z.literal("send_tighten"), previous: roundN.nullable().optional() }),
   ask_chain: z.strictObject({ kind: z.literal("ask_chain"), chain: chainN, text: z.string() }),
   retry_ask: z.strictObject({ kind: z.literal("retry_ask"), chain: chainN }),
 };
@@ -312,7 +315,13 @@ function parseMark(raw: unknown, strict = false): Result<WorkspaceMark> {
   return said(parseBody(workspaceMark, raw), strict);
 }
 
-const said = <T extends UserAction | WorkspaceMark>(parsed: Result<T>, strict: boolean): Result<T> =>
+/** A request about the review's checks. A `check` only reads them, so it has nothing to say it read. */
+function parseVerification(raw: unknown, strict = false): Result<z.infer<typeof verificationRequest>> {
+  const parsed = parseBody(verificationRequest, raw);
+  return parsed.ok && parsed.data.kind !== "check" ? (said<VerificationAction>({ ok: true, data: parsed.data }, strict) as typeof parsed) : parsed;
+}
+
+const said = <T extends UserAction | WorkspaceMark | VerificationAction>(parsed: Result<T>, strict: boolean): Result<T> =>
   (strict && parsed.ok ? missingExpected(parsed.data) : null) ?? parsed;
 
 const usage = (message: string): { ok: false; error: Failure } => ({ ok: false, error: { code: "usage", message } });
@@ -549,7 +558,7 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.changeAgent(id, parsed.data) : parsed;
       }),
       verify: withReview(async (id, { body, origin }) => {
-        const parsed = parseBody(verificationRequest, body);
+        const parsed = parseVerification(body);
         return parsed.ok ? service.verify(id, parsed.data.kind === "check" ? undefined : parsed.data, origin) : parsed;
       }),
       fixPreview: withReview(async (id, { body }) => {

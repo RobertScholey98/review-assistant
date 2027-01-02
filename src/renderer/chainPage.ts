@@ -23,6 +23,7 @@ import {
   type RoundStatus,
   type RoundView,
   type SectionId,
+  type UserAction,
 } from "../core/types";
 import { plainProse } from "../core/voice";
 import { line, quoteLine, waitClock, type PhaseLine } from "./divePage";
@@ -528,6 +529,13 @@ export function retryBlocked(kind: RoundKind, tip: string, tipCheckout: string |
       return null;
   }
 }
+
+/**
+ * A Sync or a Tighten as the window sends it. It names the review's last round of that kind as the review on screen
+ * shows it, so the server can tell a click made again, which starts nothing more, from one made after that round was seen.
+ */
+export const choreAction = (kind: Exclude<RoundKind, "changes">, shown: Pick<ReviewView, "lastRound">): Extract<UserAction, { readonly kind: "send_sync" | "send_tighten" }> =>
+  ({ kind: kind === "sync" ? "send_sync" : "send_tighten", previous: shown.lastRound[kind] });
 
 /** Whether the author is on a sync or tighten round: it is being sent, or the author works on it. A send of its kind waits until it is not. */
 const atWork = (round: ChoreRound | null): boolean => round !== null && (round.status.kind === "sending" || round.status.kind === "working");

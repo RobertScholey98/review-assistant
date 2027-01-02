@@ -71,7 +71,7 @@ const NOT_RESTORED = {
 
 type Host = {
   readonly asks: Pick<Asks, "act">;
-  readonly rounds: Pick<Rounds, "act" | "coordination" | "noteRequests">;
+  readonly rounds: Pick<Rounds, "act" | "coordination" | "noteRequests" | "since">;
   readonly sessions: Pick<ReviewSessions, "list">;
   readonly chains: Pick<Chains, "act">;
   readonly verification: Pick<Verification, "stopFor">;
@@ -182,12 +182,35 @@ export class ReviewActions {
     return receipt === null ? null : receipt === false ? fail("invalid_action", RECEIPT_USED[action.kind]) : ok(null);
   }
 
+  /**
+   * The answer to a Sync or a Tighten that comes after the round it names as the last one its user saw, or null when
+   * that round is still the last and the action is a new one. Exactly one round of its kind after that one is the round
+   * this action asks for, whoever sent it, so the action is answered as made: nothing is sent and nobody is told. More
+   * than one is refused, since the review has moved further than one click. An action that names no round is not held
+   * to any, as the window's listener allows.
+   */
+  #sentSince(id: ReviewId, action: UserAction): Result<null> | null {
+    if ((action.kind !== "send_sync" && action.kind !== "send_tighten") || action.previous === undefined) return null;
+    const kind = action.kind === "send_sync" ? "sync" : "tighten";
+    const since = this.#host.rounds.since(id, kind, action.previous);
+    switch (since.kind) {
+      case "next":
+        return null;
+      case "made":
+        return ok(null);
+      case "moved":
+        return stale("round_sent", { revision: null, token: null, round: since.last }, "sent");
+      case "unknown":
+        return fail("invalid_action", `This review has no ${kind} round ${action.previous}. Read the review again, then send it.`);
+    }
+  }
+
   async #dispatch<K extends Kind>(review: ReviewSummary, project: ProjectRow, action: ByKind[K] & { kind: K }, origin?: Origin): Promise<Outcome> {
     const { id } = review;
     if (!Object.hasOwn(this.#handlers, action.kind)) return fail("invalid_action", "Unknown review action.");
     // A write that was made is answered as made before anything that can have changed since is checked: whether the
     // review is settled, whose it is, where git stands. Those hold a new write only.
-    const receipted = this.#receipted(id, action, clientOf(origin));
+    const receipted = this.#receipted(id, action, clientOf(origin)) ?? this.#sentSince(id, action);
     if (receipted !== null) return receipted;
     if (review.settledAt !== null && !ALLOWED_WHEN_SETTLED[action.kind]) return fail("invalid_action", SETTLED_REFUSAL);
     if (this.#ctx.store.records.get(id, "settings", "ownership") === "peer") {
