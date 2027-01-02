@@ -5,11 +5,11 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../src/core/store";
 import { DESKTOP, type ClientId } from "../src/core/sync/client";
 import { clientName } from "../src/core/sync/clientName";
-import type { ReadingPlace, ReadingPosition } from "../src/core/sync/place";
+import { parseMove, type ReadingPlace, type ReadingPosition } from "../src/core/sync/place";
 import type { ItemId, ReviewId } from "../src/core/types";
 import { dbFile } from "../src/server/appData";
 import { disposeTemps, tempDir } from "./helpers";
-import { act, agent, bad, good, rows, seeded, setup, ui, type Ctx } from "./httpHarness";
+import { act, agent, bad, good, restarted, rows, seeded, setup, ui, type Ctx } from "./httpHarness";
 
 afterEach(() => void vi.useRealTimers());
 afterAll(disposeTemps);
@@ -33,9 +33,9 @@ async function reading(): Promise<{ ctx: Ctx; id: ReviewId; route: string; told:
   return { ctx, id, route: `/v1/ui/reviews/${id}/positions`, told };
 }
 
-/** What a save answered, or the reason it was refused. */
-function saved(ctx: Ctx, id: ReviewId, client: ClientId, place: ReadingPlace): ReadingPosition[] {
-  const result = ctx.server.service.savePosition(id, client, place);
+/** What a save answered, or the reason it was refused. `order` is the number the client gave the move, if it gave one. */
+function saved(ctx: Ctx, id: ReviewId, client: ClientId, place: ReadingPlace, order?: number): ReadingPosition[] {
+  const result = ctx.server.service.savePosition(id, client, place, order);
   if (!result.ok) throw new Error(result.error.message);
   return result.data;
 }
@@ -188,6 +188,133 @@ describe("reading positions", () => {
     await good(ui(ctx, "DELETE", `/v1/ui/reviews/${id}`));
     expect(rows(ctx, "SELECT review_id, client FROM reading_position")).toEqual([{ review_id: other, client: "phone" }]);
     expect(events()).toEqual(before);
+  });
+});
+
+describe("the order a client gives its moves", () => {
+  /** Where each client stands, newest first, as the desktop is told. */
+  const standing = (ctx: Ctx, id: ReviewId) => {
+    const result = ctx.server.service.positions(id, DESKTOP);
+    if (!result.ok) throw new Error(result.error.message);
+    return result.data.map((p) => [p.client, p.place]);
+  };
+
+  it("keeps a move that arrives after a newer one of the same client from moving its place back", async () => {
+    const { ctx, id, told } = await reading();
+    saved(ctx, id, PHONE, CONSTANTS, 1);
+    expect(await told()).toBe(1);
+    const newer = saved(ctx, id, PHONE, RENAME, 3);
+    expect(await told()).toBe(1);
+
+    // The move numbered 2 was made before the one numbered 3 and arrives after it. Nothing changes, nobody is told, and
+    // the answer is the positions as they stand.
+    expect(saved(ctx, id, PHONE, CONSTANTS, 2)).toEqual(newer);
+    expect(await told()).toBe(0);
+    expect(standing(ctx, id)).toEqual([["phone", RENAME]]);
+    expect(rows(ctx, "SELECT client, client_order FROM reading_position")).toEqual([{ client: "phone", client_order: 3 }]);
+  });
+
+  it("changes nothing when the same move is sent again after another client has read", async () => {
+    const { ctx, id, told } = await reading();
+    saved(ctx, id, DESKTOP, CONSTANTS, 7);
+    const after = saved(ctx, id, PHONE, RENAME, 1);
+    await told();
+    // Without its number this would be the desktop coming back to the place, and it would be the newest again.
+    expect(saved(ctx, id, DESKTOP, CONSTANTS, 7).map((p) => [p.client, p.at])).toEqual(after.map((p) => [p.client, p.at]));
+    expect(await told()).toBe(0);
+    expect(standing(ctx, id)).toEqual([["phone", RENAME], ["desktop", CONSTANTS]]);
+  });
+
+  it("orders one client's moves only, and never compares two clients' numbers", async () => {
+    const { ctx, id } = await reading();
+    saved(ctx, id, PHONE, RENAME, 1_000_000);
+    // The desktop's number is far lower than the phone's, and its write is still the newer one.
+    saved(ctx, id, DESKTOP, CONSTANTS, 3);
+    expect(standing(ctx, id)).toEqual([["desktop", CONSTANTS], ["phone", RENAME]]);
+    saved(ctx, id, PHONE, CONSTANTS, 1_000_001);
+    expect(standing(ctx, id)).toEqual([["phone", CONSTANTS], ["desktop", CONSTANTS]]);
+    // Each is told the number the host holds for it, and not the other's.
+    const [phone, desktop] = saved(ctx, id, PHONE, CONSTANTS, 1_000_001);
+    expect([phone!.order, "order" in desktop!]).toEqual([1_000_001, false]);
+    const mine = ctx.server.service.positions(id, DESKTOP);
+    expect(mine.ok && mine.data.map((p) => [p.client, p.order])).toEqual([["phone", undefined], ["desktop", 3]]);
+  });
+
+  it("keeps the number of a move to the place the client is already newest at, though nothing else changes", async () => {
+    const { ctx, id, told } = await reading();
+    const [first] = saved(ctx, id, PHONE, RENAME, 4);
+    await told();
+    expect(saved(ctx, id, PHONE, RENAME, 9)).toEqual([{ ...first, order: 9 }]);
+    expect(await told()).toBe(0);
+    // A move from before that one is still late.
+    saved(ctx, id, PHONE, CONSTANTS, 8);
+    expect(await told()).toBe(0);
+    expect(standing(ctx, id)).toEqual([["phone", RENAME]]);
+  });
+
+  it("takes a write with no number as before, and keeps the number it holds", async () => {
+    const { ctx, id, told } = await reading();
+    saved(ctx, id, DESKTOP, CONSTANTS, 5);
+    await told();
+    expect(saved(ctx, id, DESKTOP, RENAME)[0]).toMatchObject({ place: RENAME, order: 5 });
+    expect(await told()).toBe(1);
+    // The late move is still told from the newer ones by the number.
+    saved(ctx, id, DESKTOP, CONSTANTS, 5);
+    expect(standing(ctx, id)).toEqual([["desktop", RENAME]]);
+    expect(saved(ctx, id, DESKTOP, CONSTANTS, 6)[0]).toMatchObject({ place: CONSTANTS, order: 6 });
+  });
+
+  it("lets a client that starts its numbers again find the host's number in the answer and go on from it", async () => {
+    let { ctx, id } = await reading();
+    saved(ctx, id, PHONE, RENAME, 1_767_225_600_000);
+    // The host keeps the number over a restart.
+    ctx = await restarted(ctx);
+    await ctx.server.service.idle();
+
+    // The app was installed again, or its clock was set back: it knows nothing of the number it sent before.
+    const passed = saved(ctx, id, PHONE, CONSTANTS, 1);
+    expect(passed.map((p) => [p.place, p.order])).toEqual([[RENAME, 1_767_225_600_000]]);
+    expect(saved(ctx, id, PHONE, CONSTANTS, passed[0]!.order! + 1).map((p) => [p.place, p.order])).toEqual([[CONSTANTS, 1_767_225_600_001]]);
+  });
+
+  it("is sent by the desktop over HTTP beside the place, and answered to it", async () => {
+    const { ctx, id, route, told } = await reading();
+    const first = await good(ui<ReadingPosition[]>(ctx, "POST", route, { ...RENAME, order: 20 }));
+    expect(first).toMatchObject([{ client: "desktop", mine: true, place: RENAME, order: 20 }]);
+    expect(await told()).toBe(1);
+    expect(await good(ui(ctx, "POST", route, { ...CONSTANTS, order: 19 }))).toEqual(first);
+    expect(await good(ui(ctx, "POST", route, { ...CONSTANTS, order: 20 }))).toEqual(first);
+    expect(await told()).toBe(0);
+    expect(await good(ui(ctx, "GET", route))).toEqual(first);
+    // An operation ID changes none of this: the number is what orders a position.
+    const res = await fetch(`${ctx.url}${route}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ctx.server.uiToken}`, "content-type": "application/json", "x-review-operation": "positions:operation-1" },
+      body: JSON.stringify({ ...CONSTANTS, order: 18 }),
+    });
+    expect(await res.json()).toEqual({ ok: true, data: first });
+    expect(rows(ctx, "SELECT count(*) AS n FROM client_operation")).toEqual([{ n: 0 }]);
+    expect(saved(ctx, id, DESKTOP, CONSTANTS, 21)[0]).toMatchObject({ place: CONSTANTS, order: 21 });
+  });
+
+  it("is refused over HTTP when it is no whole number above zero, and nothing is written", async () => {
+    const { ctx, route, told } = await reading();
+    for (const order of [0, -1, 1.5, "3", null, 2 ** 53, [4]]) {
+      expect(await bad(ui(ctx, "POST", route, { ...CONSTANTS, order })), JSON.stringify(order)).toEqual({
+        status: 400, code: "usage", message: "order must be a whole number from 1 to 9007199254740991, which the client raises with every move.",
+      });
+    }
+    expect(await good(ui(ctx, "GET", route))).toEqual([]);
+    expect(await told()).toBe(0);
+  });
+
+  it("is required by a listener that asks for it, and optional otherwise", () => {
+    expect(parseMove({ ...CONSTANTS, order: 4 }, true)).toEqual({ ok: true, data: { place: CONSTANTS, order: 4 } });
+    expect(parseMove(CONSTANTS)).toEqual({ ok: true, data: { place: CONSTANTS, order: null } });
+    expect(parseMove(CONSTANTS, true)).toEqual({ ok: false, error: { code: "usage", message: "This write needs order: a whole number that the client raises with every move it makes in the review." } });
+    const file = { kind: "file", path: "src/app.ts", line: 3, item: null };
+    expect(parseMove({ ...file, order: 9 }, true)).toEqual({ ok: true, data: { place: file, order: 9 } });
+    expect(parseMove({ kind: "overview", order: 9 }, true)).toMatchObject({ ok: false, error: { code: "usage", message: expect.stringMatching(/^Send a place to read from/) } });
   });
 });
 

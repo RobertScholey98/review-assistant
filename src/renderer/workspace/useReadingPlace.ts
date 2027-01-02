@@ -9,7 +9,7 @@ import type { ReviewMemory } from "../navigation/storage";
 import { isElement, listen } from "../panes/windows";
 import type { ViewerState } from "../Viewer";
 import { tabKey } from "../viewerTabs";
-import { arrival, backTo, FileScrolls, inTab, offered, offerKey, opensIn, PAGE, placeAt, PlaceWriter, PositionList, type Awaited, type Move, type Offer } from "./readingPlace";
+import { arrival, backTo, FileScrolls, inTab, MoveOrder, offered, offerKey, opensIn, PAGE, placeAt, PlaceWriter, PositionList, type Awaited, type Move, type Offer } from "./readingPlace";
 
 /** The file's lines in the panel, once it shows them: not while its diff is loading, when that failed, or while its editor stands in their place. */
 function shownFile(pane: HTMLElement): HTMLElement | null {
@@ -64,8 +64,13 @@ export function useReadingPlace({ api, reviewId, review, memory, positionsTurn, 
 
   useLayoutEffect(() => {
     const { positions: read, savePosition: save } = api;
-    const heard = new PositionList(read && (() => read(reviewId)), setPositions);
-    const written = new PlaceWriter(here, (place) => save && heard.answer(save(reviewId, place)));
+    // Each write carries the number of its move. The answers say which number the host holds, for the next one.
+    const order = new MoveOrder();
+    const heard = new PositionList(read && (() => read(reviewId)), (positions) => {
+      order.heard(positions);
+      setPositions(positions);
+    });
+    const written = new PlaceWriter(here, (place) => save && heard.answer(save(reviewId, { ...place, order: order.next() })));
     list.current = heard;
     writer.current = written;
     const flush = () => written.flush();

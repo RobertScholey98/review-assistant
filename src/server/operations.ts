@@ -210,7 +210,8 @@ const WRITES: { readonly [K in WriteName]: Classify<AnswerOf<K>> } = {
   // A patch of up to 24 MB that the page stamps with its own time and saves over and over. It is never digested or
   // recorded. The store keeps the newer of two values by that stamp, so a patch sent again changes nothing.
   saveNavigation: none,
-  // Where this client is reading. The host stamps it and keeps the last one sent, so one sent again changes nothing.
+  // Where this client is reading. The client numbers its moves, and the host takes none whose number is not higher
+  // than the last, so one that is sent again or arrives late changes nothing. An operation ID adds nothing to that.
   savePosition: none,
   mark: ({ service, params, body }) => ({
     kind: "atomic",

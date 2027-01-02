@@ -713,8 +713,8 @@ export class Reviews {
     return this.#positions.positions(id, client);
   }
 
-  savePosition(id: ReviewId, client: ClientId, place: ReadingPlace): Result<ReadingPosition[]> {
-    return this.#positions.savePosition(id, client, place);
+  savePosition(id: ReviewId, client: ClientId, place: ReadingPlace, order?: number | null): Result<ReadingPosition[]> {
+    return this.#positions.savePosition(id, client, place, order ?? null);
   }
 
   fixPreview(id: ReviewId, chain: ChainN): Promise<Result<FixPreview>> {

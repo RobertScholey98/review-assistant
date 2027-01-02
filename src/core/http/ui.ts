@@ -12,7 +12,7 @@ import type { LearnAction, LearnN, LearnStart, LearnView, Route as ConversationR
 import type { Plan, PlanInput } from "../planning/types";
 import type { UiPrefs, UiPrefsPatch } from "../prefs";
 import type { Advice, AdviceResult } from "../reading";
-import type { ReadingPlace, ReadingPosition } from "../sync/place";
+import type { PlaceWrite, ReadingPosition } from "../sync/place";
 import type {
   AgentChange, AgentChoice, ChainFrom, ChainN, FileDiff, ItemId, ItemView, NewReviewInput, PlannedReview,
   RepoInfo, ReviewId, ReviewListing, ReviewView, SessionActivity, ThreadN, UserAction, WorkspaceMark,
@@ -87,7 +87,7 @@ export const ui = {
   mark: post<WorkspaceMark, WorkspaceMark>()("/reviews/:review/workspace"),
   /** Where each client was last reading. A save writes the caller's own place and answers with all of them. */
   positions: get<ReadingPosition[]>()("/reviews/:review/positions"),
-  savePosition: post<ReadingPosition[], ReadingPlace>()("/reviews/:review/positions"),
+  savePosition: post<ReadingPosition[], PlaceWrite>()("/reviews/:review/positions"),
 
   repo: query<RepoInfo, PathInput>()("/repo"),
   pickFolder: emptyPost<{ readonly path: string | null }>()("/pick-folder"),

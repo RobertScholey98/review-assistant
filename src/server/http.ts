@@ -32,7 +32,7 @@ import { saveProject } from "../core/verification/projects";
 import { suggestSetup } from "../core/verification/suggest";
 import { uiPrefsPatch } from "../core/prefs";
 import type { Reviews } from "../core/reviews";
-import { parsePlace } from "../core/sync/place";
+import { parseMove } from "../core/sync/place";
 import {
   parseBlobHash,
   parseChainN,
@@ -696,9 +696,10 @@ export function createHttpHandler(options: HttpOptions, port: () => number) {
         return parsed.ok ? service.mark(id, parsed.data, origin) : parsed;
       }),
       positions: withReview(async (id) => service.positions(id, DESKTOP)),
+      // The window may leave out the number of its move. A listener for devices passes `true` here, and refuses that.
       savePosition: withReview(async (id, { body }) => {
-        const place = parsePlace(body);
-        return place === null ? usage("Send a place to read from: an item, or a file with its line and the item it was opened from.") : service.savePosition(id, DESKTOP, place);
+        const move = parseMove(body);
+        return move.ok ? service.savePosition(id, DESKTOP, move.data.place, move.data.order) : move;
       }),
       diff: withReview(async (id, { query }) => {
         const path = query.get("path");
