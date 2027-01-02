@@ -1,6 +1,6 @@
 import type { Seen } from "../../core/learning/types";
 import type { ItemAnchor, ItemId, WorkspaceMark } from "../../core/types";
-import { flat } from "../workspace/stored";
+import { flat, pickedAt } from "../workspace/stored";
 
 // Old reviews have a single free-form note. Never infer a selection, revision or
 // permission to share from that text, even if it looks like a quoted passage.
@@ -35,8 +35,7 @@ export type PickedNote = { readonly note: Note; readonly at: number };
  * Of several alike in all that, it is the one where it was picked, and the first of them when that place holds another.
  */
 export function pickedIndex(notes: readonly Note[], { note, at }: PickedNote): number {
-  const picked = (other: Note | undefined) => other !== undefined && sameNotes([other], [note]);
-  return picked(notes[at]) ? at : notes.findIndex(picked);
+  return pickedAt(notes, { value: note, at });
 }
 
 /** A selection can recur on other lines or after the comparison moves. Never adopt those notes. */
