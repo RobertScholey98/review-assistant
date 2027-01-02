@@ -26,28 +26,21 @@ const note = "Remember to ask the dispatch team about rural routes.";
 const codeNote = "Compare the rollout schedule with depot logs.";
 const legacy = "Dispatcher handover notes.\n\nUnrelated maintenance memo.";
 const privateNotes = [note, "rural routes", codeNote, "depot logs", ...legacy.split("\n\n"), reminder, "fleet owner"];
-const suggested = "How does the upper bound work?";
-const free = "What happens at exactly five minutes?";
-const revisionNote = "Show the boundary with two examples.";
-const passage = "The maximum interval is measured in seconds. Longer intervals are rejected.";
-const revised = "At 300 seconds the check passes. At 301 seconds it fails.";
-const lower = "The interval must also be positive.";
-const lowerNote = "Explain whether zero is allowed.";
-const draft = "Could an overnight route need a different limit?";
-const draftComment = "Compare the midnight shift.";
-const custom = "Why would the last map position be stale?";
-const generalAnswer = "The validator caps the gap between location reports at five minutes.";
-const customAnswer = "The map keeps the previous position until the vehicle reports again.";
-const privateLearning = [
-  suggested, free, revisionNote, passage, "Longer intervals are rejected.", revised, "How polling is limited",
-  lower, lowerNote, draft, draftComment, custom, generalAnswer, customAnswer,
-];
+const citeNote = "Is this the only limit?";
+const chatQuestion = "What happens at exactly five minutes?";
+const chatAnswer = "The validator caps the gap between location reports at five minutes. Exactly 300 seconds still passes.";
+const codeQuestion = "Could an overnight route need a different limit?";
+const codeAnswer = "Every route shares the constant on `src/polling.ts:1`. A separate limit would need a second constant.";
+const suggestion = "Name the overnight limit as its own constant.";
+// What the reader wrote and read in Chat. Only a later message in the same chat may carry it.
+const privateChat = [citeNote, chatQuestion, chatAnswer, codeQuestion, codeAnswer, suggestion];
+const chatPurposes = ["Chat question", "Chat follow-up"];
 const privateConversations = [];
 const checks = [], files = [], errors = [], observations = [], followUps = [];
 const report = {
   checks, files, errors,
   simulatedProvider: {
-    description: "In-process FakeRuntime. Scripted read-only responses. A scripted writer reply follows a commit in the disposable fixture. No providers or runtime processes launched.",
+    description: "In-process FakeRuntime. Scripted read-only responses for Chat and private questions. A scripted writer reply follows a commit in the disposable fixture. No providers or runtime processes launched.",
     observations, followUps,
   },
 };
@@ -124,7 +117,7 @@ async function observeStart(purpose, required, writer) {
   const observed = {
     purpose, access: run.agent?.access, worktreeRequested: run.worktree !== null,
     requiredTextPresent: required.every(has), containsPrivateNote: privateNotes.some(has),
-    containsLearnMaterial: privateLearning.some(has), simulatedAnswer: !writer,
+    containsChatMaterial: privateChat.some(has), simulatedAnswer: !writer,
     containsUnrelatedConversation: privateConversations.some(has),
   };
   observations.push(observed);
@@ -277,188 +270,94 @@ async function answerEvidence(label, scope, source, latest = review.tip, citatio
   ], [{ tip: review.tip, base: review.base, partial: false, ...(citations && { citations }) }, review.tip, true, true, 0, true]);
 }
 
-async function startExplanation(text, answer) {
-  const general = text === "";
-  const label = general ? "General explanation" : "Custom question";
-  at(label + " from a fresh selection");
-  const quote = general ? "polling intervals" : "above 300 seconds";
-  await selectInSummary(page, quote);
-  const { learn: n } = await mutate("/learn", () => click("[data-pill-dive]"));
-  const questions = ["Which intervals pass?", "What changed for drivers?"];
-  await delivery(label + " suggestions", [quote], { questions });
-  await wait('[data-learn-suggestion="1"]');
-  const words = find("[data-learn-words]");
-  const explain = find("[data-learn-ask]");
-  if (!general) await words.fill(text);
-  check(label + " can start without choosing a suggestion", [await words.inputValue(), await explain.isEnabled()], [text, true]);
-  if (general) await focusedShot("general", "Leave the question blank to explain the selection",
-    find("[data-learn-scroll] p"), words, explain);
-  const path = "/v1/ui/reviews/" + review.id + "/learn/" + n;
-  await mutate(path, () => explain.click(), body => check(label + " submits the exact first question", body,
-    { kind: "ask", text, quotes: [] }));
-  if (general) {
-    const writing = find('[data-learn-question="working"]');
-    await writing.getByText(/You can close Learn/).waitFor();
-    await focusedShot("writing", "A general explanation can finish while Learn is closed", writing, find("[data-learn-scroll] h2"));
-    await page.keyboard.press("Escape");
-    await hidden("[data-learn-dialog]");
-    await server.service.idle();
-    const current = await ui.call("GET", path);
-    check("Closing Learn leaves exactly one blank question running", [current.current, current.questions.map(q => [q.text, q.state.kind])],
-      [null, [["", "working"]]]);
-  }
-  const run = await delivery(label, [quote, text || "They asked nothing in particular."], {
-    title: general ? "Location reporting" : "Last known position",
-    passages: [{ text: answer, citations: [] }],
-  });
-  check(label + " excludes unused suggestions", questions.some(q => run.message.includes(q)), false);
-  check(label + " includes no material from other explanations",
-    privateLearning.some(value => value !== text && run.message.includes(value)), false);
-  if (general) {
-    await click("[data-learn-library]");
-    await click(`[data-learn-open="${n}"]`);
-  }
-  const body = find(`[data-learn="${n}"] [data-quote-body]`);
-  await body.getByText(answer, { exact: true }).waitFor();
-  const doc = await ui.call("GET", path);
-  check(label + " has one saved answer on the selected words", [doc.source.about.quote, doc.questions.map(q => [q.text, q.state]),
-    doc.revisions.length, await body.innerText(), await explain.isDisabled()], [quote, [[text, { kind: "done", revision: 1 }]], 1, answer, true]);
-  await answerEvidence(label, find("[data-learn-dialog]"), doc.questions[0].read);
-  await page.keyboard.press("Escape");
-  await hidden("[data-learn-dialog]");
-  await noDelivery(label + " needs no resubmission");
+const pane = () => find("#pane-chat");
+
+async function showChat() {
+  if (!await pane().isVisible()) await click('[data-pane-toggle="chat"]');
+  await pane().waitFor();
 }
 
-async function learnWholeItem() {
-  at("Learn from the whole item without highlighting text");
-  await page.evaluate(() => document.getSelection()?.removeAllRanges());
-  check("One Note action and one Learn action are available beside the reading controls",
-    [await find("[data-item-note]").count(), await find("[data-learn-new]").count(),
-      await find("[data-verdict-bar] [data-item-note], [data-verdict-bar] [data-learn-new]").count()], [1, 1, 2]);
-  const { learn: n } = await mutate("/learn", () => click("[data-verdict-bar] [data-learn-new]"));
-  const [tip] = review.checkout();
-  await delivery("Whole item suggestions", ["Keep vehicle locations fresh", "polling intervals above 300 seconds"],
-    { questions: ["Where is the polling interval checked?", "How does location freshness depend on polling?"] }, tip);
-  await wait('[data-learn-suggestion="1"]');
-  const doc = await ui.call("GET", "/v1/ui/reviews/" + review.id + "/learn/" + n);
-  check("With no selection the whole item is attached to the current revision",
-    [doc.source.about, doc.source.origin.tip, doc.questions.length, await find("[data-learn-words]").inputValue()],
-    [{ kind: "item", item }, tip, 0, ""]);
-  await shot("whole", "Choosing Learn with nothing selected starts with the whole item and optional questions");
-  await page.keyboard.press("Escape");
-  await hidden("[data-learn-dialog]");
-  await noDelivery("Closing the suggestion picker sends no question or request");
-}
-
-async function showDifference(first, second, restarted) {
-  const p = first.current.document.passages[0].id;
-  const label = restarted ? "Reopened revision" : "New revision";
-  const updated = find(`[data-passage="${p}"][data-change="Updated"]`);
-  const before = updated.locator(`[data-learn-difference="${first.current.n}"]`);
-  await before.getByText("Before · Revision " + first.current.n, { exact: true }).waitFor();
-  await click("[data-learn-changes]");
-  check(label + " focuses just the replaced passage", [await find("[data-passage][data-change]").count(),
-    await updated.evaluate(el => document.activeElement === el), await find("[data-learn-difference]").count()], [1, true, 1]);
-  await before.locator("summary").click();
-  const oldText = before.getByText(passage, { exact: true });
-  const newText = updated.locator("[data-quote-body]");
-  await oldText.waitFor();
-  check(label + " compares the complete prior text and citation with the new passage", [
-    await oldText.innerText(), await before.getByText(code, { exact: true }).isVisible(), await newText.innerText(),
-    await find("[data-learn-cause]").innerText(),
-  ], [passage, true, revised, second.questions[1].text]);
-  await updated.evaluate(el => el.scrollIntoView({ block: "center" }));
-  await focusedShot(restarted ? "difference-reopened" : "difference", label + " with the full previous passage and its citation",
-    before, newText, find("[data-learn-changes]"));
-  await before.locator("summary").click();
-}
-
-async function learn() {
-  at("Learn from a selection and ask a suggested question");
+async function chatAboutText() {
+  at("Cite selected review text in the private Chat and ask about it");
   await selectInSummary(page, selection);
-  await wait("[data-dive-pill]");
-  check("The selection menu clears the title, summary and both saved Learn links", await find("[data-dive-pill]").evaluate((pill) => {
-    const area = pill.getBoundingClientRect();
-    const covered = (box) => box.top < area.bottom && box.bottom > area.top && box.left < area.right && box.right > area.left;
-    const links = [...document.querySelectorAll("[data-learn-source]")];
-    const range = document.createRange();
-    for (const element of [...links, ...document.querySelectorAll("h1, [data-item-summary]")]) {
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        range.selectNodeContents(n);
-        if ([...range.getClientRects()].some(covered)) return n.textContent;
-      }
-      if ([...element.querySelectorAll("svg")].some((el) => covered(el.getBoundingClientRect()))) return "icon";
-    }
-    return links.length;
-  }), 2);
-  await shot("selection", "Comment, Learn and Note on selected review text");
-  const { learn: n } = await mutate("/learn", () => click("[data-pill-dive]"));
-  const endpoint = "/learn/" + n;
-  const questions = [suggested, "Where is the new limit defined?"];
-  await delivery("Suggestions", [selection], { questions });
-  await wait('[data-learn-suggestion="1"]');
-  check("Suggested questions appear in order", await find("[data-learn-suggestion]").allTextContents(), questions);
-  await click('[data-learn-suggestion="0"]');
-  check("The suggestion is editable before submission", await find("[data-learn-words]").inputValue(), suggested);
-  await shot("suggestions", "A suggested question staged for the selected passage");
-  const ask = () => mutate(endpoint, () => click("[data-learn-ask]"));
-  await ask();
-  const citation = { file, code, caption: "The new upper bound in seconds" };
-  await delivery("Initial explanation", [selection, suggested], {
-    title: "How polling is limited",
-    passages: [
-      { heading: "The upper bound", text: passage, citations: [citation] },
-      { heading: "The lower bound", text: lower, citations: [] },
-    ],
-  });
-  const doc = async () => (await review.view()).learning.find((d) => d.n === n);
-  const first = await doc();
-  check("Learn records the exact selection and comparison", [first.source.about.quote, first.source.origin.exact, first.source.origin.base, first.source.origin.tip],
-    [selection, true, review.base, review.tip]);
-  const p = first.current.document.passages[0].id;
-  check("The citation matches line one of the reviewed file", first.current.document.passages[0].citations,
-    [{ ...citation, lines: { from: 1, to: 1 }, revision: review.tip }]);
-  await find("[data-learn-citation]").getByText(code, { exact: true }).waitFor();
-  const dialog = find("[data-learn-dialog]");
-  await answerEvidence("First explanation", dialog, first.questions[0].read);
-  await shot("explanation", "First explanation with a verified code citation");
+  const pill = find("[data-dive-pill]");
+  await pill.waitFor();
+  check("A selection offers Comment, Cite and Note, and no longer Learn",
+    await Promise.all(["Comment", "Cite", "Note", "Learn"].map(name => pill.getByText(name, { exact: true }).count())), [1, 1, 1, 0]);
+  await shot("selection", "Comment, Cite and Note on selected review text");
+  await click("[data-pill-cite]");
+  const words = find("[data-chat-citation] textarea");
+  await words.fill(citeNote);
+  await shot("citation", "An optional comment on the cited words before they join the message");
+  await words.press("Enter");
+  await pane().locator("[data-chat-editor] [data-chat-quote]").filter({ hasText: selection }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.matches("[data-chat-editor]"));
+  await page.keyboard.type(chatQuestion);
+  check("Chat opens beside the review, marked private, with the citation ready to send", [
+    await pane().locator("[data-chat-private]").isVisible(),
+    (await pane().locator("[data-chat-editor]").innerText()).includes(chatQuestion),
+    await pane().getByRole("button", { name: "Send to private chat" }).isEnabled(),
+  ], [true, true, true]);
+  await noDelivery("Citing words and drafting a message start no session");
+  await shot("draft", "The cited words and a question in the Chat message box");
+  await mutate("/chat", () => page.keyboard.press("Enter"));
+  const run = await delivery("Chat question", ["> " + selection, citeNote, chatQuestion], chatAnswer);
+  check("The question runs as a private chat about this item", run.title, "Chat · Keep vehicle locations fresh");
+  const answer = pane().locator("[data-chat-answer]");
+  await answer.getByText(chatAnswer, { exact: true }).waitFor();
+  const sent = await pane().locator("[data-chat-user]").innerText();
+  check("Chat shows the cited words, the comment on them, the question and then the answer", [
+    [selection, citeNote, chatQuestion].map(text => sent.includes(text)), await answer.count(),
+    await pane().locator("[data-chat-editor]").innerText(),
+  ], [[true, true, true], 1, ""]);
+  await shot("answer", "A private answer in Chat below the cited question");
+  check("A chat adds no review comment and nothing for the writer", [(await review.details()).chains.length, await pending()], [0, []]);
+  await noDelivery("Reading the answer needs no further session");
+}
 
-  at("Drag across two passages and add independent comments to a free question");
-  const other = first.current.document.passages[1].id;
-  const quote = "Longer intervals are rejected.";
-  const quotes = [{ passage: p, quote, comment: revisionNote }, { passage: other, quote: lower, comment: lowerNote }];
-  // A single drag crosses the citation and the next heading. Neither belongs in the quoted text.
-  await dialog.locator("[data-quote-body] p").evaluateAll(([a, b], quote) => {
-    const start = a.firstChild, end = b.firstChild;
-    getSelection().setBaseAndExtent(start, start.data.indexOf(quote), end, end.length);
-  }, quote);
-  await click("[data-quote-selection]");
-  // Learn moves focus on the next frame. Let it finish before filling a second field.
-  await wait(`[data-learn-quote="${p}"] textarea:focus`);
-  for (const q of quotes) await find(`[data-learn-quote="${q.passage}"] textarea`).fill(q.comment);
-  check("Selection excludes citation and headings", await find("[data-learn-quote] blockquote").allTextContents(), [quote, lower]);
-  await find("[data-learn-words]").fill(free);
-  await shot("follow-up", "One question with separate comments on two quoted passages");
-  await ask();
-  await delivery("Cited revision", [free, revisionNote, quote, p, code, lower, other, lowerNote], {
-    edits: [{ op: "replace", passage: p, with: { text: revised, citations: [citation] } }],
-  });
-  await find('[data-passage][data-change="Updated"]').getByText(revised, { exact: true }).waitFor();
-  const second = await doc();
-  check("Revision records each quote and comment on the original version",
-    [second.current.parent, second.current.replaced, second.questions[1].on, second.questions[1].quotes],
-    [first.current.n, [p], first.current.n, quotes]);
-  check("The untouched passage and verified citation survive the edit", [
-    second.current.document.passages[1], second.current.document.passages[0].citations,
-    await find("[data-learn-quote]").count(), await find("[data-learn-words]").inputValue(),
-  ], [first.current.document.passages[1], first.current.document.passages[0].citations, 0, ""]);
-  await answerEvidence("Revised explanation", dialog, second.questions[1].read);
-  await showDifference(first, second, false);
+async function chatAboutCode() {
+  at("Cite a changed line, follow the answer to its source and turn its suggestion into a comment");
+  await selectCode();
+  await click("[data-pill-cite]");
+  const words = find("[data-chat-citation] textarea");
+  await words.fill(codeQuestion);
+  await mutate("/chat", () => words.press("ControlOrMeta+Enter"));
+  await delivery("Chat follow-up", ["Quoted from " + file + ":1", "> " + code, codeQuestion, chatQuestion, chatAnswer],
+    codeAnswer + "\nREQUEST: " + suggestion);
+  const answer = pane().locator("[data-chat-answer]").last();
+  await answer.getByText("A separate limit would need a second constant.", { exact: false }).waitFor();
+  check("The follow-up joins the same conversation and the suggestion stays out of the answer", [
+    await pane().locator("[data-chat-user]").count(), await pane().locator("[data-chat-answer]").count(),
+    (await answer.innerText()).includes(suggestion),
+  ], [2, 2, false]);
+  await answer.locator('[data-answer-link="src/polling.ts:1"]').click();
+  await wait('[data-viewer-body][aria-label="src/polling.ts"] [data-new="1"][aria-current="location"]');
+  check("The line the answer cites opens in the diff",
+    await find('[data-viewer-body] [data-new="1"][aria-current="location"][data-diff-line]').textContent(), code);
 
-  at("Restart the service and reopen the comparison without a cached prior revision");
-  await page.keyboard.press("Escape");
-  await hidden("[data-learn-dialog]");
+  await pane().getByText("Suggested comment", { exact: true }).waitFor();
+  check("A suggestion is only offered. Nothing is pending until the reader adds it",
+    [await pane().getByText(suggestion, { exact: true }).isVisible(), await pending()], [true, []]);
+  await pane().getByRole("button", { name: "Review comment" }).click();
+  const draft = pane().getByRole("textbox", { name: "Pending comment" });
+  check("The suggestion can be edited before it becomes a comment", await draft.inputValue(), suggestion);
+  await shot("suggestion", "A suggested comment from Chat, editable before it joins the pending batch");
+  await mutate("/chat", () => pane().getByRole("button", { name: "Add to pending" }).click());
+  const receipt = pane().locator("[data-chat-receipt]");
+  await receipt.filter({ hasText: "Pending" }).waitFor();
+  const [n] = await pending();
+  check("Only the suggested instruction became a comment for the writer",
+    [(await details(n)).entries.map(e => [e.kind, e.text]), (await receipt.innerText()).includes("Comment " + n)], [[["request", suggestion]], true]);
+  await noDelivery("Adding the suggestion to pending starts no work");
+  await mutate("/actions", () => receipt.getByRole("button", { name: "Undo" }).click());
+  await receipt.filter({ hasText: "Withdrawn" }).waitFor();
+  check("Undo takes the comment back out of the pending batch", await pending(), []);
+  await click("[data-viewer-close]");
+  await noDelivery("Following the citation and undoing the comment send nothing");
+}
+
+async function restart() {
+  at("Restart the service and reopen the review");
   await page.goto("about:blank");
   await server.close();
   // Retain the bridge's complete delivery history across the SQLite restart.
@@ -467,39 +366,19 @@ async function learn() {
   review = attach(server, home, repo, review);
   await page.goto(server.url);
   await openItem();
-  await click("[data-learn-library]");
-  const [read] = await Promise.all([
-    page.waitForResponse(r => r.request().method() === "GET" && r.url().endsWith("/learn/" + n)),
-    click(`[data-learn-open="${n}"]`),
-  ]);
-  const { data } = await read.json();
-  check("Only the document read supplies its persisted parent after restart",
-    [(await doc()).previous ?? null, data.previous, data.current], [null, first.current, second.current]);
-  await showDifference(first, second, true);
-  await noDelivery("Comparing saved revisions after restart starts no new session");
-  await click(`[data-quote-passage="${p}"]`);
-  await find("[data-learn-quote] textarea").fill(draftComment);
-  await find("[data-learn-words]").fill(draft);
-  await mutate(endpoint, () => click("[data-learn-undo]"));
-  await find("[data-passage]").getByText(passage, { exact: true }).waitFor();
-  await wait("[data-learn-earlier]");
-  check("Undo protects the draft from mixing passages from different revisions",
-    [await find("[data-quote-passage]").count(), await find("[data-learn-earlier] button").innerText()],
-    [0, "Restore revision " + second.current.n]);
-  await shot("revision", "After undo, an unsent quote still identifies the newer revision it came from");
-  await page.keyboard.press("Escape");
-  await hidden("[data-learn-dialog]");
-  at("Reload and reopen the saved explanation from the library");
-  await page.reload();
-  // Electron restores the erased UI hash after reload. Reproduce that navigation in Chromium.
-  await page.goto(server.url);
-  await openItem();
+  await showChat();
+  await pane().locator("[data-chat-answer]").first().getByText(chatAnswer, { exact: true }).waitFor();
+  const said = await pane().locator("[data-chat-user]").allInnerTexts();
+  check("Both chat questions and their answers are still there after a restart", [
+    said.length, said[0].includes(chatQuestion), said[1].includes(codeQuestion), await pane().locator("[data-chat-answer]").count(),
+  ], [2, true, true, 2]);
   await wait('[data-verdict-bar] [aria-label="Unpark"][aria-pressed=true]');
   await wait("[data-guide-revisit]");
-  check("The guide gives the reason without revealing the text of either note", [
-    await find("[data-row-reminder]").innerText(), (await find("[data-guide-revisit]").innerText()).includes("2 notes"),
-    (await find("[data-guide-progress]").innerText()).includes(codeNote),
-  ], ["Ask someone", true, false]);
+  const guide = await find("[data-guide-progress]").innerText();
+  check("The guide counts the parked item and its notes without revealing their text. The item keeps the reason", [
+    ["1 parked", "2 notes"].map(s => guide.includes(s)), [note, codeNote, reminder].some(s => guide.includes(s)),
+    (await find("[data-parked-reminder]").innerText()).includes("Ask someone"),
+  ], [[true, true], false, true]);
   await click("[data-activity-open]");
   await click('[data-progress-tab="status"]');
   const parked = find("[data-revisit-item]").filter({ hasText: note });
@@ -509,7 +388,7 @@ async function learn() {
   check("Both original notes retain their own source, text and revision", await parked.locator("[data-status-note]").evaluateAll(nodes =>
     nodes.map(n => [n.querySelector("blockquote")?.innerText, n.querySelector("p.whitespace-pre-wrap")?.innerText, n.querySelector("code")?.innerText])),
     [[selection, note, review.tip.slice(0, 8)], [code, codeNote, review.tip.slice(0, 8)]]);
-  await shot("parked", "The parked item, selected passage and saved reminder after reload");
+  await shot("parked", "The parked item, selected passage and saved reminder after a restart");
   await click('[data-status-note="1"] [data-status-note-edit]');
   await wait("[data-private-note]");
   check("Edit note in Status selects the specific code note rather than the first note",
@@ -532,56 +411,13 @@ async function learn() {
   check("Returning to the prose note highlights its unique passage without making a new selection",
     await page.evaluate(() => [String([...CSS.highlights.get("note")][0]), String(document.getSelection())]), [selection, ""]);
   await shot("returned-note", "The original passage highlighted after following a private note from the guide");
-  await noDelivery("Visiting the private notebook, the selection and code starts no session");
-  await click("[data-activity-open]");
-  await click('[data-progress-tab="status"]');
-  await parked.locator("[data-revisit-open]").click();
-  await hidden("[data-review-status]");
-  await click("[data-learn-library]");
-  const search = find("[data-learn-search]");
-  const result = find(`[data-learn-open="${n}"]`);
-  for (const query of [draft, draftComment, lowerNote, code, free]) {
-    await search.fill("no-such-explanation");
-    await result.waitFor({ state: "hidden" });
-    await search.fill(query);
-    await result.waitFor();
-    check("Library finds the draft by “" + query + "”", await result.locator("[data-learn-status]").innerText(), "Draft");
-  }
-  await click(`[data-learn-open="${n}"]`);
-  await find("[data-passage]").getByText(passage, { exact: true }).waitFor();
-  const reopened = await doc();
-  check("Undo survives reload with both revisions", [reopened.current.n, reopened.revisions.map((r) => r.n)], [first.current.n, [first.current.n, second.current.n]]);
-  const checkDraft = async (label) => check(label, [
-    await find("[data-learn-words]").inputValue(), await find("[data-learn-quote]").getAttribute("data-learn-quote"),
-    await find("[data-learn-quote] blockquote").textContent(), await find("[data-learn-quote] textarea").inputValue(),
-  ], [draft, p, revised, draftComment]);
-  await wait("[data-learn-earlier]");
-  await checkDraft("Reload recovers the question, exact quote and unsent comment");
-  await click("[data-learn-history]");
-  await wait(`[data-learn-restore="${second.current.n}"]`);
-  await dialog.locator("summary").filter({ hasText: "Quoted passages" }).click();
-  check("History shows both quote and comment pairs alongside the revision evidence",
-    [await dialog.locator("details blockquote").allInnerTexts(), await dialog.locator("details p").allInnerTexts(),
-      await dialog.locator("[data-answer-on]").evaluateAll(nodes => nodes.map(node => node.dataset.answerOn))],
-    [[quote, lower], [revisionNote, lowerNote], [review.tip, review.tip]]);
-  await shot("history", "Both quoted passages and their comments in the saved revision history");
-  await mutate(endpoint, () => click(`[data-learn-restore="${second.current.n}"]`));
-  await find("[data-passage]").getByText(revised, { exact: true }).waitFor();
-  await hidden("[data-learn-earlier]");
-  await checkDraft("History restore keeps the unsent draft on the revised passage");
-  await mutate(endpoint, () => click("[data-learn-undo]"));
-  await mutate(endpoint, () => click("[data-learn-earlier] button"));
-  await wait(`[data-quote-passage="${p}"]`);
-  const restored = await doc();
-  check("Draft restore returns to the same revision without rewriting history or sending a question",
-    [restored.current, restored.revisions, restored.questions], [second.current, second.revisions, second.questions]);
-  await noDelivery("Drafting, searching, undo and both restore actions send nothing");
-  await page.keyboard.press("Escape");
-  await hidden("[data-learn-dialog]");
-  check("Learning created no review messages or pending requests", [(await review.details()).chains.length, (await review.view()).rounds.open.length], [0, 0]);
+  await noDelivery("Reopening the chat, the private notebook, the selection and the code starts no session");
+  // The rest reads conversations in the margin beside the item, which needs the width Chat takes.
+  await showChat();
+  await pane().getByRole("button", { name: "Close chat" }).click();
+  await pane().waitFor({ state: "hidden" });
 }
 
-const foot = "[data-comments-new]";
 const card = (n) => `[data-chain-card="${n}"]`;
 const row = (n) => `[data-comment-row="${n}"]`;
 const pending = async () => (await review.view()).rounds.open.map((request) => request.chain);
@@ -589,8 +425,16 @@ const details = async (n) => (await review.details()).chains.find((chain) => cha
 const change = "Please reduce the maximum interval to 240 seconds.";
 const later = "Add a test for intervals above four minutes.";
 
-async function comment(scope, text, route, { readOnly = false, screenshot } = {}) {
+async function comment(scope, text, route, { readOnly = false, screenshot, writerOnly = false } = {}) {
   await find(scope + " [data-chain-words]").fill(text);
+  if (writerOnly) {
+    // Once a conversation holds a request, its box only adds to the pending batch.
+    await find(scope).getByText("For the writer · Send when ready", { exact: true }).waitFor();
+    check("“" + text + "” can only join the pending batch", await find(scope + " [data-send-now]").count(), 0);
+    const result = await mutate("/conversation", () => click(scope + " [data-add-pending]"));
+    check("Server route for “" + text + "”", result.route.kind, route);
+    return result.chain;
+  }
   if (readOnly) await click(scope + ' [data-comment-access="read-only"]');
   const controls = find(scope + " [data-private-comment]");
   await controls.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -625,14 +469,21 @@ async function citedQuestion(diff) {
   const quote = diff ? code : selection;
   const question = diff ? "Does this include exactly 300 seconds?" : "How much shorter is the longest interval?";
   const answer = diff ? "Yes. The check on line 4 accepts 300 seconds. See `src/polling.ts:1`." : "The maximum drops from fifteen minutes to five, a reduction of ten minutes.";
-  if (diff) await selectCode();
-  else await selectInSummary(page, quote);
-  await click("[data-pill-comment]");
-  check(label + " quotes the selection", await find("[data-chain-box] [data-chain-quote]").innerText(), quote);
-  const n = await comment("[data-chain-box]", question, "investigate", {
-    screenshot: diff ? ["code-question", "Read-only question on the added line in the diff"] : undefined,
+  const n = await askFromNote(diff ? 1 : 0, question, {
+    preview: async (saved) => {
+      const source = await find("[data-feedback-source]").innerText();
+      check(label + " previews the saved note with its own source",
+        [await find("[data-feedback-text]").inputValue(), [quote, review.tip.slice(0, 8)].map(s => source.includes(s))], [saved, [true, true]]);
+      await find("[data-feedback-text]").fill(question);
+      await noDelivery(label + " sends nothing while the preview is edited");
+      await shot(diff ? "code-question" : "promotion", "Edited words from a private note before the reviewer chooses Ask read-only");
+    },
+    body: body => check(label + " sends only the edited words and the note's source", body, {
+      access: "read-only", text: question, seen: { tip: review.tip, base: review.base },
+      about: diff ? { kind: "diff", item, diff: { file, lines: { side: "after", from: 1, to: 1 } }, quote }
+        : { kind: "section", item, section: "summary", quote },
+    }),
   });
-  await hidden("[data-chain-box]");
   if (!diff) {
     const ask = (await details(n)).entries[0];
     await linkReminder("waiting", n, ask);
@@ -641,7 +492,6 @@ async function citedQuestion(diff) {
       [await find("[data-reminder-link]").innerText(), (await details(n)).entries.map(e => e.kind)], ["Open message", ["ask"]]);
   }
   await delivery(label, [question, "> " + quote, file], answer);
-  if (diff) await click("[data-viewer-close]");
   const chain = await details(n);
   const { origin, anchor, entries } = chain;
   check(label + " keeps its original source", [origin.exact, origin.excerpt, origin.base, origin.tip, anchor.item, anchor.kind, anchor.diff ?? anchor.section],
@@ -683,6 +533,7 @@ async function citedQuestion(diff) {
     }), true);
     await shot("answer-source", "Reading the checked line beside the original question and its answer");
     await click("[data-viewer-close]");
+    await openCard(n);
     const follow = await comment(card(n), change, "change", {
       screenshot: ["change", "An explicit edit follows the answer in the same conversation"],
     });
@@ -737,63 +588,89 @@ async function dismissNotice() {
   if (await close.isVisible()) await close.click();
 }
 
-async function clarificationApproval() {
-  at("Distinguish a complete private answer from a decision on the same read-only route");
-  const vague = "This looks wrong";
-  const answer = "The inclusive comparison permits exactly five minutes.";
-  const normal = await comment(foot, vague, "clarify");
-  await delivery("Complete answer", [vague, "[answered]"], answer + "\n[answered]");
-  const ordinary = find(card(normal));
-  await ordinary.getByText("Answered privately", { exact: true }).waitFor();
-  const settled = await details(normal);
-  check("An answered ambiguous comment needs no decision", [
-    settled.entries.at(-1).text, settled.ask.clarifying, settled.ask.clarification ?? null,
-    await ordinary.locator("[data-clarification-reply], [data-clarification-dismiss]").count(),
-    await find(`[data-entry-chain="${normal}"] [data-reply-impact]`).innerText(),
-  ], [answer, [1], null, 0, "No code changes"]);
-  privateConversations.push(vague, answer);
+async function openCard(n) {
+  const inline = find(card(n));
+  const marker = find(`[data-chain-marker="${n}"]`);
+  await inline.or(marker).first().waitFor();
+  if (!await inline.isVisible()) await marker.click();
+  await inline.waitFor();
+  return inline;
+}
 
+// The comment box on an item is for the writer. A private question about the review starts
+// from a saved note: preview it, edit the words and choose Ask read-only.
+async function askFromNote(index, words, { preview, body } = {}) {
+  await click("[data-item-note]");
+  await click("[data-note-picker]");
+  await click(`[data-note-index="${index}"]`);
+  await hidden(`[data-note-index="${index}"]`);
+  const field = find("[data-private-note] textarea");
+  const original = await field.inputValue();
+  await click("[data-promote-note]");
+  await preview?.(original);
+  await find("[data-feedback-text]").fill(words);
+  const result = await mutate("/conversation", () => click("[data-promote-confirm]"), body);
+  check("Ask read-only starts a question for “" + words + "”", result.route.kind, "investigate");
+  await hidden("[data-feedback-preview]");
+  check("Asking “" + words + "” leaves the note as it was", await field.inputValue(), original);
+  await page.keyboard.press("Escape");
+  await hidden("[data-private-note]");
+  return result.chain;
+}
+
+// A reply goes to the session that gave the earlier answer. No second session starts.
+async function followUp(label, run, required, answer) {
+  await server.service.idle();
+  const { started, sent } = server.bridge;
+  check(label + " reuses the private session exactly once",
+    [started.length, sent.length, sent.at(-1)?.thread === run.thread], [observations.length, followUps.length + 1, true]);
+  const prompt = sent.at(-1).message;
+  const has = s => prompt.includes(s);
+  const summary = {
+    purpose: label, requiredTextPresent: required.every(has),
+    containsPrivateNote: privateNotes.some(has), containsChatMaterial: privateChat.some(has),
+    containsUnrelatedConversation: privateConversations.some(has), sensitive: sensitive.test(prompt),
+  };
+  followUps.push(summary);
+  check(label + " is read-only and excludes private material", summary, {
+    purpose: label, requiredTextPresent: true, containsPrivateNote: false, containsChatMaterial: false,
+    containsUnrelatedConversation: false, sensitive: false,
+  });
+  await server.respond(run.thread, answer);
+}
+
+async function decisions() {
+  at("Ask a private question from a note and reply to its answer");
+  const first = "Is the comparison inclusive?";
+  const answer = "The inclusive comparison permits exactly five minutes.";
+  const n = await askFromNote(0, first);
+  const run = await delivery("Private question", [first, "> " + selection], answer);
+  const status = await openCard(n);
+  await status.getByText(answer, { exact: true }).waitFor();
+  await status.getByText("Answered privately", { exact: true }).waitFor();
+  await dismissNotice();
+  check("An answered question needs no decision and changed no code", [
+    await status.locator("[data-clarification-reply], [data-clarification-dismiss]").count(),
+    await status.locator("[data-reply-impact]").allInnerTexts(), await pending(),
+  ], [0, ["No code changes"], []]);
+
+  at("A reply that mixes a change with a question needs a decision before approval");
   const mixed = "Change the limit to 90 seconds. What happens to slower vehicles?";
   const question = "Should I change the limit or explain the effect on slower vehicles?";
-  const n = await comment(foot, mixed, "clarify");
-  const run = await delivery("Decision required", [mixed, "[needs decision]"], question + "\n[needs decision]");
-  const status = find(card(n));
-  const clarification = find(`[data-chain-seq="${n}-2"]`);
-  const reply = status.locator('[data-clarification-reply="2"]');
+  check("The reply stays in the same conversation", await comment(card(n), mixed, "clarify", {
+    screenshot: ["clarify", "A mixed reply asks for clarification before any change"],
+  }), n);
+  await followUp("Decision required", run, [mixed, "[needs decision]"], question + "\n[needs decision]");
+  const reply = status.locator("[data-clarification-reply]");
   await reply.waitFor();
   await dismissNotice();
-  const chain = await details(n);
-  check("A delivered clarification still needs the reviewer, with no edit pending", [
-    chain.ask.status.kind, chain.ask.clarification, chain.ask.answers[2], chain.entries.map(e => e.text), await pending(),
+  const clarification = status.locator("[data-chain-seq]").filter({ hasText: question });
+  check("The clarification waits for the reader and queues no change", [
     await status.locator("[data-message-outcome]").innerText(), await clarification.locator("[data-reply-impact]").innerText(),
-    await clarification.locator("[data-answer-to]").getAttribute("data-answer-to"), await status.locator("[data-chain-approve]").count(),
-  ], ["answered", { question: 1, reply: 2 }, [1], [mixed, question], [], "Needs your reply", "Read-only · No change requested", "1", 0]);
-  await questionEvidence("Clarification", clarification, chain.ask.sources[2]);
-  check("The reply heading distinguishes a complete answer from a pending clarification", [
-    await find(`[data-chain-seq="${normal}-2"] [data-chain-head] span`).first().innerText(),
-    await clarification.locator("[data-chain-head] span").first().innerText(),
-  ], ["Read-only answer", "Clarification"]);
-  await clarification.locator("[data-question-back]").press("Enter");
-  check("The clarification header focuses the original words without echoing them into its bubble", [
-    await find("[data-chain-seq]:focus").getAttribute("data-chain-seq"),
-    (await clarification.innerText()).includes(mixed),
-    (await clarification.locator("[data-question-back]").getAttribute("aria-label")).includes(mixed),
-  ], [n + "-1", false, true]);
+    await clarification.locator("[data-chain-head] span").first().innerText(), await status.locator("[data-chain-approve]").count(), await pending(),
+  ], ["Needs your reply", "Read-only · No change requested", "Clarification", 0, []]);
   await clarification.evaluate(el => el.scrollIntoView({ block: "center" }));
   await focusedShot("decision", "Only the unanswered decision offers Reply and Dismiss", clarification, reply, status.locator("[data-clarification-dismiss]"));
-
-  const original = page.viewportSize();
-  await page.setViewportSize({ width: 1100, height: 720 });
-  await clarification.evaluate(el => el.scrollIntoView({ block: "center" }));
-  check("The focused question keeps a tight outline and a short question fits on one line", await find(`[data-chain-seq="${normal}-1"]`).evaluate(el => {
-    const words = el.querySelector("[data-chain-text]");
-    const text = document.createRange();
-    text.selectNodeContents(words);
-    const target = document.querySelector("[data-chain-seq]:focus");
-    return [text.getClientRects().length, target?.offsetWidth < target?.parentElement?.offsetWidth, el.offsetWidth < el.parentElement.offsetWidth];
-  }), [1, true, true]);
-  await focusedShot("narrow-decision", "Jump back to a precise question at the narrow window size", clarification, reply);
-  await page.setViewportSize(original);
 
   at("Try item approval in the window and directly against the running server");
   const approve = "[data-verdict-bar] [data-approve]";
@@ -805,177 +682,77 @@ async function clarificationApproval() {
     await blocked.locator("[data-review-feedback]").count(), await feedback.innerText(), await blocked.locator("[data-confirm-approval]").count(),
   ], [1, "Needs your reply\n" + question, 0]);
   await focusedShot("approval-blocked", "Item approval points to the exact unresolved clarification", blocked, feedback);
-  const before = await review.details();
   const response = await fetch(server.origin + "/v1/ui/reviews/" + review.id + "/actions", {
     method: "POST", headers: { authorization: "Bearer " + server.uiToken, "content-type": "application/json" },
-    body: JSON.stringify({ kind: "approve", item, expected: before.decisionToken }),
+    body: JSON.stringify({ kind: "approve", item, expected: (await review.details()).decisionToken }),
   });
   const refusal = await response.json();
   check("The current decision token cannot bypass the server's clarification guard",
-    [refusal.ok, refusal.error?.code, refusal.error?.message, (await review.details()).approval.state, (await details(n)).ask.clarification],
-    [false, "invalid_action", "Reply to the clarification on this item or resolve it before approving.", "none", chain.ask.clarification]);
+    [refusal.ok, refusal.error?.code, refusal.error?.message, (await review.details()).approval.state],
+    [false, "invalid_action", "Reply to the clarification on this item or resolve it before approving.", "none"]);
   await feedback.click();
   await hidden("[data-approval-blocked]");
-  const target = find(`[data-comments-to="${n}"]`);
-  const quote = target.locator('[data-replying-to="2"]');
-  await target.locator("[data-chain-words]:focus").waitFor();
-  check("Review feedback targets the original question and exact clarification", [
-    await quote.innerText(), await target.locator("[data-chain-words]").inputValue(),
-    await target.locator("[data-chain-words]").evaluate((el) => el.getAttribute("aria-describedby").split(" ").includes(el.parentElement.querySelector("blockquote").id)),
-  ], ["Reply to clarification · " + question, "", true]);
-  await page.keyboard.press("Escape");
-  await target.waitFor({ state: "hidden" });
-  await reply.click();
-  await quote.waitFor();
-  await noDelivery("Opening approval, returning to the clarification and choosing Reply send nothing");
+  // The conversation opens where its words are, with the reply box ready.
+  const box = status.locator("[data-chain-words]");
+  await status.locator("[data-chain-words]:focus").waitFor();
+  check("Review feedback opens a reply to the clarification at its source",
+    [await box.getAttribute("aria-label"), await box.inputValue(), await clarification.isVisible()], ["Reply to clarification", "", true]);
+  await noDelivery("Opening approval and returning to the clarification send nothing");
   const words = "Keep the current limit. What happens to a 120-second interval?";
   const result = "Two minutes remains within the five-minute limit.";
-  await target.locator("[data-chain-words]").fill(words);
-  await target.evaluate(el => el.scrollIntoView({ block: "center" }));
-  await focusedShot("reply", "The reply composer names the exact decision being answered", quote, target.locator("[data-chain-words]"));
-  const sent = await mutate("/conversation", () => target.locator("[data-send-now]").click(), body =>
+  await box.fill(words);
+  await focusedShot("reply", "The reply box sits under the decision it answers", clarification, box);
+  await mutate("/conversation", () => status.locator("[data-send-now]").click(), body =>
     check("Reply submits only the new words to the selected conversation", body, { chain: n, access: "auto", text: words }));
-  await server.service.idle();
-  const { started, sent: messages } = server.bridge;
-  check("A precise reply reuses the original private session exactly once", [
-    sent.chain, sent.route.kind, started.length, messages.length, messages.at(-1)?.thread === run.thread, (await details(n)).ask.clarification ?? null,
-  ], [n, "investigate", observations.length, followUps.length + 1, true, null]);
-  const prompt = messages.at(-1).message;
-  const has = s => prompt.includes(s);
-  const summary = {
-    requiredTextPresent: [words, "read-only", review.base, review.tip].every(has),
-    containsPrivateNote: privateNotes.some(has), containsLearnMaterial: privateLearning.some(has),
-    containsUnrelatedConversation: privateConversations.some(has), sensitive: sensitive.test(prompt),
-  };
-  followUps.push(summary);
-  check("The follow-up is read-only and excludes private material", summary, {
-    requiredTextPresent: true, containsPrivateNote: false, containsLearnMaterial: false, containsUnrelatedConversation: false, sensitive: false,
-  });
-  await server.respond(run.thread, result);
+  await followUp("Reply to the clarification", run, [words, "read-only"], result);
   await status.getByText("Answered privately", { exact: true }).waitFor();
-  const answered = await details(n);
-  check("Reply settles the decision and answers only the new question", [
-    answered.entries.map(e => e.text), answered.ask.answers, answered.ask.clarification ?? null, await pending(),
-    await status.locator("[data-clarification-reply], [data-clarification-dismiss]").count(), (await details(normal)).entries,
-  ], [[mixed, question, words, result], { 2: [1], 4: [3] }, null, [], 0, settled.entries]);
-  privateConversations.push(mixed, question, words, result);
   await dismissNotice();
-  await mutate("/actions", () => click(approve));
-  await wait("[data-verdict-bar] [data-approved]");
-  check("Approval now succeeds and resolves both answered conversations", [
-    (await review.details()).approval.state, (await details(normal)).state, (await details(n)).state,
-  ], ["approved", "approved", "approved"]);
-  await mutate("/actions", () => click("[data-verdict-bar] [data-approved]"));
-  await wait(approve);
-  await noDelivery("Approving and undoing the verdict send no further messages");
-}
+  check("The reply settles the decision in the same conversation", [
+    await status.locator("[data-chain-text]").allInnerTexts(),
+    await status.locator("[data-clarification-reply], [data-clarification-dismiss]").count(), await pending(),
+  ], [[first, answer, mixed, question, words, result], 0, []]);
 
-async function boundaries(diff) {
-  at("Clarify mixed intent and override a direct request with Read-only");
-  const mixed = "Change the interval to 60 seconds. What happens to battery life?";
-  const clarify = "Do you want to change the limit or just investigate the impact on battery life?";
+  at("Read-only overrides an explicit edit, and a second clarification can be dismissed");
   const forced = "Remove the upper limit entirely.";
-  const answer = "That would let every positive interval through. I have made no changes.";
-  check("Only the code change is pending", await pending(), [diff.n]);
-  let decision;
-  for (const [text, response, readOnly] of [[mixed, clarify, false], [forced, answer, true]]) {
-    const n = await comment(foot, text, readOnly ? "investigate" : "clarify", {
-      readOnly,
-      screenshot: readOnly ? ["read-only", "Read-only overrides an explicit edit request"] : ["clarify", "A mixed request asks for clarification before a change"],
-    });
-    const run = await delivery(readOnly ? "Forced read-only" : "Clarification", [text], readOnly ? response : response + "\n[needs decision]");
-    check("Clarification prompt for “" + text + "”", run.message.includes("it isn't clear which"), !readOnly);
-    await find(`[data-entry-chain="${n}"]`).getByText(response, { exact: true }).waitFor();
-    await dismissNotice();
-    const chain = await details(n);
-    check("No change queued by “" + text + "”", [chain.entries.map((e) => e.kind), await pending()], [["ask", "reply"], [diff.n]]);
-    if (!readOnly) decision = chain;
-    check("Only a decision offers clarification actions for “" + text + "”", [
-      chain.ask.clarification ?? null, await find(card(n) + " [data-message-outcome]").innerText(),
-      await find(card(n) + " [data-clarification-dismiss]").count(),
-    ], readOnly ? [null, "Answered privately", 0] : [{ question: 1, reply: 2 }, "Needs your reply", 1]);
-    privateConversations.push(text, response);
-  }
-  const control = find(card(decision.n));
-  await control.evaluate(el => el.scrollIntoView({ block: "center" }));
-  await shot("clarification", "Two private answers with only the earlier change pending");
-  at("Cancel and then deliberately dismiss a separate clarification");
-  const dismiss = control.locator("[data-clarification-dismiss]");
-  const confirmation = control.locator("[data-clarification-confirmation]");
+  const unchanged = "That would let every positive interval through. I have made no changes.";
+  await comment(card(n), forced, "investigate", { readOnly: true, screenshot: ["read-only", "Read-only overrides an explicit edit request"] });
+  await followUp("Forced read-only", run, [forced], unchanged);
+  await status.getByText(unchanged, { exact: true }).waitFor();
+  await dismissNotice();
+  check("A read-only reply to an explicit edit queues no change",
+    [await status.locator("[data-message-outcome]").innerText(), await pending()], ["Answered privately", []]);
+  const second = "Change the interval to 60 seconds. What happens to battery life?";
+  const clarify = "Do you want to change the limit or just investigate the impact on battery life?";
+  await comment(card(n), second, "clarify");
+  await followUp("Second clarification", run, [second], clarify + "\n[needs decision]");
+  const dismiss = status.locator("[data-clarification-dismiss]");
+  await dismiss.waitFor();
+  await dismissNotice();
+  const confirmation = status.locator("[data-clarification-confirmation]");
   await dismiss.click();
   check("Dismiss previews the exact unanswered decision", await confirmation.locator("blockquote").innerText(), clarify);
   await confirmation.getByRole("button", { name: "Cancel" }).click();
   await dismiss.waitFor();
-  check("Cancel leaves the clarification outstanding", (await details(decision.n)).ask.clarification, decision.ask.clarification);
+  check("Cancel leaves the clarification outstanding", await status.locator("[data-message-outcome]").innerText(), "Needs your reply");
   await dismiss.click();
   await confirmation.evaluate(el => el.scrollIntoView({ block: "center" }));
   await focusedShot("dismiss", "Resolving without a reply requires confirmation", confirmation, confirmation.locator("[data-clarification-confirm]"));
   await mutate("/actions", () => confirmation.locator("[data-clarification-confirm]").click(), body =>
-    check("Confirmation resolves only this conversation", body, { kind: "approve_chain", chain: decision.n }));
-  await control.getByText("Resolved", { exact: true }).waitFor();
-  const resolved = await details(decision.n);
-  check("Dismissal adds no reply and preserves the unrelated pending change", [
-    resolved.state, resolved.ask.clarification ?? null, resolved.entries, await dismiss.count(), await pending(),
-  ], ["approved", null, decision.entries, 0, [diff.n]]);
+    check("Confirmation resolves only this conversation", body, { kind: "approve_chain", chain: n }));
+  // A resolved conversation folds away to one line beside the item.
+  await page.getByText("Resolved", { exact: true }).first().waitFor();
+  check("Dismissal adds no reply and queues no change", [
+    (await details(n)).entries.at(-1).text, await dismiss.count(), await pending(),
+  ], [clarify, 0, []]);
   await noDelivery("Neither cancelling nor confirming dismissal contacts an agent");
-}
+  privateConversations.push(first, answer, mixed, question, words, result, forced, unchanged, second, clarify);
 
-async function promotion() {
-  at("Preview and explicitly promote only the edited text of a saved note");
-  await click("[data-item-note]");
-  const field = find("[data-private-note] textarea");
-  const original = await field.inputValue();
-  const source = await find("[data-note-source]").innerText();
-  check("The saved words survive reload separately from their source", original, note);
-  check("The personal note points at the exact selection and revision", [selection, review.tip.slice(0, 8)].every(s => source.includes(s)), true);
-  await click("[data-note-picker]");
-  await wait('[data-note-index="1"]');
-  check("The picker retains both notes after reload", await find("[data-note-index]").allInnerTexts(), [note, codeNote]);
-  await click('[data-note-index="1"]');
-  const codeSource = await find("[data-note-source]").innerText();
-  check("Picking the code note switches the source and text together",
-    [await field.inputValue(), [file, code, "line 1", review.tip.slice(0, 8)].every(s => codeSource.includes(s))], [codeNote, true]);
-  await click("[data-promote-note]");
-  check("Preview contains only the picked code note and its own source",
-    [await find("[data-feedback-text]").inputValue(), await find("[data-feedback-source]").innerText()], [codeNote, codeSource]);
-  await page.keyboard.press("Escape");
-  await hidden("[data-feedback-preview]");
-  await click("[data-note-picker]");
-  await click('[data-note-index="0"]');
-  await click("[data-promote-note]");
-  check("The preview starts with the saved note", await find("[data-feedback-text]").inputValue(), original);
-  check("Feedback previews the selection and revision separately", await find("[data-feedback-source]").innerText(), source);
-  const promoted = "Which intervals are still valid on slow connections?";
-  await find("[data-feedback-text]").fill(promoted);
-  await noDelivery("Previewing and editing promotion sends nothing");
-  await shot("promotion", "Edited feedback before the reviewer chooses Ask read-only");
-  const result = await mutate("/conversation", () => click("[data-promote-confirm]"), body => {
-    check("The promotion sends only the edited message and the selected summary source", body, {
-      access: "read-only", text: promoted, seen: { tip: review.tip, base: review.base },
-      about: { kind: "section", item, section: "summary", quote: selection },
-    });
-  });
-  check("Explicit promotion asks a question", result.route.kind, "investigate");
-  await hidden("[data-feedback-preview]");
-  check("Promoting keeps the original note intact", await field.inputValue(), original);
-  await page.keyboard.press("Escape");
-  await hidden("[data-private-note]");
-  await delivery("Edited promotion", [promoted], "The same bounds apply regardless of connection speed.");
-  const sent = await details(result.chain);
-  check("Only the edited words became a comment", sent.entries[0].text, promoted);
-  check("Feedback opens on the saved selection and comparison", [sent.anchor.quote, sent.origin.tip], [selection, review.tip]);
-  const inline = find(card(result.chain));
-  const marker = find(`[data-chain-marker="${result.chain}"]`);
-  await inline.or(marker).first().waitFor();
-  if (!await inline.isVisible()) await marker.click();
-  await inline.locator('[data-chain-entry="reply"]').first().waitFor();
-  await dismissNotice();
-  await click("[data-item-note]");
-  check("Reopening the note still shows the private words", await field.inputValue(), original);
-  await page.keyboard.press("Escape");
-  await hidden("[data-private-note]");
-  await checkNotes("Promoting edited feedback preserves both original notes and sources");
-  return promoted;
+  await mutate("/actions", () => click(approve));
+  await wait("[data-verdict-bar] [data-approved]");
+  check("With every decision settled, approval succeeds", (await review.details()).approval.state, "approved");
+  await mutate("/actions", () => click("[data-verdict-bar] [data-approved]"));
+  await wait(approve);
+  await noDelivery("Approving and undoing the verdict send no further messages");
 }
 
 async function newNotePicker(latest) {
@@ -1025,7 +802,7 @@ async function checkSendPreviews(sharedWords) {
   await noDelivery("Cancelling a plan starts no writer");
 }
 
-async function rounds(text, diff, promoted) {
+async function rounds(text, diff) {
   at("Guard the pending batch and send only the original request");
   const request = (await details(diff.n)).entries.find(e => e.kind === "request");
   const pinned = await linkReminder("feedback", diff.n, request);
@@ -1033,10 +810,10 @@ async function rounds(text, diff, promoted) {
   check("A private answer does not satisfy a linked change request", await find("[data-reminder-link]").innerText(), "Open message");
   const reply = card(diff.n);
   const words = find(reply + " [data-chain-words]");
+  await openCard(diff.n);
   await words.fill(later);
   await wait(reply + " [data-add-pending]");
   await words.evaluate((el) => el.scrollIntoView({ block: "center" }));
-  check("Send now cannot sweep in the existing batch", await find(reply + " [data-send-now]").isDisabled(), true);
   await click("[data-rounds-menu]");
   await wait("[data-rounds-popup]");
   check("Only the pending request appears in the send menu", await find("[data-round-words]").allInnerTexts(), [change]);
@@ -1054,17 +831,17 @@ async function rounds(text, diff, promoted) {
   await mutate("/actions", () => click("[data-send-changes]"));
   const routing = await observeStart("Assignment planning", [change, file], false);
   check("The planner receives only the request, without private questions or drafts",
-    [text.question, text.answer, diff.question, diff.answer, promoted, later].some(s => routing.message.includes(s)), false);
+    [text.question, text.answer, diff.question, diff.answer, later].some(s => routing.message.includes(s)), false);
   const writer = await delivery("Sent round", [change, file]);
   const firstRound = (await details(diff.n)).entries.at(-1).round;
   check("Sending takes only the single pending change", [firstRound, await pending()], [1, []]);
   check("The writer prompt omits private conversations and the later draft",
-    [text.question, text.answer, diff.question, diff.answer, promoted, later].some((s) => writer.message.includes(s)), false);
+    [text.question, text.answer, diff.question, diff.answer, later].some((s) => writer.message.includes(s)), false);
   at("Add a later request on the same chain while the simulated writer is still active");
   // A conversation folds to a margin marker while its writer is working.
   await click(`[data-chain-marker="${diff.n}"][data-chain-state="working"]`);
   check("Sending the round keeps the unsent follow-up draft", await words.inputValue(), later);
-  const n = await comment(reply, later, "change");
+  const n = await comment(reply, later, "change", { writerOnly: true });
   await noDelivery("The later request stays local until explicitly sent");
   const requests = (await details(n)).entries.filter((e) => e.kind === "request");
   check("Same conversation keeps two distinct requests",
@@ -1082,7 +859,7 @@ async function rounds(text, diff, promoted) {
   check("The pending preview matches the private messages the writer can read",
     sharedWords, agentView.rounds.chains[0].entries.slice(0, -1).map(e => e.text));
   check("The writer cannot read later requests or unrelated private content",
-    [later, ...privateNotes, ...privateLearning, ...privateConversations, text.question, text.answer, promoted].some((s) => context.includes(s)), false);
+    [later, ...privateNotes, ...privateChat, ...privateConversations, text.question, text.answer].some((s) => context.includes(s)), false);
   await dismissNotice();
   await click("[data-rounds-menu]");
   await wait('[data-underway-round="1"]');
@@ -1242,11 +1019,12 @@ async function partialAnswer(diff) {
   await page.goto(server.url);
   await openItem();
   const question = "What is the new upper bound in minutes?";
-  const n = await comment(foot, question, "investigate");
+  const n = await askFromNote(0, question);
   const answer = "The updated maximum is four minutes.";
   const run = await delivery("Partial context", [question], answer, tip);
   const chain = await details(n);
   const reply = chain.entries.at(-1);
+  await openCard(n);
   const entry = find(`[data-chain-seq="${n}-${reply.seq}"]`);
   await entry.getByText(answer, { exact: true }).waitFor();
   const patch = readFileSync(join(run.cwd, ".review-source", "change.diff"), "utf8");
@@ -1261,6 +1039,13 @@ async function partialAnswer(diff) {
   await dismissNotice();
   await entry.scrollIntoViewIfNeeded();
   await shot("partial", "An answer based on a limited read-only copy flags missing context");
+  await showChat();
+  await pane().locator("[data-chat-answer]").first().waitFor();
+  check("Chat marks both earlier answers as written about earlier code, and offers no jump to a line that has moved", [
+    (await pane().getByText("Earlier code", { exact: false }).count()), await pane().locator("[data-answer-link]").count(),
+  ], [2, 0]);
+  await shot("chat-earlier", "Earlier chat answers marked once the branch has moved");
+  await noDelivery("Reopening Chat after the branch moved asks nothing again");
   check("The final private question leaves the later change pending and the fixture untouched",
     [await pending(), review.checkout()], [[diff.n], [tip, ""]]);
 }
@@ -1284,23 +1069,22 @@ try {
   await openItem();
   await legacyPreview();
   await noteAndPark();
-  await startExplanation("", generalAnswer);
-  await startExplanation(custom, customAnswer);
-  await learn();
-  await clarificationApproval();
+  await chatAboutText();
+  await chatAboutCode();
+  await restart();
+  await decisions();
   const text = await citedQuestion(false);
   const diff = await citedQuestion(true);
   await messages(text, diff);
-  await boundaries(diff);
-  const promoted = await promotion();
-  const sent = await rounds(text, diff, promoted);
+  const sent = await rounds(text, diff);
   const latest = await inspectFix(sent);
   await newNotePicker(latest);
   await partialAnswer(diff);
-  await learnWholeItem();
-  check("No note in outbound messages or Learn material outside Learn",
-    observations.filter((r) => r.containsPrivateNote || (r.containsLearnMaterial && !["Initial explanation", "Cited revision", "Custom question"].includes(r.purpose))), []);
+  check("No note in any new session, and nothing from Chat outside Chat",
+    observations.filter((r) => r.containsPrivateNote || (r.containsChatMaterial && !chatPurposes.includes(r.purpose))), []);
   check("Unrelated conversations stay out of every new session", observations.filter(r => r.containsUnrelatedConversation), []);
+  check("No reply to a private conversation carried a note, the chat or another conversation",
+    followUps.filter(r => r.containsPrivateNote || r.containsChatMaterial || r.containsUnrelatedConversation), []);
   await noDelivery("Every start and follow-up has been accounted for");
   check("Renderer exceptions", errors, []);
   console.log(`Passed ${checks.length} assertions with ${observations.length} simulated sessions.`);
