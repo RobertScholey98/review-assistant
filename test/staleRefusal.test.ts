@@ -813,6 +813,46 @@ describe("a question is resolved against the code its answer was read on", () =>
     expect([now.state, now.resolved]).toEqual(["waiting", false]);
   });
 
+  /**
+   * No look at git sees what happens after it. The code can come back inside the host's last look at a repository it
+   * could not read, as a commit can land inside the last look at one it could, and no further look would end that. The
+   * question is then closed as it would have been a moment earlier, while the repository was still unreadable. This
+   * holds what that leaves: the question closed, as the user asked on what they saw, and nothing decided about code.
+   */
+  it("closes a question read while git couldn't be read when the code comes back inside the last look, and decides nothing about the code by it", async () => {
+    const reader = new TestGit();
+    const { ctx, id, shown, resolve } = await answered(ON_ITEM, reader);
+    const base = ctx.repo.sha("main");
+    git(ctx.repo.root, "branch", "-D", "main");
+    expect((await refresh(ctx, id)).git.kind).toBe("unavailable");
+    const gone = await shown();
+    // The base is missing both times the host looks for it. It is back, with a new commit on the tip, before the second
+    // look has ended.
+    const resolveRef = reader.resolve.bind(reader);
+    let missing = 0;
+    reader.resolve = async (repo, ref) => {
+      const sha = await resolveRef(repo, ref);
+      if (ref === "main" && sha === null && ++missing === 2) {
+        git(ctx.repo.root, "branch", "main", base);
+        commitCode(ctx);
+      }
+      return sha;
+    };
+    await good(resolve(gone.expected));
+    expect(missing).toBe(2);
+    expect((await refresh(ctx, id)).git.kind).toBe("ok");
+    const now = await shown();
+    expect([now.state, now.resolved]).toEqual(["approved", true]);
+    expect(now.basis).not.toBe(gone.basis);
+    // No decision was stored, and the item is approved only with the token of the code as it is now. There was no
+    // token to read while git couldn't be read.
+    expect(decisions(ctx)).toEqual([]);
+    const item = listed(await view(ctx, id));
+    expect(item.approval.state).toBe("none");
+    expect(await refused(ctx, id, { kind: "approve", item: ITEM })).toMatchObject({ status: 409, code: "invalid_action" });
+    expect(listed(await good(post(ctx, id, { kind: "approve", item: ITEM, expected: item.decisionToken, confirmed: item.reviewCheck?.token }))).approval.state).toBe("approved");
+  });
+
   it("refuses to resolve a question when the comparison it was read on is not named", async () => {
     const { shown, resolve, read } = await answered();
     expect(await bad(resolve({ ...read.expected, comparison: undefined }))).toMatchObject({ status: 409, code: "invalid_action" });
