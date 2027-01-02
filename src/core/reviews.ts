@@ -522,8 +522,8 @@ export class Reviews {
     return this.#sessionActions.session(id, key);
   }
 
-  control(id: ReviewId, key: string | ThreadN, action: import("./bridge/session").DisplayedControl) {
-    return this.#sessionActions.control(id, key, action);
+  control(id: ReviewId, key: string | ThreadN, action: import("./bridge/session").DisplayedControl, shown?: "whole") {
+    return this.#sessionActions.control(id, key, action, shown);
   }
 
   topics(id:ReviewId, input:import("./requests/topics").TopicQuery) {

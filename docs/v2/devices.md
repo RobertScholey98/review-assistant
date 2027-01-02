@@ -156,6 +156,8 @@ A device route answers what the UI route of the same name answers, with these di
 
 - **`list`** holds no folder of the computer.
 - **`diff`** answers for the files in the review's own comparison. It refuses a writer's branch, and a file the comparison doesn't change, which the window can open as plain text beside the review.
+- **`history`** names and reads only files of the comparison, and the file it was asked about. A commit can hold more: a file that it added and a later commit took out again is in no comparison.
+- **`control`** lets a phone allow a request only when the whole of it was shown. A request with something cut off, hidden or never said carries `partial`, and a phone can deny it. What is hidden could be anything, and text in a repository can push the part that matters there.
 - **`topics`** reads and does not rename.
 - **Events.** A device hears `review`, `reviews`, `position` and `reset`. It does not hear the desktop's own news: settings, updates and worktrees.
 - **Every write carries an operation ID,** and the host refuses one without.
@@ -232,5 +234,6 @@ Only `pair` prints the link. `status` and the JSON of every other command leave 
 - **The app's side.** Scanning, the key in the Keychain with Face ID, dropping the key after five minutes in the background.
 - **The Phones page in a window.** It was drawn in tests only. Nobody has seen it in the app, in light or dark, or pointed a camera at its code.
 - **Why a code went away.** A pairing that runs out, is cancelled or is ended by wrong secrets is just gone, and the page can't say which it was.
+- **A long command.** revdoc shows 1,000 characters of a request. A phone can't allow a longer one, or one with something hidden in it as a credential. Milestone 8, where a phone approves tools, has to show the whole text, which the desktop would gain from too.
 - **Push.** The token is stored and nothing is sent. Milestone 9.
 - **The view still names folders.** `list` holds no folder. `view` and `session` are answered as the desktop gets them, with the project's folder and the checkout's in them.

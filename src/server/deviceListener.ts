@@ -243,7 +243,7 @@ export function createDeviceHandler(options: DeviceListenerOptions) {
       write: () => "control",
       handle: withReview(async (id, { params, body }) => {
         const control = controlOf(params.control ?? "", body);
-        return control.ok ? service.control(id, control.data.key, control.data.action) : control;
+        return control.ok ? service.control(id, control.data.key, control.data.action, "whole") : control;
       }),
     },
     finish: {

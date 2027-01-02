@@ -41,7 +41,11 @@ export class SessionActions {
     return ok({...read.data,session:{...session,requests}});
   }
 
-  async control(id: ReviewId, key: string | ThreadN, action: DisplayedControl) {
+  /**
+   * `shown` is `whole` for a caller whose user must have had the whole of a request on screen to allow it. What is cut
+   * off or hidden could be anything, and text in a repository can push the part that matters there.
+   */
+  async control(id: ReviewId, key: string | ThreadN, action: DisplayedControl, shown?: "whole") {
     if (typeof key === "number") {
       const thread = this.#ctx.store.thread(id, key)?.threadId;
       if (!thread) return fail("not_found", "This session does not belong to this review.");
@@ -55,6 +59,8 @@ export class SessionActions {
     if(!request?.answerable || request.expected!==expected ||
       (control.action==="answer")!==(request.kind==="question"))
       return fail("invalid_action","The run, request or affected work changed. Check the latest prompt in Work.");
+    if (shown === "whole" && control.action === "approve_once" && request.partial)
+      return fail("invalid_action", "Part of this request is hidden or cut short, so it can't be allowed from here. Look at it on the computer, or deny it.");
     return this.#sessions.control(id, key, control);
   }
 

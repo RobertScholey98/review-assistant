@@ -428,6 +428,37 @@ describe("a request that directs the writer", () => {
     expect(rows(ctx, "SELECT client, operation, state FROM client_operation")).toEqual([{ client: phone.device, operation, state: "done" }]);
   });
 
+  it("allows a command only when the phone was given the whole of it, and can always deny one", async () => {
+    const { ctx, phone, id } = await paired();
+    await good(ui(ctx, "POST", `/v1/ui/reviews/${id}/conversation`, { access: "read-only", about: { kind: "item", item: "app-constants" }, text: "What does b do?" }));
+    await ctx.server.service.idle();
+    const told: string[] = [];
+    let partial = true;
+    const activity = ctx.bridge.activity.bind(ctx.bridge);
+    ctx.bridge.activity = async (thread) => {
+      const read = await activity(thread);
+      if (!read.ok || !read.data.session) return read;
+      const request = { id: "owned", run: read.data.session.activeRun!, kind: "command" as const, at: "then", answerable: true, summary: "echo one…", reason: null, questions: [], ...(partial && { partial: true as const }) };
+      return { ok: true, data: { ...read.data, session: { ...read.data.session, requests: [request] } } };
+    };
+    ctx.bridge.control = async (_thread, input) => {
+      told.push(input.action);
+      return { ok: true, data: { action: input.action as "approve_once", request: "owned", status: "recorded" } };
+    };
+    const endpoint = `/v1/device/reviews/${id}/session/${(await view(ctx, id as ReviewId)).sessions![0]!.key}`;
+    const decide = async (action: "approve_once" | "deny") => {
+      const shown = await phone.get<SessionActivity>(endpoint);
+      if (!shown.result.ok) throw new Error(shown.result.error.message);
+      return phone.direct(`${endpoint}/control`, { action, request: "owned", expected: shown.result.data.session!.requests[0]!.expected });
+    };
+    expect(refused(await decide("approve_once"))).toMatchObject({ code: "invalid_action", message: expect.stringContaining("hidden or cut short") });
+    expect(told).toEqual([]);
+    expect((await decide("deny")).result.ok).toBe(true);
+    partial = false;
+    await decide("approve_once");
+    expect(told[0]).toBe("deny");
+  });
+
   it("is always a write the host applies once, for every route and kind that needs a signature", () => {
     // If one of these were not recorded under its operation ID, a signed copy sent again inside the window would run twice.
     const directs: [keyof typeof device, unknown][] = [
