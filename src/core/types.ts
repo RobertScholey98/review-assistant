@@ -744,6 +744,11 @@ export type OpenThreadPhase = Exclude<ThreadPhaseKind, "merged" | "closed">;
 export type BranchWork = {
   readonly branch: string;
   readonly state: "empty" | "ahead" | "merged" | "missing";
+  /**
+   * The commit the branch is at, or null for a branch git no longer has. It names what the branch holds, which `ahead`
+   * does not: a branch that is amended or rebased is as far ahead as before, at another commit.
+   */
+  readonly head: string | null;
   /** Commits on the branch that the tip lacks. */
   readonly ahead: number;
   /** What those commits change, against the tip. */

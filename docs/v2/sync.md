@@ -474,6 +474,8 @@ In a repository that uses `git replace`, the text shown is the replacement's and
 
 A fingerprint doesn't cover how Git draws the patch, which follows the `context` asked for and the user's Git settings, or the annotations, which follow the review.
 
+The review names the commit each writer's branch is at, as `work.head` of its thread. The desktop keeps a branch's diff by that commit and reads it again when the commit changes. The count of commits ahead, which it went by before, stays the same when a commit is amended.
+
 `diff` can answer from a reading up to 1.5 seconds old. Its fingerprint and commits are then those of that reading, and a decision made with them is refused if the file has changed since.
 
 ## Checks

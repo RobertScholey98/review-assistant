@@ -299,12 +299,13 @@ export function Viewer({
   const onState = (next: ViewerState | null) => onTabs(next === null ? NO_TABS : replaceTab(tabs, next));
   const [attempt, setAttempt] = useState(0);
   const id = review.review.id;
-  // A diff is read again when the commits under it move: the review's own with the tip, a thread's with its branch.
+  // A diff is read again when the commits under it move: the review's own with the tip, a thread's with its branch. A
+  // branch is named by the commit it is at. How far ahead it is stays the same when its commit is amended or rebased.
   const thread = state.kind === "diff" && state.thread !== null ? review.threads.find((t) => t.n === state.thread) : undefined;
   const under = comparedCommits(review);
   const path = state.kind === "diff" ? state.path : null;
   const threadN = state.kind === "diff" ? state.thread : null;
-  const comparison = [id, path, threadN, under, thread?.work?.ahead];
+  const comparison = [id, path, threadN, under, thread?.work?.head];
   const file = threadN === null && path !== null ? review.files.find((f) => f.path === path || f.from === path) : undefined;
   const request = state.kind === "diff" ? state.focusRequest : undefined;
   const line = state.kind === "diff" ? state.focusLine : undefined;

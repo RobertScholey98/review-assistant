@@ -194,12 +194,12 @@ export class ReviewReadings {
     if (row.mode !== "worktree" || row.branch === null || live.git.kind !== "ok" || row.threadId === null) return null;
     const branch = row.branch;
     const sha = live.heads.get(branch);
-    if (sha === undefined) return { branch, state: "missing", ahead: 0, files: [] };
+    if (sha === undefined) return { branch, state: "missing", head: null, ahead: 0, files: [] };
     try {
       const ahead = await this.#ctx.git.ahead(repo, live.git.tipSha, sha);
-      if (ahead === 0) return { branch, state: row.startSha !== null && sha !== row.startSha ? "merged" : "empty", ahead: 0, files: [] };
+      if (ahead === 0) return { branch, state: row.startSha !== null && sha !== row.startSha ? "merged" : "empty", head: sha, ahead: 0, files: [] };
       const from = await this.#ctx.git.mergeBase(repo, live.git.tipSha, sha);
-      return { branch, state: "ahead", ahead, files: from === null ? [] : await this.#ctx.git.changes(repo, from, sha) };
+      return { branch, state: "ahead", head: sha, ahead, files: from === null ? [] : await this.#ctx.git.changes(repo, from, sha) };
     } catch {
       return null;
     }
