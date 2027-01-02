@@ -79,6 +79,8 @@ import { ReviewWriters } from "./review/writers";
 import { ChangePlanning } from "./review/planning";
 import { ReviewHistory } from "./review/history";
 import { Operations, type ActionKept } from "./sync/operations";
+import { Devices } from "./devices/devices";
+import { ephemeralHostKey, loadHostKey, type HostKey } from "./devices/hostKey";
 import { WorkspaceMarks } from "./review/workspace";
 import { ReviewPositions } from "./review/positions";
 import { ReviewFixes } from "./review/fixes";
@@ -122,6 +124,8 @@ export class Reviews {
   readonly #completion: ReviewCompletion;
   /** Runs each client's write once, however often it is sent. A listener puts every write that carries an ID through it. */
   readonly operations: Operations;
+  /** The paired phones, and how one proves itself. The listener for phones asks it about every request. */
+  readonly devices: Devices;
   readonly #history: ReviewHistory;
   readonly #workspace: WorkspaceMarks;
   readonly #positions: ReviewPositions;
@@ -144,6 +148,14 @@ export class Reviews {
     });
     this.#reads = new ReviewReadings(this.#ctx, coverage);
     this.operations = new Operations(store.operations, () => this.#ctx.at(), () => this.#ctx.closed);
+    // The key is read when a phone first needs it, so a home that no phone is ever paired with holds none.
+    let hostKey: HostKey | null = null;
+    this.devices = new Devices({
+      book: store.devices,
+      key: () => (hostKey ??= options.deviceKey === undefined ? ephemeralHostKey() : loadHostKey(options.deviceKey)),
+      hostName: options.hostName ?? "this computer",
+      now: () => this.#ctx.now().getTime(),
+    });
     this.#settings = new ReviewSettings(this.#ctx, options.bridge);
     this.#projects = new ReviewProjects(this.#ctx, this.#settings, options.bridge);
     this.#blobs = new ReviewBlobs(this.#ctx, options.blobsDir);

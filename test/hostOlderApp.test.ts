@@ -101,7 +101,7 @@ describe.skipIf(missing !== null)("an app from before the host split", () => {
     // What the host left is at this build's version, with the client that version 23 gave each receipt and send.
     const data = new DatabaseSync(dbFile(home), { readOnly: true });
     try {
-      expect(data.prepare("PRAGMA user_version").get()).toEqual({ user_version: 23 });
+      expect(data.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
       const named = (table: string) => data.prepare("SELECT name FROM pragma_table_info(?)").all(table).map((column) => column.name);
       expect([named("request_operation"), named("accepted_send"), named("reading_position")]).toEqual([
         expect.arrayContaining(["client"]), expect.arrayContaining(["client"]), expect.arrayContaining(["client_order"]),

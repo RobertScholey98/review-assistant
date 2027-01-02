@@ -208,7 +208,7 @@ describe("a desktop receipt from before receipts named their client", () => {
     old.close();
 
     ctx = { ...ctx, ...(await serve(ctx.home, ctx.bridge, ctx.logged)) };
-    expect(rows(ctx, "PRAGMA user_version")).toEqual([{ user_version: 23 }]);
+    expect(rows(ctx, "PRAGMA user_version")).toEqual([{ user_version: 24 }]);
     expect(rows(ctx, "SELECT DISTINCT client FROM request_operation")).toEqual([{ client: DESKTOP }]);
     expect(rows(ctx, "SELECT DISTINCT client FROM accepted_send")).toEqual([{ client: DESKTOP }]);
     expect([rows(ctx, SENDS), rows(ctx, CHOSEN)]).toEqual(kept);

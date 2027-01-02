@@ -51,6 +51,13 @@ export type ReviewsOptions = {
   readonly now?: () => Date;
   /** Takes a line for the server log. The server passes one that writes `server.log`. With none, the line goes to stderr. */
   readonly log?: (line: string) => void;
+  /**
+   * The file that holds the host's own signing key, which phones are paired against. The server passes one in the home.
+   * With none, a key is made that lasts as long as this service, which is enough where no phone outlives it.
+   */
+  readonly deviceKey?: string;
+  /** What to call this computer on a paired phone. */
+  readonly hostName?: string;
 };
 
 /** One instance per open store. Every feature shares the same action queue, publication versions and event delivery. */

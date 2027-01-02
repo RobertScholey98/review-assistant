@@ -4,6 +4,7 @@ import { ReaderJournal } from "./requests/journal";
 import { SendQueue } from "./requests/queue";
 import { RequestBook } from "./requests/book";
 import { OperationBook } from "./sync/operations";
+import { DeviceBook } from "./devices/book";
 /** SQL only. The `Reviews` service is the one caller; nothing here knows a rule. */
 import { projectEnvironment } from "./verification/projects";
 import { ReviewRecords } from "./storage/records";
@@ -353,6 +354,7 @@ export class Store {
   readonly inbox:Inbox;
   readonly parts: RequestBook;
   readonly operations: OperationBook;
+  readonly devices: DeviceBook;
   readonly sends: SendQueue;
   readonly readers: ReaderJournal;
   readonly #db: DatabaseSync;
@@ -377,6 +379,7 @@ export class Store {
       if (sharedCase) this.#db.exec("PRAGMA busy_timeout = 2000");
       this.parts = new RequestBook(this.#db);
       this.operations = new OperationBook(this.#db);
+      this.devices = new DeviceBook(this.#db);
       this.inbox=new Inbox(this.#db,this.parts);
       this.sends = new SendQueue(this.#db,this.parts);
       this.readers = new ReaderJournal(this.#db);

@@ -8,6 +8,7 @@ import { CLIENT_SCHEMA } from "../sync/clientSchema";
 import { EVENT_SCHEMA } from "../sync/eventSchema";
 import { OPERATION_SCHEMA } from "../sync/operationSchema";
 import { RECORD_SCHEMA } from "../sync/recordSchema";
+import { DEVICE_SCHEMA } from "../devices/schema";
 import { reviewMigrations } from "./reviewSchema";
 import type { Migration } from "./step";
 
@@ -23,6 +24,8 @@ const updates: readonly Migration[] = [
   RECORD_SCHEMA,
   // 23. What was wrong with two clients: receipts and sends by client, the order of a client's moves, and a test run's number.
   CLIENT_SCHEMA,
+  // 24. The paired phones, and whether the host listens for them (docs/v2/devices.md).
+  DEVICE_SCHEMA,
 ];
 const latest = reviewMigrations.length + updates.length;
 

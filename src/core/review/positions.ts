@@ -56,7 +56,7 @@ export class ReviewPositions {
     const { store } = this.#ctx;
     return store.positions.of(id).map(({ client, place, at, order }) => ({
       client,
-      name: clientName(client, process.platform),
+      name: clientName(client, process.platform, store.devices.name(client)),
       mine: client === asking,
       // A place whose item has gone can't be opened. Its time still says which position is the newest.
       place: place === null || (place.item !== null && store.item(id, place.item) === null) ? null : place,
