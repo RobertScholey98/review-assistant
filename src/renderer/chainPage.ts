@@ -587,7 +587,11 @@ const TIGHTEN_PR_WHY = {
   warned: "The PR description runs past its limits or uses words the review's writing rules ban. Tighten asks the author to rewrite it.",
 } as const;
 const TIGHTEN_AT_WORK = "The author is tightening this review";
-const TIGHTEN_KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+/**
+ * What a tighten leaves as it was. An approval is for an item's claim and its evidence, so new words for the same files
+ * are a new claim, and the approval given for the old ones does not cover them. A new title or place changes neither.
+ */
+const TIGHTEN_KEEPS = "It changes no code. An item it rewrites asks for your approval again, and one it only retitles or moves keeps it.";
 const TIGHTEN_WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
 
 /**
