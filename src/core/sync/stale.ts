@@ -121,7 +121,9 @@ export function lookedAgain(look: "moved" | "unread", nothing: "approved" | "cha
  * is refused whenever the round has anything to compare.
  *
  * A note and a reminder are no decisions, but they are words, and they are compared with `previous` only when it is
- * sent. One sent without it would be written over words its user never saw, so it is asked for too.
+ * sent. One sent without it would be written over words its user never saw, so it is asked for too. A note says twice
+ * what was read: its words, and in `previousNotes` the version of the code each of them is about, which can differ
+ * under the same words.
  *
  * A Sync, a Tighten and a run of a test command decide nothing either, and each starts work. One sent again without
  * `previous` starts that work a second time once the first is over, so it is asked for too.
@@ -135,6 +137,8 @@ export function missingExpected(action: UserAction | WorkspaceMark | Verificatio
     return fail("usage", "a file decision is sent with `previous`, the changes that were checked when it was made");
   if (action.kind === "note" && action.previous === undefined)
     return fail("usage", "a note is sent with `previous`, the note's text as it was read, which is empty when there was none");
+  if (action.kind === "note" && action.previousNotes === undefined)
+    return fail("usage", "a note is sent with `previousNotes`, the notes on the item as they were read, which is empty when there were none");
   if (action.kind === "park" && action.previous === undefined)
     return fail("usage", "a reminder is sent with `previous`, the reminder as it was read: null when the item was parked without one, false when it was not parked");
   if ((action.kind === "send_sync" || action.kind === "send_tighten") && action.previous === undefined)

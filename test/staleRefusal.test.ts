@@ -186,7 +186,10 @@ describe("the decision token", () => {
     expect(usage({ kind: "note", item: ITEM, value: "mine" })).toEqual(["usage", "a note is sent with `previous`, the note's text as it was read, which is empty when there was none"]);
     expect(usage({ kind: "park", item: ITEM, value: true, reminder: { reason: "later", text: "Look again" } }))
       .toEqual(["usage", "a reminder is sent with `previous`, the reminder as it was read: null when the item was parked without one, false when it was not parked"]);
-    expect(usage({ kind: "note", item: ITEM, value: "mine", previous: "" })).toBeNull();
+    // The words alone do not say which version of the code each note is about, so its sources are named too.
+    expect(usage({ kind: "note", item: ITEM, value: "mine", previous: "" }))
+      .toEqual(["usage", "a note is sent with `previousNotes`, the notes on the item as they were read, which is empty when there were none"]);
+    expect(usage({ kind: "note", item: ITEM, value: "mine", previous: "", previousNotes: [] })).toBeNull();
     expect(usage({ kind: "park", item: ITEM, value: false, previous: null })).toBeNull();
     // A round sent again compares a missing list as an empty one, and reading an item is nothing to write over.
     expect(usage({ kind: "retry_round", round: 1 as never })).toBeNull();
