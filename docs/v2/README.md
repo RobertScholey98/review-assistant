@@ -40,4 +40,5 @@ A ready review of my work offers an editable, copyable PR title and description 
 - [Review writing and evidence](generation.md)
 - [Runtime, coordination and integrity](architecture.md)
 - [Sync: what a second client needs](sync.md)
+- [Devices: how a phone reaches the host](devices.md)
 - [Delivery and verification](delivery.md)

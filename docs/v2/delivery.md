@@ -41,6 +41,10 @@ One branch and one draft PR. Keep the v1 application recoverable until the repla
 - [ ] Verify the host process on Windows.
 - [x] Sync contract for a second client: resumable events, reading positions, writes applied once, the stale refusal, commit pins and decision records. Check with `npm run verify:sync` and the tests listed in [sync.md](sync.md#checks).
 - [ ] Verify the sync contract on Windows.
+- [x] Listener and pairing for phones: a QR code, keys on both sides, short sessions, signed requests, capabilities and revoking. Check with the tests listed in [devices.md](devices.md#checks).
+- [ ] Turn phone access on against the real Tailscale Serve, and pair a phone.
+- [ ] Look at the Phones page of Settings in the app, in light and dark, and scan its code.
+- [ ] Verify phone access on Windows.
 - [ ] Measure the mobile spike on the phone, following `mobile/SPIKE.md`.
 - [ ] Isolated migration rehearsal, installer and update testing on Windows and macOS, source notices, recovery instructions and release readiness.
 

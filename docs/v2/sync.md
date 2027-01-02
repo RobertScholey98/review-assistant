@@ -2,7 +2,7 @@
 
 A phone will read and decide the same reviews as the desktop. This guide describes what the host gives any client for that: events it can resume, writes it can send twice, a refusal that says what moved, reading positions, pinned commits and a record of what was read. It is milestone 3 of the [mobile plan](mobile-v1-plan.md#milestones).
 
-No device listener or pairing exists yet. Everything here runs on the UI listener, where the only client is the desktop.
+[devices.md](devices.md) describes how a phone is paired and the listener it calls. That listener uses everything here. No phone app calls it yet, so the only client in use is the desktop.
 
 | Part | Code |
 | --- | --- |
@@ -16,13 +16,13 @@ No device listener or pairing exists yet. Everything here runs on the UI listene
 
 ## Clients
 
-A `ClientId` names who is calling. The desktop app and the CLI on this machine are one client, `DESKTOP`. Each paired device will be one more. The host works the client out from how the caller proved itself, never from a field in the request.
+A `ClientId` names who is calling. The desktop app and the CLI on this machine are one client, `DESKTOP`. Each paired phone is one more, by its device ID. The host works the client out from how the caller proved itself, never from a field in the request.
 
 An `Origin` is the client and the operation ID it gave a write, if it gave one. The listener builds it for every write and passes it to `act`, `mark`, `reassess`, `verify` and `converse`. It ends up in the decision's row, marks the operation applied, and says whose receipt a write keeps. A caller that passes no `Origin` is the desktop (`clientOf` in `src/core/sync/client.ts`): the agent's CLI and the service's own work are on this machine.
 
 ## The database
 
-Four steps bring `review.db` from version 19 to 23. Each lives beside the code that owns it, and `src/core/storage/migrate.ts` runs them in one transaction with the copy it saves first.
+Four steps bring `review.db` from version 19 to 23, and a fifth adds what [devices.md](devices.md#storage) needs. Each lives beside the code that owns it, and `src/core/storage/migrate.ts` runs them in one transaction with the copy it saves first.
 
 | Version | File | Adds |
 | --- | --- | --- |
@@ -30,6 +30,7 @@ Four steps bring `review.db` from version 19 to 23. Each lives beside the code t
 | 21 | `src/core/sync/operationSchema.ts` | `client_operation` |
 | 22 | `src/core/sync/recordSchema.ts` | The columns of `review_decision` that say what was read, `review_pin`, `review_pin_release` |
 | 23 | `src/core/sync/clientSchema.ts` | `client` in `request_operation` and `accepted_send`, which are now keyed by review, client and ID. `client_order` in `reading_position`. `n`, a run's number among its command's runs, in `verification_run` |
+| 24 | `src/core/devices/schema.ts` | `device`, `device_access` |
 
 A build from before one of these steps refuses the database once that step has run. That includes an app from before the host, which gives up with "was written by a newer revdoc" and writes nothing.
 
@@ -158,7 +159,7 @@ A client that was paired again as a new client has a new row and starts anywhere
 
 A position sent with an operation ID is treated no differently. The number already makes a write that is sent again change nothing, and it also holds a write that arrives late, which an ID does not.
 
-`clientName` in `src/core/sync/clientName.ts` names a client for a sentence such as "Continue from Mac". Any client other than the desktop is "another device" until pairing gives devices names.
+`clientName` in `src/core/sync/clientName.ts` names a client for a sentence such as "Continue from Mac". A phone has the name it gave itself when it was paired. A client that no phone's row names is "another device".
 
 ### On the desktop
 
@@ -236,6 +237,7 @@ These are not operations:
 - **Writes the service already applies once.** `settleV1`, `dismissAdaptation`, `cancelSetup`, and `chat` with `attach`, `detach`, `send` or `comment`. See [Chat writes](#chat-writes). An attachment is up to 32 MB and is never digested.
 - **`saveNavigation`.** A patch of up to 24 MB that the page stamps, as `_writtenAt`. The store takes a field only from a stamp above the one it holds, so a patch that is sent again, or that arrives after a later one, changes nothing. See [The saved layout](#the-saved-layout).
 - **`savePosition`.** Where a client is reading. The client numbers its moves and the host takes none whose number is not higher than the last, so a write that is sent again or arrives late changes nothing. See [The order of a client's moves](#the-order-of-a-clients-moves). An ID on it is ignored, since it would stop only the second copy of one request. A write with no number is still taken every time.
+- **Phone access.** The commands of the Phones page (`deviceCommand`). A second pairing replaces the first, an answer names the code it is for, and turning it on or off and revoking find nothing to do the second time. See [devices.md](devices.md).
 - **Nothing in the database.** `openEditor`, `pickFolder` and the three update routes.
 
 ### Chat writes
@@ -342,7 +344,7 @@ A host that starts again has a new UI token. A request that was under way when t
 
 These user writes go out with no ID: a chat attachment and its removal, `suggestSetup`, `cancelSetup`, the update routes, `openEditor`, the `pickFolder` route, an advisory preview and a route check.
 
-### For milestone 4
+### What a device has to send
 
 The device routes call `runWrite` in `src/server/operations.ts`, as the UI listener does. They pass the device's `ClientId`, the name of the UI route they stand for, and `required: true`, which refuses a write without the header. `parseAction` and `parseMark` in `src/server/http.ts` take `strict`, which refuses a write that does not say what the caller read (`missingExpected` in `src/core/sync/stale.ts`): an approval or a reopening without `expected`, and a file decision, a note, a reminder, a Sync, a Tighten or a test run without `previous`, where null says that there was none. A note is sent with `previousNotes` too, the notes as they were read. Each names the version of the code it is about, and two can have the same words. `parseVerification` takes `strict` for the last of these. The window's listener asks for `previous` on none of them but the file decision, and the window always sends both. A caller that left it out there would write over words its user never saw, or start work that was already done.
 
@@ -660,7 +662,7 @@ The crash test for an approval between its effect and its answer depends on how 
 - **Some kills were not made on a real host.** Nothing is awaited between a mark's effect and its answer, so no kill lands there, and that state is set by hand in `test/httpOperations.test.ts`. A reopening and a `treatment` were not killed. For an accepted fix and a reassessment the kill is a copy of the database taken while the pins were being written, served by a new host. A comment that is sent at once and a batch start sessions, so they were sent again across a clean restart in process, not across a kill.
 - **A git process that hangs.** A script stands in for it in the pin tests.
 - **Two kinds of repository.** A clone without file contents and a repository of 20,000 commits were pinned once by hand, and no test keeps that true.
-- **`strict`, `ordered` and a retry with the same ID have no caller yet.** They are for a listener that serves a device. The host's answers are held by its own tests. The window's listener does not ask for what `strict` asks for, and the desktop never sends an ID twice in the header.
+- **A retry with the same ID has no caller outside the tests.** The listener for phones asks for an ID, and for all that `strict` and `ordered` ask for, and no phone app calls it yet. The desktop never sends an ID twice in the header.
 
 **Limits that stay**
 

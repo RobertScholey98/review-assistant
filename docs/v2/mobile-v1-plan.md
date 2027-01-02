@@ -86,6 +86,16 @@ Excluded: every agent route and every other UI route. That includes `saveSource`
 
 **Revocation.** From desktop Settings or `review device revoke`. It drops tokens, closes open event streams and clears the push token at once.
 
+**As built.** Milestone 4 built the computer's side of this section, and [devices.md](devices.md) describes it as the code has it. It differs from the plan in these places:
+
+- There is no `source` route for a device. The desktop's reads the checkout's working copy for its editor. A phone reads a whole file with `diff`, which answers from the commit.
+- `diff` refuses a writer's branch.
+- The matching code is six digits that both sides work out from the keys and the secret, and the desktop's answer names it.
+- A phone can be paired with fewer capabilities. All three is the default.
+- A phone has to arrive under a Tailscale login, so a tagged machine can't be paired.
+- The host does not stop when idle while the listener is open, because a phone could not start it again.
+- The phone's steps, which are scanning, the key in the Keychain and Face ID, move to milestone 5.
+
 **Before a second client exists.** An independent review of milestone 3 found five things that are harmless, or no worse than before, while the desktop is the only client. All five are settled, before any device route uses them. [sync.md](sync.md) describes each:
 
 - **Sync, Tighten and Rerun tests said nothing of what the user saw.** A second request for one of them, sent after the first had ended, started a second round or run. Each now carries the last round or run the user was shown, and a device is refused without it. See [A round or a test run that was already started](sync.md#a-round-or-a-test-run-that-was-already-started).
@@ -185,7 +195,7 @@ S is about one pull request, M is two to four, L is five or more.
 | 1 | Spike on the real iPhone: a 10,000-line diff in FlashList, the event stream through Tailscale Serve, and a Face ID-gated key signing a request. Built, and run in the iOS Simulator. Installed on the phone on 2027-01-01 and not yet measured there, because the phone could not look up the host's tailnet name: [the runbook](../../mobile/SPIKE.md) says what was tried and what is left. | Measured on the phone | S |
 | 2 | Host as its own process; the desktop app attaches. Built. The unit suite passes, `npm run verify:host` passes with the real app, host and CLI on macOS, and the unpacked app passes `npm run verify:package:mac`. Nothing has been checked on Windows. The architecture guide lists what is [not done](architecture.md#not-done). | Close the window mid-write and the writer finishes; two launches give one host; existing workspace, restore and pane checks pass | L |
 | 3 | Sync contract and commit pins. Built. The unit suite and the app, browser and window checks pass on macOS. Nothing has been checked on Windows. [sync.md](sync.md) describes it and lists what is [not done](sync.md#not-done). | Two-client tests, replay and crash tests, migration tests | M |
-| 4 | Device listener and pairing | Route fixture; forged Host, Origin and replay tests; revocation closes a live stream | M |
+| 4 | Device listener and pairing. Built on the computer's side, with the Phones page in Settings and `review device`. Tests stand in for the phone and for Tailscale. Nothing has been tried from a phone, against the real Tailscale Serve or on Windows. [devices.md](devices.md) describes it and lists what is [not done](devices.md#not-done). | Route fixture; forged Host, Origin and replay tests; revocation closes a live stream | M |
 | 5 | Phone reads reviews | A real review matches the desktop | L |
 | **6** | **Approve and comment: the first real change reviewed on the phone** | Approve on each device and watch the other; commit mid-read and get a stale refusal | M |
 | 7 | Start at login, upgrades and keep-awake | Reboot, crash and upgrade on macOS and Windows | M |

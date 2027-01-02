@@ -154,7 +154,7 @@ A device route answers what the UI route of the same name answers, with these di
 - **`topics`** reads and does not rename.
 - **Events.** A device hears `review`, `reviews`, `position` and `reset`. It does not hear the desktop's own news: settings, updates and worktrees.
 - **Every write carries an operation ID,** and the host refuses one without.
-- **A decision, a note, a reminder and a test run say what their user saw** (`expected`, `previous`), and the host refuses one that does not. [sync.md](sync.md#what-a-device-has-to-send) has the list.
+- **A decision, a note, a reminder and a test run say what their user saw** (`expected`, `previous`, and `previousNotes` for a note), and the host refuses one that does not. [sync.md](sync.md#what-a-device-has-to-send) has the list.
 - **A reading position carries the number of the move** (`order`), and the host refuses one that does not.
 
 Each write with an operation ID is recorded in `client_operation` with the device as its client, the operation and the outcome. A decision's row in `review_decision` names the device too.
