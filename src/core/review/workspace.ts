@@ -8,6 +8,9 @@ import type { ReviewReadings } from "./readings";
 import type { Origin } from "../sync/client";
 import { lookedAgain, stale } from "../sync/stale";
 
+/** What a file decision is told when its selection can't be one of the file's. */
+const MALFORMED_SELECTION = "a file decision names the file's changes by their place, each once and in order. With `block` it checks or unchecks that one change of the selection in `previous`, and without it `value` is \"all\" or empty";
+
 /** Stores navigation and validates reading marks against the current comparison. */
 export class WorkspaceMarks {
   readonly #ctx: ReviewContext;
@@ -96,17 +99,20 @@ export class WorkspaceMarks {
       const look = await this.#reads.lookAgain(review, project, live);
       if (look !== "same") return lookedAgain(look);
       const comparison = live.git;
-      const decision = this.#ctx.store.effect(origin, () => {
+      const decided = this.#ctx.store.effect(origin, () => {
         const next = this.#coverage.decide(id, proof, mark, () =>
           this.#ctx.store.workspace(id).find((m): m is Extract<WorkspaceMark, { kind: "file" }> => m.kind === "file" && m.path === mark.path));
-        if (next) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next,
-          { read: { comparison, revision: null, hash: next.fingerprint, token: mark.fingerprint }, origin });
+        if (next.ok) this.#ctx.store.decisions.record(id, comparison, this.#ctx.at(), next.decision,
+          { read: { comparison, revision: null, hash: next.decision.fingerprint, token: mark.fingerprint }, origin });
         return next;
       });
+      // A selection that can't be one of the file's is the caller's mistake. Nothing moved, so nobody is told to read again.
+      if (!decided.ok && decided.why === "malformed") return fail("usage", MALFORMED_SELECTION);
       this.#ctx.changed(id);
       // With no `previous` there is nothing to compare, so nothing is known to have moved.
-      if (!decision && mark.previous === undefined) return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
-      if (!decision) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
+      if (!decided.ok && decided.why === "unsaid") return fail("invalid_action", "The file decisions no longer match what you saw. Check the latest approvals and try again.");
+      if (!decided.ok) return stale("decided_elsewhere", { revision: null, token: fileIdentity(file, live) }, "changed");
+      const { decision } = decided;
       await this.#ctx.pins.hold(id);
       return ok({ kind: "file", path: decision.path, fingerprint: decision.fingerprint, value: decision.value });
     });

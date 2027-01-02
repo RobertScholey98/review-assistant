@@ -52,6 +52,8 @@ function moveAtSecondLook(ctx: Ctx): void {
   });
 }
 
+/** What a file decision is answered when its selection can't be one of the file's. */
+const MALFORMED = "a file decision names the file's changes by their place, each once and in order. With `block` it checks or unchecks that one change of the selection in `previous`, and without it `value` is \"all\" or empty";
 /** What a decision is answered when git can't be read at the last look before it would be stored. */
 const UNREAD = (nothing: "approved" | "changed") => ({
   status: 409, code: "git_unavailable",
@@ -550,6 +552,39 @@ describe("a file approval refused because something moved says what moved", () =
     expect(decisions(ctx)).toEqual([]);
     expect(fileOf(await view(ctx, id))).toMatchObject({ fingerprint: read.fingerprint, coverage: { approved: false, selection: [] } });
     expect(await good(mark(ctx, id, { fingerprint: read.fingerprint, previous: [], value: "all" }))).toMatchObject({ value: "all" });
+  });
+
+  it.each([
+    ["a change the file doesn't have", { previous: [], value: [5] }],
+    ["a selection read that names a change the file doesn't have", { previous: [9], value: "all" }],
+    ["changes out of order", { previous: [1, 0], value: "all" }],
+    ["one change twice", { previous: [], value: [0, 0] }],
+    ["some of the changes with no one change to check", { previous: [], value: [0] }],
+    ["one change to check that the file doesn't have", { block: 7, previous: [], value: [7] }],
+    ["a selection that checking the one change would not give", { block: 0, previous: [], value: [1] }],
+  ])("refuses a selection that names %s as the caller's mistake, and not as a decision made elsewhere", async (_, selection) => {
+    const ctx = await setup(), id = await seeded(ctx);
+    // The file has two changes, and none is checked.
+    const { fingerprint, coverage } = fileOf(await view(ctx, id));
+    expect(coverage).toMatchObject({ approved: false, selection: [] });
+    const refusal = await bad(mark(ctx, id, { fingerprint, ...selection }));
+    expect(refusal).toEqual({ status: 400, code: "usage", message: MALFORMED });
+    expect(decisions(ctx)).toEqual([]);
+    expect(fileOf(await view(ctx, id)).coverage).toMatchObject({ approved: false, selection: [] });
+    // The file as it was read is still decided by a selection that can be one.
+    expect(await good(mark(ctx, id, { fingerprint, block: 0, previous: [], value: [0] }))).toMatchObject({ value: [0] });
+  });
+
+  it("names the decision, and not a mistake, when a well-formed selection meets one another window made first", async () => {
+    const ctx = await setup(), id = await seeded(ctx);
+    const { fingerprint } = fileOf(await view(ctx, id));
+    // Two windows show nothing checked. One checks the second change, and the other then checks it too.
+    await good(mark(ctx, id, { fingerprint, block: 1, previous: [], value: [1] }));
+    const before = decisions(ctx);
+    expect((await staleOf(mark(ctx, id, { fingerprint, block: 1, previous: [], value: [1] }))).reason).toBe("decided_elsewhere");
+    // A malformed selection is the caller's mistake whatever stands, so it is not told that a decision was made.
+    expect(await bad(mark(ctx, id, { fingerprint, previous: [], value: [5] }))).toMatchObject({ status: 400, code: "usage" });
+    expect(decisions(ctx)).toEqual(before);
   });
 
   it("names the decision when another window changed the file's approvals first", async () => {

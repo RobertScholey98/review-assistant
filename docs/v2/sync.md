@@ -298,7 +298,7 @@ When more than one thing moved, the reason is the first in that order. `read_aga
 | `approve` and `unapprove` whose `expected` is any other token that is not the current one | The first part of the token that differs. |
 | `approve` whose `confirmed` is not the current check token | `check_needed`. |
 | `approve` when something moved while its evidence was read, and `unapprove` when something moved while the comparison was | The first of `item_rewritten`, `code_changed`, `decided_elsewhere` and `check_needed` that the second look finds. A quick undo is an `unapprove`. |
-| A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is not the one the user saw. |
+| A file or block approval (`mark` of kind `file`) | `code_changed` when the file's fingerprint differs, the file left the comparison or the comparison moved. `decided_elsewhere` when the selection is one the file can have and is not the one that stands. |
 | The actions `part` and `approve_chain` | `code_changed` when the comparison they name is not the current one. `approve_chain` is held to it for a question as for a request, on an item or on the whole review. One that accepts a fix is held to the fix token instead. |
 | The action `treatment` | `code_changed` when the comparison moved, `decided_elsewhere` when the decision is already made or already undone. |
 
@@ -311,6 +311,8 @@ When git can't be read at first, `approve_chain` answers `git_unavailable`. A co
 An approval's refusal carries `check` whenever the item has something to check now, because an item whose code moved usually gains something. A reopening's carries none.
 
 A `part`, a `treatment` or a `send_round` that was already made is not refused as stale when it is sent again. Its receipt answers it before git is looked at. See [Passing the ID on to a receipt](#passing-the-id-on-to-a-receipt).
+
+A file decision whose selection can't be one of the file's is the caller's mistake, and is refused as `usage`, status 400, whatever stands: a change the file doesn't have, changes out of order or named twice, a `block` the file doesn't have, a `value` that checking or unchecking `block` in `previous` would not give, or some of the changes with no `block`. `decide` in `src/core/coverage.ts` judges what the mark says before it compares it with what is stored. The fingerprint names the version of the file, so the changes counted are those the caller read.
 
 These stay `invalid_action`, because nothing moved or the host cannot tell what did: an approval or reopening with no `expected`, an `approve_chain` whose `expected` names no comparison, a fix that changed, the refusals about open requests and unanswered questions, a file decision with no `previous`, a quick undo that is no longer there, and a `treatment` whose token differs with nothing else to go on.
 

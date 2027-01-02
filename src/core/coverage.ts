@@ -16,6 +16,15 @@ type Evidence = Pick<ChangeMap, "blocks"> & {
   total: number; gaps: number[]; unmapped: boolean; matches: NonNullable<FileCoverage["matches"]>;
 };
 
+/**
+ * What a file mark comes to. One that decides nothing says whose that is: `unsaid` when the caller did not say what it
+ * read, `malformed` when what it sent can't be a selection of this file, and `conflict` when the file was decided after
+ * the caller read it.
+ */
+export type FileDecided =
+  | { readonly ok: true; readonly decision: FileDecision }
+  | { readonly ok: false; readonly why: "unsaid" | "malformed" | "conflict" };
+
 /** Bound both the number of entries and their estimated retained bytes. Evict cold results
  * first so repeated reads of one open file don't compete with a whole migration. */
 class DerivedCache<T> {
@@ -220,32 +229,45 @@ export class Coverage {
     return fileDecision(proof, value, "block");
   }
 
-  /** Called inside the transaction that will append the decision. Distinct blocks can change
-   * independently. Never treat the other checks in an old window as fresh instructions. */
-  decide(id: ReviewId, proof: FileProof, mark: FileMark, legacy: () => FileMark | undefined) {
+  /**
+   * Called inside the transaction that will append the decision. Distinct blocks can change
+   * independently. Never treat the other checks in an old window as fresh instructions.
+   *
+   * What the mark says is judged before what is stored. A selection that can't be one of this file's, or that the mark's
+   * own `block` and `previous` would not give, is the caller's mistake whatever stands (`malformed`). Only a selection
+   * that could be one is compared with the file's decisions, and differs from them because one was made since it was
+   * read (`conflict`). The fingerprint the caller sent names this version of the file, so its changes are the ones counted here.
+   */
+  decide(id: ReviewId, proof: FileProof, mark: FileMark, legacy: () => FileMark | undefined): FileDecided {
     const { previous, value, block } = mark;
-    if (previous === undefined) return null;
+    if (previous === undefined) return { ok: false, why: "unsaid" };
+    const count = proof.map.blocks.length;
+    const valid = (a: "all" | readonly number[]) => a === "all" ||
+      a.every((i, n) => Number.isInteger(i) && i >= 0 && i < count && (!n || i > a[n - 1]!));
+    const same = (a: "all" | readonly number[], b: Selected) =>
+      a === b || (a !== "all" && b !== "all" && a.length === b.length && a.every((i, n) => i === b[n]));
+    if (!valid(previous) || !valid(value)) return { ok: false, why: "malformed" };
+    if (block === undefined) {
+      // Without a block the whole file is checked or unchecked.
+      if (value !== "all" && value.length) return { ok: false, why: "malformed" };
+    } else if (!Number.isInteger(block) || block < 0 || block >= count) return { ok: false, why: "malformed" };
+    const toggle = (from: "all" | readonly number[], at: number): Selected => {
+      const checks = new Set(from === "all" ? indexes(proof.map, "all") : from);
+      if (!checks.delete(at)) checks.add(at);
+      return checks.size === countChanges(proof) ? "all" : [...checks].sort((a, b) => a - b);
+    };
+    if (block !== undefined && !same(value, toggle(previous, block))) return { ok: false, why: "malformed" };
     const prior = this.#history.file(id, proof.file.path);
     const old = prior ? undefined : legacy();
     const actual = prior ? selection(proof, prior) : old?.fingerprint === proof.version ? old.value : [];
-    const valid = (a: FileMark["previous"]) => a === "all" || (a !== undefined &&
-      a.every((i, n) => Number.isInteger(i) && i >= 0 && i < proof.map.blocks.length && (!n || i > a[n - 1]!)));
-    if (!valid(previous) || !valid(value)) return null;
-    const same = (a: "all" | readonly number[], b: Selected) =>
-      a === b || (a !== "all" && b !== "all" && a.length === b.length && a.every((i, n) => i === b[n]));
     if (block === undefined) {
-      if (!same(previous, actual) || (value !== "all" && value.length)) return null;
-      return this.manual(proof, value);
+      if (!same(previous, actual)) return { ok: false, why: "conflict" };
+      const decision = this.manual(proof, value);
+      return decision ? { ok: true, decision } : { ok: false, why: "malformed" };
     }
-    if (!Number.isInteger(block) || block < 0 || block >= proof.map.blocks.length) return null;
-    const toggle = (from: "all" | readonly number[]): Selected => {
-      const checks = new Set(from === "all" ? indexes(proof.map, "all") : from);
-      if (!checks.delete(block)) checks.add(block);
-      return checks.size === countChanges(proof) ? "all" : [...checks].sort((a, b) => a - b);
-    };
     const checked = (a: "all" | readonly number[]) => a === "all" || a.includes(block);
-    if (checked(previous) !== checked(actual) || !same(value, toggle(previous))) return null;
-    return fileDecision(proof, toggle(actual), "block");
+    if (checked(previous) !== checked(actual)) return { ok: false, why: "conflict" };
+    return { ok: true, decision: fileDecision(proof, toggle(actual, block), "block") };
   }
 
   annotations(proof: FileProof, live: Comparison, items: readonly Item[], approvals: ReadonlyMap<ItemId, Approval>, tokens?: ReadonlyMap<ItemId, string | undefined>): ChangeAnnotation[] {
