@@ -13,9 +13,9 @@ import { composerField, composerSurface } from "./Composer";
 import { useCardDialog } from "./MarginDialogs";
 import { ReadingContext } from "../readingState";
 import { sendOnChord } from "../sendOnChord";
-import { converse, seenIn, targetName, type Context } from "./conversation";
+import { converse, seenIn, sendingOf, targetName, type Context, type Sending } from "./conversation";
 import { comparisonLabel } from "./evidence";
-import { noteAt, noteMark, savedNotes, type Note } from "./notes";
+import { noteAt, noteMark, pickedIndex, sameNotes, savedNotes, type Note, type PickedNote } from "./notes";
 import { copyText } from "../panes/windows";
 
 export type NoteHost = Context;
@@ -31,8 +31,11 @@ function PreviewButton({ copy, open, disabled, note }: { copy: boolean; open: ()
   </Hint>;
 }
 
-/** The words of a preview: what it opened with, what it says now, and whether that is what was last copied. */
-type Sharing = { opened: string; value: string; copied: boolean };
+/**
+ * The words of a preview: what it opened with, what it says now, and whether that is what was last copied. `sending`
+ * is the send they last went out as, kept until it is answered, so that the same words sent again are the same comment.
+ */
+type Sharing = { opened: string; value: string; copied: boolean; sending?: Sending };
 /** A copy starts with where it is from. That line is the app's, so on its own it is nothing to lose. */
 function sharing(about: ChainAnchor, text: string, tip: string | null | undefined, review: ReviewView, copy: boolean): Sharing {
   const location = targetName(about, review) + (tip ? " · " + tip.slice(0, 8) : "");
@@ -99,9 +102,16 @@ function Preview({ about, review, host, seen, close, draft, share }: {
         await copyText(value);
         share(now => now && { ...now, copied: now.value === value });
       } else {
-        const result = await converse(host, about, value.trim(), { access, now: false, seen });
-        if ("refused" in result) fail(result.refused.why);
-        else close();
+        // Kept with the words, since the preview is drawn anew when its dialog goes to another window.
+        const sending = sendingOf(draft.sending, value.trim(), access);
+        share(now => now && { ...now, sending });
+        const result = await converse(host, about, sending.words, { access, now: false, seen, operation: sending.operation });
+        if (!("refused" in result)) close();
+        else {
+          // A refusal of the words as they stand is an answer, so sending them again is a new send.
+          if (result.refused.rejected) share(now => now && { ...now, sending: undefined });
+          fail(result.refused.why);
+        }
       }
     } catch {
       fail(copy ? "Couldn’t copy feedback. Select and copy the text manually." : "Couldn’t confirm delivery. Check the conversation before trying again.");
@@ -142,14 +152,7 @@ function Preview({ about, review, host, seen, close, draft, share }: {
   );
 }
 
-/** Whether two readings of an item's notes hold the same words about the same places. The order of a note's fields says nothing. */
-export function sameNotes(a: readonly Note[], b: readonly Note[]): boolean {
-  const flat = (notes: readonly Note[]) => JSON.stringify(notes, (_name, value: unknown) =>
-    value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1))) : value);
-  return flat(a) === flat(b);
-}
-
-export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: Note }) {
+export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor; host: Context; close: () => void; selected?: PickedNote }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const reading = useContext(ReadingContext);
   const { review } = host;
@@ -160,8 +163,9 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   const [fresh] = useState<Note>(() => ({ about, seen: seenIn(review), text: "" }));
   const [index, choose] = useState(() => {
     // Opening from Status can target the second note on the same words,
-    // including a note written on an earlier commit.
-    const found = selected ? notes.indexOf(selected) : -1;
+    // including a note written on an earlier commit. The notes may have been
+    // read again since it was picked, so it is found by what names it.
+    const found = selected ? pickedIndex(notes, selected) : -1;
     return found >= 0 ? found : noteAt(notes, about, fresh.seen);
   });
   const note = notes[index] ?? fresh;
@@ -178,16 +182,23 @@ export function NoteDialog({ about, host, close, selected }: { about: ItemAnchor
   useUnsaved(dirty || unsent(preview));
   const save = async () => {
     if (!canSave) return;
-    const mark = { ...noteMark(item, previous, notes, index, { ...note, text: value }), previousNotes: stored };
+    let mark = { ...noteMark(item, previous, notes, index, { ...note, text: value }), previousNotes: stored };
+    const held = { words: reading.notes.get(item) ?? "", sources: reading.noteSources?.get(item) ?? [] };
     // The same words can come to be split between other notes, or to be about another place.
-    const holds = (words: string, sources: readonly Note[]) => (reading.notes.get(item) ?? "") === words && sameNotes(reading.noteSources?.get(item) ?? [], sources);
+    const holds = (words: string, sources: readonly Note[]) => held.words === words && sameNotes(held.sources, sources);
     // A save whose answer never came can have been stored all the same. It is sent again, so that it has an answer.
-    if (!holds(previous, stored) && !holds(mark.value, mark.notes ?? [])) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
+    if (!holds(previous, stored) && !holds(mark.value, mark.notes ?? [])) {
+      // Or what is stored is an earlier save of this dialog's own, with other words. Nobody else changed the notes
+      // then, and the user saw those words as they wrote them, so the save names them as what was read.
+      if (!reading.ownSave("note", item)) return fail("Your notes changed elsewhere. Copy your edits before reopening.");
+      mark = { ...mark, previous: held.words, previousNotes: held.sources };
+    }
     if (mark.value.length > 16000) return fail("This item can hold 16,000 characters of notes. Shorten this note before saving.");
     setBusy(true);
     try {
       if (await reading.save(mark)) close();
-      else fail("Couldn’t save. Your edits are still here. Check for changes in another window.");
+      // The notice says why. It can be that nothing answered, so this names no other window.
+      else fail("Couldn’t save. Your edits are still here.");
     } finally {
       setBusy(false);
     }

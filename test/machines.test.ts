@@ -171,7 +171,7 @@ describe("reviewThreadKind", () => {
 });
 
 describe("threadPhase", () => {
-  const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_1/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
+  const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_1/x-1", state, head: state === "missing" ? null : "a".repeat(40), ahead: state === "ahead" ? 2 : 0, files: [] });
 
   it("reads a started thread as merged while the tip holds its branch, and as started whatever else git says or can't say", () => {
     expect(threadPhase("started", null, null)).toEqual({ kind: "started" });
@@ -435,7 +435,7 @@ describe("a settled review", () => {
   });
 
   it("counts, for the question before it, the threads it closes, their unmerged branches, the branches git gave no reading for, and the threads T3 is told", () => {
-    const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_8f2k3a/x-1", state, ahead: state === "ahead" ? 2 : 0, files: [] });
+    const work = (state: BranchWork["state"]): BranchWork => ({ branch: "review/r_8f2k3a/x-1", state, head: state === "missing" ? null : "a".repeat(40), ahead: state === "ahead" ? 2 : 0, files: [] });
     const thread = (n: number, phase: ThreadPhase, fields: Partial<ThreadView> = {}): ThreadView => ({
       n: n as ThreadN,
       scope: { kind: "review", purpose: "general" },

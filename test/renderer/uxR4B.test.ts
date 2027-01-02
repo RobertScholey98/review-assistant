@@ -15,7 +15,7 @@ it("keeps the three-digit target and scope beside the compact reapproval button"
   } as unknown as ComponentProps<typeof VerdictBar>;
   const html = renderToStaticMarkup(createElement(ReadingContext, {
     value: { notes: new Map(), reminders: new Map(), noteSources: new Map(), decisions: new Map(),
-      read: new Set<ItemId>(), parked: new Set<ItemId>(), ready: true, save: vi.fn() },
+      read: new Set<ItemId>(), parked: new Set<ItemId>(), ready: true, save: vi.fn(), ownSave: () => false },
   }, createElement(VerdictBar, props)));
   expect(html).toContain('data-verdict-item="retry">Item 303</span>');
   expect(html).toContain(">Approve again</button>");

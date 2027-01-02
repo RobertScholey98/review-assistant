@@ -827,7 +827,7 @@ describe("syncRow", () => {
 });
 
 describe("tightenOffer", () => {
-  const KEEPS = "It changes no code, and an item whose files stay the same keeps your approval.";
+  const KEEPS = "It changes no code. An item it rewrites asks for your approval again, and one it only retitles or moves keeps it.";
   const WAIT = "The author is still writing this review, and writes the reading order and the PR description last. If it is still at work, let it finish before you tighten.";
   const WORDS = "Some items run past the length limits or use words the review's writing rules ban. Tighten asks the author to rewrite them.";
   const BOTH = "Some items run past the length limits or use words the review's writing rules ban, and nothing says what order to read them in. Tighten asks the author to rewrite those items and write the order.";

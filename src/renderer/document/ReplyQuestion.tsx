@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "cn";
 import { composerField, composerSurface } from "../feedback/Composer";
+import { sendingOf, type Sending } from "../feedback/conversation";
 import { opinionFor, requestOpinion, subscribeOpinions } from "../feedback/opinion";
 import { Prose } from "../page";
 import { ModelPicker, ModelPreferences } from "../planning/ModelPicker";
@@ -35,6 +36,8 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   const [selected, select] = useState("");
   const [question, write] = useState("");
   const [sending, send] = useState(false);
+  // The send the question last went out as, kept until it is answered, so the same question asked again is the same one.
+  const [sent, keep] = useState<Sending>();
   const [error, fail] = useState("");
   const [other, choose] = useState<AgentChoice>();
   const settings = useContext(ModelPreferences)?.settings;
@@ -88,9 +91,17 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
     try {
       const text = ["Regarding reply " + entry + ":", ...excerpt.split("\n").map(line => "> " + line),
         words, ...(result?.state === "ready" ? ["An independent reviewer said:", ...result.text.split("\n").map(line => "> " + line), "What do you think?"] : [])].join("\n");
-      const r = await api.converse(review.review.id, { chain, text, access: "read-only" });
+      const asked = sendingOf(sent, text, "read-only");
+      keep(asked);
+      const r = await api.converse(review.review.id, { chain, text, access: "read-only", operation: asked.operation });
       const refused = notMade(r);
-      if (refused) { fail(refused.message); return; }
+      if (refused) {
+        // A refusal of the question as it stands is an answer, so asking it again is a new question.
+        if (refused.code === "invalid_action") keep(undefined);
+        fail(refused.message);
+        return;
+      }
+      keep(undefined);
       if (!r.ok) showNotice?.(madeNotice(r.error, review.review.id));
       if (!result || question.trim() === words) write("");
       close();
@@ -99,7 +110,7 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
   };
   if (readOnly && !saved) return null;
   const action = api.advice ? "Ask about this reply or get a second opinion" : "Ask about this reply";
-  const savedLabel = saved?.state === "reading" ? "Reading…" : saved?.state === "failed" ? "Opinion unavailable" : "View opinion";
+  const savedLabel = saved?.state === "reading" ? "Reading…" : saved?.state === "failed" ? "Opinion unavailable" : saved?.state === "unread" ? "Opinion asked" : "View opinion";
   return <>
     {!readOnly && <Hint side="top" label={action} hoverOnly={!compact}>
       <Button size={compact ? "icon-xs" : "xs"} variant="ghost" data-ask-reply={entry} aria-label={action}
@@ -131,6 +142,8 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
               <div className="max-h-inspector overflow-auto overscroll-contain wrap-anywhere" aria-live="polite">
                 {result.state === "reading" ? <p role="status" className="flex items-center gap-2 text-sm text-fg-muted"><Spinner role="presentation" aria-hidden />Reading the committed source…</p>
                   : result.state === "failed" ? <p role="alert" className="text-warning">{result.error}</p>
+                  // Asked, and no failure: the server started the reader and could not answer with the key to read it by.
+                  : result.state === "unread" ? <p role="status" className="text-sm text-fg-muted">{result.note}</p>
                   : <p className="text-base/relaxed whitespace-pre-wrap"><Prose text={result.text} /></p>}
               </div>
             </section>
@@ -159,7 +172,7 @@ export function ReplyQuestion({ api, review, chain, entry, identity, quote, labe
           {!readOnly && (result?.state === "failed" ? <Button variant="outline" onClick={() => {
             compare(false); choose(result.agent); write(result.question); select(result.quote);
             requestAnimationFrame(() => field.current?.focus());
-          }}>Edit question</Button> :
+          }}>Edit question</Button> : result?.state === "unread" ? null :
             <Button variant="accent" disabled={disabled} aria-keyshortcuts={result ? undefined : "Control+Enter Meta+Enter"} onClick={() => void submit()}>
               {result ? "Ask in original conversation" : agent ? "Get opinion" : "Ask " + reader}
             </Button>)}

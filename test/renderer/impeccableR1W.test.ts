@@ -24,7 +24,7 @@ function actions(listing: typeof open | typeof approved, item: typeof open | typ
   } as unknown as ComponentProps<typeof VerdictBar>;
   const html = renderToStaticMarkup(createElement(ReadingContext, {
     value: { notes: new Map(), reminders: new Map(), noteSources: new Map(), decisions: new Map(),
-      read: new Set<ItemId>(), parked: new Set<ItemId>(), ready: true, save: vi.fn() },
+      read: new Set<ItemId>(), parked: new Set<ItemId>(), ready: true, save: vi.fn(), ownSave: () => false },
   }, createElement(VerdictBar, props)));
   const button = html.match(/<button [^>]*data-approve(?:d)?="".*?<\/button>/)?.[0];
   const scopeId = html.match(/<span id="([^"]+)"[^>]*data-approval-scope/)?.[1];

@@ -127,7 +127,7 @@ describe("outstanding reading updates", () => {
 function render(review: ReviewView, panel = false, expanded = true) {
   const reading: ContextType<typeof ReadingContext> = {
     ready: true, read: new Set(review.items.map(i => i.id)), parked: new Set(), notes: new Map(),
-    decisions: new Map(), reminders: new Map(), noteSources: new Map(), save: vi.fn(),
+    decisions: new Map(), reminders: new Map(), noteSources: new Map(), save: vi.fn(), ownSave: () => false,
   };
   const groups = contentsGroups(review, false);
   const memory = new ReviewMemory({}, review.review.id, {

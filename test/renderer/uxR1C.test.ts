@@ -14,7 +14,7 @@ function render(layout: Layout, historical = false) {
   const link = { block: 0, caption: "Retry sooner", title: "Delay", summary: "", decisionToken: "v1", approved: true };
   return renderToStaticMarkup(createElement(ReadingContext.Provider, { value: {
     ready: true, read: new Set<ItemId>(), parked: new Set<ItemId>(), reminders: new Map(), notes: new Map(), noteSources: new Map(),
-    decisions: new Map([[path, { kind: "file" as const, path, fingerprint: "current", value: [0] }]]), save: vi.fn(),
+    decisions: new Map([[path, { kind: "file" as const, path, fingerprint: "current", value: [0] }]]), save: vi.fn(), ownSave: () => false,
   } }, createElement(FullFile, {
     path, text, layout, wrap: true, item: null, positionKey: layout, positions: { current: new Map<string, [number, number]>([[layout, [842, 1]]]) },
     fingerprint: historical ? undefined : "current",
